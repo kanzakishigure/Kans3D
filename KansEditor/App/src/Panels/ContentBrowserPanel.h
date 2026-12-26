@@ -305,6 +305,7 @@ namespace Kans
 
         // ---- selection and editing ----
         Browser::Selection                 m_Selection;
+        std::filesystem::path              m_Pressed; // A selected item that may start a group drag.
         std::filesystem::path              m_Renaming;
         std::array<char, 256>              m_RenameBuffer {};
         bool                               m_RenameFocus = false;

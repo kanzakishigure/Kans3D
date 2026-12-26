@@ -45,6 +45,8 @@ namespace Kans
         void Open(const std::filesystem::path& file);
         // Creates a new engine PBR material in `directory` and loads it (no file and a status when it cannot).
         void Create(const std::filesystem::path& directory, const std::string& stem = "NewMaterial");
+        static std::variant<std::filesystem::path, AssetError>
+        CreateSource(const std::filesystem::path& directory, const std::string& stem, AssetID parent = {});
         const std::string& GetStatus() const { return m_Status; }
 
         // AssetEditorDocument: the file, saving (false when the file could not be written), Revert (reloads the

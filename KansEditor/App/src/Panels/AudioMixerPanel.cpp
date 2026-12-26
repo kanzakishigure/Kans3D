@@ -33,13 +33,6 @@ namespace Kans
 
         ImRect LastItem() { return {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()}; }
 
-        std::filesystem::path Canonical(const std::filesystem::path& path)
-        {
-            std::error_code error;
-            auto            result = std::filesystem::weakly_canonical(path, error);
-            return error ? path : result;
-        }
-
         // "CutoffHz" -> "Cutoff", "RoomSize" -> "Room size": the field name without its unit, spaced.
         void FieldLabel(const char* name, char* out, size_t size)
         {
@@ -114,6 +107,18 @@ namespace Kans
 
     bool AudioMixerPanel::Open(const std::filesystem::path& file)
     {
+        if (SameEditorSource(m_File, file))
+            return true;
+        if (IsDirty() && m_ConfirmSwitch)
+        {
+            m_ConfirmSwitch([this, file] { Load(file); });
+            return true;
+        }
+        return (!IsDirty() || Save()) && Load(file);
+    }
+
+    bool AudioMixerPanel::Load(const std::filesystem::path& file)
+    {
         std::ifstream stream(file, std::ios::binary);
         if (!stream)
         {
@@ -127,46 +132,73 @@ namespace Kans
             m_Status = file.filename().u8string() + ": " + error->Message;
             return false;
         }
-        if (m_Document.IsDirty() && !m_File.empty() && Canonical(m_File) != Canonical(file))
-            Save(); // Switching files keeps the edits instead of dropping them.
         m_Opened = true;
         m_File   = file;
         std::error_code ec;
         m_FileTime = std::filesystem::last_write_time(file, ec);
         m_Pending.reset();
         m_Document.Reset(std::get<AudioBusLayout>(std::move(parsed)));
+        m_InitialLayout = m_Document.Get();
         m_Error.clear();
         m_Status.clear();
         m_PendingProjectLayout = false;
         return true;
     }
 
+    bool AudioMixerPanel::Discard()
+    {
+        if (!m_File.empty())
+            return Load(m_File);
+        m_Pending.reset();
+        m_PendingProjectLayout = false;
+        m_Error.clear();
+        m_Status.clear();
+        m_Document.Reset(m_InitialLayout);
+        return true;
+    }
+
     void AudioMixerPanel::OpenUnsaved(AudioBusLayout layout)
     {
-        m_Opened = true;
-        m_File.clear();
-        m_Pending.reset();
-        m_Document.Reset(std::move(layout), false);
-        m_Error.clear();
-        m_PendingProjectLayout = false;
+        auto open = [this, layout = std::move(layout)]() mutable {
+            if (!IsDirty())
+                m_InitialLayout = m_Engine && !m_Engine->GetBuses().empty() ? AudioBusLayout {m_Engine->GetBuses()} :
+                                                                             AudioBusLayout::Default();
+            m_Opened = true;
+            m_File.clear();
+            m_Pending.reset();
+            m_Document.Reset(std::move(layout), false);
+            m_Error.clear();
+            m_PendingProjectLayout = false;
+        };
+        if (IsDirty() && m_ConfirmSwitch)
+            m_ConfirmSwitch(std::move(open));
+        else if (!IsDirty() || Save())
+            open();
     }
 
     std::optional<std::filesystem::path> AudioMixerPanel::CreateLayout(const std::filesystem::path& directory)
     {
+        std::error_code ec;
         auto file = directory / "AudioBusLayout.audiobus";
-        for (int i = 2; std::filesystem::exists(file); ++i)
+        for (size_t i = 2; std::filesystem::exists(file, ec); ++i)
             file = directory / ("AudioBusLayout" + std::to_string(i) + ".audiobus");
-        const auto    text = SerializeAudioBusLayout(AudioBusLayout::Default());
-        std::ofstream stream(file, std::ios::binary);
-        if (!std::holds_alternative<std::string>(text) || !(stream << std::get<std::string>(text)) || !stream.flush())
+        if (ec)
         {
-            m_Status = "Cannot create " + file.u8string();
+            m_Status = "Cannot check " + file.u8string() + ". " + ec.message();
             return std::nullopt;
         }
-        stream.close();
-        if (!Open(file))
+        if (IsDirty() && !m_File.empty())
+        {
+            if (m_ConfirmSwitch)
+            {
+                m_ConfirmSwitch([this, file] { WriteLayout(file, true); });
+                return std::nullopt;
+            }
+            if (!Save())
+                return std::nullopt;
+        }
+        if (!WriteLayout(file, true))
             return std::nullopt;
-        m_Status = BuildSavedSource(m_Service, file);
         return file;
     }
 
@@ -174,30 +206,53 @@ namespace Kans
     {
         if (m_File.empty())
         {
-            m_Status = "Use New layout to save these buses to a file.";
-            return false;
+            if (!m_Service)
+            {
+                m_Status = "Open a project to save this layout.";
+                return false;
+            }
+            return CreateLayout(m_Service->GetConfig().AssetDirectory).has_value();
         }
-        if (m_Service && m_Service->IsReadOnly(m_File))
+        return WriteLayout(m_File, false);
+    }
+
+    bool AudioMixerPanel::WriteLayout(const std::filesystem::path& file, bool create)
+    {
+        if (m_Service && m_Service->IsReadOnly(file))
         {
             m_Status = "Plugin content is read-only.";
             return false;
         }
-        auto text = SerializeAudioBusLayout(m_Document.Get());
+        const bool fresh = create && (!m_Opened || !m_File.empty());
+        auto layout = fresh ? AudioBusLayout::Default() : m_Document.Get();
+        auto text = SerializeAudioBusLayout(layout);
         if (const auto* error = std::get_if<AssetError>(&text))
         {
             m_Status = error->Message;
             return false;
         }
-        std::ofstream stream(m_File, std::ios::binary | std::ios::trunc);
-        if (!(stream << std::get<std::string>(text)) || !stream.flush())
+        if (auto error = WriteEditorSource(file, std::get<std::string>(text), !create))
         {
-            m_Status = "Cannot write " + m_File.u8string();
+            m_Status = error->Message;
             return false;
         }
-        stream.close();
+        if (create)
+        {
+            m_File = file;
+            m_Opened = true;
+            m_PendingProjectLayout = false;
+            if (fresh)
+            {
+                m_Pending.reset();
+                m_Document.Reset(std::move(layout));
+                m_Error.clear();
+            }
+        }
         std::error_code ec;
         m_FileTime = std::filesystem::last_write_time(m_File, ec);
+        m_Document.EndGesture();
         m_Document.MarkSaved();
+        m_InitialLayout = m_Document.Get();
         m_Status = BuildSavedSource(m_Service, m_File);
         return true;
     }
@@ -223,9 +278,9 @@ namespace Kans
         auto sources = m_Service->GetSources();
         if (const auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
         {
-            const auto target = Canonical(file);
+            const auto target = CanonicalFile(file);
             for (const auto& source : *list)
-                if (source.Exists && Canonical(m_Service->ResolveSourcePath(source.Path)) == target)
+                if (source.Exists && CanonicalFile(m_Service->ResolveSourcePath(source.Path)) == target)
                     if (const auto registry = m_Service->GetRuntimeAssetRegistry())
                         for (const auto& record : registry->GetAllProducts())
                             if (record.Metadata.assetID.GetSourceID() == source.sourceAssetID &&
@@ -269,7 +324,6 @@ namespace Kans
     {
         if (m_Opened)
             return;
-        m_Opened = true;
         if (m_ProjectLayout.IsValid() && m_Service)
         {
             auto sources = m_Service->GetSources();
@@ -282,6 +336,7 @@ namespace Kans
         // No layout file yet: the buses the engine plays (the default layout).
         OpenUnsaved(m_Engine && !m_Engine->GetBuses().empty() ? AudioBusLayout {m_Engine->GetBuses()} :
                                                                 AudioBusLayout::Default());
+        m_Document.MarkSaved(); // Merely showing the engine's initial layout is not an edit.
     }
 
     void AudioMixerPanel::ReloadIfChangedOnDisk()
@@ -295,7 +350,7 @@ namespace Kans
         if (!ec && time != m_FileTime)
         {
             const auto file = m_File;
-            Open(file); // Edited outside the editor: play and show the new text.
+            Load(file); // Edited outside the editor: play and show the new text.
         }
     }
 
@@ -398,7 +453,7 @@ namespace Kans
             !m_File.empty() && m_ProjectLayout.IsValid() && m_ProjectLayout == PublishedLayoutCached();
         // Without a file the buses live only in the engine until New layout writes them.
         std::string preview = m_File.empty() ? std::string("Unsaved layout") : m_File.filename().u8string();
-        if (m_Document.IsDirty() && !m_File.empty())
+        if (IsDirty())
             preview += " *";
         ImGui::AlignTextToFramePadding();
         ImGui::TextColored(p.TypeAudio, ICON_FA_SLIDERS);
@@ -411,7 +466,7 @@ namespace Kans
             if (m_LayoutChoices.empty())
                 ImGui::TextDisabled("No .audiobus files in the project");
             for (const auto& file : m_LayoutChoices)
-                if (ImGui::Selectable(file.filename().u8string().c_str(), Canonical(file) == Canonical(m_File)))
+                if (ImGui::Selectable(file.filename().u8string().c_str(), SameEditorSource(m_File, file)))
                     Open(file);
             ImGui::EndCombo();
         }
@@ -425,12 +480,15 @@ namespace Kans
                 ImGui::SetTooltip("The project plays this layout");
         }
         ImGui::SameLine();
-        if (ImGui::Button(ICON_FA_PLUS " New layout") && m_Service)
-            CreateLayout(m_Service->GetConfig().RootDirectory / m_Service->GetConfig().AssetDirectory);
+        ImGui::BeginDisabled(!m_Service);
+        if (ImGui::Button(ICON_FA_PLUS " New layout"))
+            CreateLayout(m_Service->GetConfig().AssetDirectory);
+        ImGui::EndDisabled();
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("A new .audiobus with the default buses, in the asset folder");
+            ImGui::SetTooltip("%s", m_File.empty() ? "Save these buses in the asset folder" :
+                                                     "Create a layout with the default buses");
         ImGui::SameLine();
-        ImGui::BeginDisabled(!m_Document.IsDirty() || m_File.empty());
+        ImGui::BeginDisabled(!IsDirty());
         if (ImGui::Button(ICON_FA_FLOPPY_DISK " Save"))
             Save();
         ImGui::EndDisabled();

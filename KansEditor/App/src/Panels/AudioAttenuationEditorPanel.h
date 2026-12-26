@@ -33,7 +33,8 @@ namespace Kans
         void Bind(EditorAssetImportService* service) { m_Service = service; }
 
         // Loads a .audioattenuation; false (with the reason in the status) when it cannot be read.
-        bool Open(const std::filesystem::path& file);
+        bool Open(const std::filesystem::path& file, bool discard = false);
+        bool IsDirty() const { return m_Opened && m_Document.IsDirty(); }
         // Writes the file when the asset is valid; false (with the reason in the status) otherwise.
         bool Save();
 

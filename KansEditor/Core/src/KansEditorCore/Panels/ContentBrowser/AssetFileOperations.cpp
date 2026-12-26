@@ -120,6 +120,8 @@ namespace Kans::Browser
             if (auto error = CheckInside(parent))
                 return *error;
         const auto      folder = UniqueChildPath(parent, name, "");
+        if (folder.empty())
+            return Failure(AssetErrorCode::IoError, "Cannot find a free folder name in " + parent.u8string());
         std::error_code error;
         if (!fs::create_directory(folder, error))
             return Failure(AssetErrorCode::IoError, "Cannot create folder: " + error.message());
@@ -216,46 +218,90 @@ namespace Kans::Browser
         {
             if (auto failure = CheckInside(item))
                 return *failure;
-            if (fs::is_directory(item, error))
+            const bool folder = fs::is_directory(item, error);
+            if (error)
+                return Failure(AssetErrorCode::IoError, "Cannot read " + item.u8string() + ". " + error.message());
+            const auto target = folder ? UniqueChildPath(directory, item.filename().u8string(), "") :
+                                         UniqueChildPath(directory, item.stem().u8string(), item.extension().u8string());
+            if (target.empty())
+                return Failure(AssetErrorCode::IoError, "Cannot find a free name for " + item.filename().u8string());
+            if (folder)
             {
                 if (IsWithin(Normal(directory), Normal(item)))
                     return Failure(AssetErrorCode::InvalidArgument,
                                    "Cannot copy " + item.filename().u8string() + " into itself");
-                const auto target = UniqueChildPath(directory, item.filename().u8string(), "");
-                fs::create_directories(target, error);
-                // Sidecars are not copied: each copy is a new source.
-                for (fs::recursive_directory_iterator it(item, error), end; !error && it != end; it.increment(error))
-                {
-                    if (IsHidden(it->path()))
-                        continue;
-                    const auto destination = target / it->path().lexically_relative(item);
-                    if (it->is_directory())
-                        fs::create_directories(destination, error);
-                    else if (fs::copy_file(it->path(), destination, error))
-                        keepSettings(it->path(), destination);
-                }
+                // Only remove the destination if this operation created it.
+                if (!fs::create_directory(target, error))
+                    return Failure(AssetErrorCode::IoError, "Cannot create " + target.u8string() + ". " +
+                                                       (error ? error.message() : "The folder already exists."));
+                const auto failed = [&](const fs::path& child) {
+                    auto message = "Cannot copy " + child.u8string() + ". " + error.message();
+                    std::error_code cleanup;
+                    fs::remove_all(target, cleanup);
+                    if (cleanup)
+                        message += " Cannot remove " + target.u8string() + ". " + cleanup.message();
+                    return Failure(AssetErrorCode::IoError, std::move(message));
+                };
+                fs::recursive_directory_iterator it(item, error), end;
                 if (error)
-                    return Failure(AssetErrorCode::IoError, "Cannot copy folder: " + error.message());
-                copies.push_back(target);
-                continue;
+                    return failed(item);
+                while (it != end)
+                {
+                    const auto child = it->path();
+                    if (IsAssetSidecar(child))
+                        it.disable_recursion_pending(); // Copies get new identities on refresh.
+                    else
+                    {
+                        const auto destination = target / child.lexically_relative(item);
+                        const auto type = it->symlink_status(error);
+                        if (error)
+                            return failed(child);
+                        if (fs::is_symlink(type))
+                        {
+                            error = std::make_error_code(std::errc::operation_not_supported);
+                            return failed(child);
+                        }
+                        if (fs::is_directory(type))
+                        {
+                            if (!fs::create_directory(destination, error))
+                            {
+                                if (!error)
+                                    error = std::make_error_code(std::errc::file_exists);
+                                return failed(child);
+                            }
+                        }
+                        else
+                        {
+                            if (!fs::copy_file(child, destination, error))
+                                return failed(child);
+                            keepSettings(child, destination);
+                        }
+                    }
+                    it.increment(error);
+                    if (error)
+                        return failed(child);
+                }
             }
-            const auto target =
-                UniqueChildPath(directory, item.stem().u8string(), item.extension().u8string());
-            if (!fs::copy_file(item, target, error))
-                return Failure(AssetErrorCode::IoError, "Cannot copy " + item.filename().u8string() + ": " + error.message());
-            keepSettings(item, target);
+            else
+            {
+                if (!fs::copy_file(item, target, error))
+                    return Failure(AssetErrorCode::IoError, "Cannot copy " + item.u8string() + ". " + error.message());
+                keepSettings(item, target);
+            }
             copies.push_back(target);
         }
         auto refreshed = Refresh();
         if (const auto* failure = std::get_if<AssetError>(&refreshed))
             return *failure;
         for (const auto& [configuration, copy] : settings)
-            if (const auto source = FindSource(copy))
-            {
-                auto set = m_Service->SetSourceImportConfiguration(source->sourceAssetID, configuration);
-                if (const auto* failure = std::get_if<AssetError>(&set))
-                    return *failure;
-            }
+        {
+            const auto source = FindSource(copy);
+            if (!source)
+                return Failure(AssetErrorCode::NotFound, "Cannot copy import settings to " + copy.u8string());
+            auto set = m_Service->SetSourceImportConfiguration(source->sourceAssetID, configuration);
+            if (const auto* failure = std::get_if<AssetError>(&set))
+                return *failure;
+        }
         return copies;
     }
 

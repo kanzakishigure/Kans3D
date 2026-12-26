@@ -71,12 +71,17 @@ namespace Kans::HierarchyVisibility
         const bool anyShown = std::any_of(entities.begin(), entities.end(), [&](Entity e) {
             return e && Resolve(scene, store.Hidden(), e) == Eye::Visible;
         });
+        SetVisible(store, scene, entities, !anyShown);
+    }
+
+    void SetVisible(EditorVisibilityStore& store, const Scene& scene, const std::vector<Entity>& entities, bool visible)
+    {
         for (Entity entity : entities)
             if (!entity)
                 continue;
-            else if (anyShown)
+            else if (!visible)
                 store.SetHidden(entity.GetUUID(), true);
-            else
+            else if (IsHidden(scene, store.Hidden(), entity))
                 Show(store, scene, entity);
     }
 

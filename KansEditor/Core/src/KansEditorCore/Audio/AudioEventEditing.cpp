@@ -1,4 +1,5 @@
 #include "AudioEventEditing.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -274,15 +275,18 @@ namespace Kans::AudioEventEditing
         return file;
     }
 
-    std::optional<AssetError> SaveEventFile(const std::filesystem::path& file, const AudioEventData& data)
+    static std::optional<AssetError>
+    WriteEventFile(const std::filesystem::path& file, const AudioEventData& data, bool replace)
     {
         auto text = SerializeAudioEvent(data);
         if (const auto* error = std::get_if<AssetError>(&text))
             return *error;
-        std::ofstream stream(file, std::ios::binary | std::ios::trunc);
-        if (!(stream << std::get<std::string>(text)) || !stream.flush())
-            return AssetError {AssetErrorCode::IoError, "Cannot write " + file.u8string()};
-        return std::nullopt;
+        return WriteEditorSource(file, std::get<std::string>(text), replace);
+    }
+
+    std::optional<AssetError> SaveEventFile(const std::filesystem::path& file, const AudioEventData& data)
+    {
+        return WriteEventFile(file, data, true);
     }
 
     std::variant<std::filesystem::path, AssetError> CreateEventFile(const std::filesystem::path& directory,
@@ -291,7 +295,7 @@ namespace Kans::AudioEventEditing
                                                                     const PathTaken&             taken)
     {
         const auto file = UniqueEventFile(directory, stem, taken);
-        if (auto error = SaveEventFile(file, data))
+        if (auto error = WriteEventFile(file, data, false))
             return *error;
         return file;
     }

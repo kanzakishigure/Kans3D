@@ -1,4 +1,5 @@
 #include "KansEditorCore/Physics/PhysicsEditing.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -467,34 +468,42 @@ namespace Kans::PhysicsEditing
         }
     }
 
-    std::optional<AssetError> SavePhysicsMaterialFile(const std::filesystem::path& file,
-                                                      const PhysicsMaterialValues& values)
+    static std::optional<AssetError>
+    WritePhysicsMaterialFile(const std::filesystem::path& file, const PhysicsMaterialValues& values, bool replace)
     {
         std::string text;
         try
         {
             YAML::Emitter out;
             out << EncodePhysicsMaterialNode(values);
+            if (!out.good())
+                return AssetError {AssetErrorCode::InvalidData, "Cannot write physics material. " + out.GetLastError()};
             text = std::string(out.c_str()) + "\n";
         }
         catch (const std::exception& e)
         {
             return AssetError {AssetErrorCode::InvalidArgument, e.what()};
         }
-        std::ofstream stream(file, std::ios::binary | std::ios::trunc);
-        if (!(stream << text) || !stream.flush())
-            return AssetError {AssetErrorCode::IoError, "Cannot write " + file.u8string()};
-        return std::nullopt;
+        return WriteEditorSource(file, text, replace);
+    }
+
+    std::optional<AssetError> SavePhysicsMaterialFile(const std::filesystem::path& file,
+                                                      const PhysicsMaterialValues& values)
+    {
+        return WritePhysicsMaterialFile(file, values, true);
     }
 
     std::variant<std::filesystem::path, AssetError> 
     CreatePhysicsMaterialFile(const std::filesystem::path& directory, const std::string& stem)
     {
         auto file = directory / std::filesystem::u8path(stem + ".physmat");
-        for (int i = 2; std::filesystem::exists(file); ++i)
+        std::error_code error;
+        for (int i = 2; std::filesystem::exists(file, error); ++i)
             file = directory / std::filesystem::u8path(stem + std::to_string(i) + ".physmat");
-        if (auto error = SavePhysicsMaterialFile(file, {}))
-            return *error;
+        if (error)
+            return AssetError {AssetErrorCode::IoError, "Cannot check " + file.u8string() + ". " + error.message()};
+        if (auto failure = WritePhysicsMaterialFile(file, {}, false))
+            return *failure;
         return file;
     }
 

@@ -29,6 +29,11 @@ namespace Kans
 
         // Reads the settings of `projectFile`; empty unbinds.
         void Bind(const std::filesystem::path& projectFile);
+        bool IsDirty() const;
+        bool Discard();
+        bool Save();
+        const std::filesystem::path& GetFile() const { return m_ProjectFile; }
+        const std::string& GetStatus() const;
         // The engine the Audio page applies to and the assets it loads a HRTF from (either may be null).
         void SetAudio(AudioEngine* engine, AssetManager* assets)
         {
@@ -79,7 +84,7 @@ namespace Kans
         bool                                                                m_GamePending = false;
         std::string                                                         m_GameStatus;
         bool                                                                m_RenderPending = false;
-        bool        m_AllLayers = false, m_SavePending = false, m_AudioSavePending = false;
+        bool        m_AllLayers = false, m_SavePending = false;
         std::string m_Status, m_AudioStatus;
     };
 } // namespace Kans

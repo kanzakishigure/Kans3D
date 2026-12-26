@@ -130,7 +130,7 @@ namespace Kans::Widgets
             ImGui::Separator();
             if (ImGui::MenuItem(ICON_FA_CLONE "  Create Material Instance", nullptr, false, current.IsValid()))
                 ui.CreateMaterialInstance(current, parts);
-            ImGui::SetItemTooltip("A new material with %s as its parent, used by this slot",
+            ImGui::SetItemTooltip("Use a new instance of %s for this slot. Read-only sources use the project's assets folder.",
                                   ui.MaterialName(current).c_str());
             if (remove)
             {

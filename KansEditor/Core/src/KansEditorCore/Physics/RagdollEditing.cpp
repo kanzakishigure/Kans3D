@@ -1,4 +1,5 @@
 #include "KansEditorCore/Physics/RagdollEditing.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -609,23 +610,28 @@ namespace Kans::RagdollEditing
         }
     }
 
-    std::optional<AssetError> SaveRagdollFile(const std::filesystem::path& file, const RagdollData& data)
+    static std::optional<AssetError>
+    WriteRagdollFile(const std::filesystem::path& file, const RagdollData& data, bool replace)
     {
         std::string text;
         try
         {
             YAML::Emitter out;
             out << EncodeRagdollNode(data);
+            if (!out.good())
+                return AssetError {AssetErrorCode::InvalidData, "Cannot write ragdoll. " + out.GetLastError()};
             text = std::string(out.c_str()) + "\n";
         }
         catch (const std::exception& e)
         {
             return AssetError {AssetErrorCode::InvalidArgument, e.what()};
         }
-        std::ofstream stream(file, std::ios::binary | std::ios::trunc);
-        if (!(stream << text) || !stream.flush())
-            return AssetError {AssetErrorCode::IoError, "Cannot write " + file.u8string()};
-        return std::nullopt;
+        return WriteEditorSource(file, text, replace);
+    }
+
+    std::optional<AssetError> SaveRagdollFile(const std::filesystem::path& file, const RagdollData& data)
+    {
+        return WriteRagdollFile(file, data, true);
     }
 
     std::variant<std::filesystem::path, AssetError> CreateRagdollFile(const std::filesystem::path&                    directory,
@@ -635,10 +641,13 @@ namespace Kans::RagdollEditing
     {
         const std::string name = stem.empty() ? "Ragdoll" : stem;
         auto              file = directory / std::filesystem::u8path(name + ".ragdoll");
-        for (int i = 2; std::filesystem::exists(file) || (taken && taken(file)); ++i)
+        std::error_code   error;
+        for (int i = 2; std::filesystem::exists(file, error) || (!error && taken && taken(file)); ++i)
             file = directory / std::filesystem::u8path(name + std::to_string(i) + ".ragdoll");
-        if (auto error = SaveRagdollFile(file, data))
-            return *error;
+        if (error)
+            return AssetError {AssetErrorCode::IoError, "Cannot check " + file.u8string() + ". " + error.message()};
+        if (auto failure = WriteRagdollFile(file, data, false))
+            return *failure;
         return file;
     }
 
@@ -989,7 +998,16 @@ namespace Kans::RagdollEditing
 
     void PendingAssignments::Add(std::filesystem::path file, const Ref<Scene>& scene, UUID character)
     {
-        m_Pending.push_back({std::move(file), scene, character});
+        Entity owner = scene ? scene->GetEntityByUUID(character) : Entity {};
+        if (!owner)
+            return;
+        std::optional<AssetID> original;
+        if (owner.HasComponent<RagdollComponent>())
+            original = owner.GetComponent<RagdollComponent>().Asset;
+        m_Pending.erase(std::remove_if(m_Pending.begin(), m_Pending.end(), [&](const Pending& pending) {
+            return pending.Character == character && pending.Owner.lock() == scene;
+        }), m_Pending.end());
+        m_Pending.push_back({std::move(file), scene, character, original});
     }
 
     bool PendingAssignments::Assign(const Ref<Scene>&                                           active,
@@ -1004,17 +1022,21 @@ namespace Kans::RagdollEditing
                                                return true; // Its scene is gone.
                                            if (!editing || scene != active)
                                                return false; // Played, or another scene shows: it waits.
+                                           Entity character = scene->GetEntityByUUID(pending.Character);
+                                           if (!character ||
+                                               character.HasComponent<RagdollComponent>() != pending.Original.has_value())
+                                               return true;
+                                           if (pending.Original &&
+                                               character.GetComponent<RagdollComponent>().Asset != *pending.Original)
+                                               return true;
                                            const AssetID ragdoll = published ? published(pending.File) : AssetID {};
                                            if (!ragdoll.IsValid())
                                                return false;
-                                           if (Entity character = scene->GetEntityByUUID(pending.Character))
-                                           {
-                                               if (!character.HasComponent<RagdollComponent>())
-                                                   character.AddComponent<RagdollComponent>();
-                                               character.PatchComponent<RagdollComponent>(
-                                                   [&](RagdollComponent& c) { c.Asset = ragdoll; });
-                                               assigned = true;
-                                           }
+                                           if (!pending.Original)
+                                               character.AddComponent<RagdollComponent>();
+                                           character.PatchComponent<RagdollComponent>(
+                                               [&](RagdollComponent& c) { c.Asset = ragdoll; });
+                                           assigned = true;
                                            return true;
                                        }),
                         m_Pending.end());

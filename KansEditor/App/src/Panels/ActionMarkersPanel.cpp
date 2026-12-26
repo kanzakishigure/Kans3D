@@ -44,8 +44,12 @@ namespace Kans
         }
     } // namespace
 
-    bool ActionMarkersPanel::Open(const std::filesystem::path& file)
+    bool ActionMarkersPanel::Open(const std::filesystem::path& file, bool discard)
     {
+        if (!discard && SameEditorSource(m_File, file))
+            return true;
+        if (!discard && IsDirty() && !Save())
+            return false;
         std::ifstream stream(file, std::ios::binary);
         if (!stream)
         {
@@ -59,10 +63,6 @@ namespace Kans
             m_Status = file.filename().u8string() + ": " + *error;
             return false;
         }
-        // Switching files keeps valid edits instead of dropping them.
-        if (m_Opened && !m_File.empty() && Canonical(m_File) != Canonical(file) && m_Document.IsDirty() &&
-            !ValidationError(m_Document.Get()))
-            Save();
         m_Opened = true;
         m_File   = file;
         m_Pending.reset();
@@ -85,14 +85,17 @@ namespace Kans
             m_Status = "Plugin content is read-only.";
             return false;
         }
-        const auto    text = ToText(m_Document.Get());
-        std::ofstream stream(m_File, std::ios::binary | std::ios::trunc);
-        if (text.empty() || !(stream << text) || !stream.flush())
+        const auto text = ToText(m_Document.Get());
+        if (text.empty())
         {
-            m_Status = "Cannot write " + m_File.u8string();
+            m_Status = "Cannot encode the action.";
             return false;
         }
-        stream.close();
+        if (auto error = WriteEditorSource(m_File, text))
+        {
+            m_Status = error->Message;
+            return false;
+        }
         m_Document.MarkSaved();
         m_Status = BuildSavedSource(m_Service, m_File);
         return true;

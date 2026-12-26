@@ -8,7 +8,7 @@
 #include "Kans3D/Renderer/Lighting/DynamicGI.h"
 #include "Kans3D/RHI/Backend.h"
 #include <algorithm>
-#include <fstream>
+#include "KansEditorCore/UI/SourceBuild.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/RHI/Backend.h"
@@ -269,8 +269,11 @@ namespace Kans::ComponentEditors
         auto file = directory / std::filesystem::u8path(stem + ".volume");
         for (int i = 1; std::filesystem::exists(file); ++i)
             file = directory / std::filesystem::u8path(stem + std::to_string(i) + ".volume");
-        if (!(std::ofstream(file) << "{}\n"))
+        if (auto error = WriteEditorSource(file, "{}\n", false))
+        {
+            CORE_ERROR("{}", error->Message);
             return {};
+        }
         return file;
     }
 

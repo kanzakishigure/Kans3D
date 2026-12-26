@@ -1,5 +1,6 @@
 #include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
+#include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 
 namespace Kans
@@ -47,6 +48,40 @@ namespace Kans
         std::error_code error;
         auto            result = std::filesystem::weakly_canonical(file, error);
         return error ? file : result;
+    }
+
+    bool SameEditorSource(const std::filesystem::path& current, const std::filesystem::path& requested)
+    {
+        return !current.empty() && (current == requested || CanonicalFile(current) == CanonicalFile(requested));
+    }
+
+    std::optional<AssetError> WriteEditorSource(const std::filesystem::path& file, const std::string& text, bool replace)
+    {
+        if (file.empty())
+            return AssetError {AssetErrorCode::InvalidArgument, "Choose a file before saving."};
+        const auto*                  first = reinterpret_cast<const std::byte*>(text.data());
+        const std::vector<std::byte> bytes(first, first + text.size());
+        auto                         target = file;
+        if (replace)
+            target = file.parent_path() / ("." + SourceAssetID::Generate().ToString() + ".tmp");
+        // WriteProductFile creates exclusively, checks flush and close, and removes an incomplete write.
+        auto written = WriteProductFile(target, bytes);
+        if (const auto* error = std::get_if<AssetError>(&written))
+            return AssetError {error->Code, "Cannot write " + file.filename().u8string() + ". " + error->Message};
+        if (replace)
+        {
+            auto stored = ReplaceProductCatalog(target, file);
+            if (const auto* error = std::get_if<AssetError>(&stored))
+            {
+                AssetError failure {error->Code, "Cannot replace " + file.filename().u8string() + ". " + error->Message};
+                std::error_code cleanup;
+                std::filesystem::remove(target, cleanup);
+                if (cleanup)
+                    failure.Message += " Cannot remove " + target.u8string() + ". " + cleanup.message();
+                return failure;
+            }
+        }
+        return std::nullopt;
     }
 
     std::variant<SourceAssetMetadata, AssetError> FindSource(EditorAssetImportService&    service,

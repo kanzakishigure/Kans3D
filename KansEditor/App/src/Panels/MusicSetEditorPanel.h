@@ -60,7 +60,8 @@ namespace Kans
         void SetPlayModeQuery(std::function<bool()> query) { m_PlayMode = std::move(query); }
 
         // Loads a .musicset; false (with the reason in the status) when it cannot be read.
-        bool Open(const std::filesystem::path& file);
+        bool Open(const std::filesystem::path& file, bool discard = false);
+        bool IsDirty() const { return m_Opened && m_Document.IsDirty(); }
         // Writes the file when the set is valid; false (with the reason in the status) otherwise.
         bool Save();
         void StopPreview() { m_Preview.Stop(); }

@@ -21,11 +21,11 @@ namespace Kans
         }
     }
 
-    bool MaterialParameterCollectionPanel::Open(const std::filesystem::path& file)
+    bool MaterialParameterCollectionPanel::Open(const std::filesystem::path& file, bool discard)
     {
-        if (file == m_File)
+        if (!discard && SameEditorSource(m_File, file))
             return true;
-        if (m_Dirty && !Save())
+        if (!discard && IsDirty() && !Save())
             return false;
         std::ifstream input(file, std::ios::binary);
         if (!input)
@@ -51,19 +51,19 @@ namespace Kans
     bool MaterialParameterCollectionPanel::Save()
     {
         if (m_File.empty() || (m_Service && m_Service->IsReadOnly(m_File)))
+        {
+            m_Status = m_File.empty() ? "Open a collection first." : "Plugin content is read-only.";
             return false;
+        }
         auto encoded = SerializeMaterialParameterCollection(m_Data);
         if (const auto* error = std::get_if<AssetError>(&encoded))
         {
             m_Status = error->Message;
             return false;
         }
-        std::ofstream output(m_File, std::ios::binary | std::ios::trunc);
-        output << std::get<std::string>(encoded) << '\n';
-        output.close();
-        if (!output)
+        if (auto error = WriteEditorSource(m_File, std::get<std::string>(encoded) + '\n'))
         {
-            m_Status = "Cannot save collection";
+            m_Status = error->Message;
             return false;
         }
         m_Dirty  = false;
@@ -81,7 +81,7 @@ namespace Kans
         if (m_File.empty())
             return;
         const bool readOnly = m_Service && m_Service->IsReadOnly(m_File);
-        ImGui::TextUnformatted(m_File.filename().u8string().c_str());
+        ImGui::TextUnformatted((m_File.filename().u8string() + (m_Dirty ? " *" : "")).c_str());
         ImGui::BeginDisabled(readOnly);
         ImGui::BeginDisabled(!m_Dirty);
         if (ImGui::Button("Save"))

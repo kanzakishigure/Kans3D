@@ -814,14 +814,17 @@ namespace Kans
         if (ImGui::MenuItem(
                 Label(active ? ICON_FA_TOGGLE_OFF : ICON_FA_TOGGLE_ON, active ? "Deactivate" : "Activate").c_str(),
                 "Shift+H"))
-            ToggleSelectionActive();
+            HierarchyVisibility::SetActive(*m_Scene, GetSelection(), !active);
         if (m_Visibility)
         {
             const bool shown = !HierarchyVisibility::IsHidden(*m_Scene, m_Visibility->Hidden(), entity);
             if (ImGui::MenuItem(
                     Label(shown ? ICON_FA_EYE_SLASH : ICON_FA_EYE, shown ? "Hide in Editor" : "Show in Editor").c_str(),
                     "H"))
-                ToggleSelectionVisibility();
+            {
+                HierarchyVisibility::SetVisible(*m_Visibility, *m_Scene, GetSelection(), !shown);
+                VisibilityChanged();
+            }
             if (ImGui::MenuItem(
                     Label(ICON_FA_EYE, "Show All in Editor").c_str(), "Alt+H", false, !m_Visibility->Hidden().empty()))
                 ShowAll();
@@ -874,6 +877,12 @@ namespace Kans
         const ImGuiIO& io = ImGui::GetIO();
         if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || io.WantTextInput || m_Renaming)
             return;
+        if (TransformCaptured && TransformCaptured())
+        {
+            if (ImGui::IsKeyDown(ImGuiKey_Delete) || (io.KeyCtrl && ImGui::IsKeyDown(ImGuiKey_X)))
+                ImGui::SetTooltip("Finish or cancel the transform before deleting.");
+            return;
+        }
         Entity selected = GetSelected();
         if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false))
             Paste(); // Also works with nothing selected.

@@ -34,14 +34,20 @@ namespace Kans
         }
         // The layout the project plays (from its .kproj); the panel opens it the first time it draws.
         void SetProjectLayout(AssetID layout) { m_ProjectLayout = layout; }
+        void SetConfirmSwitch(std::function<void(std::function<void()>)> confirm)
+        {
+            m_ConfirmSwitch = std::move(confirm);
+        }
 
-        // Loads and plays a .audiobus file; false (with the reason in the status) when it cannot be read.
+        // Opens the layout, or queues the switch for the editor's unsaved changes dialog.
         bool Open(const std::filesystem::path& file);
-        // Edits `layout` without a file (Save asks for one through New layout).
+        bool Discard();
+        // Edits `layout` without a file.
         void OpenUnsaved(AudioBusLayout layout);
-        // Writes a new .audiobus with the default buses into `directory` and opens it.
+        // First save of the untitled buses, or a fresh layout when a named layout is open.
         std::optional<std::filesystem::path> CreateLayout(const std::filesystem::path& directory);
         bool                                 Save();
+        bool                                 IsDirty() const { return m_Opened && m_Document.IsDirty(); }
         // Writes the open file's asset into the project file as its layout (once it is imported).
         std::optional<std::string> SetAsProjectLayout();
 
@@ -82,6 +88,8 @@ namespace Kans
         const std::vector<std::pair<std::string, ImRect>>& GetMenuBoxes() const { return m_MenuBoxes; }
 
     private:
+        bool Load(const std::filesystem::path& file);
+        bool WriteLayout(const std::filesystem::path& file, bool create);
         void EnsureDocument();
         void DrawHeader();
         void DrawStrip(size_t index, int depth, StripBoxes& boxes);
@@ -103,7 +111,9 @@ namespace Kans
         std::filesystem::path            m_ProjectFile, m_File;
         AssetID                          m_ProjectLayout;
         std::function<void(AssetID)>     m_OnProjectLayout;
+        std::function<void(std::function<void()>)> m_ConfirmSwitch;
         AudioMixerEditing::MixerDocument m_Document;
+        AudioBusLayout                   m_InitialLayout;
         bool                             m_Opened = false, m_Focused = false, m_PendingProjectLayout = false;
         std::string                      m_Status;
         // A refused edit's reason, shown on the strip it came from.

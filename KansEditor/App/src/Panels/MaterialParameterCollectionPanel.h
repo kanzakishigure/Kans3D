@@ -10,8 +10,10 @@ namespace Kans
     {
     public:
         void Bind(EditorAssetImportService* service);
-        bool Open(const std::filesystem::path& file);
+        bool Open(const std::filesystem::path& file, bool discard = false);
         bool Save();
+        bool IsDirty() const { return m_Dirty; }
+        const std::string& GetStatus() const { return m_Status; }
         void Draw();
         const std::filesystem::path& GetFile() const { return m_File; }
         void SetFile(const std::filesystem::path& file) { m_File = file; } // Renamed or moved.

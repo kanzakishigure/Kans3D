@@ -20,10 +20,11 @@ namespace Kans
                     m_Materials.push_back(choice);
         }
         void SetResources(std::shared_ptr<RenderAssetCache> cache) { m_Cache = std::move(cache); }
-        bool Open(const std::filesystem::path&);
+        bool Open(const std::filesystem::path&, bool discard = false);
         void Draw(const Scene* scene = nullptr);
-        void Save();
+        bool Save();
         bool IsDirty() const { return m_Dirty; }
+        const std::string& GetStatus() const { return m_Status; }
         bool HasFocus() const { return m_Focused; }
         const std::filesystem::path&      GetFile() const { return m_File; }
         void SetFile(const std::filesystem::path& file) { m_File = file; } // Renamed or moved.

@@ -1,4 +1,5 @@
 #include "AudioAttenuationEditing.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -468,15 +469,18 @@ namespace Kans::AudioAttenuationEditing
         return file;
     }
 
-    std::optional<AssetError> SaveAttenuationFile(const std::filesystem::path& file, const AudioAttenuationData& data)
+    static std::optional<AssetError>
+    WriteAttenuationFile(const std::filesystem::path& file, const AudioAttenuationData& data, bool replace)
     {
         auto text = SerializeAudioAttenuation(data);
         if (const auto* error = std::get_if<AssetError>(&text))
             return *error;
-        std::ofstream stream(file, std::ios::binary | std::ios::trunc);
-        if (!(stream << std::get<std::string>(text)) || !stream.flush())
-            return AssetError {AssetErrorCode::IoError, "Cannot write " + file.u8string()};
-        return std::nullopt;
+        return WriteEditorSource(file, std::get<std::string>(text), replace);
+    }
+
+    std::optional<AssetError> SaveAttenuationFile(const std::filesystem::path& file, const AudioAttenuationData& data)
+    {
+        return WriteAttenuationFile(file, data, true);
     }
 
     std::variant<AudioAttenuationData, AssetError> LoadAttenuationFile(const std::filesystem::path& file)
@@ -493,7 +497,7 @@ namespace Kans::AudioAttenuationEditing
                                                                           const AudioAttenuationData&  data)
     {
         const auto file = UniqueAttenuationFile(directory, stem);
-        if (auto error = SaveAttenuationFile(file, data))
+        if (auto error = WriteAttenuationFile(file, data, false))
             return *error;
         return file;
     }

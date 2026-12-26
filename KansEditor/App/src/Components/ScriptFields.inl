@@ -213,7 +213,8 @@ namespace
                                      ImGui::DragScalarN("##value", ImGuiDataType_Float, v, int(value.size()), 0.05f)))
             return false;
         for (size_t j = 0; j < value.size(); ++j)
-            value[j] = v[j];
+            if (value.at(j).get<float>() != v[j])
+                value[j] = v[j];
         return true;
     }
 
@@ -237,9 +238,13 @@ namespace
         return clicked;
     }
 
+    // Each pointer refers to the same member or index in a different script's working copy.
+    // Only a leaf edit assigns a value. List operations act on the individual lists.
+    using FieldValues = std::vector<FieldJson*>;
+
     bool ScriptValue(ComponentUI&       ui,
                      FieldJson&         info,
-                     FieldJson&         value,
+                     const FieldValues& values,
                      const std::string& label,
                      bool               modified,
                      bool&              reset,
@@ -247,10 +252,19 @@ namespace
                      size_t             index = 0,
                      size_t             count = 0)
     {
+        auto&       value  = *values.front();
         const auto  raw    = info.value("name", std::string {});
         auto&       meta   = info["meta"];
         const bool  record = meta.contains("fields"), list = meta.contains("type");
         const auto  type = info.at("type").get<std::string>();
+        for (const auto* other : values)
+            if ((record && (other->is_null() != value.is_null() || (!other->is_null() && !other->is_object()))) ||
+                (list && !other->is_array() && !other->is_null()) ||
+                (!list && value.is_array() && (!other->is_array() || other->size() != value.size())))
+            {
+                PropertyGrid::Text(label.c_str(), "These values differ in structure. Edit them separately.", true);
+                return false;
+            }
         std::string tip  = raw.empty() ? type : raw + " (" + type + ")";
         if (auto hint = info.value("tooltip", std::string {}); !hint.empty())
             tip += "\n" + hint;
@@ -276,7 +290,8 @@ namespace
                                ICON_FA_PLUS "##add",
                                "Add element"))
                 {
-                    value.push_back(meta.at("zero"));
+                    for (auto* item : values)
+                        item->push_back(meta.at("zero"));
                     storage->SetBool(id, open = true);
                     changed = true;
                 }
@@ -285,7 +300,8 @@ namespace
             {
                 if (ImGui::Button("Create"))
                 {
-                    value   = meta.at("initial");
+                    for (auto* item : values)
+                        *item = meta.at("initial");
                     changed = true;
                 }
             }
@@ -294,10 +310,24 @@ namespace
         }
         else
         {
+            // A vector or colour widget edits individual channels. Quaternion angles are
+            // converted back to a single rotation, whose four coordinates must stay together.
+            const auto before = values.size() > 1 && value.is_array() && type != "Kans.Quaternion" ?
+                                    value : FieldJson {};
             ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInput, false);
             changed = ScriptLeaf(ui, info, value, label, modified);
             ImGui::PopItemFlag();
             PropertyGrid::NextRow = {};
+            if (changed)
+                for (size_t i = 1; i < values.size(); ++i)
+                {
+                    if (!before.is_array())
+                        *values[i] = value;
+                    else
+                        for (size_t axis = 0; axis < value.size(); ++axis)
+                            if (before.at(axis) != value.at(axis))
+                                values[i]->at(axis) = value.at(axis);
+                }
             if (!visible)
                 return changed;
         }
@@ -305,7 +335,9 @@ namespace
         {
             if (ScriptIcon(right - h - 2 * pitch, ICON_FA_ARROW_UP "##up", "Move up", index > 0))
                 *edit = ListEdit::Up;
-            if (ScriptIcon(right - h - pitch, ICON_FA_ARROW_DOWN "##down", "Move down", index + 1 < count))
+            const bool canMoveDown = index + 1 < count;
+            if (ScriptIcon(right - h - pitch, ICON_FA_ARROW_DOWN "##down",
+                           canMoveDown ? "Move down" : "Each script needs a next element.", canMoveDown))
                 *edit = ListEdit::Down;
             if (ScriptIcon(right - h, ICON_FA_TRASH "##remove", "Remove element"))
                 *edit = ListEdit::Remove;
@@ -315,6 +347,8 @@ namespace
         if ((!list && !record) || value.is_null() || (!open && !PropertyGrid::IsFiltering()))
             return changed;
         ImGui::Indent(h * 0.65f);
+        FieldValues children;
+        children.reserve(values.size());
         if (record)
         {
             for (auto& child : meta.at("fields"))
@@ -323,27 +357,55 @@ namespace
                     continue;
                 auto key = child.at("name").get<std::string>();
                 ImGui::PushID(key.c_str());
-                if (!value.contains(key))
-                    value[key] = meta.at("initial").at(key);
-                changed |= ScriptValue(ui, child, value.at(key).at("value"), ScriptLabel(key), false, reset);
+                children.clear();
+                FieldValues implicit;
+                for (auto* item : values)
+                {
+                    if (!item->contains(key))
+                    {
+                        (*item)[key] = meta.at("initial").at(key);
+                        implicit.push_back(item);
+                    }
+                    children.push_back(&item->at(key).at("value"));
+                }
+                if (ScriptValue(ui, child, children, ScriptLabel(key), false, reset))
+                    changed = true;
+                else
+                    for (auto* item : implicit)
+                        item->erase(key); // Keep unedited defaults implicit in older records.
                 ImGui::PopID();
             }
         }
         else
         {
+            size_t common = value.size();
+            for (const auto* item : values)
+                if (item->size() < common)
+                    common = item->size();
             for (size_t j = 0; j < value.size(); ++j)
             {
+                const auto element = "[" + std::to_string(j) + "]";
+                if (j >= common)
+                {
+                    PropertyGrid::Text(element.c_str(), "Some selected scripts have no element here.", true);
+                    continue;
+                }
+                children.clear();
+                for (auto* item : values)
+                    children.push_back(&item->at(j));
                 ImGui::PushID(int(j));
                 ListEdit action = ListEdit::None;
-                changed |= ScriptValue(
-                    ui, meta, value.at(j), "[" + std::to_string(j) + "]", false, reset, &action, j, value.size());
+                changed |= ScriptValue(ui, meta, children, element, false, reset, &action, j, common);
                 ImGui::PopID();
                 if (action == ListEdit::None)
                     continue;
-                if (action == ListEdit::Remove)
-                    value.erase(j);
-                else
-                    value[j].swap(value[action == ListEdit::Up ? j - 1 : j + 1]);
+                for (auto* item : values)
+                {
+                    if (action == ListEdit::Remove)
+                        item->erase(j);
+                    else
+                        item->at(j).swap(item->at(action == ListEdit::Up ? j - 1 : j + 1));
+                }
                 changed = true;
                 break;
             }
@@ -457,9 +519,16 @@ namespace
             auto data  = row.contains("live")     ? row.at("live") :
                          row.contains("authored") ? row.at("authored") :
                                                     stored(entry);
+            FieldValues values {&data.at("value")};
             bool mixed = false;
-            for (const auto& peer : peers)
-                mixed |= data != (peer.Values.contains(name) ? peer.Values.at(name) : row.at("default"));
+            for (auto& peer : peers)
+            {
+                if (!peer.Values.contains(name))
+                    peer.Values[name] = row.at("default");
+                auto& other = peer.Values.at(name);
+                mixed |= data != other;
+                values.push_back(&other.at("value"));
+            }
             const auto header = row.at("header").get<std::string>();
             if (!header.empty())
             {
@@ -472,20 +541,21 @@ namespace
             const bool overridden = inherited && stored(*inherited) != data;
             const auto start      = ImGui::GetCursorScreenPos();
             bool       reset      = false;
-            bool       changed =
-                ScriptValue(ui, row, data.at("value"), ScriptLabel(name) + (mixed ? " (mixed)" : ""), modified, reset);
+            const bool changed =
+                ScriptValue(ui, row, values, ScriptLabel(name) + (mixed ? " (mixed)" : ""), modified, reset);
             if (overridden)
                 ImGui::GetWindowDrawList()->AddLine(start,
                                                     {start.x, start.y + ImGui::GetFrameHeight()},
                                                     ImGui::GetColorU32(ImGuiCol_SliderGrabActive),
                                                     3);
             ImGui::PopItemFlag();
+            bool replace = false;
             if (ImGui::BeginPopupContextItem("Field"))
             {
                 if (overridden && ImGui::MenuItem("Revert to prefab"))
                 {
                     data    = stored(*inherited);
-                    changed = true;
+                    replace = true;
                 }
                 static FieldJson copied;
                 if (ImGui::MenuItem("Copy value"))
@@ -497,42 +567,43 @@ namespace
                         "Paste value", nullptr, false, copied.contains("type") && copied.at("type") == row.at("type")))
                 {
                     data    = copied;
-                    changed = true;
+                    replace = true;
                 }
                 if (ImGui::MenuItem("Reset"))
                 {
                     data    = row.at("default");
-                    changed = true;
+                    replace = true;
                 }
                 ImGui::EndPopup();
             }
             if (reset)
             {
                 data    = row.at("default");
-                changed = true;
+                replace = true;
             }
-            if (changed)
+            if (changed || replace)
             {
-                auto assign = [&](Entity entity, ScriptEntry& item) {
+                auto assign = [&](Entity entity, ScriptEntry& item, const FieldJson& edited) {
                     if (row.contains("live"))
                         ScriptEngine::Fields(entity.GetUUID(),
                                              item.InstanceID,
                                              item.ClassName,
-                                             FieldJson {{name, data.dump()}}.dump().c_str());
+                                             FieldJson {{name, edited.dump()}}.dump().c_str());
                     else
                     {
                         for (auto& alias : row.at("aliases"))
                             item.Fields.erase(alias.get<std::string>());
-                        if (data == row.at("default"))
+                        if (edited == row.at("default"))
                             item.Fields.erase(name);
                         else
-                            item.Fields[name] = data.dump();
+                            item.Fields[name] = edited.dump();
                     }
                 };
-                assign(owner, entry);
+                assign(owner, entry, data);
                 for (auto& peer : peers)
-                    peer.Owner.PatchComponent<ScriptComponent>(
-                        [&](ScriptComponent& c) { assign(peer.Owner, c.Entries[peer.Slot]); });
+                    peer.Owner.PatchComponent<ScriptComponent>([&](ScriptComponent& c) {
+                        assign(peer.Owner, c.Entries[peer.Slot], replace ? data : peer.Values.at(name));
+                    });
             }
             ImGui::PopID();
         }

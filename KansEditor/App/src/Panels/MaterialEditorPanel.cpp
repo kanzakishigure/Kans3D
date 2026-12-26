@@ -2,7 +2,7 @@
 #include "UI/AssetChoiceRow.h"
 #include "MaterialShaderDiagnostic.h"
 #include "MaterialEditorPanel.h"
-#include <fstream>
+#include "KansEditorCore/UI/SourceBuild.h"
 #include <set>
 #include <imgui.h>
 #include "Kans3D/Asset/Importer/ImporterRegistry.h"
@@ -28,16 +28,6 @@ namespace Kans
             return false;
         }
 
-        std::optional<AssetError> WriteText(const std::filesystem::path& file, const std::string& text)
-        {
-            std::ofstream output(file, std::ios::binary | std::ios::trunc);
-            output.write(text.data(), static_cast<std::streamsize>(text.size()));
-            output.close();
-            if (!output)
-                return AssetError {AssetErrorCode::IoError, "Cannot write " + file.u8string()};
-            return std::nullopt;
-        }
-
         std::filesystem::path Canonical(const std::filesystem::path& path)
         {
             std::error_code error;
@@ -58,6 +48,17 @@ namespace Kans
                          std::next(it) :
                          source.Textures.erase(it);
             return source;
+        }
+
+        bool TextureChanged(const MaterialSource& before, const MaterialSource& after, const std::string& slot)
+        {
+            if (before.Parent != after.Parent || before.Shader != after.Shader)
+                return true;
+            const auto a = before.Textures.find(slot);
+            const auto b = after.Textures.find(slot);
+            if (a == before.Textures.end() || b == after.Textures.end())
+                return (a == before.Textures.end()) != (b == after.Textures.end());
+            return a->second != b->second;
         }
     } // namespace
 
@@ -126,7 +127,11 @@ namespace Kans
         auto parsed = ParseMaterialSource(reinterpret_cast<const std::byte*>(m_CommittedText.data()),
                                           m_CommittedText.size());
         if (auto* source = std::get_if<MaterialSource>(&parsed))
+        {
+            if (m_PendingTexture && TextureChanged(m_Source, *source, m_PendingTexture->first))
+                m_PendingTexture.reset();
             m_Source = std::move(*source);
+        }
         m_Dirty = m_CommittedText != m_SavedText;
     }
 
@@ -141,8 +146,33 @@ namespace Kans
         auto parsed = ParseMaterialSource(reinterpret_cast<const std::byte*>(m_CommittedText.data()),
                                           m_CommittedText.size());
         if (auto* source = std::get_if<MaterialSource>(&parsed))
+        {
+            if (m_PendingTexture && TextureChanged(m_Source, *source, m_PendingTexture->first))
+                m_PendingTexture.reset();
             m_Source = std::move(*source);
+        }
         m_Dirty = m_CommittedText != m_SavedText;
+    }
+
+    std::variant<std::filesystem::path, AssetError>
+    MaterialEditorPanel::CreateSource(const std::filesystem::path& directory, const std::string& stem, AssetID parent)
+    {
+        for (int index = 0; index < 1000; ++index)
+        {
+            MaterialSource source;
+            source.Parent = parent;
+            source.Name = stem + (index ? std::to_string(index) : std::string());
+            const auto file = directory / std::filesystem::u8path(source.Name + ".material");
+            std::error_code error;
+            if (std::filesystem::exists(file, error))
+                continue;
+            if (error)
+                return AssetError {AssetErrorCode::IoError, "Cannot check " + file.u8string() + ". " + error.message()};
+            if (auto failure = WriteEditorSource(file, SerializeMaterialSource(source), false))
+                return *failure;
+            return file;
+        }
+        return AssetError {AssetErrorCode::IoError, "All names for " + stem + " are taken. Choose another name."};
     }
 
     void MaterialEditorPanel::Create(const std::filesystem::path& directory, const std::string& stem)
@@ -152,24 +182,19 @@ namespace Kans
             m_Status = "Plugin content is read-only.";
             return;
         }
-        std::filesystem::path file;
-        for (int index = 0; index < 1000; ++index)
-        {
-            file = directory / std::filesystem::u8path(stem + (index ? std::to_string(index) : std::string()) + ".material");
-            std::error_code error;
-            if (!std::filesystem::exists(file, error))
-                break;
-        }
-        MaterialSource source;
-        source.Name = file.stem().u8string();
-        if (auto error = WriteText(file, SerializeMaterialSource(source)))
+        auto created = CreateSource(directory, stem);
+        if (const auto* error = std::get_if<AssetError>(&created))
         {
             m_Status = error->Message;
             return;
         }
+        Open(std::get<std::filesystem::path>(created));
         if (m_Service)
-            (void)m_Service->RefreshSources();
-        Open(file);
+        {
+            auto refreshed = m_Service->RefreshSources();
+            if (const auto* error = std::get_if<AssetError>(&refreshed))
+                m_Status = "Created, but the project could not refresh. " + error->Message;
+        }
     }
 
     std::string MaterialEditorPanel::ChoiceName(AssetID id) const
@@ -379,6 +404,9 @@ namespace Kans
 
     void MaterialEditorPanel::SetTexture(const std::string& slot, AssetID texture)
     {
+        // Choosing even the current value supersedes the file waiting for this slot.
+        if (m_PendingTexture && m_PendingTexture->first == slot)
+            m_PendingTexture.reset();
         auto found = m_Source.Textures.find(slot);
         if (texture.IsValid() ? found != m_Source.Textures.end() && found->second == texture :
                                 found == m_Source.Textures.end())
@@ -451,6 +479,8 @@ namespace Kans
         {
             if (OverrideMarker(overridden))
             {
+                if (m_PendingTexture && m_PendingTexture->first == name)
+                    m_PendingTexture.reset();
                 m_Source.Textures.erase(name);
                 m_Dirty = true;
                 ImGui::PopID();
@@ -574,7 +604,7 @@ namespace Kans
             return;
         }
         m_PendingTexture = std::make_pair(slot, source->sourceAssetID);
-        m_Status         = "Importing " + file.filename().u8string() + "...";
+        m_Status.clear(); // The pending slot shows the import progress.
     }
 
     void MaterialEditorPanel::FinishPendingTexture()
@@ -591,7 +621,6 @@ namespace Kans
             if (choice.Type == AssetType::Texture && choice.ID.GetSourceID() == source)
             {
                 SetTexture(slot, choice.ID);
-                m_PendingTexture.reset();
                 m_Status = "Texture imported.";
                 return;
             }
@@ -610,19 +639,19 @@ namespace Kans
             m_Status = "Plugin content is read-only.";
             return false;
         }
-        // Values the current Shader does not declare would fail the import.
-        if (const auto* schema = Schema())
-        {
-            m_Source = DeclaredValues(m_Source, *schema);
-            TrackEdits();
-        }
-        if (auto error = WriteText(m_File, SerializeMaterialSource(m_Source)))
+        // A failed write must keep the previous shader's values and undo history intact.
+        const auto* schema = Schema();
+        auto        sourceToSave = schema ? DeclaredValues(m_Source, *schema) : m_Source;
+        auto        text = SerializeMaterialSource(sourceToSave);
+        if (auto error = WriteEditorSource(m_File, text))
         {
             m_Status = error->Message;
             return false;
         }
-        m_SavedText = SerializeMaterialSource(m_Source);
-        m_Dirty     = m_SavedText != m_CommittedText;
+        m_Source = std::move(sourceToSave);
+        TrackEdits();
+        m_SavedText = std::move(text);
+        m_Dirty     = false;
         if (!m_Service)
             return true;
         const auto findSource = [&]() -> std::optional<SourceAssetID> {
@@ -752,6 +781,7 @@ namespace Kans
                     if (auto* source = std::get_if<MaterialSource>(&effective))
                     {
                         source->Name = m_Source.Name;
+                        m_PendingTexture.reset();
                         m_Source     = std::move(*source);
                         m_Dirty      = true;
                     }
@@ -768,6 +798,7 @@ namespace Kans
                 if (AssetChoiceRow(choice, false))
                 {
                     // An instance stores only overrides: start from none.
+                    m_PendingTexture.reset();
                     m_Source.Parent = choice.ID;
                     m_Source.Shader = {};
                     m_Source.Parameters.clear();
@@ -1314,6 +1345,8 @@ namespace Kans
                     m_Source.Shader = choice.ID;
                     m_Dirty         = true;
                 }
+            if (shownShader != m_Source.Shader)
+                m_PendingTexture.reset();
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())

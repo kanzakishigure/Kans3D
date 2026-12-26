@@ -60,6 +60,7 @@ namespace Kans::Browser
         fs::file_time_type  Modified {};
     };
 
+    [[nodiscard]] bool IsAssetSidecar(const fs::path& path);
     // Files the browser never shows: asset sidecars and their temporaries, and
     // hidden dot files.
     [[nodiscard]] bool IsHidden(const fs::path& path);

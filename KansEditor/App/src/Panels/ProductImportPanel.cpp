@@ -136,6 +136,8 @@ namespace Kans
         m_DeletionPlan.reset();
         m_Selected = {};
         m_Draft.Reset({}, {});
+        m_Importer.clear();
+        m_SavedImporter.clear();
         m_Error.clear();
         m_Tracking = false;
         if (service)
@@ -149,34 +151,69 @@ namespace Kans
             m_Error = error->Message;
     }
 
-    void ProductImportPanel::ReloadSources()
+    bool ProductImportPanel::ReloadSources()
     {
         m_DeletionPlan.reset();
         auto result = m_Service->GetSources();
         if (const auto* error = std::get_if<AssetError>(&result))
         {
             m_Error = error->Message;
-            return;
+            return false;
         }
-        m_Sources = std::get<std::vector<SourceAssetMetadata>>(std::move(result));
+        auto sources = std::get<std::vector<SourceAssetMetadata>>(std::move(result));
+        // A refresh or a background build may find the source gone. Keep its draft and name
+        // until it can be saved or the user discards it.
+        if (IsDirty() && std::none_of(sources.begin(), sources.end(), [this](const auto& source) {
+                return source.sourceAssetID == m_Selected;
+            }))
+            if (const auto* selected = Selected())
+            {
+                auto& missing = sources.emplace_back(*selected);
+                missing.Exists = false;
+                missing.Missing = true;
+            }
+        m_Sources = std::move(sources);
         std::sort(m_Sources.begin(), m_Sources.end(), [](const auto& a, const auto& b) {
             return a.Path.ToString() < b.Path.ToString();
         });
         for (const auto& source : m_Sources)
             if (source.sourceAssetID == m_Selected)
             {
-                Select(source);
-                return;
+                if (!IsDirty())
+                    Select(source);
+                return true;
             }
         m_Selected = {};
         m_Draft.Reset({}, {});
+        m_Importer.clear();
+        m_SavedImporter.clear();
+        return true;
     }
 
     void ProductImportPanel::Select(const SourceAssetMetadata& source)
     {
+        if (IsDirty())
+        {
+            if (source.sourceAssetID == m_Selected)
+                return;
+            if (m_ConfirmSwitch)
+                m_ConfirmSwitch([this, id = source.sourceAssetID] {
+                    for (const auto& target : m_Sources)
+                        if (target.sourceAssetID == id)
+                        {
+                            Discard();
+                            return Select(target);
+                        }
+                    m_Error = "The selected source is no longer available.";
+                });
+            else if (m_Error.empty())
+                m_Error = "Save or revert your import settings first.";
+            return;
+        }
+        m_Error.clear();
         m_DeletionPlan.reset();
         m_Selected = source.sourceAssetID;
-        m_Importer = source.Import.Importer;
+        m_SavedImporter = m_Importer = source.Import.Importer;
         ImportSettingsSchema schema;
         if (auto found = m_Service->GetSettingsSchema(source.sourceAssetID);
             std::holds_alternative<ImportSettingsSchema>(found))
@@ -234,26 +271,55 @@ namespace Kans
         {
             m_Tracking = false;
             ReloadSources(); // The saved settings, the slots and the contents may have changed.
-            m_Stage = Stage::Result;
+            m_Stage = IsDirty() ? Stage::Configure : Stage::Result;
         }
         m_LastState = status.State;
     }
 
-    void ProductImportPanel::Import()
+    void ProductImportPanel::Discard()
     {
+        m_Draft.Revert();
+        m_Importer = m_SavedImporter;
+        m_Error.clear();
+    }
+
+    bool ProductImportPanel::Save()
+    {
+        if (!m_Service || !Selected())
+        {
+            m_Error = "Choose a source file first.";
+            return false;
+        }
+        if (m_Service->IsReadOnly(SelectedFile()))
+        {
+            if (!IsDirty())
+                return true;
+            m_Error = "Plugin import settings are read-only.";
+            return false;
+        }
         SourceImportConfiguration configuration;
         configuration.Importer = m_Importer;
         configuration.Settings = m_Draft.Settings();
         if (!configuration.IsValid())
         {
-            m_Error = "The settings contain an invalid key or value; fix them in the Developer section.";
-            return;
+            m_Error = "Fix the invalid key or value in Developer.";
+            return false;
         }
-        if (!m_Service->IsReadOnly(SelectedFile()))
-            Record(m_Service->SetSourceImportConfiguration(m_Selected, configuration));
+        Record(m_Service->SetSourceImportConfiguration(m_Selected, configuration));
         if (!m_Error.empty())
-            return;
+            return false;
+        m_SavedImporter = m_Importer;
         m_Draft.Reset(m_Draft.Schema(), m_Draft.Settings()); // Saved now.
+        for (auto& source : m_Sources)
+            if (source.sourceAssetID == m_Selected)
+                source.Import = configuration;
+        return true;
+    }
+
+    void ProductImportPanel::Import()
+    {
+        if (!Save())
+            return;
         AssetBuildOptions options;
         options.Target = EditorAssetTarget;
         options.Force  = m_Force;
@@ -291,7 +357,8 @@ namespace Kans
                     m_Error = busy->Message;
                     return;
                 }
-            ReloadSources();
+            if (!ReloadSources())
+                return;
             for (const auto& source : m_Sources)
             {
                 const auto full = m_Service->ResolveSourcePath(source.Path);
@@ -299,7 +366,6 @@ namespace Kans
                 if (source.Exists && !source.Missing && std::filesystem::equivalent(full, absolute, error) && !error)
                 {
                     Select(source);
-                    m_Error.clear();
                     return;
                 }
             }
@@ -341,7 +407,9 @@ namespace Kans
             switch (m_Stage)
             {
                 case Stage::Inspect:
+                    ImGui::BeginDisabled(m_Service->IsReadOnly(SelectedFile()));
                     DrawInspect(busy);
+                    ImGui::EndDisabled();
                     break;
                 case Stage::Configure:
                     if (m_Service->IsReadOnly(SelectedFile()))
@@ -492,16 +560,14 @@ namespace Kans
                 break;
             }
             case Stage::Configure: {
-                const auto  changes = m_Draft.Changes().size();
                 const char* action  = IsImported() ? ICON_FA_FILE_IMPORT "  Reimport" : ICON_FA_FILE_IMPORT "  Import";
-                if (changes)
+                if (IsDirty())
                 {
                     ImGui::AlignTextToFramePadding();
-                    ImGui::TextColored(
-                        EditorTheme::Colors().AccentHover, "%zu unsaved change%s", changes, changes == 1 ? "" : "s");
+                    ImGui::TextColored(EditorTheme::Colors().AccentHover, "Unsaved changes");
                     ImGui::SameLine();
                     if (ImGui::Button("Revert"))
-                        m_Draft.Revert();
+                        Discard();
                     ImGui::SameLine();
                 }
                 AlignRight(ButtonWidth(action));
@@ -867,7 +933,7 @@ namespace Kans
             bool clicked = false;
             if ((undo || hasEmbedded) && PropertyGrid::Row("Images", "Save embedded images beside the model"))
             {
-                ImGui::BeginDisabled(m_Draft.IsDirty() || m_Service->IsReadOnly(SelectedFile()));
+                ImGui::BeginDisabled(IsDirty() || m_Service->IsReadOnly(SelectedFile()));
                 clicked = ImGui::Button(undo ? "Undo texture extraction" : "Extract textures");
                 ImGui::EndDisabled();
             }
@@ -1240,7 +1306,7 @@ namespace Kans
         {
             const bool remaining =
                 std::any_of(m_Slots->begin(), m_Slots->end(), [](const auto& slot) { return !slot.Remap; });
-            ImGui::BeginDisabled(busy || !remaining || m_Draft.IsDirty());
+            ImGui::BeginDisabled(busy || !remaining || IsDirty());
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted("Extract to");
             ImGui::SameLine();
@@ -1275,7 +1341,7 @@ namespace Kans
             }
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip(m_Draft.IsDirty() ? "Import or revert the unsaved changes first." :
+                ImGui::SetTooltip(IsDirty() ? "Import or revert the unsaved changes first." :
                                                       "Write the imported materials to editable .material files "
                                                       "and use them.");
             for (const auto& line : m_ExtractReport)
@@ -1509,6 +1575,11 @@ namespace Kans
     {
         bool review = false;
         ImGui::SeparatorText("Delete");
+        if (IsDirty())
+        {
+            Hint("Save or revert your settings before deleting this file.");
+            return;
+        }
         if (ImGui::Button("Review deletion..."))
         {
             auto planned = m_Service->PlanSourceAssetDeletion(m_Selected);

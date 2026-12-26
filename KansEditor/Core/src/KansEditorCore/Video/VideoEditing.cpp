@@ -10,6 +10,7 @@
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 
 namespace Kans::VideoEditing
 {
@@ -135,14 +136,15 @@ namespace Kans::VideoEditing
             return std::move(*error);
         std::error_code error;
         std::filesystem::create_directories(directory, error);
+        if (error)
+            return AssetError {AssetErrorCode::IoError, "Cannot create " + directory.u8string() + ". " + error.message()};
         auto file = directory / std::filesystem::u8path(stem + ".rendertexture");
         for (int i = 2; std::filesystem::exists(file, error); ++i)
             file = directory / std::filesystem::u8path(stem + std::to_string(i) + ".rendertexture");
-        std::ofstream output(file, std::ios::binary);
-        output << std::get<std::string>(text);
-        output.close();
-        if (!output)
-            return AssetError {AssetErrorCode::IoError, "Cannot write " + file.filename().u8string()};
+        if (error)
+            return AssetError {AssetErrorCode::IoError, "Cannot check " + file.u8string() + ". " + error.message()};
+        if (auto failure = WriteEditorSource(file, std::get<std::string>(text), false))
+            return *failure;
         return file;
     }
 
@@ -185,16 +187,28 @@ namespace Kans::VideoEditing
         return names;
     }
 
+    void PendingTargets::Add(std::filesystem::path file, UUID player, AssetID original, std::optional<AssetID> clip)
+    {
+        m_Pending.erase(std::remove_if(m_Pending.begin(), m_Pending.end(),
+                                       [&](const Pending& pending) { return pending.Player == player; }),
+                        m_Pending.end());
+        m_Pending.push_back({std::move(file), player, original, clip});
+    }
+
     bool PendingTargets::Assign(Scene& scene, const std::function<AssetID(const std::filesystem::path&)>& published)
     {
         bool assigned = false;
         m_Pending.erase(std::remove_if(m_Pending.begin(),
                                        m_Pending.end(),
-                                       [&](const std::pair<std::filesystem::path, UUID>& pending) {
-                                           Entity player = scene.GetEntityByUUID(pending.second);
+                                       [&](const Pending& pending) {
+                                           Entity player = scene.GetEntityByUUID(pending.Player);
                                            if (!player || !player.HasComponent<VideoPlayerComponent>())
                                                return true;
-                                           const AssetID target = published(pending.first);
+                                           const auto& current = player.GetComponent<VideoPlayerComponent>();
+                                           if (current.Target != pending.Original ||
+                                               (pending.Clip && current.Clip != *pending.Clip))
+                                               return true;
+                                           const AssetID target = published(pending.File);
                                            if (!target.IsValid())
                                                return false;
                                            player.PatchComponent<VideoPlayerComponent>(

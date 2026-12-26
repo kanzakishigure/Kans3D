@@ -64,18 +64,19 @@ namespace Kans::MainWindowCommands
                 });
                 return false;
             }
-        const auto closeEditors = [editors = request.Editors] {
-            for (AssetEditorWindow* editor : editors)
-                editor->CloseAll();
-        };
         if (!request.SceneModified || !request.SceneModified())
         {
-            closeEditors();
+            for (AssetEditorWindow* editor : request.Editors)
+                editor->CloseAll();
             return true;
         }
-        request.ConfirmScene([request, closeEditors] {
-            closeEditors();
-            request.Close();
+        request.ConfirmScene([request] {
+            // An import can edit a tab during the scene prompt. Check the tabs again
+            // without repeating the scene decision, and wait for any further answers.
+            auto remaining = request;
+            remaining.SceneModified = {};
+            if (RequestClose(remaining))
+                remaining.Close();
         });
         return false;
     }

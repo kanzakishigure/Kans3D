@@ -92,6 +92,8 @@ namespace Kans
         // Opens the panel where it was docked last (its dock node in the layout, or the floating window it was in);
         // a panel never docked opens as a floating window of its own, centred over the main window.
         void Open(const std::string& id, bool focus = true);
+        using CloseHandler = std::function<void(const std::string&, std::function<void()>)>;
+        void SetCloseHandler(CloseHandler handler) { m_ConfirmClose = std::move(handler); }
         void Close(const std::string& id);
         void Toggle(const std::string& id);
         bool IsOpen(const std::string& id) const;
@@ -272,6 +274,7 @@ namespace Kans
 
         std::string                           m_LastOpened;
         std::vector<Panel>                    m_Panels;
+        CloseHandler                          m_ConfirmClose;
         std::unordered_map<std::string, bool> m_SavedOpen; // From imgui.ini, applied on registration.
         bool                                  m_ResetLayout = false;
         // Set when the default layout was just built: the first registered panel of each area is selected once.

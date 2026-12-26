@@ -16,9 +16,9 @@ namespace Kans
     public:
         void Bind(EditorAssetImportService* service) { m_Service = service; }
         // Loads `file`; false (with the reason in the status) when it cannot be read.
-        bool Open(const std::filesystem::path& file);
+        bool Open(const std::filesystem::path& file, bool discard = false);
         void Draw();
-        void Save();
+        bool Save();
         bool IsDirty() const { return m_Dirty; }
         // Ctrl+S saves the material instead of the scene while the panel has focus.
         bool                         HasFocus() const { return m_Focused; }

@@ -199,27 +199,24 @@ namespace Kans
                 m_Clips.push_back(choice);
     }
 
-    bool MusicSetEditorPanel::Open(const std::filesystem::path& file)
+    bool MusicSetEditorPanel::Open(const std::filesystem::path& file, bool discard)
     {
+        if (!discard && SameEditorSource(m_File, file))
+            return true;
+        if (!discard && IsDirty() && !Save())
+            return false;
         auto loaded = LoadMusicSetFile(file);
         if (const auto* error = std::get_if<AssetError>(&loaded))
         {
             m_Status = file.filename().u8string() + ": " + error->Message;
             return false;
         }
-        const bool other = m_File.empty() || Canonical(m_File) != Canonical(file);
-        // Switching files keeps valid edits instead of dropping them.
-        if (other && m_Opened && m_Document.IsDirty() && !m_File.empty() && CollectIssues(m_Document.Get()).empty())
-            Save();
-        if (other)
-        {
-            m_Preview.Stop();
-            m_Segment = m_State = 0;
-            m_Curve             = {0, 0};
-            m_Cell              = {AnyState, AnyState};
-            m_Muted.clear();
-            m_Soloed.clear();
-        }
+        m_Preview.Stop();
+        m_Segment = m_State = 0;
+        m_Curve             = {0, 0};
+        m_Cell              = {AnyState, AnyState};
+        m_Muted.clear();
+        m_Soloed.clear();
         m_Opened = true;
         m_File   = file;
         m_Pending.reset();

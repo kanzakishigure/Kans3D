@@ -110,17 +110,18 @@ namespace Kans
 
     // ------------------------------------------------------------------ files
 
-    bool AudioAttenuationEditorPanel::Open(const std::filesystem::path& file)
+    bool AudioAttenuationEditorPanel::Open(const std::filesystem::path& file, bool discard)
     {
+        if (!discard && SameEditorSource(m_File, file))
+            return true;
+        if (!discard && IsDirty() && !Save())
+            return false;
         auto loaded = LoadAttenuationFile(file);
         if (const auto* error = std::get_if<AssetError>(&loaded))
         {
             m_Status = file.filename().u8string() + ": " + error->Message;
             return false;
         }
-        // Switching files keeps valid edits instead of dropping them.
-        if (m_Opened && m_File != file && m_Document.IsDirty() && !m_Document.GetError())
-            Save();
         m_Opened = true;
         m_File   = file;
         m_Pending.reset();

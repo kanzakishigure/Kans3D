@@ -568,6 +568,16 @@ namespace Kans
         options.Overridden = overridden;
         options.Note       = overridden ? "Overridden" : nullptr;
         options.Menu       = [&] {
+            const auto cancelPicks = [&] {
+                for (auto it = m_FilePicks.begin(); it != m_FilePicks.end();)
+                {
+                    const auto& [playing, owner, field] = it->first;
+                    if (playing == m_Playing && owner == uint64_t(entity.GetUUID()) && it->second.Component == component.Type)
+                        it = m_FilePicks.erase(it);
+                    else
+                        ++it;
+                }
+            };
             bool any = false;
             if (component.Type == typeid(ScriptComponent) && EditScript)
             {
@@ -585,7 +595,10 @@ namespace Kans
             const bool canReset = component.Reset &&
                                   !(component.Type == typeid(PrefabInstanceComponent) && entity.HasComponent<PrefabOwnedComponent>());
             if (canReset && ImGui::MenuItem(ICON_FA_ROTATE_RIGHT "  Reset"))
+            {
+                cancelPicks();
                 component.Reset(entity);
+            }
             any |= canReset;
             if (component.Copy)
             {
@@ -596,11 +609,17 @@ namespace Kans
                 }
                 if (ImGui::MenuItem(ICON_FA_PASTE "  Paste values", nullptr, false,
                                     component.Paste && m_ClipboardType == component.Type))
+                {
+                    cancelPicks();
                     component.Paste(entity, m_Clipboard);
+                }
                 any = true;
             }
             if (component.Revert && ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to prefab", nullptr, false, overridden))
+            {
+                cancelPicks();
                 component.Revert(entity, *scene);
+            }
             any |= overridden;
             const bool removable = component.CanRemove && component.CanRemove(entity);
             if (removable)
@@ -608,7 +627,10 @@ namespace Kans
                 if (any)
                     ImGui::Separator();
                 if (ImGui::MenuItem(ICON_FA_TRASH "  Remove Component"))
+                {
+                    cancelPicks();
                     remove = true;
+                }
             }
             if (!any && !removable)
                 ImGui::TextDisabled("No actions");
@@ -616,7 +638,9 @@ namespace Kans
         if (PropertyGrid::BeginCard(component.Name.c_str(), component.Icon, component.Name.c_str(), options))
         {
             ImGui::BeginGroup();
+            m_DrawnComponent = component.Type;
             component.Draw(entity, *this);
+            m_DrawnComponent = typeid(void);
             ImGui::EndGroup();
             if (ImGui::IsItemActive())
                 Editing = {uint64_t(entity.GetUUID()), SceneOperations::ComponentKey(component.Type), ImGui::GetFrameCount()};
@@ -736,6 +760,37 @@ namespace Kans
         return AssetCombo(label, type, id, accept);
     }
 
+    void PropertiesPanel::ClearPendingPicks()
+    {
+        m_FilePicks.clear();
+        m_DeferredEdit = false;
+        m_Playing      = false;
+    }
+
+    void PropertiesPanel::SetPlaying(bool playing)
+    {
+        if (m_Playing == playing)
+            return;
+        m_Playing = playing;
+        // Stop restores the edit-time snapshot with fresh entity handles. Only those
+        // picks that belonged to that snapshot should follow their UUIDs across Stop.
+        Scene* scene = GetScene();
+        for (auto it = m_FilePicks.begin(); it != m_FilePicks.end();)
+        {
+            const auto& [runtime, owner, field] = it->first;
+            auto&       pick = it->second;
+            const Entity entity = scene && owner ? scene->GetEntityByUUID(UUID(owner)) : Entity {};
+            if (runtime || pick.Owner != scene || (owner && !entity) ||
+                (playing && pick.Handle != static_cast<entt::entity>(entity)))
+                it = m_FilePicks.erase(it);
+            else
+            {
+                pick.Handle = static_cast<entt::entity>(entity);
+                ++it;
+            }
+        }
+    }
+
     bool PropertiesPanel::AssetCombo(const char* label, AssetType type, AssetID& id,
                                      const std::function<bool(const std::filesystem::path&)>& accept)
     {
@@ -746,16 +801,26 @@ namespace Kans
             if (choice.ID == id)
                 preview = AssetChoiceImport::Get().Label(choice);
         // A file chosen for what it holds: assigned once its import tells, when there is only one answer.
-        const Entity picked = m_Hierarchy.GetSelected();
-        const auto   field  = ImGui::GetID("##asset");
-        if (m_FilePick && m_FilePick->Entity != (picked ? picked.GetUUID() : UUID(0)))
-            m_FilePick.reset();
-        if (m_FilePick && m_FilePick->Field == field)
+        const Entity  picked = m_Hierarchy.GetSelected();
+        const PickKey field {m_Playing, picked ? uint64_t(picked.GetUUID()) : 0, ImGui::GetID("##asset")};
+        auto          pending = m_FilePicks.find(field);
+        if (pending != m_FilePicks.end())
         {
-            preview = AssetChoiceImport::Get().Label(m_FilePick->File);
+            const auto& pick = pending->second;
+            if (pick.Owner != GetScene() || pick.Handle != static_cast<entt::entity>(picked) ||
+                pick.Component != m_DrawnComponent || pick.Type != type || pick.Original != id)
+            {
+                m_FilePicks.erase(pending);
+                pending = m_FilePicks.end();
+            }
+        }
+        if (pending != m_FilePicks.end())
+        {
+            const auto& file = pending->second.File;
+            preview = AssetChoiceImport::Get().Label(file);
             std::vector<AssetID> held;
             for (const auto& choice : m_AssetChoices)
-                if (choice.Type == type && choice.SourcePath == m_FilePick->File.SourcePath)
+                if (choice.Type == type && choice.SourcePath == file.SourcePath)
                     held.push_back(choice.ID);
             if (!held.empty())
             {
@@ -763,8 +828,9 @@ namespace Kans
                 {
                     changed = held.front() != id;
                     id      = held.front();
+                    m_DeferredEdit |= changed;
                 }
-                m_FilePick.reset();
+                m_FilePicks.erase(pending);
             }
         }
         if (ImGui::BeginCombo("##asset", preview.c_str(), ImGuiComboFlags_HeightLarge))
@@ -776,17 +842,18 @@ namespace Kans
                     (accept && !accept(choice.SourcePath)))
                     continue;
                 const bool selected = choice.ID == id;
-                if (AssetChoiceRow(choice, selected) && !selected)
+                if (AssetChoiceRow(choice, selected))
                 {
+                    m_FilePicks.erase(field);
+                    changed |= !selected;
                     id      = choice.ID;
-                    changed = true;
-                    m_FilePick.reset();
                 }
             }
             if (const auto* file = AssetFileRows(type, [&](const std::string& name) {
                     return Picker::Matches(name) && !accept;
                 }))
-                m_FilePick = FilePick {picked ? picked.GetUUID() : UUID(0), field, *file};
+                m_FilePicks.insert_or_assign(field, FilePick {GetScene(), static_cast<entt::entity>(picked),
+                                                             m_DrawnComponent, type, id, *file});
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered() && id.IsValid())
@@ -800,7 +867,8 @@ namespace Kans
                                                       type);
                     dropped.IsValid() && (!accept || accept(SourceOf(dropped))))
                 {
-                    changed = dropped != id;
+                    m_FilePicks.erase(field);
+                    changed |= dropped != id;
                     id      = dropped;
                     AssetChoiceImport::Get().Use(dropped);
                 }

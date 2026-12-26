@@ -26,7 +26,8 @@ namespace Kans
         void SetAssetChoices(const std::vector<EditorAssetChoice>& choices) { m_Choices = choices; }
 
         // Loads a .action; false (with the reason in the status) when it cannot be read.
-        bool Open(const std::filesystem::path& file);
+        bool Open(const std::filesystem::path& file, bool discard = false);
+        bool IsDirty() const { return m_Opened && m_Document.IsDirty(); }
         bool Save();
         void Draw();
         bool Undo() { return m_Pending.reset(), m_Document.Undo(); }

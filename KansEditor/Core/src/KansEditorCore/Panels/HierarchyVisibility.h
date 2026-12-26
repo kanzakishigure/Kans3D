@@ -31,6 +31,8 @@ namespace Kans
         // its children. One hidden through a parent is shown by showing its hidden ancestors,
         // while their other children stay hidden.
         void Toggle(EditorVisibilityStore& store, const Scene& scene, Entity entity);
+        // The context menu names the action for its row, even in a mixed selection.
+        void SetVisible(EditorVisibilityStore& store, const Scene& scene, const std::vector<Entity>& entities, bool visible);
         // H on a selection: hides every entity when any of them shows, else shows them all.
         void ToggleSelection(EditorVisibilityStore& store, const Scene& scene, const std::vector<Entity>& entities);
         // Alt+click: shows only this entity (with its ancestors and descendants); Alt+click on

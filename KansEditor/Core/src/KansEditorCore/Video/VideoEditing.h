@@ -78,7 +78,9 @@ namespace Kans::VideoEditing
     class PendingTargets
     {
     public:
-        void Add(std::filesystem::path file, UUID player) { m_Pending.push_back({std::move(file), player}); }
+        // A new request replaces the previous one for this player. The editor supplies the clip
+        // whose size was used to create the texture as well as the field it is to replace.
+        void Add(std::filesystem::path file, UUID player, AssetID original = {}, std::optional<AssetID> clip = std::nullopt);
         // Assigns each published file (`published` gives its Texture, invalid while it builds) to its player and
         // drops it; files of players that are gone are dropped too. True when a player was assigned.
         bool Assign(Scene& scene, const std::function<AssetID(const std::filesystem::path&)>& published);
@@ -86,7 +88,14 @@ namespace Kans::VideoEditing
         void Clear() { m_Pending.clear(); }
 
     private:
-        std::vector<std::pair<std::filesystem::path, UUID>> m_Pending;
+        struct Pending
+        {
+            std::filesystem::path  File;
+            UUID                   Player;
+            AssetID                Original;
+            std::optional<AssetID> Clip;
+        };
+        std::vector<Pending> m_Pending;
     };
 
     // ---- Errors and stats ----

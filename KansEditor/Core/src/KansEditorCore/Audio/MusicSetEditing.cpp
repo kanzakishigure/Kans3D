@@ -1,4 +1,5 @@
 #include "MusicSetEditing.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -847,15 +848,18 @@ namespace Kans::MusicSetEditing
         return file;
     }
 
-    std::optional<AssetError> SaveMusicSetFile(const std::filesystem::path& file, const MusicSetData& data)
+    static std::optional<AssetError>
+    WriteMusicSetFile(const std::filesystem::path& file, const MusicSetData& data, bool replace)
     {
         auto text = SerializeMusicSet(data);
         if (const auto* error = std::get_if<AssetError>(&text))
             return *error;
-        std::ofstream stream(file, std::ios::binary | std::ios::trunc);
-        if (!(stream << std::get<std::string>(text)) || !stream.flush())
-            return AssetError {AssetErrorCode::IoError, "Cannot write " + file.u8string()};
-        return std::nullopt;
+        return WriteEditorSource(file, std::get<std::string>(text), replace);
+    }
+
+    std::optional<AssetError> SaveMusicSetFile(const std::filesystem::path& file, const MusicSetData& data)
+    {
+        return WriteMusicSetFile(file, data, true);
     }
 
     std::variant<MusicSetData, AssetError> LoadMusicSetFile(const std::filesystem::path& file)
@@ -886,7 +890,7 @@ namespace Kans::MusicSetEditing
     CreateMusicSetFile(const std::filesystem::path& directory, const std::string& stem, const MusicSetData& data)
     {
         const auto file = UniqueMusicSetFile(directory, stem);
-        if (auto error = SaveMusicSetFile(file, data))
+        if (auto error = WriteMusicSetFile(file, data, false))
             return *error;
         return file;
     }

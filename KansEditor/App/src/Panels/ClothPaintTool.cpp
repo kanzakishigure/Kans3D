@@ -66,6 +66,11 @@ namespace Kans
     {
         if (!m_Session.IsActive())
             return false;
+        if (m_Stroking)
+        {
+            m_Status = "Finish your stroke before saving.";
+            return false;
+        }
         if (m_ReadOnly && m_ReadOnly(m_Session.GetFile()))
         {
             m_Status = "Plugin content is read-only";
@@ -367,7 +372,7 @@ namespace Kans
         Widgets::OverlayGroup(position, [&] {
             ImGui::PushID("ClothPaint");
             ImGui::Text(ICON_FA_PAINTBRUSH "  Cloth painting  %s%s", m_Session.GetFile().filename().u8string().c_str(),
-                        m_Session.IsDirty() ? " *" : "");
+                        IsDirty() ? " *" : "");
             // Map.
             const char* maps[Edit::MapCount];
             for (int i = 0; i < Edit::MapCount; ++i)
@@ -503,14 +508,15 @@ namespace Kans
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Write the .cloth file (Ctrl+S)");
             ImGui::SameLine();
-            if (ImGui::Button("Done"))
-                if (!m_Session.IsDirty() || Save())
+            if (ImGui::Button("Close"))
+            {
+                if (m_RequestClose)
+                    m_RequestClose();
+                else if (!IsDirty())
                     Cancel(view.Scene);
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel"))
-                Cancel(view.Scene);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Discard the unsaved strokes and leave painting");
+                else
+                    m_Status = "Save your strokes before closing.";
+            }
             if (!m_Status.empty())
                 ImGui::TextDisabled("%s", m_Status.c_str());
             ImGui::PopID();

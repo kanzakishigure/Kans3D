@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <variant>
 #include "Kans3D/Asset/AssetError.h"
@@ -10,6 +11,10 @@ namespace Kans
     class EditorAssetImportService;
     // The absolute path files are compared by.
     std::filesystem::path CanonicalFile(const std::filesystem::path& file);
+    bool SameEditorSource(const std::filesystem::path& current, const std::filesystem::path& requested);
+    // Saves through a checked, closed sibling file. For a new source, replace=false creates it exclusively.
+    [[nodiscard]] std::optional<AssetError>
+    WriteEditorSource(const std::filesystem::path& file, const std::string& text, bool replace = true);
     // The project source of `file`; scans the sources again when it is new.
     std::variant<SourceAssetMetadata, AssetError> FindSource(EditorAssetImportService&    service,
                                                              const std::filesystem::path& file);

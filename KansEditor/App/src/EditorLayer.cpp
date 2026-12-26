@@ -26,6 +26,7 @@ namespace Kans
         Layer("EditorLayer"), m_ProjectFile(std::move(projectFile)), m_Placements(std::move(placements)),
         m_OpenHubInProcess(std::move(openHubInProcess))
     {
+        m_HierarchyPanel.TransformCaptured = [this] { return m_ViewportPanel.Capture().Active(); };
         m_HierarchyPanel.DrawAlignment = [this] {
             if (ImGui::MenuItem("Align view to selected", nullptr, false, CanAlign(false)))
                 AlignSelection(false);
@@ -83,11 +84,19 @@ namespace Kans
 
     bool EditorLayer::RequestClose(std::string what, std::function<void()> close)
     {
+        if (m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs())
+        {
+            Record(AssetError {AssetErrorCode::InvalidArgument, "Skipped " + what + ". A dialog is open."});
+            return false;
+        }
         // Every unsaved asset of the asset editors (their windows and the major tabs) asks first, then the scene.
         MainWindowCommands::CloseRequest request;
         request.Editors       = AssetEditors();
-        request.SceneModified = [this] { return m_History.IsModified(); };
-        request.ConfirmScene  = [this, what](std::function<void()> then) { ConfirmDiscard(what, std::move(then)); };
+        request.SceneModified = [this] {
+            CommitSceneEdits();
+            return m_History.IsModified() || !DirtyDocuments().empty();
+        };
+        request.ConfirmScene  = [this, what](std::function<void()> then) { ConfirmDiscard(what, std::move(then), true); };
         request.Close         = close ? std::move(close) : [] { Application::Get().Close(); };
         return MainWindowCommands::RequestClose(request);
     }
@@ -480,6 +489,7 @@ namespace Kans
             m_HierarchyPanel.SetSelected(selected ? m_ActiveScene->GetEntityByUUID(selected) : Entity {});
             m_PlayErrorNotification = true;
             m_EditPending           = false;
+            ResumePendingEdits();
             QueueMissingSceneAssets();
         }
         // A script loaded another scene: the selection named entities of the one it replaced.

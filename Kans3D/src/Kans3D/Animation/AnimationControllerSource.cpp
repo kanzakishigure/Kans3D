@@ -69,7 +69,7 @@ namespace Kans
 
         std::filesystem::path TemporaryPath(const std::filesystem::path& directory)
         {
-            return directory / (SourceAssetID::Generate().ToString() + ".tmp");
+            return directory / ("." + SourceAssetID::Generate().ToString() + ".tmp");
         }
     } // namespace
 

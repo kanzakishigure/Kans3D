@@ -2,7 +2,7 @@
 #include "Components/ScriptFieldWidgets.h"
 #include <algorithm>
 #include <cmath>
-#include <fstream>
+#include "KansEditorCore/UI/SourceBuild.h"
 #include <functional>
 #include <sstream>
 #include <type_traits>
@@ -52,14 +52,6 @@ namespace Kans::VfxSystemEditing
             for (int n = 1; fs::exists(file); ++n)
                 file = directory / (stem + std::to_string(n) + extension);
             return file;
-        }
-        std::optional<std::string> WriteText(const fs::path& file, const std::string& text)
-        {
-            std::ofstream out(file, std::ios::binary);
-            if (!out)
-                return "Cannot write " + file.u8string();
-            out << text;
-            return out ? std::nullopt : std::optional<std::string>("Cannot write " + file.u8string());
         }
         // Two inputs are the same edit (literal, link, dynamic input with its nested inputs, binding).
         bool Same(const Input& a, const Input& b)
@@ -527,8 +519,8 @@ namespace Kans::VfxSystemEditing
         if (m_File.empty())
             return std::string("The document has no file.");
         Commit();
-        if (auto error = WriteText(m_File, m_Committed))
-            return error;
+        if (auto error = WriteEditorSource(m_File, m_Committed))
+            return error->Message;
         m_Saved = m_Committed;
         return std::nullopt;
     }
@@ -2740,8 +2732,8 @@ namespace Kans::VfxSystemEditing
         std::error_code error;
         fs::create_directories(directory, error);
         const auto file = UniqueFile(directory, Identifier(name), ".vfxsystem");
-        if (auto failure = WriteText(file, Text(Vfx::EncodeSystem(s))))
-            return *failure;
+        if (auto failure = WriteEditorSource(file, Text(Vfx::EncodeSystem(s)), false))
+            return failure->Message;
         return file;
     }
 
@@ -2756,8 +2748,8 @@ namespace Kans::VfxSystemEditing
         std::error_code error;
         fs::create_directories(directory, error);
         const auto file = UniqueFile(directory, e.Name, ".vfxemitter");
-        if (auto failure = WriteText(file, Text(Vfx::EncodeEmitter(e))))
-            return *failure;
+        if (auto failure = WriteEditorSource(file, Text(Vfx::EncodeEmitter(e)), false))
+            return failure->Message;
         return file;
     }
 
@@ -2767,8 +2759,8 @@ namespace Kans::VfxSystemEditing
         fs::create_directories(directory, error);
         const auto& source = document.File();
         const auto  file   = UniqueFile(directory, source.stem().u8string(), source.extension().u8string());
-        if (auto failure = WriteText(file, document.Canonical()))
-            return *failure;
+        if (auto failure = WriteEditorSource(file, document.Canonical(), false))
+            return failure->Message;
         return file;
     }
 } // namespace Kans::VfxSystemEditing

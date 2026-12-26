@@ -29,6 +29,11 @@ namespace Kans
         void Bind(EditorAssetImportService* service);
         // Selects the source of `path`; the editor opens the window.
         void OpenWithFile(const std::filesystem::path& path);
+        void SetConfirmSwitch(std::function<void(std::function<void()>)> confirm) { m_ConfirmSwitch = std::move(confirm); }
+        bool IsDirty() const { return m_Importer != m_SavedImporter || m_Draft.Settings() != m_Draft.Saved(); }
+        // Saves the source's import settings without starting a build.
+        bool Save();
+        void Discard();
         // Result actions: place an imported model in the scene, open a material.
         void SetPlaceCallback(PathCallback callback) { m_Place = std::move(callback); }
         void SetOpenMaterialCallback(PathCallback callback) { m_OpenMaterial = std::move(callback); }
@@ -48,7 +53,7 @@ namespace Kans
         void Import();
 
     private:
-        void ReloadSources();
+        bool ReloadSources();
         void Select(const SourceAssetMetadata& source);
         // Follows builds of the selected source: Import while it runs, Result after.
         void                       Track(const EditorAssetImportSnapshot& status);
@@ -76,13 +81,14 @@ namespace Kans
 
         EditorAssetImportService*              m_Service = nullptr;
         PathCallback                           m_Place, m_OpenMaterial;
+        std::function<void(std::function<void()>)> m_ConfirmSwitch;
         Stage                                  m_Stage = Stage::Configure;
         bool                                   m_Force = false;
         SourceAssetID                          m_Selected;
         std::vector<SourceAssetMetadata>       m_Sources;
         std::string                            m_SourceFilter;
         ImportSettingsDraft                    m_Draft;
-        std::string                            m_Importer;
+        std::string                            m_Importer, m_SavedImporter;
         std::string                            m_TextureInfoDigest;
         std::string                            m_TextureFormat;
         std::string                            m_Error;

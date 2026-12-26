@@ -3,7 +3,10 @@
 #include <array>
 #include <filesystem>
 #include <functional>
+#include <map>
+#include <tuple>
 #include <typeindex>
+#include <utility>
 #include <vector>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Renderer/RenderView.h"
@@ -38,6 +41,10 @@ namespace Kans
         std::function<void(const std::filesystem::path&)> DropScript;
         std::function<std::vector<std::string>()>         ScriptClasses;
         void Draw(uint64_t assetListingGeneration = 0);
+        // A picker can apply an import long after the input that requested it.
+        bool ConsumeDeferredEdit() { return std::exchange(m_DeferredEdit, false); }
+        void ClearPendingPicks();
+        void SetPlaying(bool playing);
         void InvalidateEnvironmentMaps() { m_EnvironmentMaps.Invalidate(); }
         // Project-relative map the editor lights scenes without environment settings with.
         void SetDefaultEnvironment(std::filesystem::path map) { m_DefaultEnvironment = std::move(map); }
@@ -210,11 +217,19 @@ namespace Kans
         bool                           m_ModifiedOnly = false;
         struct FilePick
         {
-            UUID              Entity;
-            unsigned int      Field = 0;
+            const Scene*      Owner;
+            entt::entity      Handle;
+            std::type_index   Component;
+            AssetType         Type;
+            AssetID           Original;
             EditorAssetChoice File;
         };
-        std::optional<FilePick>        m_FilePick;
+        // Play edits use a separate copy of the scene even when the entity and field IDs match.
+        using PickKey = std::tuple<bool, uint64_t, unsigned int>; // Playing, entity UUID, ImGui field ID.
+        std::map<PickKey, FilePick>    m_FilePicks;
+        std::type_index                m_DrawnComponent = typeid(void);
+        bool                           m_Playing = false;
+        bool                           m_DeferredEdit = false;
         // Copied component values (Copy/Paste in a section's menu).
         std::type_index m_ClipboardType = typeid(void);
         std::any        m_Clipboard;

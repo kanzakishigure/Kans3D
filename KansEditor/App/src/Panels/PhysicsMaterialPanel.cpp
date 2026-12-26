@@ -11,8 +11,12 @@
 
 namespace Kans
 {
-    bool PhysicsMaterialPanel::Open(const std::filesystem::path& file)
+    bool PhysicsMaterialPanel::Open(const std::filesystem::path& file, bool discard)
     {
+        if (!discard && SameEditorSource(m_File, file))
+            return true;
+        if (!discard && IsDirty() && !Save())
+            return false;
         auto loaded = PhysicsEditing::LoadPhysicsMaterialFile(file);
         if (const auto* error = std::get_if<AssetError>(&loaded))
         {
@@ -26,23 +30,22 @@ namespace Kans
         return true;
     }
 
-    void PhysicsMaterialPanel::Save()
+    bool PhysicsMaterialPanel::Save()
     {
-        if (m_Service && m_Service->IsReadOnly(m_File))
+        if (m_File.empty() || (m_Service && m_Service->IsReadOnly(m_File)))
         {
-            m_Status = "Plugin content is read-only.";
-            return;
+            m_Status = m_File.empty() ? "Open a physics material first." : "Plugin content is read-only.";
+            return false;
         }
-        if (m_File.empty())
-            return;
         if (auto error = PhysicsEditing::SavePhysicsMaterialFile(m_File, m_Values))
         {
             m_Status = error->Message;
-            return;
+            return false;
         }
         m_Saved  = m_Values;
         m_Dirty  = false;
         m_Status = BuildSavedSource(m_Service, m_File);
+        return true;
     }
 
     void PhysicsMaterialPanel::Draw()

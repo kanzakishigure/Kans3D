@@ -1,4 +1,5 @@
 #include "KansEditorCore/Physics/SecondaryMotionEditing.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -35,19 +36,14 @@ namespace Kans::SecondaryMotionEditing
             return text.str();
         }
 
-        std::optional<AssetError> WriteText(const std::filesystem::path& file, const std::string& text)
+        std::optional<AssetError> WriteText(const std::filesystem::path& file, const std::string& text, bool replace)
         {
-            std::error_code ignored;
+            std::error_code error;
             if (file.has_parent_path())
-                std::filesystem::create_directories(file.parent_path(), ignored);
-            std::ofstream stream(file, std::ios::binary | std::ios::trunc);
-            if (!stream)
-                return Error(AssetErrorCode::IoError, "Cannot write " + file.filename().u8string());
-            stream << text;
-            stream.flush();
-            if (!stream)
-                return Error(AssetErrorCode::IoError, "Cannot write " + file.filename().u8string());
-            return std::nullopt;
+                std::filesystem::create_directories(file.parent_path(), error);
+            if (error)
+                return Error(AssetErrorCode::IoError, "Cannot create " + file.parent_path().u8string() + ". " + error.message());
+            return WriteEditorSource(file, text, replace);
         }
 
         std::filesystem::path UniqueFile(const std::filesystem::path& directory,
@@ -793,6 +789,8 @@ namespace Kans::SecondaryMotionEditing
     {
         if (!IsActive())
             return Error(AssetErrorCode::InvalidArgument, "Not painting");
+        if (InStroke())
+            return Error(AssetErrorCode::InvalidArgument, "Finish your stroke before saving.");
         if (auto error = SaveClothFile(m_File, m_Data))
             return error;
         m_SavedStep = CurrentStep();
@@ -843,20 +841,22 @@ namespace Kans::SecondaryMotionEditing
         }
     }
 
-    std::optional<AssetError> SaveClothFile(const std::filesystem::path& file, const ClothData& data)
+    std::optional<AssetError> SaveClothFile(const std::filesystem::path& file, const ClothData& data, bool replace)
     {
         std::string text;
         try
         {
             YAML::Emitter out;
             out << EncodeClothNode(data);
+            if (!out.good())
+                return Error(AssetErrorCode::InvalidData, "Cannot write the cloth. " + out.GetLastError());
             text = std::string(out.c_str()) + "\n";
         }
         catch (const std::exception& e)
         {
             return Error(AssetErrorCode::InvalidData, e.what());
         }
-        return WriteText(file, text);
+        return WriteText(file, text, replace);
     }
 
     std::variant<std::filesystem::path, AssetError> CreateClothFile(const std::filesystem::path& directory,
@@ -875,7 +875,7 @@ namespace Kans::SecondaryMotionEditing
             return Error(AssetErrorCode::InvalidData, e.what());
         }
         const auto file = UniqueFile(directory, stem.empty() ? "Cloth" : stem, ".cloth");
-        if (auto error = SaveClothFile(file, data))
+        if (auto error = SaveClothFile(file, data, false))
             return *error;
         return file;
     }
@@ -981,7 +981,7 @@ namespace Kans::SecondaryMotionEditing
         }
     }
 
-    std::optional<AssetError> SavePresetFile(const std::filesystem::path& file, const MotionPreset& preset)
+    std::optional<AssetError> SavePresetFile(const std::filesystem::path& file, const MotionPreset& preset, bool replace)
     {
         if (!preset.Spring && !preset.Cloth)
             return Error(AssetErrorCode::InvalidArgument, "A preset needs spring or cloth values");
@@ -1006,13 +1006,15 @@ namespace Kans::SecondaryMotionEditing
             }
             YAML::Emitter out;
             out << root;
+            if (!out.good())
+                return Error(AssetErrorCode::InvalidData, "Cannot write the preset. " + out.GetLastError());
             text = std::string(out.c_str()) + "\n";
         }
         catch (const std::exception& e)
         {
             return Error(AssetErrorCode::InvalidData, e.what());
         }
-        return WriteText(file, text);
+        return WriteText(file, text, replace);
     }
 
     std::vector<MotionPreset> ListPresets(const std::filesystem::path& builtInDirectory,
@@ -1094,7 +1096,7 @@ namespace Kans::SecondaryMotionEditing
         const auto file = projectDirectory / std::filesystem::u8path(name + PresetExtension);
         if (std::filesystem::exists(file))
             return Error(AssetErrorCode::DuplicatePath, file.filename().u8string() + " already exists");
-        if (auto error = SavePresetFile(file, preset))
+        if (auto error = SavePresetFile(file, preset, false))
             return *error;
         return file;
     }

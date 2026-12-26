@@ -243,7 +243,7 @@ namespace Kans::SecondaryMotionEditing
                                                                     const MeshData&              mesh,
                                                                     uint32_t                     section);
     std::variant<ClothData, AssetError>             LoadClothFile(const std::filesystem::path& file);
-    std::optional<AssetError> SaveClothFile(const std::filesystem::path& file, const ClothData& data);
+    std::optional<AssetError> SaveClothFile(const std::filesystem::path& file, const ClothData& data, bool replace = true);
     // The binding problem the engine reports, or empty when the asset fits the mesh section.
     std::string BindingProblem(const ClothData& data, AssetID meshID, const MeshData& mesh, uint32_t section, std::optional<bool> result = {});
     // "Section n  (slot name)" for each section of the mesh.
@@ -281,7 +281,8 @@ namespace Kans::SecondaryMotionEditing
     std::filesystem::path ProjectPresetDirectory(const std::filesystem::path& projectRoot);
 
     std::variant<MotionPreset, AssetError> LoadPresetFile(const std::filesystem::path& file, PresetOrigin origin);
-    std::optional<AssetError>              SavePresetFile(const std::filesystem::path& file, const MotionPreset& preset);
+    std::optional<AssetError>              SavePresetFile(const std::filesystem::path& file, const MotionPreset& preset,
+                                                        bool replace = true);
     // Built-ins first (in their file's Order), then the project's by name. A project preset never
     // replaces a built-in of the same name: both are listed, the project one labelled "(project)".
     // Files that fail to load are skipped and reported in `errors`.

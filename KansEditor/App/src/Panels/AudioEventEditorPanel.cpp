@@ -133,27 +133,27 @@ namespace Kans
             m_Status = "Not saved: " + *error;
             return false;
         }
-        auto file = m_File;
-        if (file.empty())
-        {
-            // A new event: the first name free on disk that no other open document uses.
-            std::error_code error;
-            for (int i = 1; file.empty() || std::filesystem::exists(file, error) || (m_Taken && m_Taken(file)); ++i)
-                file = m_NewDirectory / std::filesystem::u8path(m_NewStem + (i == 1 ? "" : " " + std::to_string(i)) +
-                                                                ".audioevent");
-        }
-        if (m_Service && m_Service->IsReadOnly(file))
+        if (m_Service && m_Service->IsReadOnly(m_File.empty() ? m_NewDirectory : m_File))
         {
             m_Status = "Plugin content is read-only.";
             return false;
         }
-        if (auto error = SaveEventFile(file, m_Document.Get()))
+        if (m_File.empty())
+        {
+            auto created = CreateEventFile(m_NewDirectory, m_NewStem, m_Document.Get(), m_Taken);
+            if (const auto* error = std::get_if<AssetError>(&created))
+            {
+                m_Status = error->Message;
+                return false;
+            }
+            m_File = std::get<std::filesystem::path>(std::move(created));
+            m_NewDirectory.clear();
+        }
+        else if (auto error = SaveEventFile(m_File, m_Document.Get()))
         {
             m_Status = error->Message;
             return false;
         }
-        m_File = file;
-        m_NewDirectory.clear();
         m_Document.MarkSaved();
         m_Status = BuildSavedSource(m_Service, m_File);
         return true;

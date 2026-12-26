@@ -1,8 +1,8 @@
-#include <fstream>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Animation/AnimationProduct.h"
 #include "Kans3D/Animation/ContactTracks.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Components/ComponentEditors.h"
 #include "RetargetEditor.h"
@@ -12,22 +12,14 @@
 namespace Kans
 {
     void RetargetEditor::Draw(ComponentUI&                                             ui,
-                              const std::function<void(const std::filesystem::path&)>& saved,
+                              const std::function<void(const std::filesystem::path&)>& save,
                               const std::vector<ClipRetargetSettings>*                 settings)
     {
         using namespace ComponentEditors;
         auto& p       = Profile;
         bool  changed = false;
         if (ImGui::Button("Save"))
-        {
-            std::ofstream file(Path);
-            file << SerializeRetargetProfile(p);
-            file.close();
-            if (file)
-                saved(Path);
-            else
-                Status = "Save failed";
-        }
+            save(Path);
         ImGui::SameLine();
         bool exportClip = ImGui::Button("Export retargeted clip");
         ImGui::TextWrapped("%s", Status.c_str());
@@ -92,14 +84,13 @@ namespace Kans
                             auto  path  = Path;
                             path.replace_extension(".animclip");
                             for (int i = 2; std::filesystem::exists(path); ++i)
-                                path = Path.parent_path() / (Path.stem().string() + std::to_string(i) + ".animclip");
-                            std::ofstream file(path, std::ios::binary);
-                            file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-                            file.close();
-                            if (file)
-                                saved(path);
+                                path = Path.parent_path() /
+                                       std::filesystem::u8path(Path.stem().u8string() + std::to_string(i) + ".animclip");
+                            const auto written = WriteProductFile(path, bytes);
+                            if (const auto* error = std::get_if<AssetError>(&written))
+                                Status = error->Message;
                             else
-                                Status = "Export failed";
+                                save(path);
                         }
                     }
                     if (Playing && clip.Duration > 0)

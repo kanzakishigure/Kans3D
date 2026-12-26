@@ -42,6 +42,19 @@
 
 namespace Kans
 {
+    template<typename Panel>
+    void EditorLayer::OpenPanelDocument(Panel& panel, const std::string& id, const std::filesystem::path& file)
+    {
+        if (SameEditorSource(panel.GetFile(), file))
+            return m_Panels.Open(id);
+        ConfirmDocuments("opening " + file.filename().u8string(), [this, &panel, id, file] {
+            if (panel.Open(file, true))
+                m_Panels.Open(id);
+            else
+                Record(AssetError {AssetErrorCode::InvalidData, panel.GetStatus()});
+        }, id);
+    }
+
     std::optional<std::string> EditorLayer::OpenProject()
     {
         // Failures stop the startup: the splash shows them with a way back to the Hub.
@@ -154,17 +167,9 @@ namespace Kans
             else if (path.extension() == ".material")
                 OpenMaterial(path);
             else if (path.extension() == ".matparams")
-            {
-                m_MaterialParameterCollectionPanel.Open(path);
-                m_Panels.Open(PanelID::MaterialParameterCollections);
-            }
+                OpenPanelDocument(m_MaterialParameterCollectionPanel, PanelID::MaterialParameterCollections, path);
             else if (path.extension() == ".rendertexture")
-            {
-                if (m_RenderTexturePanel.IsDirty())
-                    m_RenderTexturePanel.Save();
-                if (m_RenderTexturePanel.Open(path))
-                    m_Panels.Open(PanelID::RenderTexture);
-            }
+                OpenPanelDocument(m_RenderTexturePanel, PanelID::RenderTexture, path);
             else if (path.extension() == ".physmat")
                 OpenPhysicsMaterial(path);
             else if (path.extension() == ".audiobus")
@@ -182,30 +187,15 @@ namespace Kans
                     Record(AssetError {AssetErrorCode::InvalidData, m_AudioEvents.LastError()});
             }
             else if (path.extension() == ".musicset")
-            {
-                if (m_MusicSetPanel.Open(path))
-                    m_Panels.Open(PanelID::MusicSet);
-                else
-                    Record(AssetError {AssetErrorCode::InvalidData, m_MusicSetPanel.GetStatus()});
-            }
+                OpenPanelDocument(m_MusicSetPanel, PanelID::MusicSet, path);
             else if (path.extension() == ".retarget")
                 OpenRetarget(path);
             else if (path.extension() == ".volume")
                 OpenVolumeProfile(path);
             else if (path.extension() == ".audioattenuation")
-            {
-                if (m_AudioAttenuationPanel.Open(path))
-                    m_Panels.Open(PanelID::AudioAttenuation);
-                else
-                    Record(AssetError {AssetErrorCode::InvalidData, m_AudioAttenuationPanel.GetStatus()});
-            }
+                OpenPanelDocument(m_AudioAttenuationPanel, PanelID::AudioAttenuation, path);
             else if (path.extension() == ".action")
-            {
-                if (m_ActionMarkersPanel.Open(path))
-                    m_Panels.Open(PanelID::ActionMarkers);
-                else
-                    Record(AssetError {AssetErrorCode::InvalidData, m_ActionMarkersPanel.GetStatus()});
-            }
+                OpenPanelDocument(m_ActionMarkersPanel, PanelID::ActionMarkers, path);
             else if (path.extension() == ".vfxmodule")
                 OpenVfxModule(path);
             else if (path.extension() == ".vfxsystem" || path.extension() == ".vfxemitter")
@@ -239,10 +229,13 @@ namespace Kans
                 ImGui::SetNextItemOpen(true);
             if (!path.empty() && CaptureControls::Tree("Edit inline"))
             {
-                if (path != m_VolumePath)
+                // Opening the tree is a request. Leaving it expanded after Cancel is not.
+                if (!SameEditorSource(m_VolumePath, path) && ImGui::IsItemToggledOpen())
                     OpenVolumeProfile(path, true);
-                if (path == m_VolumePath)
+                if (SameEditorSource(m_VolumePath, path))
                     DrawVolumeProfile(true);
+                else if (ImGui::SmallButton("Edit this profile"))
+                    OpenVolumeProfile(path, true);
                 ImGui::TreePop();
             }
         };
@@ -531,12 +524,9 @@ namespace Kans
             return assets.back();
         };
         const auto writeText = [](Folder folder, Stem stem, const char* extension, const std::string& text) -> File {
-            const auto    file = folder / std::filesystem::u8path(stem + extension);
-            std::ofstream output(file, std::ios::binary);
-            output << text;
-            output.close();
-            if (!output)
-                return AssetError {AssetErrorCode::IoError, "Cannot write " + file.u8string()};
+            const auto file = folder / std::filesystem::u8path(stem + extension);
+            if (auto failure = WriteEditorSource(file, text, false))
+                return *failure;
             return file;
         };
         const auto writeSource = [writeText](Folder                                      folder,
@@ -553,9 +543,10 @@ namespace Kans
         });
         assets.push_back({ICON_FA_CODE, "C# Script", "NewScript", ".cs", m_CreateScriptFile});
         assets.push_back({ICON_FA_PALETTE, "Material", "NewMaterial", ".material", [this](Folder folder, Stem stem) {
-                              const auto error = m_MaterialEditor.Create(folder, stem);
+                              std::filesystem::path file;
+                              const auto error = m_MaterialEditor.Create(folder, stem, &file);
                               if (!error)
-                                  m_SceneAssetImports.Request({folder / std::filesystem::u8path(stem + ".material")});
+                                  m_SceneAssetImports.Request({file});
                               return error.value_or("");
                           }});
         add(ICON_FA_SLIDERS, "Material Parameter Collection", "NewMaterialParameters", ".matparams",
@@ -665,14 +656,65 @@ namespace Kans
 
     void EditorLayer::OpenRetarget(const std::filesystem::path& path)
     {
+        if (SameEditorSource(m_Retarget.Path, path))
+            return m_Panels.Open(PanelID::Retarget);
+        ConfirmDocuments("opening " + path.filename().u8string(), [this, path] {
+            if (LoadRetarget(path))
+                m_Panels.Open(PanelID::Retarget);
+        }, PanelID::Retarget);
+    }
+
+    bool EditorLayer::LoadRetarget(const std::filesystem::path& path)
+    {
         std::ifstream file(path);
-        auto          data = ParseRetargetProfile(std::string(std::istreambuf_iterator<char>(file), {}));
+        if (!file)
+        {
+            Record(AssetError {AssetErrorCode::IoError, "Cannot read " + path.filename().u8string()});
+            return false;
+        }
+        auto data = ParseRetargetProfile(std::string(std::istreambuf_iterator<char>(file), {}));
         if (auto* error = std::get_if<AssetError>(&data))
-            return Record(*error);
+        {
+            Record(*error);
+            return false;
+        }
         m_Retarget         = {};
         m_Retarget.Path    = path;
         m_Retarget.Profile = std::get<RetargetProfileData>(std::move(data));
-        m_Panels.Open(PanelID::Retarget);
+        m_SavedRetarget    = SerializeRetargetProfile(m_Retarget.Profile);
+        return true;
+    }
+
+    bool EditorLayer::IsRetargetDirty() const
+    {
+        return !m_Retarget.Path.empty() && SerializeRetargetProfile(m_Retarget.Profile) != m_SavedRetarget;
+    }
+
+    bool EditorLayer::SaveRetarget()
+    {
+        if (m_AssetImports && m_AssetImports->IsReadOnly(m_Retarget.Path))
+        {
+            m_Retarget.Status = "Plugin content is read-only.";
+            Record(AssetError {AssetErrorCode::IoError, m_Retarget.Status});
+            return false;
+        }
+        auto text = SerializeRetargetProfile(m_Retarget.Profile);
+        auto validated = ParseRetargetProfile(text);
+        if (const auto* error = std::get_if<AssetError>(&validated))
+        {
+            m_Retarget.Status = error->Message;
+            Record(*error);
+            return false;
+        }
+        if (auto error = WriteEditorSource(m_Retarget.Path, text))
+        {
+            m_Retarget.Status = error->Message;
+            Record(*error);
+            return false;
+        }
+        m_SavedRetarget = std::move(text);
+        m_Retarget.Status = BuildSavedSource(m_AssetImports.get(), m_Retarget.Path);
+        return true;
     }
     void EditorLayer::DrawRetarget()
     {
@@ -685,41 +727,116 @@ namespace Kans
         m_Retarget.Draw(
             m_PropertiesPanel,
             [this](const auto& path) {
-                m_Retarget.Status = BuildSavedSource(m_AssetImports.get(), path);
+                if (path == m_Retarget.Path)
+                {
+                    if (!SaveRetarget())
+                        return;
+                }
+                else
+                    m_Retarget.Status = BuildSavedSource(m_AssetImports.get(), path);
                 m_ContentBrowserPanel.Reveal(path);
             },
             contacts);
     }
     void EditorLayer::OpenVolumeProfile(const std::filesystem::path& file, bool inlineEdit)
     {
+        if (SameEditorSource(m_VolumePath, file))
+        {
+            if (!inlineEdit)
+                m_Panels.Open(PanelID::VolumeProfile);
+            return;
+        }
+        ConfirmDocuments("opening " + file.filename().u8string(), [this, file, inlineEdit] {
+            if (LoadVolumeProfile(file) && !inlineEdit)
+                m_Panels.Open(PanelID::VolumeProfile);
+        }, PanelID::VolumeProfile);
+    }
+
+    bool EditorLayer::LoadVolumeProfile(const std::filesystem::path& file)
+    {
         std::ifstream input(file);
+        if (!input)
+        {
+            Record(AssetError {AssetErrorCode::IoError, "Cannot read " + file.filename().u8string()});
+            return false;
+        }
         auto result = ParseVolumeProfile(std::string(std::istreambuf_iterator<char>(input), {}));
         if (auto* error = std::get_if<AssetError>(&result))
-            return Record(*error);
+        {
+            Record(*error);
+            return false;
+        }
         m_VolumeProfile = std::get<VolumeProfileData>(std::move(result));
+        m_SavedVolume = m_VolumeProfile;
         m_VolumePath = file;
         m_VolumeStatus.clear();
-        if (!inlineEdit)
-            m_Panels.Open(PanelID::VolumeProfile);
+        return true;
+    }
+
+    bool EditorLayer::IsVolumeDirty() const
+    {
+        return !m_VolumePath.empty() && (m_VolumeProfile.Overrides != m_SavedVolume.Overrides ||
+                                         m_VolumeProfile.Unknown != m_SavedVolume.Unknown);
+    }
+
+    bool EditorLayer::SaveVolumeProfile()
+    {
+        if (m_AssetImports && m_AssetImports->IsReadOnly(m_VolumePath))
+        {
+            m_VolumeStatus = "Plugin content is read-only.";
+            Record(AssetError {AssetErrorCode::IoError, m_VolumeStatus});
+            return false;
+        }
+        auto data = m_VolumeProfile;
+        data.Validate();
+        if (auto error = WriteEditorSource(m_VolumePath, SerializeVolumeProfile(data)))
+        {
+            m_VolumeStatus = error->Message;
+            Record(*error);
+            return false;
+        }
+        m_VolumeProfile = std::move(data);
+        m_SavedVolume = m_VolumeProfile;
+        m_VolumeStatus = BuildSavedSource(m_AssetImports.get(), m_VolumePath);
+        return true;
     }
 
     AssetID EditorLayer::CreateVolumeProfile(const std::filesystem::path& directory, bool inlineEdit)
     {
         if (!m_AssetImports)
             return {};
+        // The picker must return the new field value during this frame. It cannot hold an
+        // entity's component reference across a confirmation dialog.
+        if (IsVolumeDirty())
+        {
+            m_VolumeStatus = "Save this profile before creating another one.";
+            Record(AssetError {AssetErrorCode::InvalidArgument, m_VolumeStatus});
+            m_Panels.Open(PanelID::VolumeProfile);
+            return {};
+        }
+        if (m_AssetImports->IsReadOnly(directory))
+        {
+            Record(AssetError {AssetErrorCode::IoError, "Plugin content is read-only."});
+            return {};
+        }
         auto file = ComponentEditors::NewVolumeProfileFile(directory);
         if (file.empty())
+        {
+            Record(AssetError {AssetErrorCode::IoError, "Cannot create a volume profile in " + directory.u8string()});
             return {};
+        }
+        const auto source = FindSource(*m_AssetImports, file);
+        if (const auto* error = std::get_if<AssetError>(&source))
+        {
+            Record(*error);
+            return {};
+        }
         OpenVolumeProfile(file, inlineEdit);
+        if (!SameEditorSource(m_VolumePath, file))
+            return {};
         m_VolumeStatus = BuildSavedSource(m_AssetImports.get(), file);
         m_ContentBrowserPanel.Reveal(file);
-        auto sources = m_AssetImports->GetSources();
-        if (auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
-            for (const auto& source : *list)
-                if (source.Exists && std::filesystem::weakly_canonical(m_AssetImports->ResolveSourcePath(source.Path)) ==
-                                         std::filesystem::weakly_canonical(file))
-                    return AssetID(source.sourceAssetID, 1);
-        return {};
+        return AssetID(std::get<SourceAssetMetadata>(source).sourceAssetID, 1);
     }
 
     void EditorLayer::DrawVolumeProfile(bool inlineEdit)
@@ -729,15 +846,9 @@ namespace Kans
             ImGui::TextDisabled("Open a volume profile");
             return;
         }
-        ImGui::TextUnformatted(m_VolumePath.filename().string().c_str());
+        ImGui::Text("%s%s", m_VolumePath.filename().u8string().c_str(), IsVolumeDirty() ? " *" : "");
         if (ImGui::Button("Save"))
-        {
-            m_VolumeProfile.Validate();
-            std::ofstream stream(m_VolumePath);
-            stream << SerializeVolumeProfile(m_VolumeProfile);
-            stream.close();
-            m_VolumeStatus = stream ? BuildSavedSource(m_AssetImports.get(), m_VolumePath) : "Save failed";
-        }
+            SaveVolumeProfile();
         ImGui::SameLine();
         ImGui::TextUnformatted(m_VolumeStatus.c_str());
         if (inlineEdit || PropertyGrid::BeginCard("VolumeProfile", ICON_FA_CUBE, "Volume Profile"))
@@ -765,8 +876,7 @@ namespace Kans
             return Record(*error);
         const auto file = std::get<std::filesystem::path>(created);
         BuildSavedSource(m_AssetImports.get(), file);
-        if (m_MusicSetPanel.Open(file))
-            m_Panels.Open(PanelID::MusicSet);
+        OpenPanelDocument(m_MusicSetPanel, PanelID::MusicSet, file);
         m_ContentBrowserPanel.Reveal(file);
     }
 
@@ -811,6 +921,8 @@ namespace Kans
     {
         if (!m_AssetImports || !m_ActiveScene)
             return;
+        if (m_Play.IsActive())
+            return Record(AssetError {AssetErrorCode::InvalidArgument, "Stop Play or Simulate before placing assets."});
         if (AudioEditing::IsAudioFile(file))
         {
             PlaceAudio(file, parent, position);
@@ -842,17 +954,14 @@ namespace Kans
             return;
         }
         // Always build: it is quick when up to date and picks up edited sources.
-        m_PendingPlacement         = *source;
-        m_PendingPlacementParent   = parent ? parent.GetUUID() : UUID(0);
-        m_PendingPlacementPosition = position;
         AssetBuildOptions options;
         options.Target = EditorAssetTarget;
         auto started   = m_AssetImports->Start(*source, options);
         if (const auto* failure = std::get_if<AssetError>(&started))
-        {
-            Record(*failure);
-            m_PendingPlacement.reset();
-        }
+            return Record(*failure);
+        m_PendingPlacement         = *source;
+        m_PendingPlacementParent   = parent ? parent.GetUUID() : UUID(0);
+        m_PendingPlacementPosition = position;
     }
 
     void EditorLayer::DropAssets(const std::filesystem::path& file, Entity parent, std::optional<glm::vec3> position)
@@ -872,7 +981,7 @@ namespace Kans
 
     void EditorLayer::PlaceNextDrop()
     {
-        if (m_Drops.empty() || !m_AssetImports || !m_ActiveScene || m_PendingPlacement)
+        if (m_Drops.empty() || !m_AssetImports || !m_ActiveScene || m_PendingPlacement || m_Play.IsActive())
             return;
         auto snapshot = m_AssetImports->GetSnapshot();
         if (const auto* state = std::get_if<EditorAssetImportSnapshot>(&snapshot);
@@ -880,7 +989,10 @@ namespace Kans
             return;
         const auto drop = std::move(m_Drops.front());
         m_Drops.pop_front();
-        PlaceAsset(drop.File, m_ActiveScene->GetEntityByUUID(drop.Parent), drop.Position);
+        const auto parent = m_ActiveScene->GetEntityByUUID(drop.Parent);
+        if (drop.Parent && !parent)
+            return Record(AssetError {AssetErrorCode::NotFound, "The parent of " + drop.File.filename().u8string() + " was deleted."});
+        PlaceAsset(drop.File, parent, drop.Position);
     }
 
     void EditorLayer::PlaceAudio(const std::filesystem::path& file, Entity parent, std::optional<glm::vec3> position)
@@ -891,20 +1003,27 @@ namespace Kans
 
     void EditorLayer::PlacePendingAudio()
     {
-        if (!m_AssetImports || !m_ActiveScene)
+        if (!m_AssetImports || !m_ActiveScene || m_Play.IsActive() || m_PendingAudio.empty())
             return;
         auto        snapshot = m_AssetImports->GetSnapshot();
         const auto* state    = std::get_if<EditorAssetImportSnapshot>(&snapshot);
         bool        busy     = !state || state->State == EditorAssetImportState::Building;
         for (auto it = m_PendingAudio.begin(); it != m_PendingAudio.end();)
         {
+            const auto parent = m_ActiveScene->GetEntityByUUID(it->Parent);
+            if (it->Parent && !parent)
+            {
+                Record(AssetError {AssetErrorCode::NotFound, "The parent of " + it->File.filename().u8string() + " was deleted."});
+                it = m_PendingAudio.erase(it);
+                continue;
+            }
             // The clip keeps its ID through reimports, so a published one is placed at once.
             if (const AssetID clip = FindPublished(it->File, AssetType::AudioClip); clip.IsValid())
             {
                 Entity entity = AudioEditing::PlaceAudioSource(*m_ActiveScene,
                                                                clip,
                                                                it->File.stem().u8string(),
-                                                               m_ActiveScene->GetEntityByUUID(it->Parent),
+                                                               parent,
                                                                it->Position);
                 m_HierarchyPanel.SetSelected(entity);
                 it = m_PendingAudio.erase(it);
@@ -1131,43 +1250,46 @@ namespace Kans
     std::filesystem::path
     EditorLayer::WriteMaterialInstance(AssetID parent, const std::filesystem::path& directory, const std::string& stem)
     {
-        std::filesystem::path target;
-        for (int index = 0; index < 1000; ++index)
+        if (!m_AssetImports || directory.empty() || m_AssetImports->IsReadOnly(directory))
         {
-            target = directory / (stem + "_Instance" + (index ? std::to_string(index) : std::string()) + ".material");
-            std::error_code error;
-            if (!std::filesystem::exists(target, error))
-                break;
+            Record(AssetError {AssetErrorCode::InvalidArgument, "Choose a writable folder in the project."});
+            return {};
         }
-        MaterialSource source;
-        source.Name   = target.stem().u8string();
-        source.Parent = parent;
+        auto created = MaterialEditorPanel::CreateSource(directory, stem + "_Instance", parent);
+        if (const auto* error = std::get_if<AssetError>(&created))
         {
-            std::ofstream output(target, std::ios::binary | std::ios::trunc);
-            output << SerializeMaterialSource(source);
-            if (!output)
-            {
-                Record(AssetError {AssetErrorCode::IoError, "Cannot write " + target.u8string()});
-                return {};
-            }
+            Record(*error);
+            return {};
         }
-        Record(m_AssetImports->RefreshSources());
-        auto sources = m_AssetImports->GetSources();
-        if (const auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
-        {
-            std::error_code error;
-            for (const auto& meta : *list)
-                if (std::filesystem::weakly_canonical(m_AssetImports->ResolveSourcePath(meta.Path), error) ==
-                    std::filesystem::weakly_canonical(target, error))
-                {
-                    AssetBuildOptions options;
-                    options.Target = EditorAssetTarget;
-                    if (auto started = m_AssetImports->Start(meta.sourceAssetID, options);
-                        std::holds_alternative<AssetError>(started))
-                        Record(std::get<AssetError>(started));
-                }
-        }
+        const auto target = std::get<std::filesystem::path>(created);
+        Record(StartSavedSource(*m_AssetImports, target));
         m_ContentBrowserPanel.Refresh();
+        return target;
+    }
+
+    std::optional<EditorLayer::SlotTarget> EditorLayer::ReadSlot(Entity part, uint32_t slot)
+    {
+        if (!part)
+            return std::nullopt;
+        SlotTarget target {part.GetUUID(), slot};
+        if (part.HasComponent<MeshComponent>())
+        {
+            const auto& mesh = part.GetComponent<MeshComponent>();
+            target.Mesh = mesh.Mesh;
+            if (slot < mesh.Materials.size())
+                target.PreviousMaterial = mesh.Materials[slot];
+        }
+        else if (part.HasComponent<EditableMeshComponent>())
+        {
+            const auto& mesh = part.GetComponent<EditableMeshComponent>();
+            if (slot >= MaterialSlotCount(mesh))
+                return std::nullopt;
+            target.Editable = true;
+            if (slot < mesh.Materials.size())
+                target.PreviousMaterial = mesh.Materials[slot];
+        }
+        else
+            return std::nullopt;
         return target;
     }
 
@@ -1175,6 +1297,8 @@ namespace Kans
     {
         if (!m_AssetImports)
             return;
+        if (m_Play.IsActive())
+            return Record(AssetError {AssetErrorCode::InvalidArgument, "Stop Play or Simulate before assigning materials."});
         // A material inside a model is named after the model and the material.
         std::string stem = source.stem().u8string();
         if (source.extension() != ".material" && m_Assets)
@@ -1187,28 +1311,56 @@ namespace Kans
                         c = '_';
                 stem += "_" + name;
             }
-        const auto target = WriteMaterialInstance(parent, source.parent_path(), stem);
+        const bool plugin = m_AssetImports->IsReadOnly(source);
+        const auto directory = plugin ? m_AssetImports->GetConfig().AssetDirectory : source.parent_path();
+        const auto target = WriteMaterialInstance(parent, directory, stem);
         if (target.empty())
             return;
-        m_PendingSlotInstances.push_back({target, parts});
+        if (plugin)
+            m_ContentBrowserPanel.Reveal(target);
+        // A second creation supersedes only the overlapping slots of an earlier request.
+        for (auto& pending : m_PendingSlotInstances)
+        {
+            auto& targets = pending.Targets;
+            targets.erase(std::remove_if(targets.begin(), targets.end(), [&](const SlotTarget& old) {
+                return std::find(parts.begin(), parts.end(), std::make_pair(old.Part, old.Slot)) != parts.end();
+            }), targets.end());
+        }
+        PendingSlotInstance pending {target, {}};
+        if (m_ActiveScene)
+            for (const auto& [id, slot] : parts)
+                if (auto state = ReadSlot(m_ActiveScene->GetEntityByUUID(id), slot))
+                    pending.Targets.push_back(*state);
+        m_PendingSlotInstances.push_back(std::move(pending));
         OpenMaterial(target);
     }
 
     void EditorLayer::AssignPendingSlotInstances()
     {
-        auto assigned = [&](const auto& pending) {
-            const AssetID instance = FindAsset(pending.first, AssetType::Material);
+        if (!m_ActiveScene || m_Play.IsActive())
+            return;
+        bool changed = false;
+        auto assigned = [&](const PendingSlotInstance& pending) {
+            if (pending.Targets.empty())
+                return true;
+            const AssetID instance = FindAsset(pending.File, AssetType::Material);
             if (!instance.IsValid())
                 return false;
-            if (m_ActiveScene)
-                for (const auto& [id, slot] : pending.second)
-                    if (Entity entity = m_ActiveScene->GetEntityByUUID(id))
-                        AssignMaterial(*m_ActiveScene, entity, slot, instance);
+            for (const auto& target : pending.Targets)
+            {
+                const Entity part = m_ActiveScene->GetEntityByUUID(target.Part);
+                const auto current = ReadSlot(part, target.Slot);
+                if (current && current->Editable == target.Editable && current->Mesh == target.Mesh &&
+                    current->PreviousMaterial == target.PreviousMaterial)
+                    changed |= AssignMaterial(*m_ActiveScene, part, target.Slot, instance);
+            }
             return true;
         };
         m_PendingSlotInstances.erase(
             std::remove_if(m_PendingSlotInstances.begin(), m_PendingSlotInstances.end(), assigned),
             m_PendingSlotInstances.end());
+        if (changed)
+            m_History.Record(*m_ActiveScene);
     }
 
     bool EditorLayer::BakeProbes(UUID only, bool start, bool volume)
@@ -1382,13 +1534,26 @@ namespace Kans
 
     void EditorLayer::PlacePendingModel()
     {
-        if (!m_PendingPlacement || !m_ActiveScene)
+        if (!m_PendingPlacement || !m_ActiveScene || !m_AssetImports || m_Play.IsActive())
+            return;
+        // Stop may restore the edit scene before the importer has published this drop.
+        const auto snapshot = m_AssetImports->GetSnapshot();
+        if (const auto* failure = std::get_if<AssetError>(&snapshot))
+            return Record(*failure);
+        const auto& state = std::get<EditorAssetImportSnapshot>(snapshot);
+        if (state.State == EditorAssetImportState::Building)
             return;
         const auto source = *m_PendingPlacement;
+        const auto parent = std::exchange(m_PendingPlacementParent, UUID(0));
+        const auto position = std::exchange(m_PendingPlacementPosition, {});
         m_PendingPlacement.reset();
+        if (state.Source == source && state.Error)
+            return Record(*state.Error);
         const AssetID model = FindPublishedModel(source);
         if (!model.IsValid())
-            return; // The import failed; the import panel shows why.
+            return Record(AssetError {AssetErrorCode::NotFound, "The import did not produce a model."});
+        if (parent && !m_ActiveScene->GetEntityByUUID(parent))
+            return Record(AssetError {AssetErrorCode::NotFound, "The model's parent was deleted."});
         std::string name = "Model";
         if (auto  sources = m_AssetImports->GetSources();
             auto* list    = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
@@ -1396,17 +1561,15 @@ namespace Kans
                 if (metadata.sourceAssetID == source)
                     name = metadata.Path.GetPath().stem().u8string();
         // The instance's parts appear once the prefab system has the prefab's data.
-        auto entity = m_ActiveScene->InstantiatePrefab(model, {}, m_PendingPlacementParent);
+        auto entity = m_ActiveScene->InstantiatePrefab(model, {}, parent);
         entity.GetComponent<TagComponent>().Tag = name;
-        if (m_PendingPlacementPosition)
+        if (position)
         {
             // Keep the model's world position under the parent.
             glm::mat4 world = m_ActiveScene->GetWorldTransform(entity);
-            world[3]        = glm::vec4(*m_PendingPlacementPosition, 1.0f);
+            world[3]        = glm::vec4(*position, 1.0f);
             m_ActiveScene->SetWorldTransform(entity, world);
         }
-        m_PendingPlacementParent = 0;
-        m_PendingPlacementPosition.reset();
         m_HierarchyPanel.SetSelected(entity);
     }
 
@@ -1490,6 +1653,8 @@ namespace Kans
         KANS_PROFILE_SCOPE("Activate scene");
         if (!scene || !m_Viewport)
             return AssetError {AssetErrorCode::InvalidArgument, "Scene/renderer unavailable"};
+        if (!FinishClothPaint())
+            return AssetError {AssetErrorCode::InvalidArgument, m_SceneFileError};
         const auto viewport = m_Viewport->GetSize();
         scene->OnViewportResize(std::max(1u, viewport.x), std::max(1u, viewport.y));
         SaveViewState(); // The scene being left keeps its camera.
@@ -1499,9 +1664,14 @@ namespace Kans
             m_Play.Discard(*m_ActiveScene);
             m_ActiveScene->SetAudioEngine(nullptr); // The new scene takes it on the next update.
         }
-        m_PendingAudio.clear(); // Its parents belong to the scene being left.
+        // A pending assignment belongs to this edit scene, even when the next one reuses its UUIDs.
+        m_PropertiesPanel.ClearPendingPicks();
+        m_PendingPlacement.reset();
+        m_PendingPlacementParent = 0;
+        m_PendingPlacementPosition.reset();
+        m_PendingSlotInstances.clear();
+        m_PendingAudio.clear();
         m_Drops.clear();
-        FinishClothPaint();
         m_PendingCloth.clear();
         m_VideoPreview.End();
         m_PendingVideoTargets.Clear();
@@ -1653,7 +1823,8 @@ namespace Kans
         auto activate = [this, scene = std::move(scene), path]() mutable {
             Record(FinishOpenScene(std::move(scene), std::move(path)));
         };
-        if (m_History.Version() != m_SceneOpenVersion || m_EditPending)
+        CommitSceneEdits();
+        if (m_History.Version() != m_SceneOpenVersion || m_ViewportPanel.GetClothPaint().IsDirty())
             ConfirmDiscard("opening " + path.filename().u8string(), std::move(activate));
         else
             activate();
@@ -1705,7 +1876,7 @@ namespace Kans
             return AssetError {AssetErrorCode::InvalidArgument, "Plugin content is read-only"};
         if (m_Play.IsActive())
             return AssetError {AssetErrorCode::InvalidArgument, "Stop play mode before saving the scene"};
-        m_TimelinePanel.StopPreview(); // Saves the scene, not a previewed frame.
+        CommitSceneEdits();
         auto resolved = SceneFilePath(m_AssetImports.get(), path);
         if (const auto* error = std::get_if<AssetError>(&resolved))
             return *error;
@@ -1773,18 +1944,144 @@ namespace Kans
             Record(SaveScene(m_ScenePath));
     }
 
-    void EditorLayer::ConfirmDiscard(std::string what, std::function<void()> action)
+    std::vector<EditorLayer::DirtyDocument> EditorLayer::DirtyDocuments(const std::string& panel, bool closingPanel)
+    {
+        std::vector<DirtyDocument> documents;
+        const auto include = [&](const char* id) { return panel.empty() || panel == id; };
+        const auto reload = [](auto& editor) { return editor.Open(editor.GetFile(), true); };
+        const auto discard = [](auto& editor) { return editor.Discard(); };
+        const auto standalone = [&](const char* id, auto& editor, auto restore) {
+            if (!include(id) || !editor.IsDirty())
+                return;
+            const auto name = editor.GetFile().empty() ? "the new mixer layout" : editor.GetFile().filename().u8string();
+            documents.push_back({name, [this, &editor, id] {
+                if (editor.Save())
+                    return true;
+                m_Panels.Open(id);
+                Record(AssetError {AssetErrorCode::IoError, editor.GetStatus()});
+                return false;
+            }});
+            if (closingPanel)
+                documents.back().Discard = [this, &editor, restore] {
+                    if (restore(editor))
+                        return true;
+                    Record(AssetError {AssetErrorCode::IoError, editor.GetStatus()});
+                    return false;
+                };
+        };
+        standalone(PanelID::PhysicsMaterial, m_PhysicsMaterialPanel, reload);
+        standalone(PanelID::RenderTexture, m_RenderTexturePanel, reload);
+        standalone(PanelID::MaterialParameterCollections, m_MaterialParameterCollectionPanel, reload);
+        standalone(PanelID::AudioMixer, m_AudioMixerPanel, discard);
+        standalone(PanelID::MusicSet, m_MusicSetPanel, reload);
+        standalone(PanelID::AudioAttenuation, m_AudioAttenuationPanel, reload);
+        standalone(PanelID::ActionMarkers, m_ActionMarkersPanel, reload);
+        standalone(PanelID::ProjectSettings, m_ProjectSettingsPanel, discard);
+        if (include(PanelID::AssetImporter) && m_ProductImportPanel.IsDirty())
+        {
+            documents.push_back({m_ProductImportPanel.SelectedFile().filename().u8string() + " import settings", [this] {
+                if (m_ProductImportPanel.Save())
+                    return true;
+                m_Panels.Open(PanelID::AssetImporter);
+                Record(AssetError {AssetErrorCode::IoError, m_ProductImportPanel.GetError()});
+                return false;
+            }});
+            if (closingPanel)
+                documents.back().Discard = [this] {
+                    m_ProductImportPanel.Discard();
+                    return true;
+                };
+        }
+        if (include(PanelID::VolumeProfile) && IsVolumeDirty())
+        {
+            documents.push_back({m_VolumePath.filename().u8string(), [this] { return SaveVolumeProfile(); }});
+            if (closingPanel)
+                documents.back().Discard = [this] { return LoadVolumeProfile(m_VolumePath); };
+        }
+        if (include(PanelID::Retarget) && IsRetargetDirty())
+        {
+            documents.push_back({m_Retarget.Path.filename().u8string(), [this] { return SaveRetarget(); }});
+            if (closingPanel)
+                documents.back().Discard = [this, path = m_Retarget.Path] { return LoadRetarget(path); };
+        }
+        if (include(PanelID::Timeline) && m_TimelinePanel.IsDirty())
+        {
+            documents.push_back({"the timeline", [this] {
+                m_TimelinePanel.Save();
+                if (!m_TimelinePanel.IsDirty())
+                    return true;
+                m_Panels.Open(PanelID::Timeline);
+                Record(AssetError {AssetErrorCode::IoError, m_TimelinePanel.GetStatus()});
+                return false;
+            }});
+            if (closingPanel)
+                documents.back().Discard = [this] {
+                    m_TimelinePanel.StopPreview();
+                    return true;
+                };
+        }
+        if (panel.empty())
+            for (auto* window : AssetEditors())
+                for (auto* tab : window->FileDocuments<AssetEditorDocument>())
+                    if (tab->IsDirty())
+                    {
+                        const auto file = tab->GetFile();
+                        documents.push_back({file.filename().u8string(), [this, window, file] {
+                            // Resolve again after the dialog. Tabs may have moved or closed in another host.
+                            auto* current = window->Find(file);
+                            if (current && current->Save())
+                                return true;
+                            window->Focus(file);
+                            Record(AssetError {AssetErrorCode::IoError, "Could not save " + file.filename().u8string()});
+                            return false;
+                        }});
+                    }
+        auto& paint = m_ViewportPanel.GetClothPaint();
+        if (include(PanelID::Viewport) && paint.IsDirty())
+            documents.push_back({paint.Session().GetFile().filename().u8string(), [this, &paint] {
+                if (paint.Save())
+                    return true;
+                Record(AssetError {AssetErrorCode::IoError, paint.Status()});
+                return false;
+            }, [this, &paint] {
+                paint.Cancel(m_ActiveScene.get());
+                return true;
+            }});
+        return documents;
+    }
+
+    void EditorLayer::ConfirmDocuments(std::string what, std::function<void()> action,
+                                       const std::string& panel, bool closingPanel)
+    {
+        if (m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs())
+            return Record(AssetError {AssetErrorCode::InvalidArgument, "Skipped " + what + ". A dialog is open."});
+        auto documents = DirtyDocuments(panel, closingPanel);
+        // Use the same save/discard/cancel continuation for each open document. Neither Cancel nor
+        // a failed save advances to the next prompt.
+        for (auto it = documents.rbegin(); it != documents.rend(); ++it)
+            action = [this, what, document = std::move(*it), next = std::move(action)]() mutable {
+                m_PromptDocument = std::move(document);
+                m_Unsaved.Request(true, what, std::move(next));
+                m_UnsavedPromptRequested = true;
+            };
+        action();
+    }
+
+    void EditorLayer::ConfirmDiscard(std::string what, std::function<void()> action, bool allDocuments)
     {
         // Play mode edits a copy; stopping restores the scene whose changes are at stake.
         if (m_Play.IsActive())
             StopPlay();
-        m_Unsaved.Request(m_History.IsModified(), std::move(what), std::move(action));
-        m_UnsavedPromptRequested = m_Unsaved.Asking();
+        ConfirmDocuments(what, [this, what, action = std::move(action)]() mutable {
+            CommitSceneEdits();
+            m_Unsaved.Request(m_History.IsModified(), what, std::move(action));
+            m_UnsavedPromptRequested = m_Unsaved.Asking();
+        }, allDocuments ? "" : PanelID::Viewport);
     }
 
     void EditorLayer::DrawUnsavedPrompt()
     {
-        if (m_UnsavedPromptRequested)
+        if (m_UnsavedPromptRequested || (m_Unsaved.Asking() && !ImGui::IsPopupOpen("Unsaved Changes")))
         {
             ImGui::OpenPopup("Unsaved Changes");
             m_UnsavedPromptRequested = false;
@@ -1793,8 +2090,10 @@ namespace Kans
         if (!ImGui::BeginPopupModal("Unsaved Changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
             return;
         const auto scene = m_ScenePath.empty() ? std::string("the untitled scene") : m_ScenePath.filename().u8string();
-        ImGui::Text("Save changes to %s before %s?", scene.c_str(), m_Unsaved.What().c_str());
-        ImGui::TextDisabled("Your changes will be lost if you don't save them.");
+        const auto& name = m_PromptDocument.Save ? m_PromptDocument.Name : scene;
+        ImGui::Text("Save changes to %s before %s?", name.c_str(), m_Unsaved.What().c_str());
+        if (!m_PromptDocument.Save || m_PromptDocument.Discard)
+            ImGui::TextDisabled("Your changes will be lost if you don't save them.");
         ImGui::Dummy({0, EditorTheme::Px(8.0f)});
         std::optional<UnsavedChanges::Choice> choice;
         const ImVec2 button {EditorTheme::Px(110.0f), 0.0f};
@@ -1813,20 +2112,30 @@ namespace Kans
         if (choice)
         {
             ImGui::CloseCurrentPopup();
-            m_Unsaved.Resolve(*choice, [this] {
-                if (m_ScenePath.empty())
-                {
-                    // An untitled scene needs a name first; the action waits for that save.
-                    m_SceneDialog = SceneDialog::Save;
-                    return UnsavedChanges::SaveResult::NeedsPath;
-                }
-                auto saved = SaveScene(m_ScenePath);
-                Record(saved);
-                return std::holds_alternative<std::monostate>(saved) ? UnsavedChanges::SaveResult::Saved :
-                                                                       UnsavedChanges::SaveResult::Failed;
-            });
+            ResolveUnsaved(*choice);
         }
         ImGui::EndPopup();
+    }
+
+    void EditorLayer::ResolveUnsaved(UnsavedChanges::Choice choice)
+    {
+        auto document = std::exchange(m_PromptDocument, {});
+        if (choice == UnsavedChanges::Choice::Discard && document.Discard && !document.Discard())
+            choice = UnsavedChanges::Choice::Cancel;
+        m_Unsaved.Resolve(choice, [this, &document] {
+            if (document.Save)
+                return document.Save() ? UnsavedChanges::SaveResult::Saved : UnsavedChanges::SaveResult::Failed;
+            if (m_ScenePath.empty())
+            {
+                // An untitled scene needs a name first; the action waits for that save.
+                m_SceneDialog = SceneDialog::Save;
+                return UnsavedChanges::SaveResult::NeedsPath;
+            }
+            auto saved = SaveScene(m_ScenePath);
+            Record(saved);
+            return std::holds_alternative<std::monostate>(saved) ? UnsavedChanges::SaveResult::Saved :
+                                                                   UnsavedChanges::SaveResult::Failed;
+        });
     }
 
     void EditorLayer::DrawSceneFileDialogs()
@@ -1860,12 +2169,7 @@ namespace Kans
     }
     void EditorLayer::OpenPhysicsMaterial(const std::filesystem::path& file)
     {
-        if (m_PhysicsMaterialPanel.IsDirty() && m_PhysicsMaterialPanel.GetFile() != file)
-            m_PhysicsMaterialPanel.Save(); // Switching files keeps the edits instead of dropping them.
-        if (m_PhysicsMaterialPanel.Open(file))
-            m_Panels.Open(PanelID::PhysicsMaterial);
-        else
-            Record(AssetError {AssetErrorCode::InvalidData, "Cannot open " + file.filename().u8string()});
+        OpenPanelDocument(m_PhysicsMaterialPanel, PanelID::PhysicsMaterial, file);
     }
 
     void EditorLayer::OpenVfxModule(const std::filesystem::path& file)
@@ -2177,19 +2481,18 @@ namespace Kans
             return Record(*error);
         const auto file = std::get<std::filesystem::path>(created);
         CORE_INFO("{}: {}", file.filename().u8string(), BuildSavedSource(m_AssetImports.get(), file));
-        m_PendingVideoTargets.Add(file, player.GetUUID());
+        m_PendingVideoTargets.Add(file, player.GetUUID(), component.Target, component.Clip);
         m_ContentBrowserPanel.Refresh();
     }
 
     void EditorLayer::AssignPendingVideoTargets()
     {
-        if (!m_ActiveScene || m_PendingVideoTargets.Empty())
+        if (!m_ActiveScene || m_Play.IsActive() || m_PendingVideoTargets.Empty())
             return;
         // The assignment is one undoable step.
         if (m_PendingVideoTargets.Assign(
                 *m_ActiveScene,
-                [this](const std::filesystem::path& file) { return FindPublished(file, AssetType::Texture); }) &&
-            !m_Play.IsActive())
+                [this](const std::filesystem::path& file) { return FindPublished(file, AssetType::Texture); }))
             m_History.Record(*m_ActiveScene);
     }
 } // namespace Kans

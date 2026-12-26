@@ -27,7 +27,8 @@ namespace Kans
         MaterialEditorPanel& Open(const std::filesystem::path& file);
         // Creates a new engine PBR material in `directory` and opens it; the reason when it could not.
         std::optional<std::string> Create(const std::filesystem::path& directory,
-                                          const std::string&           stem = "NewMaterial");
+                                          const std::string&           stem = "NewMaterial",
+                                          std::filesystem::path*       created = nullptr);
         MaterialEditorPanel*       Find(const std::filesystem::path& file) const;
         MaterialEditorPanel*       Active() const;
         MaterialEditorPanel&       GetDocument(size_t index) const;

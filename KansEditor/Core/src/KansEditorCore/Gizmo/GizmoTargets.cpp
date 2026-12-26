@@ -64,22 +64,43 @@ namespace Kans::Gizmo
     void GizmoTargets::Begin(Scene& scene, const std::vector<Entity>& targets)
     {
         m_Targets.clear();
+        m_Scene = &scene;
         for (Entity e : targets)
         {
-            if (!e || !e.HasComponent<TransformComponent>())
+            if (!e || !e.HasComponent<IDComponent, TransformComponent>())
+                continue;
+            const UUID id = e.GetUUID();
+            if (scene.GetEntityByUUID(id) != e)
                 continue;
             const Entity parent = scene.GetParent(e);
-            m_Targets.push_back({e, e.GetComponent<TransformComponent>(), scene.GetWorldTransform(e),
+            m_Targets.push_back({id, e.GetComponent<TransformComponent>(), scene.GetWorldTransform(e),
                                  parent ? scene.GetWorldTransform(parent) : glm::mat4(1.0f)});
         }
+    }
+
+    Entity GizmoTargets::Resolve(const Target& target) const
+    {
+        Entity entity = m_Scene->GetEntityByUUID(target.ID);
+        return entity && entity.HasComponent<TransformComponent>() ? entity : Entity {};
+    }
+
+    bool GizmoTargets::IsActive() const
+    {
+        for (const auto& target : m_Targets)
+            if (Resolve(target))
+                return true;
+        return false;
     }
 
     void GizmoTargets::Apply(const Delta& delta)
     {
         const glm::vec3 pivot = delta.Pivot.Position;
         const glm::mat3 axes  = delta.Pivot.Axes;
-        for (auto& target : m_Targets)
+        for (const auto& target : m_Targets)
         {
+            Entity entity = Resolve(target);
+            if (!entity)
+                continue;
             const glm::vec3 start = glm::vec3(target.World[3]);
             glm::vec3       world = start;
             TransformComponent next = target.Start;
@@ -112,13 +133,14 @@ namespace Kans::Gizmo
                 next.Position = glm::vec3(glm::inverse(target.Parent) * glm::vec4(world, 1.0f));
             if (delta.Op == Operation::Rotate && delta.Rotation == glm::quat(1, 0, 0, 0))
                 next = target.Start;
-            target.Handle.PatchComponent<TransformComponent>([&](TransformComponent& tc) { tc = next; });
+            entity.SetComponent(next);
         }
     }
 
     void GizmoTargets::Restore()
     {
-        for (auto& target : m_Targets)
-            target.Handle.PatchComponent<TransformComponent>([&](TransformComponent& tc) { tc = target.Start; });
+        for (const auto& target : m_Targets)
+            if (Entity entity = Resolve(target))
+                entity.SetComponent(target.Start);
     }
 } // namespace Kans::Gizmo

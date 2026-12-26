@@ -124,12 +124,19 @@ namespace Kans
 
     void PanelManager::Close(const std::string& id)
     {
-        if (auto* panel = Find(id); panel && panel->Spec.Closable)
-        {
-            panel->Open = false;
+        const auto* panel = Find(id);
+        if (!panel || !panel->Open || !panel->Spec.Closable)
+            return;
+        const auto close = [this, id] {
+            if (auto* target = Find(id))
+                target->Open = false;
             if (m_SidebarOpen == id)
                 m_SidebarOpen.clear();
-        }
+        };
+        if (m_ConfirmClose)
+            m_ConfirmClose(id, close);
+        else
+            close();
     }
 
     void PanelManager::Toggle(const std::string& id)
@@ -454,7 +461,7 @@ namespace Kans
                 DrawContents(panel);
             ImGui::End();
             if (!open)
-                panel.Open = false;
+                Close(panel.Spec.ID);
             else if (toSidebar)
                 DockToSidebar(panel.Spec.ID);
         }

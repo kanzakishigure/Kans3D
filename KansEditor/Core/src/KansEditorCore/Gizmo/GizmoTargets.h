@@ -34,16 +34,22 @@ namespace Kans::Gizmo
         void Apply(const Delta& delta);
         // Every target back to its start transform, bit for bit.
         void Restore();
-        void Clear() { m_Targets.clear(); }
-        bool IsActive() const { return !m_Targets.empty(); }
+        void Clear()
+        {
+            m_Targets.clear();
+            m_Scene = nullptr;
+        }
+        bool IsActive() const;
 
     private:
         struct Target
         {
-            Entity             Handle;
+            UUID               ID;
             TransformComponent Start;
             glm::mat4          World {1}, Parent {1};
         };
+        Entity Resolve(const Target& target) const;
+        Scene*              m_Scene = nullptr; // The viewport clears the drag before releasing its scene.
         std::vector<Target> m_Targets;
     };
 

@@ -37,6 +37,8 @@ namespace Kans
 
         void Begin(Entity entity, AssetID asset, ClothData data, std::filesystem::path file);
         bool IsActive() const { return m_Session.IsActive(); }
+        bool IsDirty() const { return m_Stroking || m_Session.InStroke() || m_Session.IsDirty(); }
+        const std::string& Status() const { return m_Status; }
         bool IsPainting(Entity entity) const { return entity && m_Session.GetEntity() == entity.GetUUID(); }
         UUID GetEntity() const { return m_Session.GetEntity(); }
         // Ends painting: the working copy is dropped and the scene shows the stored asset again.
@@ -50,6 +52,7 @@ namespace Kans
             m_ReadOnly = std::move(readOnly);
         }
         void SetSavedCallback(std::function<void(const std::filesystem::path&)> saved) { m_Saved = std::move(saved); }
+        void SetCloseCallback(std::function<void()> request) { m_RequestClose = std::move(request); }
 
         // The map over the cloth, pins, the brush and the hovered particle's spheres.
         void DrawOverlay(const View& view);
@@ -87,6 +90,7 @@ namespace Kans
         std::string                                           m_Status;
         std::function<bool(const std::filesystem::path&)>     m_ReadOnly;
         std::function<void(const std::filesystem::path&)>    m_Saved;
+        std::function<void()>                                m_RequestClose;
         uint64_t                                              m_RefreshedFrame = UINT64_MAX;
     };
 } // namespace Kans

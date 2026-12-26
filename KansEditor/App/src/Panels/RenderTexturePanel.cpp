@@ -13,8 +13,12 @@
 #include "UI/PropertyGrid.h"
 namespace Kans
 {
-    bool RenderTexturePanel::Open(const std::filesystem::path& file)
+    bool RenderTexturePanel::Open(const std::filesystem::path& file, bool discard)
     {
+        if (!discard && SameEditorSource(m_File, file))
+            return true;
+        if (!discard && IsDirty() && !Save())
+            return false;
         std::ifstream input(file, std::ios::binary);
         if (!input)
         {
@@ -35,32 +39,28 @@ namespace Kans
         m_Status.clear();
         return true;
     }
-    void RenderTexturePanel::Save()
+    bool RenderTexturePanel::Save()
     {
-        if (m_Service && m_Service->IsReadOnly(m_File))
+        if (m_File.empty() || (m_Service && m_Service->IsReadOnly(m_File)))
         {
-            m_Status = "Plugin content is read-only.";
-            return;
+            m_Status = m_File.empty() ? "Open a render texture first." : "Plugin content is read-only.";
+            return false;
         }
-        if (m_File.empty())
-            return;
         auto text = SerializeRenderTexture(m_Values);
         if (auto* e = std::get_if<AssetError>(&text))
         {
             m_Status = e->Message;
-            return;
+            return false;
         }
-        std::ofstream output(m_File, std::ios::binary | std::ios::trunc);
-        output << std::get<std::string>(text);
-        output.close();
-        if (!output)
+        if (auto error = WriteEditorSource(m_File, std::get<std::string>(text)))
         {
-            m_Status = "Cannot save render texture";
-            return;
+            m_Status = error->Message;
+            return false;
         }
         m_Saved  = m_Values;
         m_Dirty  = false;
         m_Status = BuildSavedSource(m_Service, m_File);
+        return true;
     }
     AssetID RenderTexturePanel::TextureID() const
     {

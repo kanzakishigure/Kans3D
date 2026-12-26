@@ -42,6 +42,15 @@ namespace Kans
 
     void ViewportPanel::SetContext(Ref<Scene> scene, ViewportClient* client)
     {
+        if (m_Scene != scene)
+        {
+            m_GizmoTargets.Restore();
+            m_GizmoTargets.Clear();
+            m_Gizmo.Reset();
+            m_Modal.Reset();
+            m_ModalTarget = ModalTarget::None;
+            m_ModalThisFrame = false;
+        }
         m_Scene  = std::move(scene);
         m_Client = client;
         m_Size   = {0, 0}; // Re-applies the viewport size to the new scene.
@@ -1421,6 +1430,7 @@ namespace Kans
         m_ModalThisFrame = true;
         // The selection or the editor view went away: put things back.
         const bool  lost  = !selected || m_Client->HiddenInEditor().count(selected.GetUUID()) || UsesSceneCamera() ||
+                            (m_ModalTarget == ModalTarget::Entities && !m_GizmoTargets.IsActive()) ||
                             (m_ModalTarget == ModalTarget::Mesh && !editing);
         const auto input = Widgets::ModalTransformInput(lost);
         const auto  event = m_Modal.Update(GizmoView(), input);
@@ -1478,6 +1488,7 @@ namespace Kans
         Entity                 selected = m_Hierarchy.GetSelected();
         // While a modal transform runs the gizmo hides, as in Blender.
         const bool shown = !modal && selected && !m_Client->HiddenInEditor().count(selected.GetUUID()) &&
+                           (!m_Gizmo.IsDragging() || m_GizmoTargets.IsActive()) &&
                            m_Tool != Tool::Select && !UsesSceneCamera() && !IsPaintingCloth();
         if (!shown)
         {

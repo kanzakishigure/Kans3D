@@ -1,7 +1,7 @@
 #include "VfxModuleEditing.h"
 #include <algorithm>
 #include <cctype>
-#include <fstream>
+#include "KansEditorCore/UI/SourceBuild.h"
 #include <functional>
 #include <map>
 #include <mutex>
@@ -78,14 +78,6 @@ namespace Kans::VfxModuleEditing
             for (int n = 1; fs::exists(file); ++n)
                 file = directory / (stem + std::to_string(n) + ".vfxmodule");
             return file;
-        }
-        std::optional<std::string> Write(const fs::path& file, const Module& m)
-        {
-            std::ofstream out(file, std::ios::binary);
-            if (!out)
-                return "Cannot write " + file.u8string();
-            out << Dump(m);
-            return out ? std::nullopt : std::optional<std::string>("Cannot write " + file.u8string());
         }
         const std::vector<Vfx::Pin>& Pins(const Vfx::Node& n, Side side) { return side == Side::Input ? n.Inputs : n.Outputs; }
     } // namespace
@@ -169,8 +161,8 @@ namespace Kans::VfxModuleEditing
         if (m_File.empty())
             return "The module has no file.";
         Commit();
-        if (auto error = Write(m_File, m_Module))
-            return error;
+        if (auto error = WriteEditorSource(m_File, m_Committed))
+            return error->Message;
         m_Saved = m_Committed;
         return std::nullopt;
     }
@@ -1287,8 +1279,8 @@ namespace Kans::VfxModuleEditing
         std::error_code error;
         fs::create_directories(directory, error);
         const auto file = UniqueFile(directory, id);
-        if (auto failure = Write(file, m))
-            return *failure;
+        if (auto failure = WriteEditorSource(file, Dump(m), false))
+            return failure->Message;
         return file;
     }
 
@@ -1301,8 +1293,8 @@ namespace Kans::VfxModuleEditing
         std::error_code error;
         fs::create_directories(directory, error);
         const auto target = UniqueFile(directory, file.stem().u8string());
-        if (auto failure = Write(target, copy))
-            return *failure;
+        if (auto failure = WriteEditorSource(target, Dump(copy), false))
+            return failure->Message;
         return target;
     }
 } // namespace Kans::VfxModuleEditing

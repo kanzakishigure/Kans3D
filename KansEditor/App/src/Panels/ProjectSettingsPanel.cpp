@@ -43,6 +43,7 @@ namespace Kans
     {
         m_Bound = false;
         m_ProjectFile   = projectFile;
+        m_SavePending   = false;
         m_RenderPending = false;
         m_RenderStatus.clear();
         m_GamePending = false;
@@ -116,7 +117,7 @@ namespace Kans
                     {
                         settings.ClusterCulling = ClusterMode(mode);
                         KansFileSystem::SetProjectMeshLodSettings(settings);
-                        m_RenderPending = true;
+                        m_RenderPending = m_SavePending = true;
                     }
                     PropertyGrid::EndGroup();
                 }
@@ -133,7 +134,7 @@ namespace Kans
                     if (edited)
                     {
                         KansFileSystem::SetProjectMeshLodSettings(settings);
-                        m_RenderPending = true;
+                        m_RenderPending = m_SavePending = true;
                     }
                     PropertyGrid::EndGroup();
                 }
@@ -144,7 +145,7 @@ namespace Kans
                     if (edited)
                     {
                         KansFileSystem::SetProjectMeshLodSettings(settings);
-                        m_RenderPending = true;
+                        m_RenderPending = m_SavePending = true;
                     }
                     if (!m_RenderStatus.empty())
                         PropertyGrid::Text("Save", m_RenderStatus, true);
@@ -160,7 +161,7 @@ namespace Kans
                     if (edited)
                     {
                         KansFileSystem::SetProjectTextureStreamingSettings({uint32_t(pool), uint32_t(upload)});
-                        m_RenderPending = true;
+                        m_RenderPending = m_SavePending = true;
                     }
                     PropertyGrid::EndGroup();
                 }
@@ -169,51 +170,104 @@ namespace Kans
                 DrawPhysics();
         }
         ImGui::EndChild();
-        if (m_RenderPending && !ImGui::IsAnyItemActive())
+        if (m_SavePending && !ImGui::IsAnyItemActive())
+            Save();
+    }
+
+    bool ProjectSettingsPanel::IsDirty() const
+    {
+        return m_Bound && (m_RenderPending || m_GamePending || m_Physics.IsDirty() || m_Audio.IsDirty());
+    }
+
+    const std::string& ProjectSettingsPanel::GetStatus() const
+    {
+        if (m_RenderPending)
+            return m_RenderStatus;
+        if (m_GamePending)
+            return m_GameStatus;
+        return m_Physics.IsDirty() ? m_Status : m_AudioStatus;
+    }
+
+    bool ProjectSettingsPanel::Discard()
+    {
+        auto loaded = LoadProjectFile(m_ProjectFile);
+        if (auto* error = std::get_if<AssetError>(&loaded))
         {
-            m_RenderPending = false;
-            auto loaded     = LoadProjectFile(m_ProjectFile);
+            m_Status = m_GameStatus = m_RenderStatus = m_AudioStatus = error->Message;
+            return false;
+        }
+        const auto& project = std::get<ProjectFile>(loaded);
+        if (m_Audio.IsDirty())
+        {
+            AudioSpatialEditing::ProjectAudioValues saved {project.AudioHRTF, project.DefaultAudioSpatializer,
+                project.DefaultAudioOcclusion, project.MaxOcclusionRaysPerFrame, project.OcclusionStaleFrames};
+            if (auto error = m_Audio.Apply(saved, m_Engine, m_Assets))
+            {
+                m_AudioStatus = *error;
+                return false;
+            }
+            if (m_AudioChanged)
+                m_AudioChanged(saved);
+        }
+        if (m_Physics.IsDirty())
+            KansFileSystem::SetProjectPhysicsSettings(project.Physics);
+        if (m_RenderPending)
+        {
+            KansFileSystem::SetProjectMeshLodSettings(project.MeshLod);
+            KansFileSystem::SetProjectTextureStreamingSettings(project.TextureStreaming);
+        }
+        Bind(m_ProjectFile);
+        return m_Bound;
+    }
+
+    bool ProjectSettingsPanel::Save()
+    {
+        // Schedule one attempt per interaction. Failed pages stay dirty for an explicit retry.
+        m_SavePending = false;
+        if (!IsDirty())
+            return true;
+        if (m_RenderPending || m_GamePending)
+        {
+            auto loaded = LoadProjectFile(m_ProjectFile);
+            std::optional<AssetError> error;
             if (auto* project = std::get_if<ProjectFile>(&loaded))
             {
-                project->MeshLod = KansFileSystem::GetProjectMeshLodSettings();
-                project->TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
-                const auto error = SaveProjectFile(m_ProjectFile, *project);
-                m_RenderStatus   = error ? error->Message : std::string();
+                if (m_RenderPending)
+                {
+                    project->MeshLod = KansFileSystem::GetProjectMeshLodSettings();
+                    project->TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
+                }
+                if (m_GamePending)
+                {
+                    project->GameResolution = m_GameResolution;
+                    project->WindowMode     = GameWindowMode(m_WindowMode);
+                }
+                error = SaveProjectFile(m_ProjectFile, *project);
             }
             else
-                m_RenderStatus = std::get<AssetError>(loaded).Message;
+                error = std::get<AssetError>(loaded);
+            if (m_RenderPending)
+                m_RenderStatus = error ? error->Message : std::string();
+            if (m_GamePending)
+                m_GameStatus = error ? error->Message : std::string();
+            if (!error)
+                m_RenderPending = m_GamePending = false;
         }
-        if (m_GamePending && !ImGui::IsAnyItemActive())
+        if (m_Physics.IsDirty())
         {
-            m_GamePending = false;
-            auto loaded   = LoadProjectFile(m_ProjectFile);
-            if (auto* project = std::get_if<ProjectFile>(&loaded))
-            {
-                project->GameResolution = m_GameResolution;
-                project->WindowMode     = GameWindowMode(m_WindowMode);
-                const auto error        = SaveProjectFile(m_ProjectFile, *project);
-                m_GameStatus            = error ? error->Message : std::string();
-            }
-            else
-                m_GameStatus = std::get<AssetError>(loaded).Message;
-        }
-        // Written once the edit ends, so a drag saves once.
-        if (m_SavePending && m_Physics.IsDirty() && !ImGui::IsAnyItemActive())
-        {
-            m_SavePending = false; // A failed write is retried with the next edit, not every frame.
             if (auto error = m_Physics.Save())
-                m_Status = "Not saved: " + error->Message;
+                m_Status = error->Message;
             else
                 m_Status.clear();
         }
-        if (m_AudioSavePending && m_Audio.IsDirty() && !ImGui::IsAnyItemActive())
+        if (m_Audio.IsDirty())
         {
-            m_AudioSavePending = false;
             if (auto error = m_Audio.Save())
-                m_AudioStatus = "Not saved: " + error->Message;
+                m_AudioStatus = error->Message;
             else
                 m_AudioStatus.clear();
         }
+        return !IsDirty();
     }
 
     void ProjectSettingsPanel::DrawGame()
@@ -225,13 +279,13 @@ namespace Kans
         int               width = int(m_GameResolution.x), height = int(m_GameResolution.y);
         const int         widthDefault = int(defaults.GameResolution.x), heightDefault = int(defaults.GameResolution.y);
         if (PropertyGrid::Int("Resolution width", width, 1, 16384, &widthDefault))
-            m_GameResolution.x = uint32_t(std::clamp(width, 1, 16384)), m_GamePending = true;
+            m_GameResolution.x = uint32_t(std::clamp(width, 1, 16384)), m_GamePending = m_SavePending = true;
         if (PropertyGrid::Int("Resolution height", height, 1, 16384, &heightDefault))
-            m_GameResolution.y = uint32_t(std::clamp(height, 1, 16384)), m_GamePending = true;
+            m_GameResolution.y = uint32_t(std::clamp(height, 1, 16384)), m_GamePending = m_SavePending = true;
         const char* modes[]     = {"Windowed", "Fullscreen", "Windowed fullscreen"};
         const int   modeDefault = int(defaults.WindowMode);
         if (PropertyGrid::Combo("Window mode", modes, 3, m_WindowMode, &modeDefault))
-            m_GamePending = true;
+            m_GamePending = m_SavePending = true;
         if (!m_GameStatus.empty())
             PropertyGrid::Text("Save", m_GameStatus, true);
         PropertyGrid::EndGroup();
@@ -392,7 +446,7 @@ namespace Kans
                 m_AudioStatus = *error;
             else
             {
-                m_AudioSavePending = true;
+                m_SavePending = true;
                 if (m_AudioChanged)
                     m_AudioChanged(m_Audio.Get());
             }

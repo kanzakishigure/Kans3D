@@ -39,6 +39,15 @@ namespace Kans
 
     void EditorLayer::RegisterPanels()
     {
+        m_Panels.SetCloseHandler([this](const std::string& id, std::function<void()> close) {
+            ConfirmDocuments("closing this panel", std::move(close), id, true);
+        });
+        m_AudioMixerPanel.SetConfirmSwitch([this](std::function<void()> open) {
+            ConfirmDocuments("opening another layout", std::move(open), PanelID::AudioMixer);
+        });
+        m_ProductImportPanel.SetConfirmSwitch([this](std::function<void()> open) {
+            ConfirmDocuments("changing the import source", std::move(open), PanelID::AssetImporter);
+        });
         const auto spec = [](const char* id, const char* title, const char* icon, PanelCategory category,
                              PanelDock dock, bool open) {
             PanelSpec value;
@@ -597,8 +606,19 @@ namespace Kans
         app.Close();
     }
 
+    void EditorLayer::CommitSceneEdits()
+    {
+        if (!m_ActiveScene || m_Play.IsActive())
+            return;
+        m_TimelinePanel.StopPreview();
+        // An active property drag may have changed the scene without releasing a key or button.
+        m_History.Record(*m_ActiveScene);
+        m_EditPending = false;
+    }
+
     void EditorLayer::TrackSceneEdits()
     {
+        const bool assigned = m_PropertiesPanel.ConsumeDeferredEdit();
         if (!m_ActiveScene)
             return;
         // Changes made while playing are discarded on stop, not recorded.
@@ -609,6 +629,7 @@ namespace Kans
         }
         // Edits come from user input; record once the interaction has ended
         // (drags released, text fields left, gizmo let go), so one drag is one step.
+        m_EditPending |= assigned;
         const ImGuiIO& io = ImGui::GetIO();
         for (int button = 0; button < IM_ARRAYSIZE(io.MouseReleased); ++button)
             m_EditPending |= io.MouseReleased[button];
@@ -617,10 +638,7 @@ namespace Kans
         // A timeline preview changes the scene temporarily; it is not an edit.
         if (m_EditPending && !m_TimelinePanel.IsPreviewing() && !ImGui::IsAnyItemActive() && !m_ViewportPanel.IsGizmoDragging() &&
             !ImGui::IsAnyMouseDown())
-        {
-            m_History.Record(*m_ActiveScene);
-            m_EditPending = false;
-        }
+            CommitSceneEdits();
     }
 
     VfxSystemEditing::SystemDocument* EditorLayer::ViewportVfxDocument()
@@ -640,10 +658,7 @@ namespace Kans
     {
         if (!m_ActiveScene || m_Play.IsActive())
             return;
-        m_TimelinePanel.StopPreview();
-        // Pending changes become a step first, so they can be undone too.
-        m_History.Record(*m_ActiveScene);
-        m_EditPending = false;
+        CommitSceneEdits();
         // With a VFX asset edited in the viewport, the newer of its step and the scene's goes first.
         auto* asset = routed ? ViewportVfxDocument() : nullptr;
         for (int i = 0; i < steps; ++i)
@@ -661,9 +676,7 @@ namespace Kans
     {
         if (!m_ActiveScene || m_Play.IsActive())
             return;
-        m_TimelinePanel.StopPreview();
-        m_History.Record(*m_ActiveScene);
-        m_EditPending = false;
+        CommitSceneEdits();
         auto* asset = routed ? ViewportVfxDocument() : nullptr;
         for (int i = 0; i < steps; ++i)
         {
@@ -678,7 +691,7 @@ namespace Kans
 
     void EditorLayer::HandleShortcuts()
     {
-        if (m_GameInput.Owned)
+        if (m_GameInput.Owned || m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs())
             return;
         const ImGuiIO& io = ImGui::GetIO();
         if (io.WantTextInput)
@@ -748,6 +761,16 @@ namespace Kans
         }
         if (!m_ActiveScene || (!m_Play.IsActive() && WaitForSceneImports(false)))
             return;
+        if (m_Play.IsActive())
+            BeginPlay();
+        else
+            ConfirmDocuments("starting Play", [this] { BeginPlay(); }, PanelID::Viewport);
+    }
+
+    void EditorLayer::BeginPlay()
+    {
+        if (!m_Play.IsActive() && !FinishClothPaint())
+            return;
         m_TimelinePanel.StopPreview(); // Play starts from the scene as saved, not a previewed frame.
         m_AudioPreview.Stop();         // The scene's own sources take over.
         m_AudioEvents.StopAuditions();
@@ -756,8 +779,6 @@ namespace Kans
         m_MajorTabs.ActivateScene();   // Play shows the scene (Stop leaves it there).
         if (!m_Play.IsActive())
         {
-            // Play starts clean: no preview state, and painting ends (its strokes saved).
-            FinishClothPaint();
             SecondaryMotionEditing::SetPreview(*m_ActiveScene, false);
             // Pending edits become a step first; play itself is not recorded.
             m_History.Record(*m_ActiveScene);
@@ -774,6 +795,7 @@ namespace Kans
         }
         const bool starting = !m_Play.IsActive();
         m_Play.Play(*m_ActiveScene);
+        m_PropertiesPanel.SetPlaying(m_Play.IsActive());
         if (!m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
             m_PlayErrorNotification = true;
         // Play options: in the selected (docked) viewport, or in a New Editor Window at the
@@ -932,17 +954,24 @@ namespace Kans
         }
         if (!m_ActiveScene || m_Play.IsActive() || WaitForSceneImports(true))
             return;
+        ConfirmDocuments("starting simulation", [this] { BeginSimulate(); }, PanelID::Viewport);
+    }
+
+    void EditorLayer::BeginSimulate()
+    {
+        if (!FinishClothPaint())
+            return;
         m_TimelinePanel.StopPreview();
         m_AudioPreview.Stop();
         m_AudioEvents.StopAuditions();
         m_MusicSetPanel.StopPreview();
         m_VideoPreview.End();
         m_MajorTabs.ActivateScene(); // Simulate runs in the scene's viewport.
-        FinishClothPaint();
         SecondaryMotionEditing::SetPreview(*m_ActiveScene, false);
         m_History.Record(*m_ActiveScene);
         m_EditPending = false;
         m_Play.Simulate(*m_ActiveScene);
+        m_PropertiesPanel.SetPlaying(m_Play.IsActive());
         if (!m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
             m_PlayErrorNotification = true;
     }
@@ -961,6 +990,23 @@ namespace Kans
         m_HierarchyPanel.SetSelected(selected ? m_ActiveScene->GetEntityByUUID(selected) : Entity {});
         AssignPendingRagdolls(); // Ragdolls published during Play, given in the restored scene.
         m_Controllers.Assign(m_ActiveScene, !m_Play.IsActive(), m_History);
+        ResumePendingEdits();
+    }
+
+    void EditorLayer::ResumePendingEdits()
+    {
+        // Publication may have happened while the runtime owned the scene. Only write to
+        // the restored edit scene. Later publications use the normal import completion path.
+        m_PropertiesPanel.SetPlaying(false);
+        AssignPendingSlotInstances();
+        AssignPendingCloth();
+        AssignPendingVideoTargets();
+        if (m_PendingPlacement || !m_PendingAudio.empty())
+        {
+            PlacePendingModel();
+            PlacePendingAudio();
+            m_History.Record(*m_ActiveScene);
+        }
     }
 
     void EditorLayer::TogglePause()

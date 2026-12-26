@@ -308,6 +308,7 @@ namespace Kans::RagdollEditing
             std::filesystem::path File;
             std::weak_ptr<Scene>  Owner;
             UUID                  Character = 0;
+            std::optional<AssetID> Original; // No component yet, or its asset when creation began.
         };
         std::vector<Pending> m_Pending;
     };

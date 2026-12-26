@@ -1187,6 +1187,8 @@ namespace Kans
             DrawGrid();
         else
             DrawList();
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            m_Pressed.clear(); // Released while the item was out of view.
 
         // Background: click clears the selection, right-click opens the folder menu.
         const ImGuiIO& io = ImGui::GetIO();
@@ -1492,6 +1494,7 @@ namespace Kans
         const ImGuiIO& io = ImGui::GetIO();
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
         {
+            m_Pressed.clear();
             if (m_Renaming != entry.Path)
                 CommitRename();
             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
@@ -1500,7 +1503,11 @@ namespace Kans
                 Open(entry);
                 return;
             }
-            m_Selection.Click(entry.Path, io.KeyCtrl, io.KeyShift, io.KeyShift ? VisiblePaths() : std::vector<fs::path> {});
+            // A click collapses the selection on release. A drag keeps the group together.
+            if (!io.KeyCtrl && !io.KeyShift && m_Selection.Size() > 1 && m_Selection.Contains(entry.Path))
+                m_Pressed = entry.Path;
+            else
+                m_Selection.Click(entry.Path, io.KeyCtrl, io.KeyShift, io.KeyShift ? VisiblePaths() : std::vector<fs::path> {});
         }
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
         {
@@ -1513,12 +1520,16 @@ namespace Kans
         // closes as the drag leaves it).
         if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip))
         {
-            m_DragItems                = Targets(entry.Path);
-            m_Dragging                 = true;
+            m_Pressed.clear();
+            if (!ImGui::GetDragDropPayload())
+                m_DragItems = Targets(entry.Path);
+            m_Dragging = true;
             const std::string payload = entry.Path.generic_u8string();
             ImGui::SetDragDropPayload("asset_payload", payload.data(), payload.size());
             ImGui::EndDragDropSource();
         }
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && m_Pressed == entry.Path)
+            m_Selection.Set(entry.Path);
         if (entry.Directory)
             AcceptDrop(entry.Path);
         if (ImGui::IsItemHovered() && GImGui->HoveredIdTimer > 0.6f && !ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&

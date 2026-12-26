@@ -136,14 +136,18 @@ namespace Kans::Browser
         }
     }
 
-    bool IsHidden(const fs::path& path)
+    bool IsAssetSidecar(const fs::path& path)
     {
         const auto name = Lowercase(path.filename().u8string());
-        if (name.empty() || name[0] == '.')
-            return true;
         const std::string sidecar = ".kmeta";
         return (name.size() >= sidecar.size() && name.compare(name.size() - sidecar.size(), sidecar.size(), sidecar) == 0) ||
                name.find(".kmeta.tmp-") != std::string::npos;
+    }
+
+    bool IsHidden(const fs::path& path)
+    {
+        const auto name = path.filename();
+        return name.empty() || name.native().front() == '.' || IsAssetSidecar(name);
     }
 
     namespace
@@ -347,15 +351,18 @@ namespace Kans::Browser
     fs::path UniqueChildPath(const fs::path& directory, const std::string& stem, const std::string& extension)
     {
         std::error_code error;
+        if (!fs::is_directory(directory, error))
+            return {};
         for (int index = 0; index < 10000; ++index)
         {
-            const std::string name =
-                stem + (index ? " (" + std::to_string(index) + ")" : std::string()) + extension;
-            const auto candidate = directory / fs::u8path(name);
+            const auto name = fs::u8path(stem + (index ? " (" + std::to_string(index) + ")" : std::string()) + extension);
+            if (name.native().size() > 255)
+                return {};
+            const auto candidate = directory / name;
             if (!fs::exists(candidate, error))
-                return candidate;
+                return error ? fs::path() : candidate;
         }
-        return directory / fs::u8path(stem + extension);
+        return {};
     }
 
     bool ValidName(const std::string& name)

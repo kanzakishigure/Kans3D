@@ -179,6 +179,9 @@ namespace Kans
         void CreateAudioEventFromClips(const std::vector<std::filesystem::path>& files);
         // Content Browser: a new .audioattenuation (the built-in Inverse model) in `directory`, opened in its editor.
         RetargetEditor m_Retarget;
+        std::string m_SavedRetarget;
+        bool IsRetargetDirty() const;
+        bool SaveRetarget();
         void OpenRetarget(const std::filesystem::path&);
         // Every open document and the open scene follow a file or folder renamed or moved in the Content Browser.
         void FileMoved(const std::filesystem::path& from, const std::filesystem::path& to);
@@ -186,8 +189,10 @@ namespace Kans
         AssetID CreateVolumeProfile(const std::filesystem::path& directory, bool inlineEdit = false);
         void OpenVolumeProfile(const std::filesystem::path& file, bool inlineEdit = false);
         void DrawVolumeProfile(bool inlineEdit = false);
+        bool IsVolumeDirty() const;
+        bool SaveVolumeProfile();
         std::filesystem::path m_VolumePath;
-        VolumeProfileData m_VolumeProfile;
+        VolumeProfileData m_VolumeProfile, m_SavedVolume;
         std::string m_VolumeStatus;
         // Fills the Add menu of the Content Browser.
         void AddNewAssets();
@@ -244,7 +249,7 @@ namespace Kans
         // Paints the entity's cloth asset in the viewport (its .cloth source file).
         void BeginClothPaint(Entity entity);
         // Leaves painting; unsaved strokes are saved first (switching scenes, Play).
-        void FinishClothPaint();
+        bool FinishClothPaint();
         // A .cloth file opened in the Content Browser: paint it on the selected entity when that
         // uses it, else show what it is bound to.
         void OpenClothFile(const std::filesystem::path& file);
@@ -257,6 +262,8 @@ namespace Kans
             std::filesystem::path File;
             UUID                  Entity  = 0;
             uint32_t              Section = 0;
+            AssetID               Mesh, PreviousAsset;
+            uint32_t              PreviousSection = 0;
         };
         std::vector<PendingCloth>            m_PendingCloth;
         // ---- Video (EditorLayerAssets.cpp) ----
@@ -351,7 +358,20 @@ namespace Kans
         };
         std::deque<Drop> m_Drops; // Dropped while something was imported or placed.
         // Instances created from slot rows, assigned to their slots when their build is published.
-        std::vector<std::pair<std::filesystem::path, SlotParts>> m_PendingSlotInstances;
+        struct SlotTarget
+        {
+            UUID     Part;
+            uint32_t Slot;
+            AssetID  Mesh {}, PreviousMaterial {};
+            bool     Editable = false;
+        };
+        struct PendingSlotInstance
+        {
+            std::filesystem::path   File;
+            std::vector<SlotTarget> Targets;
+        };
+        static std::optional<SlotTarget> ReadSlot(Entity part, uint32_t slot);
+        std::vector<PendingSlotInstance> m_PendingSlotInstances;
         UUID                                     m_PendingPlacementParent = 0;
         std::optional<glm::vec3>                 m_PendingPlacementPosition;
         // Sources imported without being asked, one build after another: assets the open
@@ -373,7 +393,22 @@ namespace Kans
         void SaveCurrentScene();
         // Runs `action` (described by `what`, e.g. "opening another scene") at once, or after
         // asking to save the scene's unsaved changes.
-        void ConfirmDiscard(std::string what, std::function<void()> action);
+        void ConfirmDiscard(std::string what, std::function<void()> action, bool allDocuments = false);
+        struct DirtyDocument
+        {
+            std::string Name;
+            std::function<bool()> Save;
+            std::function<bool()> Discard;
+        };
+        std::vector<DirtyDocument> DirtyDocuments(const std::string& panel = {}, bool closingPanel = false);
+        void ConfirmDocuments(std::string what, std::function<void()> action, const std::string& panel,
+                              bool closingPanel = false);
+        bool LoadRetarget(const std::filesystem::path& path);
+        bool LoadVolumeProfile(const std::filesystem::path& file);
+        void ResolveUnsaved(UnsavedChanges::Choice choice);
+        template<typename Panel>
+        void OpenPanelDocument(Panel& panel, const std::string& id, const std::filesystem::path& file);
+        DirtyDocument m_PromptDocument;
         void DrawUnsavedPrompt();
         UnsavedChanges m_Unsaved;
         bool           m_UnsavedPromptRequested = false;
@@ -397,6 +432,7 @@ namespace Kans
         void ReleaseGameInput();
         // Records a history step once an interaction that may have edited the scene ends.
         void TrackSceneEdits();
+        void CommitSceneEdits();
         void PumpTools();
         void OnMinimized() override { PumpTools(); }
         double m_PumpMs = 0;
@@ -430,8 +466,10 @@ namespace Kans
         void UndoScene(int steps = 1, bool routed = true);
         // Play mode: the scene runs from a snapshot that Stop restores.
         void StartPlay();
+        void BeginPlay();
         // Simulate: physics without scripts, restored on stop like play.
         void StartSimulate();
+        void BeginSimulate();
         // Play and Simulate wait for the imports of the assets the scene uses. True while they wait; asking again gives up.
         bool WaitForSceneImports(bool simulate);
         void PumpWaitingPlay();
@@ -445,6 +483,7 @@ namespace Kans
         };
         std::optional<WaitingPlay> m_WaitingPlay;
         void StopPlay();
+        void ResumePendingEdits();
         void TogglePause();
         // Returns the right edge of the controls (Play, Simulate and the Play options menu).
         float DrawPlayControls(ImVec2 position);

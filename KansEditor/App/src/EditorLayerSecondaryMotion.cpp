@@ -16,6 +16,9 @@ namespace Kans
     {
         m_ViewportPanel.GetClothPaint().SetReadOnly(
             [this](const std::filesystem::path& file) { return m_AssetImports && m_AssetImports->IsReadOnly(file); });
+        m_ViewportPanel.GetClothPaint().SetCloseCallback([this] {
+            ConfirmDocuments("closing cloth painting", [this] { FinishClothPaint(); }, PanelID::Viewport);
+        });
         PropertiesPanel::ClothActions actions;
         actions.CreateAsset = [this](Entity entity, uint32_t section, bool browserFolder) {
             CreateClothAsset(entity, section, browserFolder);
@@ -60,7 +63,7 @@ namespace Kans
 
     void EditorLayer::CreateClothAsset(Entity entity, uint32_t section, bool browserFolder)
     {
-        if (!m_ActiveScene || !entity || m_Play.IsActive())
+        if (!m_ActiveScene || !entity || !entity.HasComponent<ClothComponent>() || m_Play.IsActive())
             return;
         auto mesh = m_ActiveScene->ResolveMesh(entity);
         if (!mesh)
@@ -96,34 +99,48 @@ namespace Kans
         }
         const auto file = std::get<std::filesystem::path>(created);
         CORE_INFO("{}: {}", file.filename().u8string(), BuildSavedSource(m_AssetImports.get(), file));
-        m_PendingCloth.push_back({file, entity.GetUUID(), section});
+        const auto& settings = entity.GetComponent<ClothComponent>();
+        const auto id = entity.GetUUID();
+        // One cloth field per entity. The most recent creation owns its pending assignment.
+        m_PendingCloth.erase(std::remove_if(m_PendingCloth.begin(), m_PendingCloth.end(),
+                                            [id](const PendingCloth& old) { return old.Entity == id; }),
+                             m_PendingCloth.end());
+        m_PendingCloth.push_back({file, id, section, meshID, settings.Asset, settings.Section});
         m_ContentBrowserPanel.Refresh();
     }
 
     void EditorLayer::AssignPendingCloth()
     {
+        if (m_Play.IsActive() || !m_ActiveScene)
+            return;
         bool assigned = false;
-        m_PendingCloth.erase(std::remove_if(m_PendingCloth.begin(),
-                                            m_PendingCloth.end(),
-                                            [&](const PendingCloth& pending) {
-                                                const AssetID cloth = FindPublished(pending.File, AssetType::Cloth);
-                                                if (!cloth.IsValid())
-                                                    return false;
-                                                if (m_ActiveScene)
-                                                    if (Entity e = m_ActiveScene->GetEntityByUUID(pending.Entity);
-                                                        e && e.HasComponent<ClothComponent>())
-                                                    {
-                                                        e.PatchComponent<ClothComponent>([&](ClothComponent& c) {
-                                                            c.Asset   = cloth;
-                                                            c.Section = pending.Section;
-                                                        });
-                                                        assigned = true;
-                                                    }
-                                                return true;
-                                            }),
-                             m_PendingCloth.end());
+        const auto completed = [&](const PendingCloth& pending) {
+            const AssetID cloth = FindPublished(pending.File, AssetType::Cloth);
+            if (!cloth.IsValid())
+                return false;
+            Entity entity = m_ActiveScene->GetEntityByUUID(pending.Entity);
+            if (!entity || !entity.HasComponent<ClothComponent>())
+                return true;
+            const auto& settings = entity.GetComponent<ClothComponent>();
+            if (settings.Asset != pending.PreviousAsset || settings.Section != pending.PreviousSection)
+                return true;
+            if (entity.HasComponent<MeshComponent>())
+            {
+                if (entity.GetComponent<MeshComponent>().Mesh != pending.Mesh)
+                    return true;
+            }
+            else if (const auto mesh = m_ActiveScene->ResolveMesh(entity); !mesh || mesh->assetID != pending.Mesh)
+                return true;
+            entity.PatchComponent<ClothComponent>([&](ClothComponent& c) {
+                c.Asset   = cloth;
+                c.Section = pending.Section;
+            });
+            assigned = true;
+            return true;
+        };
+        m_PendingCloth.erase(std::remove_if(m_PendingCloth.begin(), m_PendingCloth.end(), completed), m_PendingCloth.end());
         // The assignment is one undoable step.
-        if (assigned && !m_Play.IsActive())
+        if (assigned)
             m_History.Record(*m_ActiveScene);
     }
 
@@ -131,32 +148,58 @@ namespace Kans
     {
         if (!m_ActiveScene || !entity || !entity.HasComponent<ClothComponent>() || m_Play.IsActive())
             return;
-        const auto& cloth = entity.GetComponent<ClothComponent>();
-        const auto  file  = SourceFileOf(cloth.Asset);
+        const auto  asset = entity.GetComponent<ClothComponent>().Asset;
+        auto&       paint = m_ViewportPanel.GetClothPaint();
+        if (paint.IsActive() && paint.Session().GetAsset() == asset)
+        {
+            if (auto owner = m_ActiveScene->GetEntityByUUID(paint.GetEntity()))
+                m_HierarchyPanel.SetSelected(owner);
+            m_MajorTabs.ActivateScene();
+            return;
+        }
+        const auto file = SourceFileOf(asset);
         if (file.empty())
         {
             Record(AssetError {AssetErrorCode::NotFound, "The cloth asset has no source file to paint"});
             return;
         }
-        auto loaded = Edit::LoadClothFile(file);
-        if (const auto* error = std::get_if<AssetError>(&loaded))
+        if (m_AssetImports->IsReadOnly(file))
         {
-            Record(*error);
+            Record(AssetError {AssetErrorCode::InvalidArgument, "Plugin cloth is read-only."});
             return;
         }
-        FinishClothPaint();
-        m_ViewportPanel.GetClothPaint().Begin(entity, cloth.Asset, std::get<ClothData>(std::move(loaded)), file);
-        m_HierarchyPanel.SetSelected(entity);
+        ConfirmDocuments("switching cloth", [this, scene = m_ActiveScene, id = entity.GetUUID(), asset, file] {
+            const Entity target = scene->GetEntityByUUID(id);
+            if (m_ActiveScene != scene || m_Play.IsActive() || !target || !target.HasComponent<ClothComponent>() ||
+                target.GetComponent<ClothComponent>().Asset != asset)
+            {
+                Record(AssetError {AssetErrorCode::NotFound, "The cloth to paint has changed."});
+                return;
+            }
+            auto loaded = Edit::LoadClothFile(file);
+            if (const auto* error = std::get_if<AssetError>(&loaded))
+            {
+                Record(*error);
+                return;
+            }
+            if (!FinishClothPaint())
+                return;
+            m_ViewportPanel.GetClothPaint().Begin(target, asset, std::get<ClothData>(std::move(loaded)), file);
+            m_HierarchyPanel.SetSelected(target);
+        }, PanelID::Viewport);
     }
 
-    void EditorLayer::FinishClothPaint()
+    bool EditorLayer::FinishClothPaint()
     {
         auto& paint = m_ViewportPanel.GetClothPaint();
-        if (!paint.IsActive())
-            return;
-        if (paint.Session().IsDirty())
-            paint.Save();
-        paint.Cancel(m_ActiveScene.get());
+        if (paint.IsDirty())
+        {
+            m_SceneFileError = "Save or discard your cloth strokes first.";
+            return false;
+        }
+        if (paint.IsActive())
+            paint.Cancel(m_ActiveScene.get());
+        return true;
     }
 
     void EditorLayer::OpenClothFile(const std::filesystem::path& file)

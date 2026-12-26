@@ -373,6 +373,8 @@ namespace Kans
                     row.Label  = op + " " + target;
                 }
                 std::string critical;
+                if (op == "open")
+                    CommitSceneEdits();
                 if (op == "open" && m_History.IsModified())
                 {
                     if (!args.value("discard", false))
