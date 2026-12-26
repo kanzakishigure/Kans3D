@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/RHI/LoadCounters.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include <imgui.h>
 #include <atomic>
@@ -2999,6 +3000,7 @@ namespace Kans::RenderHardware
                     PipelineQueue.pop_front();
                     lock.unlock();
                     job();
+                    ++LoadCounters::Finished;
                     if (OffscreenSession::Current) --OffscreenSession::Current->Compiling;
                     job = {};
                     lock.lock();
@@ -3416,6 +3418,7 @@ namespace Kans::RenderHardware
                     while (PipelineWorkers.size() < 2)
                         PipelineWorkers.emplace_back([this] { CompilePipelines(); });
                     PipelineQueue.push_back(std::move(job));
+                    ++LoadCounters::Queued;
                     if (OffscreenSession::Current) ++OffscreenSession::Current->Compiling;
                 }
                 PipelineQueued.notify_one();
@@ -3427,6 +3430,7 @@ namespace Kans::RenderHardware
             void Upload(const std::vector<InitialUpload>& copies)
             {
                 KANS_PROFILE_SCOPE("Submit initial resource uploads");
+                LoadCounters::Uploaded += copies.size();
                 Owner->CheckThread();
                 if (copies.empty())
                     return;

@@ -35,6 +35,7 @@ namespace Kans
         uint32_t Height       = 1080;
         bool     Fullscreen   = false;
         TitlebarMode Titlebar     = TitlebarMode::Custom;
+        bool        Player = false;
     };
 
     class Application

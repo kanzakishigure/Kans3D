@@ -301,6 +301,8 @@ namespace Kans
         const std::vector<AudioBusDefinition>&   GetBuses() const;
         std::optional<float>                     GetBusVolumeDb(const std::string& bus) const;
         bool                                     IsBusPaused(const std::string& bus) const;
+        // Freeze the output clock, including buses independent of game pause.
+        void SuspendOutput(bool suspended);
         void                                     SetGamePaused(bool paused);
         void                                     SetTimeScale(float scale);
         float                                    GetTimeScale() const;

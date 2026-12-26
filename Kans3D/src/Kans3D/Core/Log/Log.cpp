@@ -59,7 +59,7 @@ namespace Kans
 
         bool IsRunLog(const std::filesystem::path& path)
         {
-            const auto name = path.filename().string();
+            const auto name = path.filename().u8string();
             if (name.size() != 26 || name.compare(0, 7, "Kans3D-") || name[15] != '-' || name.compare(22, 4, ".log"))
                 return false;
             for (size_t i = 7; i < 22; ++i)
@@ -152,7 +152,8 @@ namespace Kans
         return files;
     }
 
-    bool Log::StartFileLogging(const std::filesystem::path& directory)
+    bool Log::StartFileLogging(const std::filesystem::path& directory, size_t keep,
+                               const std::filesystem::path& explicitFile)
     {
         Init();
         if (!s_FilePath.empty())
@@ -172,13 +173,16 @@ namespace Kans
             directories.push_back(RecentProjects::DefaultStorageFile().parent_path() / "Logs");
 #endif
         }
-        directories.emplace_back("Logs");
+        if (directory.empty() && explicitFile.empty())
+            directories.emplace_back("Logs");
         for (const auto& candidate : directories)
         {
             std::filesystem::path path;
             try
             {
-                path      = ReserveLog(candidate);
+                if (!explicitFile.empty())
+                    std::filesystem::create_directories(explicitFile.parent_path());
+                path = explicitFile.empty() ? ReserveLog(candidate) : explicitFile;
                 auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(
 #ifdef _WIN32
                     path.wstring(),
@@ -194,9 +198,9 @@ namespace Kans
                 std::vector<std::filesystem::path> files;
                 std::error_code                    ec;
                 for (const auto& entry : std::filesystem::directory_iterator(path.parent_path(), ec))
-                    if (entry.is_regular_file(ec))
+                    if (explicitFile.empty() && entry.is_regular_file(ec))
                         files.push_back(entry.path());
-                for (const auto& old : SelectFilesToDelete(std::move(files)))
+                for (const auto& old : SelectFilesToDelete(std::move(files), keep))
                     std::filesystem::remove(old, ec);
                 CORE_INFO("Log file: {}", path.u8string());
                 Flush();
@@ -206,7 +210,7 @@ namespace Kans
             {
                 if (!s_FilePath.empty())
                     return true; // Retention failure must not discard an already-open sink.
-                if (!path.empty())
+                if (explicitFile.empty() && !path.empty())
                 {
                     std::error_code ec;
                     std::filesystem::remove(path, ec);

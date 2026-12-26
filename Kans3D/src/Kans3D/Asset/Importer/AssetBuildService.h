@@ -6,6 +6,7 @@
 #include "Kans3D/Asset/Storage/ProductStore.h"
 #include "Kans3D/Core/Debug/Profiler.h"
 #include "ImporterRegistry.h"
+#include "ImportFingerprint.h"
 
 namespace Kans
 {
@@ -60,6 +61,9 @@ namespace Kans
     public:
         [[nodiscard]] std::variant<std::string, AssetError> Digest(const std::filesystem::path& file);
 
+        PublishedDigest Describe(const std::filesystem::path& file);
+        void Seed(const std::filesystem::path& file, const PublishedDigest& value);
+
     private:
         struct Entry
         {
@@ -87,6 +91,10 @@ namespace Kans
         // Every Product of another source the import uses (published for the target).
         std::vector<AssetID> ProductInputs;
     };
+
+    std::variant<ImportFingerprintInput, AssetError> PrepareImportKey(
+        const AssetBuildInputs& inputs, const AssetBuildOptions& options,
+        const AssetRegistry& registry, FileDigestCache& digests);
 
     class AssetBuildService
     {

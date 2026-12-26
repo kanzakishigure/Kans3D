@@ -929,8 +929,7 @@ namespace Kans::RenderHardware
     } // namespace
     void* CreateVulkanWindow(const WindowSpecification& specification)
     {
-        if (OffscreenSession::Current)
-            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        glfwWindowHint(GLFW_VISIBLE, OffscreenSession::Current || specification.InitiallyHidden ? GLFW_FALSE : GLFW_TRUE);
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         auto* monitor = specification.Fullscreen ? glfwGetPrimaryMonitor() : nullptr;
         auto* mode    = monitor ? glfwGetVideoMode(monitor) : nullptr;

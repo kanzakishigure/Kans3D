@@ -232,6 +232,7 @@ endif()
 # ============================================================
 # Editor - KansEditor console application
 # ============================================================
+add_subdirectory(KansPlayer)
 add_subdirectory(${KANSEDITOR_DIR})
 if(KANS_BUILD_CLI)
     add_subdirectory(KansCLI)
@@ -279,7 +280,7 @@ if(DOTNET)
     # The test executables share one output directory, so the copies run one after another
     # instead of writing the same files in parallel.
     set(KANS_PREVIOUS_SCRIPTS "")
-    foreach(consumer KansEditor KansCLI SceneRender Kans3DTests RenderFeatureTests GpuTests
+    foreach(consumer KansPlayer KansEditor KansCLI SceneRender Kans3DTests RenderFeatureTests GpuTests
             RHIConformanceTests WindowPresentationTests AnimationPerformanceTests ScriptingTests)
         if(TARGET ${consumer})
             add_custom_target(${consumer}Scripts

@@ -31,6 +31,21 @@ namespace Kans
         return digest;
     }
 
+    PublishedDigest FileDigestCache::Describe(const fs::path& file)
+    {
+        std::lock_guard lock(m_Mutex);
+        const auto& entry = m_Entries.at(file.lexically_normal().u8string());
+        return {entry.Size, entry.Time.time_since_epoch().count(), entry.Digest};
+    }
+
+    void FileDigestCache::Seed(const fs::path& file, const PublishedDigest& value)
+    {
+        std::lock_guard lock(m_Mutex);
+        using Time = fs::file_time_type;
+        m_Entries.emplace(file.lexically_normal().u8string(),
+                          Entry{value.Size, Time(Time::duration(value.WriteTicks)), value.Digest});
+    }
+
     namespace
     {
         struct StageDirectory
@@ -65,6 +80,38 @@ namespace Kans
         }
     } // namespace
 
+    std::variant<ImportFingerprintInput, AssetError> PrepareImportKey(
+        const AssetBuildInputs& inputs, const AssetBuildOptions& options,
+        const AssetRegistry& registry, FileDigestCache& digests)
+    {
+        auto sources = DigestSources(inputs, digests);
+        if (auto* error = std::get_if<AssetError>(&sources))
+            return std::move(*error);
+        const auto&            sourceDigests = std::get<std::vector<SourceFingerprintInput>>(sources);
+
+        ImportFingerprintInput key;
+        key.Source          = sourceDigests.front();
+        key.Sources         = {sourceDigests.begin() + 1, sourceDigests.end()};
+        key.Importer        = inputs.Importer.Name;
+        key.ImporterVersion = inputs.Importer.Importer->GetVersion();
+        key.Toolchain       = options.Toolchain;
+        const auto environment = inputs.Importer.Importer->GetEnvironmentFingerprint();
+        if (!environment.empty())
+            key.Toolchain += ";engine=" + environment;
+        key.Target          = options.Target;
+        key.Settings        = inputs.Source.Import.Settings;
+        key.LocalIDs        = inputs.PreviousLocalIDs;
+        for (AssetID id : inputs.ProductInputs)
+        {
+            const auto record = registry.Find(id, options.Target);
+            if (!record)
+                return AssetError {AssetErrorCode::NotFound, "Input Product " + id.ToString() + " is not built"};
+            key.Products.push_back({id, record->Location.ContentDigest});
+        }
+
+        return key;
+    }
+
     std::variant<AssetBuildResult, AssetError> AssetBuildService::Build(const AssetBuildInputs&  inputs,
                                                                         const AssetBuildOptions& options,
                                                                         ProductStore&            store,
@@ -87,31 +134,13 @@ namespace Kans
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid asset build request"};
         try
         {
-            auto sources = DigestSources(inputs, digests);
-            if (auto* error = std::get_if<AssetError>(&sources))
-                return std::move(*error);
-            const auto&            sourceDigests = std::get<std::vector<SourceFingerprintInput>>(sources);
-            const auto             registry      = store.Snapshot();
-            ImportFingerprintInput key;
-            key.Source          = sourceDigests.front();
-            key.Sources         = {sourceDigests.begin() + 1, sourceDigests.end()};
-            key.Importer        = inputs.Importer.Name;
-            key.ImporterVersion = inputs.Importer.Importer->GetVersion();
-            key.Toolchain       = options.Toolchain;
-            const auto environment = inputs.Importer.Importer->GetEnvironmentFingerprint();
-            if (!environment.empty())
-                key.Toolchain += ";engine=" + environment;
-            key.Target          = options.Target;
-            key.Settings        = inputs.Source.Import.Settings;
-            key.LocalIDs        = inputs.PreviousLocalIDs;
-            for (AssetID id : inputs.ProductInputs)
-            {
-                const auto record = registry->Find(id, options.Target);
-                if (!record)
-                    return AssetError {AssetErrorCode::NotFound, "Input Product " + id.ToString() + " is not built"};
-                key.Products.push_back({id, record->Location.ContentDigest});
-            }
-
+            const auto registry = store.Snapshot();
+            auto prepared = PrepareImportKey(inputs, options, *registry, digests);
+            if (auto* error = std::get_if<AssetError>(&prepared))
+                return *error;
+            auto key = std::get<ImportFingerprintInput>(std::move(prepared));
+            auto sourceDigests = key.Sources;
+            sourceDigests.insert(sourceDigests.begin(), key.Source);
             AssetBuildResult result;
             result.Source    = source;
             auto fingerprint = ComputeImportFingerprint(key);
@@ -206,6 +235,9 @@ namespace Kans
             result.Fingerprint = std::get<std::string>(std::move(final));
 
             PublishRequest request;
+            request.Files.emplace(source, digests.Describe(inputs.SourceFile));
+            for (const auto& [file, id] : inputs.SourceInputs)
+                request.Files.emplace(id, digests.Describe(file));
             request.Source           = source;
             request.Target           = options.Target;
             request.Fingerprint      = result.Fingerprint;

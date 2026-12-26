@@ -11,6 +11,7 @@ namespace Kans::ScriptInput
 {
     namespace
     {
+        bool s_Quit = false;
         ScriptMouseFrame           s_Mouse;
         std::optional<std::string> s_SceneLoad;
         uint64_t                   s_Ticket   = 0;
@@ -335,8 +336,12 @@ namespace Kans::ScriptInput
             held[MouseBase + i] = mouse.Buttons[i];
     }
     const ScriptMouseFrame& Mouse() { return s_Mouse; }
+    void RequestQuit() { s_Quit = true; }
+    bool TakeQuit() { return std::exchange(s_Quit, false); }
+
     void                    Reset()
     {
+        s_Quit = false;
         s_Ticket              = 0;
         allowCapture          = true;
         Cursor(0);

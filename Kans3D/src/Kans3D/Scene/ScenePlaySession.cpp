@@ -26,11 +26,25 @@
 
 namespace Kans
 {
+    void ScenePlaySession::ReleaseInput(UIInputState& input)
+    {
+        ScriptInput::AllowCursorCapture(false);
+        input.NextFrame();
+        input.KeyUp.swap(input.Keys);
+        input.ButtonUp = input.Buttons;
+        input.Buttons.fill(false);
+        input.Control = input.Shift = input.Alt = input.Super = false;
+        input.GameFocused = false;
+        input.PointerInside = false;
+    }
+
     void ScenePlaySession::Play(Scene& scene) { Start(scene, false); }
+
+    void ScenePlaySession::PlayLoaded(Scene& scene) { Start(scene, false, true); }
 
     void ScenePlaySession::Simulate(Scene& scene) { Start(scene, true); }
 
-    void ScenePlaySession::Start(Scene& scene, bool simulate)
+    void ScenePlaySession::Start(Scene& scene, bool simulate, bool loaded)
     {
         if (IsActive())
         {
@@ -45,7 +59,8 @@ namespace Kans
 
         m_UpdateError.clear();
         auto snapshot = scene.Capture();
-        if (auto error = scene.LoadAll(m_LoadTimeout))
+        if (auto error = loaded && scene.GetLoadState().IsReady() ? std::optional<AssetError>{}
+                                                                  : scene.LoadAll(m_LoadTimeout))
         {
             m_UpdateError = std::move(error->Message);
             if (Log::GetCoreLogger())

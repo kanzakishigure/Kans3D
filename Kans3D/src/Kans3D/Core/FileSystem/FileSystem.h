@@ -69,6 +69,7 @@ namespace Kans
         // Replaces the project's physics settings (validated; throws std::invalid_argument and keeps
         // the current ones when invalid). Worlds created afterwards use them.
         static void                         SetProjectPhysicsSettings(const PhysicsSettings& settings);
+        static const std::string& GetProjectName() { return s_ProjectName; }
         static const std::filesystem::path& GetProjectRoot() { return s_ProjectRoot; }
         static const std::filesystem::path& GetAssetFolder() { return s_AssetFolder; }
         static const std::filesystem::path& GetFontsFolder() { return s_Specification->m_FontsPath; }
@@ -83,6 +84,7 @@ namespace Kans
     private:
         static PhysicsSettings          s_PhysicsSettings;
         static FileSystemSpecification* s_Specification;
+        inline static std::string s_ProjectName;
         static std::filesystem::path s_ProjectRoot, s_AssetFolder;
     };
 

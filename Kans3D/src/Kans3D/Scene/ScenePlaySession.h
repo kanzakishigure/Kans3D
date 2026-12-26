@@ -40,12 +40,15 @@ namespace Kans
         bool IsActive() const { return m_State != State::Edit; }
         static void ShutdownReader();
         void Play(Scene& scene);
+        // Start after BeginLoad and PumpLoad have reached a ready state.
+        void PlayLoaded(Scene& scene);
         // Like Play, but without scripts: physics (with animation, timelines and audio) runs from
         // the edit state, and Stop restores it. Resumes a paused session of either kind.
         void Simulate(Scene& scene);
         bool IsSimulating() const { return IsActive() && m_Simulating; }
         void Pause();
         void Step();
+        static void ReleaseInput(UIInputState& input);
         void Stop(Scene& scene);
         void Discard(Scene& scene);
         bool Update(Scene& scene, TimeStep ts);
@@ -131,7 +134,7 @@ namespace Kans
         uint64_t m_RenderFrame = 0, m_GpuFrame = 0;
         void PollDevice();
         void                                LoadRequestedScene(Scene& scene, double seconds);
-        void                                Start(Scene& scene, bool simulate);
+        void                                Start(Scene& scene, bool simulate, bool loaded = false);
         std::chrono::steady_clock::duration m_LoadTimeout = std::chrono::seconds(120);
         UIInputState m_UIInput;
         UIViewport   m_UIViewport;

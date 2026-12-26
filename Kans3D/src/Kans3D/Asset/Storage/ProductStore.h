@@ -16,6 +16,14 @@ namespace Kans
         Committed
     };
 
+    struct PublishedDigest
+    {
+        uintmax_t Size;
+        int64_t WriteTicks;
+        std::string Digest;
+    };
+    using PublishedFiles = std::map<SourceAssetID, PublishedDigest>;
+
     // The last successful build of one source for one target.
     struct ProductBuildRecord
     {
@@ -25,6 +33,7 @@ namespace Kans
         std::vector<SourceAssetID> SourceInputs;  // Other source files read by the import.
         std::vector<AssetID>       ProductInputs; // Products of other sources the import used.
         std::vector<ProductRecord> Products;
+        PublishedFiles Files;
     };
 
     struct SourceProducts
@@ -45,6 +54,7 @@ namespace Kans
         std::vector<AssetID>       ProductInputs;
         // Returning false before the commit cancels the publication.
         std::function<bool(PublicationPhase)> Progress;
+        PublishedFiles Files;
     };
 
     // Persistent Product storage for one project.
@@ -61,6 +71,9 @@ namespace Kans
     {
     public:
         [[nodiscard]] static std::variant<Scope<ProductStore>, AssetError> Open(const std::filesystem::path& root);
+        // Decode only. No writer lock, repair, or generation collection.
+        static std::variant<Ref<const AssetRegistry>, AssetError> ReadSnapshot(
+            const std::filesystem::path& root, std::map<SourceAssetID, SourceProducts>* sources = nullptr);
         ~ProductStore();
 
         Ref<const AssetRegistry>          Snapshot() const;

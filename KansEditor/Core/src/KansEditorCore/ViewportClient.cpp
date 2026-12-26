@@ -1,6 +1,6 @@
 #include "KansEditorCore/ViewportClient.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
-#include "Kans3D/Renderer/Features/GameFeatures.h"
+#include "Kans3D/Renderer/GameView.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
 #include "KansEditorCore/Renderer/EditorRenderFeatures.h"
@@ -237,13 +237,8 @@ namespace Kans
         for (const char* name : EditorOnlyFeatures)
             m_Features.SetEnabled(name, editorFeatures);
         RefreshEnvironment();
-        view.Viewport            = m_Size;
-        view.Assets              = m_Assets;
-        view.Features            = &m_Features;
-        view.Quality             = m_Quality;
-        if (UseProjectSpotShadows)
-            ApplyProjectSpotShadows(view);
-        view.DynamicResolution   = m_DynamicResolution;
+        ConfigureWorldView(view, m_Size, m_Assets, m_Features, m_Quality, m_DynamicResolution,
+                           *m_Lighting, m_EnvironmentSource, UseProjectSpotShadows);
         if (editorFeatures && m_ReflectionDebug)
             view.DebugBuffer = m_ReflectionDebug == 1 ? RenderView::DebugBuffer::Reflections :
                                                         m_ReflectionDebug == 2 ? RenderView::DebugBuffer::ReflectionHitMask :
@@ -259,13 +254,6 @@ namespace Kans
         if (OffscreenSession::Current && view.DebugMode == SceneViewMode::PathTraced &&
             m_Last.View.DebugMode == SceneViewMode::PathTraced)
             view.Time = m_Last.View.Time;
-        view.ExtractWorld        = true;
-        view.DrawEnvironment     = true;
-        // The scene's environment settings apply; the editor's maps are reused when the scene
-        // has none (or names the same map).
-        view.UseWorldEnvironment = true;
-        view.EnvironmentMaps     = {m_Lighting->Maps.IrradianceMap, m_Lighting->Maps.RadianceMap, m_EnvironmentSource, m_Lighting->Skybox, m_Lighting->ProbeSky};
-        view.BrdfLUT             = m_Lighting->BrdfLUT;
         view.Highlights          = std::move(m_Highlights);
         if (editorFeatures)
             m_LastEditorHighlights = view.Highlights;

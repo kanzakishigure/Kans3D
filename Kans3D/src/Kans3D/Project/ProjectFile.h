@@ -27,6 +27,7 @@ namespace Kans
         MeshLodSettings             MeshLod;
         TextureStreamingSettings    TextureStreaming;
         // The shipped game's start-up window (a standalone player reads it; the editor does not).
+        bool           RunInBackground = true;
         glm::uvec2     GameResolution {1920, 1080};
         GameWindowMode WindowMode = GameWindowMode::Windowed;
         std::string           Name;

@@ -39,7 +39,8 @@ namespace Kans
         static void                                    Init();
         static void                                    ShutDown();
         // Init stays console-only for library users/tests. Applications opt in at startup.
-        static bool                         StartFileLogging(const std::filesystem::path& directory = {});
+        static bool                         StartFileLogging(const std::filesystem::path& directory = {},
+                                                     size_t keep = 10, const std::filesystem::path& explicitFile = {});
         static const std::filesystem::path& GetFilePath();
         static void                         Flush();
         // Timestamped names sort chronologically; unrelated files are never selected.

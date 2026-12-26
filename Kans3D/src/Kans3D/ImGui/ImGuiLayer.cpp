@@ -34,9 +34,17 @@ namespace Kans
         // io.ConfigFlags |= ImGuiConfigFlags_ViewportsNoTaskBarIcons;
         // io.ConfigFlags |= ImGuiConfigFlags_ViewportsNoMerge;
 
-        LoadEditorFonts();
-
-        EditorTheme::Apply();
+        if (Application::Get().GetSpecification().Player)
+        {
+            io.IniFilename = nullptr;
+            io.ConfigFlags = ImGuiConfigFlags_None;
+            io.Fonts->AddFontDefault();
+        }
+        else
+        {
+            LoadEditorFonts();
+            EditorTheme::Apply();
+        }
 
         if (auto* session = OffscreenSession::Current)
         {

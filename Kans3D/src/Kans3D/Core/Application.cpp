@@ -49,6 +49,7 @@ namespace Kans
 
         WindowSpecification windowSpec;
         windowSpec.Title        = spec.Name;
+        windowSpec.InitiallyHidden = spec.Player;
         windowSpec.Height       = spec.Height;
         windowSpec.Width        = spec.Width;
         windowSpec.Fullscreen   = spec.Fullscreen;
@@ -157,14 +158,17 @@ namespace Kans
             m_TimeStep      = glm::min<float>(m_Frametime, MaxTimeStepSeconds);
             m_LastFrameTime = time;
 
-            if (m_Minimized)
+            const bool minimized = m_Minimized ||
+                (m_Specification.Player &&
+                 glfwGetWindowAttrib(static_cast<GLFWwindow*>(m_Window->GetNativeWindow()), GLFW_ICONIFIED));
+            if (minimized)
             {
                 for (Layer* layer : m_LayerStack)
                     layer->OnMinimized();
                 std::this_thread::sleep_for(std::chrono::milliseconds(8));
             }
             RunApplicationFrame(
-                !m_Minimized,
+                !minimized,
                 [&] {
                     for (auto& [layer, state] : m_LayerFailures)
                         state.Failure = {};

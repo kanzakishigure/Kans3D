@@ -2100,6 +2100,7 @@ namespace Kans
         uint64_t                        LatencyFrames  = 0;
         bool ContextReady = false, ResourcesReady = false, Ready = false;
         uint64_t                        InstanceID = 0;
+        std::atomic<bool> OutputSuspended {false};
         bool                            GamePaused = false;
         float                           TimeScale = 1, PitchTimeScale = 1;
 
@@ -3186,6 +3187,7 @@ namespace Kans
         p.SimulatedDevices.clear();
         p.SimulatedEndpoint.clear();
         p.Simulated = p.SimulatedChanged = p.RetryOutput = false;
+        p.OutputSuspended = false;
         p.GamePaused = false;
         p.TimeScale = p.PitchTimeScale = 1;
         p.WarnedBusNames.clear();
@@ -3382,8 +3384,18 @@ namespace Kans
         return result;
     }
 
+    void AudioEngine::SuspendOutput(bool suspended)
+    {
+        m_Impl->OutputSuspended = suspended;
+    }
+
     ma_uint64 AudioEngine::Impl::MixPCM(float* output, ma_uint64 count)
     {
+        if (OutputSuspended.load(std::memory_order_relaxed))
+        {
+            std::fill_n(output, count * NativeFormat.Channels, 0.f);
+            return count;
+        }
         if (!Profile.Enabled.load(std::memory_order_relaxed))
             return MixBlock(output, count);
 

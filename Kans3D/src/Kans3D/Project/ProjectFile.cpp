@@ -147,6 +147,8 @@ namespace Kans
                 project.TextureStreaming.PoolMiB = node["TexturePoolMiB"].as<uint32_t>();
             if (node["TextureUploadKiB"])
                 project.TextureStreaming.UploadKiB = node["TextureUploadKiB"].as<uint32_t>();
+            if (const YAML::Node background = node["RunInBackground"])
+                project.RunInBackground = background.as<bool>();
             if (const auto resolution = node["GameResolution"])
             {
                 if (!resolution.IsSequence() || resolution.size() != 2)
@@ -216,6 +218,8 @@ namespace Kans
         if (project.GameResolution != ProjectFile {}.GameResolution)
             out << YAML::Key << "GameResolution" << YAML::Value << YAML::Flow << YAML::BeginSeq
                 << project.GameResolution.x << project.GameResolution.y << YAML::EndSeq;
+        if (!project.RunInBackground)
+            out << YAML::Key << "RunInBackground" << YAML::Value << false;
         if (project.WindowMode != GameWindowMode::Windowed)
             out << YAML::Key << "WindowMode" << YAML::Value << GameWindowModeNames[size_t(project.WindowMode)];
         if (project.AudioBusLayout.IsValid())

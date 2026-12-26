@@ -19,6 +19,7 @@ namespace Kans
         // Custom is effective only on Windows, and only for the main window.
         TitlebarMode Titlebar     = TitlebarMode::Custom;
         bool        VSync        = true;
+        bool        InitiallyHidden = false;
     };
     class Window
     {

@@ -58,6 +58,7 @@ namespace Kans
 
     void KansFileSystem::SetProject(const ProjectConfig& config)
     {
+        s_ProjectName = config.Name;
         SetProjectPhysicsSettings(config.Physics);
         SetProjectMeshLodSettings(config.MeshLod);
         SetProjectTextureStreamingSettings(config.TextureStreaming);
@@ -172,6 +173,7 @@ namespace Kans
     {
         delete s_Specification;
         s_Specification = nullptr;
+        s_ProjectName.clear();
         s_ProjectRoot.clear();
         s_AssetFolder.clear();
     }

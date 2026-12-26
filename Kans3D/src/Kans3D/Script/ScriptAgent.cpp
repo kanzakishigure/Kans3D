@@ -1,5 +1,8 @@
 #include "kspch.h"
 #include "ScriptAgent.h"
+#include "Kans3D/Core/Application.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/Project/PlayerSettings.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Core/Input/Input.h"

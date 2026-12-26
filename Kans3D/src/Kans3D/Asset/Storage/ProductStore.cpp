@@ -114,6 +114,11 @@ namespace Kans
                     out << YAML::Key << target << YAML::Value << YAML::BeginMap;
                     out << YAML::Key << "generation" << YAML::Value << build.Generation;
                     out << YAML::Key << "fingerprint" << YAML::Value << build.Fingerprint;
+                    out << YAML::Key << "files" << YAML::Value << YAML::BeginMap;
+                    for (const auto& [id, file] : build.Files)
+                        out << YAML::Key << id.ToString() << YAML::Value << YAML::Flow << YAML::BeginSeq
+                            << file.Size << file.WriteTicks << file.Digest << YAML::EndSeq;
+                    out << YAML::EndMap;
                     std::vector<std::string> text;
                     for (auto id : build.SourceInputs)
                         text.push_back(id.ToString());
@@ -171,6 +176,12 @@ namespace Kans
                     const auto         target = targetEntry.first.as<std::string>();
                     const auto&        node   = targetEntry.second;
                     ProductBuildRecord build;
+                    for (const auto& file : node["files"])
+                    {
+                        const auto fields = file.second;
+                        build.Files.emplace(SourceAssetID::FromString(file.first.as<std::string>()),
+                            PublishedDigest{fields[0].as<uintmax_t>(), fields[1].as<int64_t>(), fields[2].as<std::string>()});
+                    }
                     build.Generation  = node["generation"].as<std::string>();
                     build.Fingerprint = node["fingerprint"].as<std::string>();
                     require(IsProductTarget(target) && AssetPath(fs::u8path(build.Generation)).IsValid(),
@@ -283,6 +294,26 @@ namespace Kans
         catch (const std::exception& error)
         {
             return AssetError {AssetErrorCode::IoError, std::string("Cannot open Product store: ") + error.what()};
+        }
+    }
+
+    std::variant<Ref<const AssetRegistry>, AssetError> ProductStore::ReadSnapshot(
+        const fs::path& root, std::map<SourceAssetID, SourceProducts>* sources)
+    {
+        auto bytes = ReadProductFile(root / "catalog.yaml", MaximumCatalogBytes);
+        if (auto* error = std::get_if<AssetError>(&bytes))
+            return *error;
+        try
+        {
+            const auto& data = std::get<std::vector<std::byte>>(bytes);
+            auto decoded = DecodeCatalog(std::string(reinterpret_cast<const char*>(data.data()), data.size()), root);
+            auto registry = BuildRegistry(decoded);
+            if (sources) *sources = std::move(decoded);
+            return registry;
+        }
+        catch (const std::exception& e)
+        {
+            return AssetError {AssetErrorCode::InvalidData, e.what()};
         }
     }
 
@@ -440,6 +471,7 @@ namespace Kans
         ProductBuildRecord build;
         build.Generation    = generation;
         build.Fingerprint   = request.Fingerprint;
+        build.Files         = request.Files;
         build.SourceInputs  = request.SourceInputs;
         build.ProductInputs = request.ProductInputs;
         try

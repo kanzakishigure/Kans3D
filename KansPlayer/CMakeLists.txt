@@ -1,0 +1,16 @@
+add_executable(KansPlayer Main.cpp)
+target_link_libraries(KansPlayer PRIVATE Kans3D)
+set_target_properties(KansPlayer PROPERTIES WIN32_EXECUTABLE "$<CONFIG:Dist>")
+foreach(component KansPlayer Kans3D)
+    get_target_property(deps ${component} LINK_LIBRARIES)
+    if(deps MATCHES "KansEditor")
+        message(FATAL_ERROR "${component} must remain independent of editor libraries")
+    endif()
+endforeach()
+kans_copy_ffmpeg_runtime(KansPlayer)
+kans_copy_steam_audio_runtime(KansPlayer)
+foreach(resource Shaders Environment Fonts/Roboto Fonts/NotoSansCJK)
+    add_custom_command(TARGET KansPlayer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${KANSEDITOR_DIR}/Resources/${resource}"
+            "$<TARGET_FILE_DIR:KansPlayer>/Resources/${resource}" VERBATIM)
+endforeach()

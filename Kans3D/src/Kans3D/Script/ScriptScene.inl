@@ -40,7 +40,10 @@ enum class SceneOp : uint32_t
     MainCamera,
     LoadAsync,
     LoadControl,
-    Persistent
+    Persistent,
+    UserDataPath,
+    IsEditor,
+    Quit
 };
 
 template<class T>
@@ -79,6 +82,24 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
         auto& scene = *context;
         auto  e     = Resolve(id);
         auto  op    = SceneOp(command);
+        if (op == SceneOp::IsEditor)
+            return !Application::TryGet() || !Application::Get().GetSpecification().Player;
+        if (op == SceneOp::Quit)
+        {
+            ScriptInput::RequestQuit();
+            return 1;
+        }
+        if (op == SceneOp::UserDataPath)
+        {
+            const auto directory = Player::UserDirectory(KansFileSystem::GetProjectName());
+            const auto path = directory.u8string();
+            if (data && capacity >= 0 && size_t(capacity) >= path.size())
+            {
+                std::filesystem::create_directories(directory);
+                std::memcpy(data, path.data(), path.size());
+            }
+            return path.size();
+        }
         if (op == SceneOp::Render)
             return RenderProperty(scene,e,arg,data,capacity);
         if (op == SceneOp::MainCamera)

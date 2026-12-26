@@ -510,14 +510,7 @@ namespace Kans
     void EditorLayer::ReleaseGameInput()
     {
         m_GameInput.Owned = false;
-        ScriptInput::AllowCursorCapture(false);
-        m_UIInput.NextFrame();
-        m_UIInput.KeyUp.swap(m_UIInput.Keys);
-        m_UIInput.ButtonUp = m_UIInput.Buttons;
-        m_UIInput.Buttons.fill(false);
-        m_UIInput.Control = m_UIInput.Shift = m_UIInput.Alt = m_UIInput.Super = false;
-        m_UIInput.GameFocused = false;
-        m_UIInput.PointerInside = false;
+        ScenePlaySession::ReleaseInput(m_UIInput);
         // A paused scene won't sample the unfocused frame until it resumes.
         if (m_Play.GetState() == ScenePlaySession::State::Paused)
             ScriptInput::Frame(m_UIInput, {}, false);
@@ -527,7 +520,7 @@ namespace Kans
     {
         using Action = ViewportInput::Action;
         const auto command = std::exchange(m_GameCommand, Action::Game);
-        if (command == Action::Stop)
+        if (command == Action::Stop || ScriptInput::TakeQuit())
             StopPlay();
         else if (command == Action::Pause)
             TogglePause();

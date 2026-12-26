@@ -96,7 +96,7 @@ namespace Kans
 #else
         const bool exeIcon = false;
 #endif
-        if (!exeIcon)
+        if (!exeIcon && !m_Specification.InitiallyHidden)
         {
             GLFWimage             icon;
             int                   channels;

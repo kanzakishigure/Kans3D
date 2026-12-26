@@ -44,6 +44,8 @@ namespace Kans
         const ScriptMouseFrame& Mouse();
         // Clears the mouse frame and a pending scene load (play starts and stops).
         void Reset();
+        void RequestQuit();
+        bool TakeQuit();
         // SceneManager.Load: the scene to switch to once this frame ends. A later request in the same
         // frame replaces an earlier one (the last call wins).
         void                       RequestSceneLoad(std::string path);
