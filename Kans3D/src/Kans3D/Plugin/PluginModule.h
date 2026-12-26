@@ -82,6 +82,7 @@ namespace Kans
         std::vector<PluginMenuItem>                                                          m_Menus;
         ModuleState&                                                                         Current();
     };
+    void AppendPluginTimelinePaths(std::vector<std::string>& paths);
     bool PluginTimelineHasComponent(Entity entity, const std::string& component);
     bool ApplyPluginTimelineProperty(Scene&, Entity, const std::string&, glm::vec4&, bool);
 } // namespace Kans

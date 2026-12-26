@@ -15,6 +15,7 @@
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/AudioClipData.h"
+#include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -63,7 +64,7 @@ namespace Kans
         }
 
         // Inserts (or replaces) the key at `time`, keeping the keys ordered.
-        void SetKey(TimelineCurve& curve, double time, glm::vec4 value)
+        void SetKey(TimelineCurve& curve, double time, glm::vec4 value, bool inherit = false)
         {
             for (auto& key : curve.Keys)
                 if (std::abs(key.Time - time) < 1e-6)
@@ -74,11 +75,11 @@ namespace Kans
             TimelineKey key;
             key.Time  = time;
             key.Value = value;
-            curve.Keys.insert(std::upper_bound(curve.Keys.begin(),
-                                               curve.Keys.end(),
-                                               time,
-                                               [](double t, const TimelineKey& k) { return t < k.Time; }),
-                              key);
+            auto at = std::upper_bound(curve.Keys.begin(), curve.Keys.end(), time,
+                                       [](double t, const TimelineKey& k) { return t < k.Time; });
+            if (inherit && !curve.Keys.empty())
+                key.Interpolation = (at == curve.Keys.begin() ? at : std::prev(at))->Interpolation;
+            curve.Keys.insert(at, key);
         }
 
         void SortKeys(TimelineCurve& curve)
@@ -170,6 +171,7 @@ namespace Kans
     {
         if (m_Follow.ReadOnly() || !m_History.Undo(m_Data))
             return false;
+        SyncAutoBindings();
         m_Taps.clear();
         Single({});
         m_Drag        = DragKind::None;
@@ -183,6 +185,7 @@ namespace Kans
     {
         if (m_Follow.ReadOnly() || !m_History.Redo(m_Data))
             return false;
+        SyncAutoBindings();
         m_Taps.clear();
         Single({});
         m_Drag        = DragKind::None;
@@ -593,6 +596,8 @@ namespace Kans
         m_Dirty      = parent.Dirty;
         m_History    = std::move(parent.History);
         m_Parents.pop_back();
+        m_AutoKey = m_KeyGesture = false;
+        m_AutoBindings.clear();
         m_Status.clear();
         m_Loaded = m_PlayerDirty = m_AudioDirty = true;
         Single({});
@@ -610,6 +615,9 @@ namespace Kans
     }
     void TimelinePanel::Load()
     {
+        m_AutoKey = m_KeyGesture = false;
+        m_Watched.clear();
+        m_AutoBindings.clear();
         m_File.clear();
         m_Data  = {};
         m_Dirty = false;
@@ -731,11 +739,16 @@ namespace Kans
             for (const auto& [binding, id] : c->Bindings)
                 if (Entity e = GetScene()->GetEntityByUUID(id))
                     m_Bases[id] = e.GetComponent<TransformComponent>();
+        for (auto& b : m_Data.Bindings)
+            if (auto e = BoundEntity(b.ID))
+                m_Bases[e.GetUUID()] = e.GetComponent<TransformComponent>();
         UpdatePreview();
     }
 
     void TimelinePanel::StopPreview()
     {
+        CaptureEdits();
+        m_Watched.clear();
         StopPreviewAudio();
         m_Playing = false;
         if (m_Player)
@@ -751,6 +764,8 @@ namespace Kans
 
     void TimelinePanel::DiscardPreview()
     {
+        m_Watched.clear();
+        m_AutoKey = m_KeyGesture = false;
         StopPreviewAudio();
         m_Playing = false;
         m_Player.reset();
@@ -779,6 +794,8 @@ namespace Kans
     {
         if (!m_Previewing || !Component() || !m_Loaded)
             return;
+        if (m_NeedsEvaluate && !m_PlayerDirty && !m_Watched.empty())
+            CaptureEdits(ImGui::GetCurrentContext() && ImGui::GetCurrentContext()->WithinFrameScope && ImGui::IsAnyMouseDown());
         if (!m_Player || m_PlayerDirty)
         {
             if (m_Player)
@@ -824,6 +841,7 @@ namespace Kans
         if (m_NeedsEvaluate)
         {
             bool ok         = m_Player->Evaluate(m_Time);
+            WatchPreview();
             m_NeedsEvaluate = m_Player->WaitingForAssets();
             if (!ok)
                 m_Status = m_PreviewError = m_Player->Error() ? m_Player->Error()->Message : "Preview failed.";
@@ -893,15 +911,238 @@ namespace Kans
         Single({RowKind::Space, track, size_t(it - dest.begin()), time});
         Changed();
     }
-    bool TimelinePanel::KeyTransform(Entity entity)
+    static bool IsCameraPostProperty(std::string_view path)
+    {
+        return path == "Camera.Aperture" || path == "Camera.Exposure" ||
+               (path.rfind("Camera.", 0) == 0 && path.find('.', 7) != std::string_view::npos);
+    }
+
+    void TimelinePanel::SetAutoKey(bool enabled, bool addTracks)
+    {
+        CaptureEdits();
+        m_AutoKey   = enabled;
+        m_AddTracks = addTracks;
+        if (enabled && !m_Previewing)
+        {
+            SetPreview(true);
+            return;
+        }
+        WatchPreview();
+    }
+
+    void TimelinePanel::WatchPreview()
+    {
+        m_Watched.clear();
+        if (!m_AutoKey || !m_Previewing || IsReadOnly() || !Component())
+            return;
+        auto scene = GetScene();
+        auto watch = [&](Entity e) {
+            auto& sample = m_Watched[e.GetUUID()];
+            sample.Pose  = e.GetComponent<TransformComponent>();
+            if (e.HasComponent<CameraComponent>())
+                sample.Post = e.GetComponent<CameraComponent>().SceneCamera.GetPostProcessOverride();
+            auto remember = [&](const std::string& path) {
+                glm::vec4 value {};
+                if (TimelineProperty(*scene, e, path, value, false) &&
+                    std::none_of(sample.Properties.begin(), sample.Properties.end(), [&](const auto& property) {
+                        return property.first == path;
+                    }))
+                    sample.Properties.emplace_back(path, value);
+            };
+            for (auto& track : m_Data.Properties)
+                if (!track.Binding.empty() && BoundEntity(track.Binding) == e)
+                    remember(track.Path);
+            for (auto& path : TimelinePropertyPaths())
+                remember(path);
+            for (auto& path : EntityRecordPaths(e))
+                remember(path);
+        };
+        for (auto& b : m_Data.Bindings)
+            if (auto e = BoundEntity(b.ID))
+                watch(e);
+        for (auto e : m_Hierarchy.GetSelection())
+            if (!m_Watched.count(e.GetUUID()))
+                watch(e);
+    }
+
+    void TimelinePanel::SyncAutoBindings()
+    {
+        if (!Component())
+            return;
+        for (auto& [id, target] : m_AutoBindings)
+        {
+            bool present =
+                std::any_of(m_Data.Bindings.begin(), m_Data.Bindings.end(), [&](const auto& b) { return b.ID == id; });
+            auto& map = m_Parents.empty() ? Component()->Bindings :
+                                            m_Parents.back().Data.Subsequences.at(m_Parents.back().Section).Entities;
+            if (present)
+                map[id] = target;
+            else
+                map.erase(id);
+            if (!m_Parents.empty())
+                m_Parents.back().Dirty = true;
+        }
+    }
+
+    void TimelinePanel::CaptureEdits(bool dragging)
+    {
+        if (!m_AutoKey || !m_Previewing || IsReadOnly() || GetScene() != m_Scene || !Component())
+            return;
+        bool changed = false;
+        for (auto& [uuid, sample] : m_Watched)
+        {
+            Entity e = GetScene()->GetEntityByUUID(uuid);
+            if (!e)
+                continue;
+            std::string binding;
+            for (auto& b : m_Data.Bindings)
+                if (BoundEntity(b.ID) == e)
+                {
+                    binding = b.ID;
+                    break;
+                }
+            auto ensureBinding = [&] {
+                if (!binding.empty())
+                    return;
+                binding = "Actor" + std::to_string(uint64_t(uuid));
+                while (Component()->Bindings.count(binding) ||
+                       std::any_of(m_Data.Bindings.begin(), m_Data.Bindings.end(), [&](const auto& b) {
+                           return b.ID == binding;
+                       }))
+                    binding += "_";
+                m_Data.Bindings.push_back({binding, EntityLabel(e)});
+                m_AutoBindings[binding] = uuid;
+                SyncAutoBindings();
+            };
+            auto findTrack = [&](std::string_view path) {
+                return std::find_if(m_Data.Properties.begin(), m_Data.Properties.end(), [&](const auto& t) {
+                    return !binding.empty() && t.Binding == binding && t.Path == path;
+                });
+            };
+            const auto now  = e.GetComponent<TransformComponent>();
+            unsigned   mask = (now.Position != sample.Pose.Position ? 1 : 0) |
+                            (now.Rotation != sample.Pose.Rotation ? 2 : 0) | (now.Scale != sample.Pose.Scale ? 4 : 0);
+            unsigned keyed = 0;
+            auto* camera = e.HasComponent<CameraComponent>() ? &e.GetComponent<CameraComponent>().SceneCamera : nullptr;
+            bool  restorePost = false;
+            for (auto& [path, original] : sample.Properties)
+            {
+                glm::vec4 value {};
+                if (!TimelineProperty(*GetScene(), e, path, value, false) || value == original)
+                    continue;
+                auto           track   = findTrack(path);
+                const unsigned channel = path == "Transform.Position" ? 1 :
+                                         path == "Transform.Rotation" ? 2 :
+                                         path == "Transform.Scale"    ? 4 :
+                                                                        0;
+                if (channel && track == m_Data.Properties.end())
+                    continue; // New transform channels belong on the pose track.
+                const bool post = camera && IsCameraPostProperty(path);
+                if (post)
+                {
+                    if (!camera->GetPostProcessOverride())
+                    {
+                        original = value;
+                        continue;
+                    }
+                    // The legacy multiplier and manual EV describe the same exposure.
+                    // Prefer an authored multiplier curve, otherwise use the independent fields.
+                    if (path == "Camera.Exposure")
+                    {
+                        if (track == m_Data.Properties.end())
+                            continue;
+                        const auto& exposure = camera->GetPostProcessOverride()->Exposure;
+                        const auto& base =
+                            sample.Post ? sample.Post->Exposure : GetScene()->GetPostProcessSettings().Exposure;
+                        if ((exposure.ManualEV100 != base.ManualEV100 &&
+                             findTrack("Camera.Exposure.ManualEV100") != m_Data.Properties.end()) ||
+                            (exposure.Compensation != base.Compensation &&
+                             findTrack("Camera.Exposure.Compensation") != m_Data.Properties.end()) ||
+                            exposure.Camera.Aperture != base.Camera.Aperture)
+                            continue;
+                    }
+                    if (path.rfind("Camera.Exposure.", 0) == 0 && track == m_Data.Properties.end() &&
+                        findTrack("Camera.Exposure") != m_Data.Properties.end())
+                        continue;
+                }
+                if (track == m_Data.Properties.end() && m_AddTracks)
+                {
+                    ensureBinding();
+                    m_Data.Properties.push_back({binding, path});
+                    track = std::prev(m_Data.Properties.end());
+                }
+                if (track == m_Data.Properties.end())
+                {
+                    m_Status = "No track for " + path + ". Edit was not keyed.";
+                    original = value;
+                    continue;
+                }
+                SetKey(track->Curve, Snap(m_Time), value, true);
+                Changed();
+                changed = true;
+                if (post)
+                    restorePost = true;
+                else if (channel)
+                    keyed |= channel;
+                else if (!TimelineProperty(*GetScene(), e, path, original, true))
+                    m_Status = "Cannot restore " + path;
+            }
+            if (restorePost)
+                camera->SetPostProcessOverride(sample.Post);
+            mask &= ~keyed;
+            if (mask)
+            {
+                if (m_AddTracks || std::any_of(m_Data.Transforms.begin(), m_Data.Transforms.end(), [&](const auto& t) {
+                        return !binding.empty() && t.Binding == binding;
+                    }))
+                {
+                    ensureBinding();
+                    if (KeyTransform(e, mask, binding))
+                    {
+                        keyed |= mask;
+                        changed = true;
+                    }
+                }
+                else
+                    m_Status = "No transform track. Edit was not keyed.";
+            }
+            if (keyed)
+                e.PatchComponent<TransformComponent>([&](auto& pose) {
+                    if (keyed & 1)
+                        pose.Position = sample.Pose.Position;
+                    if (keyed & 2)
+                        pose.Rotation = sample.Pose.Rotation;
+                    if (keyed & 4)
+                        pose.Scale = sample.Pose.Scale;
+                });
+            sample.Pose = e.GetComponent<TransformComponent>();
+        }
+        if (changed || m_KeyGesture)
+        {
+            m_KeyGesture = dragging;
+            m_History.Settle(m_Data, dragging);
+        }
+        if (changed && !m_NeedsEvaluate)
+            UpdatePreview();
+        else if (!changed && !m_PlayerDirty)
+            for (auto e : m_Hierarchy.GetSelection())
+                if (!m_Watched.count(e.GetUUID()))
+                {
+                    WatchPreview();
+                    break;
+                }
+    }
+
+    bool TimelinePanel::KeyTransform(Entity entity, unsigned channels, std::string binding)
     {
         auto* c = Component();
         if (!c || !entity)
             return false;
-        std::string binding;
-        for (const auto& [id, uuid] : c->Bindings)
-            if (uuid == entity.GetUUID())
-                binding = id;
+        const bool automatic = !binding.empty();
+        if (!automatic)
+            for (const auto& b : m_Data.Bindings)
+                if (BoundEntity(b.ID) == entity)
+                    binding = b.ID;
         if (binding.empty())
             return false;
         auto track = std::find_if(
@@ -924,10 +1165,14 @@ namespace Kans
             scale            = delta.Scale;
         }
         const double t = Snap(m_Time);
-        SetKey(track->Position, t, glm::vec4(position, 0));
-        SetKey(track->Rotation, t, glm::vec4(rotation, 0));
-        SetKey(track->Scale, t, glm::vec4(scale, 0));
-        Single({RowKind::Transform, size_t(track - m_Data.Transforms.begin()), 0, t});
+        if (channels & 1)
+            SetKey(track->Position, t, glm::vec4(position, 0), automatic);
+        if (channels & 2)
+            SetKey(track->Rotation, t, glm::vec4(rotation, 0), automatic);
+        if (channels & 4)
+            SetKey(track->Scale, t, glm::vec4(scale, 0), automatic);
+        if (!automatic)
+            Single({RowKind::Transform, size_t(track - m_Data.Transforms.begin()), 0, t});
         Changed();
         return true;
     }
@@ -1170,19 +1415,11 @@ namespace Kans
                     return;
             paths.push_back(path);
         };
-        for (std::string prefix : {"SpotLight.", "PointLight.", "AreaLight.", "DirLight."})
-            for (auto field : {"Intensity", "Color", "Temperature", "Range", "DiffuseScale", "SpecularScale"})
-                offer(prefix + field);
-        for (auto path : {"Transform.Rotation", "Transform.Position", "Transform.Scale",
-                          "SpotLight.InnerConeAngle", "SpotLight.OuterConeAngle", "SpotLight.CookieRotation",
-                          "SpotLight.CookieScale", "SpotLight.Beam.Intensity", "SpotLight.Beam.Length",
-                          "AreaLight.Width", "AreaLight.Height", "AreaLight.Radius", "DirLight.Direction",
-                          "Text.Size", "Text.Color", "Text.WrapWidth", "Text.BoxHeight", "Text.LineSpacing",
-                          "Text.LetterSpacing", "Sprite.Color", "Sprite.TilingFactor", "Sprite.UVRect",
-                          "Wind.Strength", "ForceField.Strength", "Volume.Weight", "AimConstraint.Weight",
-                          "MultiParentConstraint.Weight", "Camera.Exposure", "Camera.PerspectiveVerticalFOV",
-                          "Camera.OrthographicSize", "Camera.DepthOfField.FocusDistance", "Camera.Aperture"})
+        for (const auto& path : TimelinePropertyPaths())
             offer(path);
+        if (auto entity = BoundEntity(members.front()))
+            for (auto& path : EntityRecordPaths(entity))
+                offer(path);
         for (auto& track : m_Data.Properties)
             if (!track.Binding.empty() && std::find(paths.begin(), paths.end(), track.Path) == paths.end())
                 offer(track.Path);
@@ -2190,7 +2427,7 @@ namespace Kans
         // After the frame's edits and playhead moves: the preview's audio follows them, and the
         // frame's edits become one undo step once no drag or field is active.
         UpdatePreviewAudio();
-        m_History.Settle(m_Data, m_Drag != DragKind::None || ImGui::IsAnyItemActive());
+        m_History.Settle(m_Data, m_KeyGesture || m_Drag != DragKind::None || ImGui::IsAnyItemActive());
         if (m_EditPreset.IsValid())
         {
             for (const auto& choice : m_Choices)
@@ -2346,6 +2583,21 @@ namespace Kans
         ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
         ImGui::SameLine();
         ImGui::BeginDisabled(!open || locked);
+        if (m_AutoKey)
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, .24f, .22f, 1));
+        bool armed = m_AutoKey;
+        bool toggle = ImGui::Checkbox("Auto key", &armed);
+        if (m_AutoKey)
+            ImGui::PopStyleColor();
+        if (toggle)
+            SetAutoKey(armed, m_AddTracks);
+        RecordToolbarItem("Auto key");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(Px(132));
+        int mode = int(m_AddTracks);
+        if (ImGui::Combo("##AutoTracks", &mode, "Existing tracks\0Add tracks\0"))
+            m_AddTracks = mode != 0;
+        ImGui::SameLine();
         bool preview = m_Previewing;
         if (ImGui::Checkbox("Preview", &preview))
             SetPreview(preview);
@@ -2435,6 +2687,226 @@ namespace Kans
         m_Layout.AssetName = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
     }
 
+    void TimelinePanel::StartTake()
+    {
+        auto scene = GetScene();
+        if (!scene || !m_PlayMode || !m_TakeTransport || m_Recording)
+            return;
+        StopPreview();
+        m_StopAfterTake = !m_PlayMode();
+        m_TakeName      = m_Loaded ? m_File.stem().u8string() : scene->GetName();
+        if (m_StopAfterTake)
+            m_TakeTransport(true);
+        if (!m_PlayMode())
+        {
+            m_TakeMessage = "Play is not ready. Start recording when Play starts.";
+            return;
+        }
+        m_TakeScene = GetScene();
+        m_Take.Begin(*m_TakeScene, m_Loaded && m_Data.FrameRate > 0 ? m_Data.FrameRate : 30);
+        m_Recording = true;
+        m_TakeMessage.clear();
+    }
+
+    void TimelinePanel::TickTake(bool playing, bool switched)
+    {
+        if (switched && playing && GetScene())
+            m_Take.RememberScene(*GetScene());
+        if (!m_Recording)
+            return;
+        if (!playing || switched || GetScene() != m_TakeScene)
+            StopTake(switched || GetScene() != m_TakeScene);
+        else
+            m_Take.Advance(*m_TakeScene);
+    }
+
+    void TimelinePanel::StopTake(bool switched)
+    {
+        m_Recording         = false;
+        m_ShowRecordOptions = true;
+        if (m_StopAfterTake && m_PlayMode())
+            m_TakeTransport(false);
+        m_TakeMessage = switched ? "Scene changed. Recording ended. " : "";
+        try
+        {
+            m_Take.Finish();
+            m_TakeMessage += m_Take.Warning;
+            if (!m_Take.Data.Length || m_Take.Data.Bindings.empty())
+            {
+                m_TakeMessage += " No samples recorded.";
+                return;
+            }
+            auto path      = TimelineTake::Save(KansFileSystem::GetAssetFolder() / "Takes", m_TakeName, m_Take.Data);
+            m_TakeFile     = Canonical(path);
+            m_TakeBindings = m_Take.Entities;
+            m_TakeLength   = m_Take.Data.Length;
+            m_TakeMessage += " " + path.filename().u8string() + " " + BuildSavedSource(m_Service, path);
+        }
+        catch (const std::exception& error)
+        {
+            m_TakeMessage += error.what();
+        }
+    }
+
+    AssetID TimelinePanel::PublishedTake() const
+    {
+        for (auto& choice : m_Choices)
+            if (choice.Type == AssetType::Timeline && Canonical(choice.SourcePath) == m_TakeFile)
+                return choice.ID;
+        return {};
+    }
+
+    bool TimelinePanel::InsertTake()
+    {
+        auto id = PublishedTake();
+        if (!m_Loaded || IsReadOnly() || !id.IsValid())
+            return false;
+        double length = m_Data.Length;
+        m_Data.Length = std::max(length, m_Time + m_TakeLength);
+        if (!AddSubsequence(id))
+        {
+            m_Data.Length = length;
+            return false;
+        }
+        auto& section        = m_Data.Subsequences.back();
+        section.End          = m_Time + m_TakeLength;
+        section.Entities     = m_TakeBindings;
+        m_CloseRecordOptions = true;
+        return true;
+    }
+
+    void TimelinePanel::DrawRecord()
+    {
+        using EditorTheme::Px;
+        ImGui::SameLine();
+        const std::string label = m_Recording ? ICON_FA_CIRCLE " " + Seconds(m_Take.Elapsed) + "##StopTake" : "Record";
+        if (m_Recording)
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, .25f, .2f, 1));
+        bool pressed = ImGui::Button(label.c_str());
+        if (m_Recording)
+        {
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Stop recording");
+        }
+        if (pressed)
+        {
+            if (m_Recording)
+                StopTake(false);
+            else
+                ImGui::OpenPopup("Record options");
+        }
+        if (m_ShowRecordOptions)
+        {
+            ImGui::OpenPopup("Record options");
+            m_ShowRecordOptions = false;
+        }
+        ImGui::SetNextWindowSizeConstraints({Px(390), 0}, {Px(490), Px(580)});
+        if (!ImGui::BeginPopup("Record options"))
+        {
+            m_CloseRecordOptions = false;
+            return;
+        }
+        if (m_Recording || m_CloseRecordOptions)
+        {
+            ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+            m_CloseRecordOptions = false;
+            return;
+        }
+        if (PropertyGrid::BeginGroup("Record from Play"))
+        {
+            auto add = [&](UUID id) {
+                if (id && std::none_of(m_Take.Sources.begin(), m_Take.Sources.end(), [&](const TakeSource& src) {
+                        return src.Target == id;
+                    }))
+                    m_Take.Sources.push_back({id});
+            };
+            if (PropertyGrid::Row("Sources") && ImGui::Button("Add selection"))
+                for (auto e : m_Hierarchy.GetSelection())
+                    add(e.GetUUID());
+            uint64_t picked = 0;
+            if (ComponentEditors::EntityField("Add entity", picked, GetScene(), {}, "Choose entity"))
+                add(picked);
+            PropertyGrid::Checkbox("Runtime spawns", m_Take.Options.IncludeSpawned);
+            PropertyGrid::Float("Countdown", m_Take.Options.Countdown, .1f, 0, 5, "%.1f s");
+            PropertyGrid::Float("Teleport distance", m_Take.Options.TeleportDistance, .1f, 0, 10000, "%.2f m");
+            PropertyGrid::Float("Position", m_Take.Options.Position, .0001f, 0, 100, "%.4f m");
+            PropertyGrid::Float("Rotation", m_Take.Options.Degrees, .01f, 0, 180, "%.2f deg");
+            PropertyGrid::Float("Other values", m_Take.Options.Percent, .01f, 0, 100, "%.2f %%");
+            PropertyGrid::EndGroup();
+        }
+        for (size_t i = 0; i < m_Take.Sources.size();)
+        {
+            auto& src    = m_Take.Sources[i];
+            auto  entity = GetScene()->GetEntityByUUID(src.Target);
+            ImGui::PushID(int(i));
+            bool remove = false;
+            if (PropertyGrid::BeginGroup(entity ? EntityLabel(entity).c_str() : "Missing entity"))
+            {
+                PropertyGrid::Checkbox("Transform", src.Transform);
+                PropertyGrid::Checkbox("Active", src.Active);
+                if (entity && PropertyGrid::Row("Properties") &&
+                    ImGui::BeginCombo("##paths", std::to_string(src.Properties.size()).c_str()))
+                {
+                    auto paths = EntityRecordPaths(entity);
+                    const auto& builtins = TimelinePropertyPaths();
+                    paths.insert(paths.end(), builtins.begin(), builtins.end());
+                    for (auto& path : paths)
+                    {
+                        glm::vec4 value {};
+                        if (!TimelineProperty(*GetScene(), entity, path, value, false))
+                            continue;
+                        auto at = std::find(src.Properties.begin(), src.Properties.end(), path);
+                        bool on = at != src.Properties.end();
+                        if (ImGui::Checkbox(path.c_str(), &on))
+                        {
+                            if (on)
+                                src.Properties.push_back(path);
+                            else
+                                src.Properties.erase(at);
+                        }
+                    }
+                    ImGui::EndCombo();
+                }
+                if (PropertyGrid::Row("Custom path"))
+                {
+                    auto& path = src.CustomPath;
+                    glm::vec4          value {};
+                    if (ImGui::InputText("##custom", &path, ImGuiInputTextFlags_EnterReturnsTrue))
+                    {
+                        if (!TimelineProperty(*GetScene(), entity, path, value, false))
+                            m_TakeMessage = "Cannot read " + path;
+                        else if (std::find(src.Properties.begin(), src.Properties.end(), path) == src.Properties.end())
+                            src.Properties.push_back(path);
+                    }
+                }
+                remove = PropertyGrid::Row("Source") && ImGui::Button("Remove");
+                PropertyGrid::EndGroup();
+            }
+            ImGui::PopID();
+            if (remove)
+                m_Take.Sources.erase(m_Take.Sources.begin() + i);
+            else
+                ++i;
+        }
+        if (ImGui::Button("Start recording"))
+        {
+            StartTake();
+            ImGui::CloseCurrentPopup();
+        }
+        if (!m_TakeMessage.empty())
+            ImGui::TextWrapped("%s", m_TakeMessage.c_str());
+        if (m_Loaded && !IsReadOnly() && !m_TakeFile.empty())
+        {
+            ImGui::BeginDisabled(!PublishedTake().IsValid());
+            if (ImGui::Button("Add to the open timeline") && InsertTake())
+                ImGui::CloseCurrentPopup();
+            ImGui::EndDisabled();
+        }
+        ImGui::EndPopup();
+    }
+
     void TimelinePanel::DrawTransport(bool open)
     {
         // Under the track list: go to start, play / pause, go to end, and the playhead's time and frame.
@@ -2457,6 +2929,7 @@ namespace Kans
         RecordToolbarItem("Go to end");
         LockedTooltip(locked);
         ImGui::EndDisabled();
+        DrawRecord();
         if (!open)
             return;
         ImGui::SameLine();

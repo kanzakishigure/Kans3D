@@ -735,6 +735,35 @@ namespace Kans
                 }
                 vp.GetCamera().SetViewMatrix(glm::inverse(transform));
             }
+            else if (type == "timelineRecord")
+            {
+                auto& panel = e.m_TimelinePanel;
+                auto action = s.at("action").get<std::string>();
+                if (action == "autoKey")
+                    panel.SetAutoKey(s.value("enabled", true), s.value("addTracks", false));
+                else if (action == "options")
+                {
+                    panel.m_Take.Sources.clear();
+                    for (auto entity : e.m_HierarchyPanel.GetSelection())
+                        panel.m_Take.Sources.push_back({entity.GetUUID(), true, true});
+                    panel.m_ShowRecordOptions = true;
+                }
+                else if (action == "start")
+                {
+                    panel.StartTake();
+                    if (!panel.m_Recording)
+                        throw std::runtime_error(panel.m_TakeMessage);
+                }
+                else if (action == "stop" && panel.m_Recording)
+                    panel.StopTake(false);
+                else if (action == "insert")
+                {
+                    if (!panel.InsertTake())
+                        throw std::runtime_error(panel.m_TakeMessage + " " + panel.GetStatus());
+                }
+                else
+                    throw std::runtime_error("Invalid timeline recording action: " + action);
+            }
             else if (type == "setTime")
             {
                 if (!e.m_TimelinePanel.m_Loaded)

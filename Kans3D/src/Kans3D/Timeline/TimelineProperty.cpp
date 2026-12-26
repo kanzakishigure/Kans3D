@@ -10,6 +10,130 @@
 #include "Kans3D/Scene/Entity.h"
 namespace Kans
 {
+    const std::vector<std::string>& TimelinePropertyPaths()
+    {
+        // Pattern tracks default to the first common field. Keep the original picker order.
+        static const std::vector<std::string> paths {
+            "SpotLight.Intensity",
+            "SpotLight.Color",
+            "SpotLight.Temperature",
+            "SpotLight.Range",
+            "SpotLight.DiffuseScale",
+            "SpotLight.SpecularScale",
+            "PointLight.Intensity",
+            "PointLight.Color",
+            "PointLight.Temperature",
+            "PointLight.Range",
+            "PointLight.DiffuseScale",
+            "PointLight.SpecularScale",
+            "AreaLight.Intensity",
+            "AreaLight.Color",
+            "AreaLight.Temperature",
+            "AreaLight.Range",
+            "AreaLight.DiffuseScale",
+            "AreaLight.SpecularScale",
+            "DirLight.Intensity",
+            "DirLight.Color",
+            "DirLight.Temperature",
+            "DirLight.DiffuseScale",
+            "DirLight.SpecularScale",
+            "Transform.Rotation",
+            "Transform.Position",
+            "Transform.Scale",
+            "SpotLight.InnerConeAngle",
+            "SpotLight.OuterConeAngle",
+            "SpotLight.CookieRotation",
+            "SpotLight.CookieScale",
+            "SpotLight.Beam.Intensity",
+            "SpotLight.Beam.Length",
+            "AreaLight.Width",
+            "AreaLight.Height",
+            "AreaLight.Radius",
+            "DirLight.Direction",
+            "Text.Size",
+            "Text.Color",
+            "Text.WrapWidth",
+            "Text.BoxHeight",
+            "Text.LineSpacing",
+            "Text.LetterSpacing",
+            "Sprite.Color",
+            "Sprite.TilingFactor",
+            "Sprite.UVRect",
+            "Wind.Strength",
+            "ForceField.Strength",
+            "Volume.Weight",
+            "AimConstraint.Weight",
+            "MultiParentConstraint.Weight",
+            "Camera.Exposure",
+            "Camera.PerspectiveVerticalFOV",
+            "Camera.OrthographicSize",
+            "Camera.DepthOfField.FocusDistance",
+            "Camera.Aperture",
+            "AimConstraint.Active",
+            "AreaLight.TwoSided",
+            "AreaLight.UseTemperature",
+            "Camera.ColorGrading.Contrast",
+            "Camera.ColorGrading.Saturation",
+            "Camera.ColorGrading.Temperature",
+            "Camera.ColorGrading.Tint",
+            "Camera.Exposure.Compensation",
+            "Camera.Exposure.ManualEV100",
+            "Camera.Lens.ChromaticAberration.Intensity",
+            "Camera.Lens.FilmGrain.Intensity",
+            "Camera.Lens.Halation.Intensity",
+            "Camera.Lens.Vignette.Intensity",
+            "Camera.OrthographicFarClip",
+            "Camera.OrthographicNearClip",
+            "Camera.PerspectiveFarClip",
+            "Camera.PerspectiveNearClip",
+            "MultiParentConstraint.Active",
+            "SpotLight.Beam.Enabled",
+            "Text.Outline.Color",
+            "Text.Outline.Width",
+            "Text.Shadow.Color",
+            "Text.Shadow.Offset",
+            "Text.Shadow.Softness"};
+        return paths;
+    }
+
+    std::vector<std::string> EntityRecordPaths(Entity e)
+    {
+        std::vector<std::string> paths;
+        AppendPluginTimelinePaths(paths);
+        if (e.HasComponent<MeshComponent>())
+            for (size_t i = 0; i < e.GetComponent<MeshComponent>().Deformation.Stack.size(); ++i)
+                for (auto suffix :
+                     {"Weight", "Amount", "Radius", "HalfLength", "Falloff", "Offset.x", "Offset.y", "Offset.z"})
+                    paths.push_back("Deformer." + std::to_string(i) + "." + suffix);
+        if (e.HasComponent<IKComponent>())
+            for (auto& constraint : e.GetComponent<IKComponent>().Constraints)
+            {
+                auto prefix = "IK." + constraint.Name + ".";
+                paths.push_back(prefix + "Weight");
+                if (auto body = std::get_if<FullBodyIK>(&constraint.Data))
+                    for (size_t i = 0; i < body->Effectors.size(); ++i)
+                        for (auto suffix : {".PositionWeight", ".RotationWeight"})
+                            paths.push_back(prefix + "Effectors." + std::to_string(i) + suffix);
+                if (auto feet = std::get_if<FootPlacementIK>(&constraint.Data))
+                    for (size_t i = 0; i < feet->Legs.size(); ++i)
+                        paths.push_back(prefix + "Legs." + std::to_string(i) + ".LockWeight");
+            }
+        if (e.HasComponent<MaterialParameterDriversComponent>())
+        {
+            auto& drivers    = e.GetComponent<MaterialParameterDriversComponent>();
+            auto  parameters = [&](uint32_t slot, const auto& values) {
+                if (values)
+                    for (auto& value : *values)
+                        if (value.Resolved)
+                            paths.push_back("Material." + std::to_string(slot) + "." + value.Parameter);
+            };
+            parameters(0, drivers.Values);
+            for (auto& [slot, values] : drivers.SlotValues)
+                parameters(slot, values);
+        }
+        return paths;
+    }
+
     static bool
     MaterialToggle(Scene& scene, Entity entity, uint32_t slot, const std::string& name, int* width = nullptr)
     {

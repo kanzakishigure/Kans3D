@@ -9,6 +9,7 @@
 #include "Kans3D/Timeline/Timeline.h"
 #include "UI/IniSection.h"
 #include "HierarchyPanel.h"
+#include "KansEditorCore/Panels/TimelineTake.h"
 #include "KansEditorCore/Audio/AudioPreviewCache.h"
 #include "KansEditorCore/EditorAssetChoice.h"
 #include "KansEditorCore/Panels/TimelineAudioEditing.h"
@@ -41,6 +42,9 @@ namespace Kans
         void Draw();
         void DrawSimulationActions(Entity);
         void BeginBake(const std::string& binding);
+        void SetTakeTransport(std::function<void(bool)> callback) { m_TakeTransport = std::move(callback); }
+        void TickTake(bool playing, bool switched);
+        void RememberEditScene(Scene& scene) { m_Take.RememberScene(scene); }
         void SetProgress(EditorProgress* value) { m_Progress = value; }
         // Edits the timeline of `owner`, an entity with a Timeline Player.
         void Open(Entity owner);
@@ -87,7 +91,10 @@ namespace Kans
         void                SetPreview(bool preview);
         // Keys the entity's transform (or its offset from where preview started, for a relative
         // track) at the playhead on its binding's transform track, creating them as needed.
-        bool KeyTransform(Entity entity);
+        bool KeyTransform(Entity entity, unsigned channels = 7, std::string binding = {});
+        void SetAutoKey(bool enabled, bool addTracks);
+        void CaptureEdits(bool dragging = false);
+        bool IsAutoKeying() const { return m_Previewing && m_AutoKey; }
         void RecordSpace(size_t track, double time, uint32_t source);
 
         // Audio tracks, as the menus and drops add them: a track (2D when `binding` is empty) and a
@@ -213,6 +220,7 @@ namespace Kans
         void   SelectRange(RowKind kind, size_t track, double from, double to);
 
     private:
+        friend struct TimelinePanelProbe;
         using TrackID = std::pair<RowKind, size_t>;
         struct Batch
         {
@@ -280,6 +288,17 @@ namespace Kans
         void                     CreateAsset();
         void                     Changed();
         void                     UpdatePreview();
+        void WatchPreview();
+        void SyncAutoBindings();
+        struct Watched
+        {
+            TransformComponent Pose;
+            std::optional<PostProcessSettings> Post;
+            std::vector<std::pair<std::string, glm::vec4>> Properties;
+        };
+        std::map<UUID, Watched> m_Watched;
+        std::map<std::string, UUID> m_AutoBindings;
+        bool m_AutoKey = false, m_AddTracks = false, m_KeyGesture = false;
         // Drops the preview without restoring the scene (Play owns it now).
         void                     DiscardPreview();
         // The time the playhead shows: the followed player's during Play.
@@ -290,6 +309,20 @@ namespace Kans
         double                   ToTime(float x) const;
 
         void DrawToolbar(bool open);
+        void DrawRecord();
+        void StartTake();
+        AssetID PublishedTake() const;
+        bool InsertTake();
+        bool m_ShowRecordOptions = false, m_CloseRecordOptions = false;
+        void StopTake(bool switched);
+        TimelineTake m_Take;
+        std::function<void(bool)> m_TakeTransport;
+        bool m_Recording = false, m_StopAfterTake = false;
+        Scene* m_TakeScene = nullptr;
+        std::filesystem::path m_TakeFile;
+        std::string m_TakeName, m_TakeMessage;
+        std::map<std::string, UUID> m_TakeBindings;
+        double m_TakeLength = 0;
         void DrawListHeader(bool open, bool readOnly, Scene* scene);
         void DrawTransport(bool open);
         void DrawRangeBar(bool open);

@@ -484,6 +484,7 @@ namespace Kans
         if (wasPlaying)
             m_PendingView.reset();
         m_SceneUpdate.Update(m_Play, *m_ActiveScene, ts);
+        m_TimelinePanel.TickTake(m_Play.IsActive(), m_Play.GetSceneLoadCount() != loads);
         UpdateFirstView();
         if (wasPlaying && !m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
         {

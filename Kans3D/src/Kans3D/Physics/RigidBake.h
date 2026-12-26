@@ -3,6 +3,7 @@
 #include <map>
 #include <set>
 #include "Kans3D/Core/Log/Log.h"
+#include <cmath>
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/SceneSnapshot.h"
 #include "PhysicsWorld.h"
@@ -226,8 +227,28 @@ namespace Kans
             if (!e || !World->GetBodyState(Target))
                 throw std::runtime_error("Missing rigid body in simulation copy");
             auto& tr = e.GetComponent<TransformComponent>();
-            Track.Position.Keys.push_back({time, glm::vec4(tr.Position, 0)});
-            Track.Rotation.Keys.push_back({time, glm::vec4(tr.Rotation, 0)});
+            AppendPose(Track, time, tr);
+        }
+        static glm::vec3 ClosestRotation(glm::vec3 angles, glm::vec3 previous)
+        {
+            auto unwrap = [&](glm::vec3 candidate) {
+                for (int axis = 0; axis < 3; ++axis)
+                    candidate[axis] =
+                        previous[axis] + std::remainder(candidate[axis] - previous[axis], glm::two_pi<float>());
+                return candidate;
+            };
+            const float pi      = glm::pi<float>();
+            const auto  direct  = unwrap(angles);
+            const auto  flipped = unwrap({angles.x + pi, pi - angles.y, angles.z + pi});
+            return glm::distance(flipped, previous) < glm::distance(direct, previous) ? flipped : direct;
+        }
+        static void AppendPose(TimelineTransformTrack& track, double time, const TransformComponent& tr)
+        {
+            track.Position.Keys.push_back({time, glm::vec4(tr.Position, 0)});
+            auto rotation = tr.Rotation;
+            if (!track.Rotation.Keys.empty())
+                rotation = ClosestRotation(rotation, glm::vec3(track.Rotation.Keys.back().Value));
+            track.Rotation.Keys.push_back({time, glm::vec4(rotation, 0)});
         }
     };
 } // namespace Kans

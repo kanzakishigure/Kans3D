@@ -136,6 +136,7 @@ namespace Kans
         m_TimelinePanel.SetProgress(&m_Progress);
         m_TimelinePanel.SetViewThroughCamera([this](bool show) { m_ViewportPanel.SetPreviewSceneCamera(show); });
         m_TimelinePanel.SetPlayModeQuery([this] { return m_Play.IsActive(); }); // Follows the running player.
+        m_TimelinePanel.SetTakeTransport([this](bool play) { play ? StartPlay() : StopPlay(); });
         m_AudioEvents.SetPlayModeQuery([this] { return m_Play.IsActive(); }); // No audition in Play.
         m_MusicSetPanel.SetPlayModeQuery([this] { return m_Play.IsActive(); });
         m_Panels.Register(
@@ -635,6 +636,7 @@ namespace Kans
             m_EditPending |= io.MouseReleased[button];
         for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_NamedKey_END && !m_EditPending; ++key)
             m_EditPending |= ImGui::IsKeyReleased(ImGuiKey(key));
+        m_TimelinePanel.CaptureEdits(ImGui::IsAnyItemActive() || m_ViewportPanel.IsGizmoDragging() || ImGui::IsAnyMouseDown());
         // A timeline preview changes the scene temporarily; it is not an edit.
         if (m_EditPending && !m_TimelinePanel.IsPreviewing() && !ImGui::IsAnyItemActive() && !m_ViewportPanel.IsGizmoDragging() &&
             !ImGui::IsAnyMouseDown())
@@ -730,8 +732,8 @@ namespace Kans
         commands.OpenScene   = [this] { ConfirmDiscard("opening another scene", [this] { m_SceneDialog = SceneDialog::Open; }); };
         commands.SaveScene   = [this] { SaveCurrentScene(); };
         commands.SaveSceneAs = [this] { m_SceneDialog = SceneDialog::Save; };
-        commands.UndoScene   = [this] { UndoScene(); };
-        commands.RedoScene   = [this] { RedoScene(); };
+        commands.UndoScene   = [this] { if (m_TimelinePanel.IsAutoKeying()) m_TimelinePanel.Undo(); else UndoScene(); };
+        commands.RedoScene   = [this] { if (m_TimelinePanel.IsAutoKeying()) m_TimelinePanel.Redo(); else RedoScene(); };
         commands.StartPlay   = [this] { StartPlay(); };
         commands.StopPlay    = [this] { StopPlay(); };
         commands.TogglePause = [this] { TogglePause(); };
@@ -794,6 +796,8 @@ namespace Kans
                 });
         }
         const bool starting = !m_Play.IsActive();
+        if (starting)
+            m_TimelinePanel.RememberEditScene(*m_ActiveScene);
         m_Play.Play(*m_ActiveScene);
         m_PropertiesPanel.SetPlaying(m_Play.IsActive());
         if (!m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())

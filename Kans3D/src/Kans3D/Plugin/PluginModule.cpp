@@ -171,6 +171,11 @@ namespace Kans
                 return component.Has(entity);
         return false;
     }
+    void AppendPluginTimelinePaths(std::vector<std::string>& paths)
+    {
+        for (const auto& entry : TimelinePaths())
+            paths.push_back(entry.first);
+    }
     bool ApplyPluginTimelineProperty(Scene& scene, Entity entity, const std::string& path, glm::vec4& value, bool write)
     {
         const auto found = TimelinePaths().find(path);

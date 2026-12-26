@@ -124,6 +124,8 @@ namespace Kans::Capture
                 }
                 else if(type=="editTag")
                     Required(step,"value");
+                else if (type == "timelineRecord")
+                    Required(step, "action");
                 else if (type == "setTime")
                     step.at("seconds").get<double>();
                 else if (type == "stepFrames" || type == "waitFrames")

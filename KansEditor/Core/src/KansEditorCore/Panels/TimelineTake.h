@@ -1,0 +1,67 @@
+#pragma once
+#include <cstdio>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <set>
+#include "Kans3D/Scene/Entity.h"
+#include "Kans3D/Timeline/Timeline.h"
+
+namespace Kans
+{
+    struct TakeSource
+    {
+        UUID                     Target    = 0;
+        bool                     Transform = true, Active = false;
+        std::vector<std::string> Properties;
+        std::string              CustomPath;
+    };
+
+    struct TakeOptions
+    {
+        float Countdown = 0, Position = .001f, Degrees = .1f, Percent = .1f;
+        float TeleportDistance = 2;
+        bool  IncludeSpawned   = true;
+    };
+
+    class TimelineTake
+    {
+    public:
+        TakeOptions                 Options;
+        std::vector<TakeSource>     Sources;
+        TimelineData                Data;
+        std::map<std::string, UUID> Entities;
+        std::string                 Warning;
+        double                      Elapsed = 0;
+
+        void        RememberScene(Scene&);
+        void        Begin(Scene&, double fps);
+        void        Advance(Scene&);
+        void        Finish();
+        static void Reduce(TimelineCurve&, float tolerance, bool relative = false);
+        using Writer = size_t (*)(const void*, size_t, size_t, std::FILE*);
+        static std::filesystem::path
+        Save(const std::filesystem::path& folder, std::string name, const TimelineData&, Writer write = std::fwrite);
+
+    private:
+        struct Stream
+        {
+            UUID                                  Target  = 0;
+            size_t                                Binding = 0, Transform = SIZE_MAX, Active = SIZE_MAX, First = 0;
+            TransformComponent                    Previous;
+            bool                                  Enabled = false, Ended = false, PendingJump = false;
+            std::vector<std::optional<glm::vec4>> Values;
+        };
+        std::vector<Stream>      Streams;
+        std::set<UUID>           Known, EditEntities;
+        std::set<UUID>           SpawnedPrefabs;
+        size_t                   Omitted = 0;
+        std::vector<std::string> OmittedNames;
+        void                     Omit(Entity);
+        Scene*                   EditScene = nullptr;
+        double                   Origin = 0, PreviousTime = 0;
+        uint64_t                 Frame = 0;
+        void                     Scan(Scene&, UUID, bool initial);
+        void                     Add(Scene&, Entity, const TakeSource&, bool spawned);
+    };
+} // namespace Kans
