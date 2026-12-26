@@ -33,6 +33,8 @@ namespace Kans
         bool IsDirty() const { return m_Importer != m_SavedImporter || m_Draft.Settings() != m_Draft.Saved(); }
         // Saves the source's import settings without starting a build.
         bool Save();
+        bool ReloadSources();
+        std::string SelectedPath() const { return Selected() ? Selected()->Path.ToString() : std::string(); }
         void Discard();
         // Result actions: place an imported model in the scene, open a material.
         void SetPlaceCallback(PathCallback callback) { m_Place = std::move(callback); }
@@ -53,7 +55,6 @@ namespace Kans
         void Import();
 
     private:
-        bool ReloadSources();
         void Select(const SourceAssetMetadata& source);
         // Follows builds of the selected source: Import while it runs, Result after.
         void                       Track(const EditorAssetImportSnapshot& status);

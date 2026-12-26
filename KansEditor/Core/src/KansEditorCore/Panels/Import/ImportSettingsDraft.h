@@ -13,6 +13,8 @@ namespace Kans
     class ImportSettingsDraft
     {
     public:
+        static std::string Number(double value);
+        bool Visible(const ImportSettingDesc& setting) const;
         void Reset(ImportSettingsSchema schema, std::map<std::string, std::string> saved);
 
         const ImportSettingsSchema&               Schema() const { return m_Schema; }

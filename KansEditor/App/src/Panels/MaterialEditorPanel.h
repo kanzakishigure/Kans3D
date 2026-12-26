@@ -70,6 +70,7 @@ namespace Kans
         const MaterialSource& Source() const { return m_Source; }
 
     private:
+        friend class MaterialEditorWindow;
         friend struct MaterialEditorPanelTestAccess;
         friend struct MaterialEditorPanelThemeAccess;
         friend struct MaterialEditorLayoutTestAccess;
@@ -122,6 +123,7 @@ namespace Kans
         AssetManager*                  m_Assets = nullptr;
         std::vector<EditorAssetChoice> m_Choices;
 
+        bool                     m_ParseFailed = false;
         bool                     m_Dirty   = false;
         AssetDocument            m_Document;
         std::filesystem::path    m_File;

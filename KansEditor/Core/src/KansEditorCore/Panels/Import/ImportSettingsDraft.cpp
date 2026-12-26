@@ -1,9 +1,22 @@
 #include "KansEditorCore/Panels/Import/ImportSettingsDraft.h"
 #include <algorithm>
 #include <set>
+#include <cstdio>
 
 namespace Kans
 {
+    std::string ImportSettingsDraft::Number(double value)
+    {
+        char text[32];
+        std::snprintf(text, sizeof(text), "%.6g", value);
+        return text;
+    }
+
+    bool ImportSettingsDraft::Visible(const ImportSettingDesc& setting) const
+    {
+        return (setting.Key != "pc2.first" && setting.Key != "pc2.last") || !GetBool("pc2.all");
+    }
+
     void ImportSettingsDraft::Reset(ImportSettingsSchema schema, std::map<std::string, std::string> saved)
     {
         m_Schema   = std::move(schema);

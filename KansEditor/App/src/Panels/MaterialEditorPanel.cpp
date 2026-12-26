@@ -55,6 +55,7 @@ namespace Kans
         m_Dirty  = false;
         m_File   = file;
         m_Document = {};
+        m_ParseFailed = false;
         m_Source = {};
         m_Status.clear();
         m_PendingTexture.reset();
@@ -73,7 +74,10 @@ namespace Kans
         const auto& data   = std::get<std::vector<std::byte>>(bytes);
         auto        parsed = ParseMaterialSource(data.data(), data.size());
         if (const auto* error = std::get_if<AssetError>(&parsed))
+        {
+            m_ParseFailed = true;
             m_Status = error->Message + " (saving replaces the file)";
+        }
         else
             m_Source = std::get<MaterialSource>(std::move(parsed));
         m_Document.Disk.assign(reinterpret_cast<const char*>(data.data()), data.size());
@@ -618,31 +622,19 @@ namespace Kans
             return false;
         }
         // A failed write must keep the previous shader's values and undo history intact.
-        const auto disk = ReadProductFile(m_File, 1024 * 1024);
-        if (const auto* error = std::get_if<AssetError>(&disk))
-        {
-            m_Status = error->Message;
-            return false;
-        }
-        const auto& bytes = std::get<std::vector<std::byte>>(disk);
-        if (std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()) != m_Document.Disk)
-        {
-            m_Status = "File changed on disk. Review the changes before reverting.";
-            return false;
-        }
-        if (!m_Document.Dirty() && m_Document.Current == CurrentText())
+        if (!m_ParseFailed && !m_Document.Dirty() && m_Document.Current == CurrentText())
             return true;
         const auto* schema = Schema();
         auto        sourceToSave = schema ? DeclaredValues(m_Source, *schema) : m_Source;
         auto        text = SerializeMaterialSource(sourceToSave);
-        if (auto error = WriteEditorSource(m_File, text))
+        if (auto error = m_Document.Save(m_File, std::move(text)))
         {
             m_Status = error->Message;
             return false;
         }
         m_Source = std::move(sourceToSave);
-        m_Document.Commit(std::move(text));
-        m_Document.MarkSaved();
+        m_ParseFailed = false;
+        m_Status.clear();
         m_Dirty     = false;
         if (!m_Service)
             return true;

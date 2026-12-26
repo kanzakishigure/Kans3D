@@ -1,6 +1,12 @@
 #include "kspch.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/AssetChoiceNames.h"
+#include <charconv>
 #include <chrono>
+#include "KansEditorCore/Panels/Import/ImportSettingsDraft.h"
+#include "Kans3D/Core/Utilities/YamlFields.h"
+#include "Kans3D/Scene/SceneAssetReferences.h"
+#include "Kans3D/Scene/SceneSerializer.h"
 #include <regex>
 #include <nlohmann/json.hpp>
 #include "Kans3D/Asset/Importer/EmbeddedImage.h"
@@ -159,6 +165,352 @@ namespace Kans
         return !source.Import.Importer.empty() || importers.Supports(source.Path.GetPath());
     }
 
+    namespace
+    {
+        std::string SettingsRevision(const SourceAssetMetadata& source)
+        {
+            const auto  data  = Json::array({source.sourceAssetID.ToString(),
+                                             source.Path.ToString(),
+                                             source.last_edit_time.time_since_epoch().count(),
+                                             source.FileSize,
+                                             source.Import.Importer,
+                                             source.Import.Settings})
+                                    .dump();
+            const auto* begin = reinterpret_cast<const std::byte*>(data.data());
+            return ComputeContentDigest({begin, begin + data.size()});
+        }
+
+        ImportSettingsDraft SettingsFor(const ImporterRegistry& registry, const SourceAssetMetadata& source)
+        {
+            auto schema = registry.GetSettingsSchemaForSource(source.Path.GetPath(), source.Import.Importer);
+            if (const auto* error = std::get_if<AssetError>(&schema))
+                throw std::invalid_argument(error->Message);
+            ImportSettingsDraft draft;
+            draft.Reset(std::get<ImportSettingsSchema>(std::move(schema)), source.Import.Settings);
+            return draft;
+        }
+
+        std::variant<SourceInventory, AssetError>
+        InspectInventory(Project& project, const ImporterRegistry& registry, const SourceAssetMetadata& metadata)
+        {
+            auto resolved = registry.Resolve(metadata.Path.GetPath(), metadata.Import.Importer);
+            if (auto* error = std::get_if<AssetError>(&resolved))
+                return *error;
+            ImportContext context;
+            context.SourceID   = metadata.sourceAssetID;
+            context.AssetRoot  = project.GetConfig().AssetDirectory;
+            context.SourceFile = project.ResolveSourcePath(metadata.Path);
+            for (const auto& [prefix, directory] : project.GetContentMounts())
+                if (metadata.Path.ToString().rfind(prefix + "/", 0) == 0)
+                    context.AssetRoot = directory;
+            for (const auto& [name, plugin] : project.GetPlugins().Plugins)
+                if (plugin.Enabled && !plugin.Manifest.Shaders.empty() &&
+                    std::filesystem::is_directory(plugin.Directory / plugin.Manifest.Shaders))
+                    context.ShaderIncludeRoots.emplace(name, plugin.Directory / plugin.Manifest.Shaders);
+            context.Settings = metadata.Import.Settings;
+            context.Target   = EditorAssetTarget;
+            return std::get<RegisteredImporter>(resolved).Importer->Inspect(context);
+        }
+
+        Json SettingValue(const ImportSettingDesc& item, const std::string& text)
+        {
+            using Type = ImportSettingDesc::Type;
+            if (item.Kind == Type::Bool && (text == "true" || text == "false"))
+                return text == "true";
+            const auto* end = text.data() + text.size();
+            if (item.Kind == Type::Int)
+            {
+                int64_t    number = 0;
+                const auto parsed = std::from_chars(text.data(), end, number);
+                if (parsed.ec == std::errc {} && parsed.ptr == end)
+                    return number;
+            }
+            if (item.Kind == Type::Float)
+            {
+                double     number = 0;
+                const auto parsed = std::from_chars(text.data(), end, number);
+                if (parsed.ec == std::errc {} && parsed.ptr == end && std::isfinite(number))
+                    return number;
+            }
+            return text; // Includes "inherit" and values from the raw developer section.
+        }
+
+        Json DescribeSettings(Project&                   project,
+                              const ImporterRegistry&    registry,
+                              const SourceAssetMetadata& source,
+                              bool                       describe)
+        {
+            const auto draft = SettingsFor(registry, source);
+            if (!describe)
+            {
+                Json values = Json::object();
+                for (const auto& [key, text] : draft.Settings())
+                    if (const auto* item = draft.Schema().Find(key); item && item->KeyPattern)
+                        values[key] = SettingValue(*item, text);
+                for (const auto& item : draft.Schema().Settings)
+                    if (!item.KeyPattern && draft.Visible(item))
+                        values[item.Key] = SettingValue(item, draft.Get(item.Key));
+                return {{"revision", SettingsRevision(source)}, {"values", values}, {"overrides", draft.Settings()}};
+            }
+            Json fields = Json::object(), presets = Json::object();
+            for (const auto& preset : draft.Schema().Presets)
+                presets[preset.Name] = {{"description", preset.Description}, {"values", preset.Settings}};
+            for (const auto& item : draft.Schema().Settings)
+            {
+                static constexpr const char* kinds[] = {"boolean", "integer", "number", "enum", "string", "asset"};
+                auto&                        field   = fields[item.Key];
+                field                                = {{"group", item.Group},
+                                                        {"label", item.Label},
+                                                        {"type", kinds[static_cast<size_t>(item.Kind)]},
+                                                        {"default", SettingValue(item, item.Default)},
+                                                        {"description", item.Description}};
+                if (item.KeyPattern)
+                    field["pattern"] = true;
+                else
+                    field["value"] = SettingValue(item, draft.Get(item.Key));
+                if (!item.InheritFrom.empty())
+                    field["inherit"] = item.InheritFrom;
+                if (!draft.Visible(item))
+                    field["visible"] = false;
+                if (item.Advanced)
+                    field["advanced"] = true;
+                if (item.Min)
+                    field["minimum"] = *item.Min;
+                if (item.Max)
+                    field["maximum"] = *item.Max;
+                if (item.Step)
+                    field["step"] = *item.Step;
+                if (item.AssetKind != AssetType::None)
+                    field["assetType"] = AssetTypeName(item.AssetKind);
+                for (const auto& choice : item.Options)
+                    field["options"].push_back(choice.Value);
+            }
+            Json result = {{"revision", SettingsRevision(source)},
+                           {"groups", draft.Groups()},
+                           {"fields", fields},
+                           {"presets", presets},
+                           {"overrides", draft.Settings()}};
+            if (const auto* preset = draft.MatchingPreset())
+                result["preset"] = preset->Name;
+            if (std::any_of(draft.Schema().Settings.begin(),
+                            draft.Schema().Settings.end(),
+                            [](const ImportSettingDesc& item) { return item.KeyPattern; }))
+            {
+                const auto inspected = InspectInventory(project, registry, source);
+                if (const auto* error = std::get_if<AssetError>(&inspected))
+                    result["inspectionError"] = error->Message;
+                else
+                {
+                    const auto& inventory = std::get<SourceInventory>(inspected);
+                    auto&       contents  = result["contents"];
+                    contents = {{"morphTargets", inventory.MorphTargets}, {"warnings", inventory.Warnings}};
+                    for (const auto& mesh : inventory.Meshes)
+                        contents["meshes"].push_back({{"name", mesh.Name}, {"key", mesh.ObjectKey}});
+                    for (const auto& clip : inventory.Clips)
+                        contents["clips"].push_back({{"name", clip.Name}, {"key", clip.ObjectKey}});
+                    for (const auto& slot : inventory.Materials)
+                        contents["slots"].push_back({{"name", slot.SourceName}, {"key", slot.Key}});
+                    if (inventory.Skeleton)
+                        contents["skeleton"] = {{"root", inventory.Skeleton->RootName},
+                                                {"joints", inventory.Skeleton->JointCount}};
+                }
+            }
+            return result;
+        }
+
+        std::string SettingText(const ImportSettingDesc& item, const Json& value, const AssetRegistry& assets)
+        {
+            using Type = ImportSettingDesc::Type;
+            if (value.is_null() || value == SettingValue(item, item.Default))
+                return item.Default;
+            if (item.Kind == Type::Bool && value.is_boolean())
+                return value.dump();
+            if ((item.Kind == Type::Int && value.is_number_integer()) ||
+                (item.Kind == Type::Float && value.is_number()))
+            {
+                const auto number = value.get<double>();
+                if (item.Min && number < *item.Min)
+                    throw std::invalid_argument(item.Key + " must be at least " +
+                                                ImportSettingsDraft::Number(*item.Min));
+                if (item.Max && number > *item.Max)
+                    throw std::invalid_argument(item.Key + " must be at most " +
+                                                ImportSettingsDraft::Number(*item.Max));
+                if (item.Kind == Type::Int)
+                    return value.dump();
+                if (!std::isfinite(static_cast<float>(number)))
+                    throw std::invalid_argument(item.Key + " needs a finite number");
+                return ImportSettingsDraft::Number(static_cast<float>(number));
+            }
+            if (value.is_string())
+            {
+                const auto text = value.get<std::string>();
+                if (item.Kind == Type::String)
+                    return text;
+                if (item.Kind == Type::Enum)
+                {
+                    std::string allowed;
+                    for (const auto& option : item.Options)
+                    {
+                        if (option.Value == text)
+                            return text;
+                        allowed += " " + option.Value;
+                    }
+                    throw std::invalid_argument(item.Key + " allows" + allowed);
+                }
+                if (item.Kind == Type::Asset)
+                {
+                    const auto record = assets.Find(AssetID::FromString(text), EditorAssetTarget);
+                    if (record && (item.AssetKind == AssetType::None || record->Metadata.Type == item.AssetKind))
+                        return text;
+                    throw std::invalid_argument(item.Key + " needs an imported " + AssetTypeName(item.AssetKind) +
+                                                " ID");
+                }
+            }
+            throw std::invalid_argument("Wrong value for " + item.Key +
+                                        ". Check its type in assets_list or use null to reset");
+        }
+
+        template<class T>
+        std::string Suggest(const std::string& key, const std::vector<T>& options, std::string T::* name)
+        {
+            std::string best;
+            size_t      score = SIZE_MAX;
+            for (const auto& candidate : options)
+            {
+                const auto distance = YamlFields::Distance(key, candidate.*name);
+                if (distance < score)
+                {
+                    score = distance;
+                    best  = candidate.*name;
+                }
+            }
+            return best.empty() ? " No choices available." : " Did you mean " + best + "?";
+        }
+
+        Json ConfigureSource(Project&                   project,
+                             const ImporterRegistry&    registry,
+                             const SourceAssetMetadata& source,
+                             const Json&                edit)
+        {
+            if (!edit.is_object() || !edit.contains("revision") || edit.at("revision") != SettingsRevision(source))
+                throw std::invalid_argument(
+                    "Import settings changed or revision missing. Read settings with assets_list again");
+            auto draft = SettingsFor(registry, source);
+            for (const auto& entry : edit.items())
+                if (entry.key() != "revision" && entry.key() != "preset" && entry.key() != "values")
+                    throw std::invalid_argument("Unknown setting group " + entry.key() +
+                                                ". Use revision, preset or values");
+            if (edit.contains("preset"))
+            {
+                const auto& presets = draft.Schema().Presets;
+                const auto  found   = std::find_if(presets.begin(), presets.end(), [&](const ImportPreset& preset) {
+                    return preset.Name == edit.at("preset");
+                });
+                if (found == presets.end())
+                    throw std::invalid_argument(
+                        "Unknown preset " + edit.at("preset").dump() + "." +
+                        Suggest(edit.at("preset").is_string() ? edit.at("preset").get<std::string>() : "",
+                                presets,
+                                &ImportPreset::Name));
+                draft.ApplyPreset(*found);
+            }
+            if (edit.contains("values"))
+            {
+                const auto& values = edit.at("values");
+                if (!values.is_object())
+                    throw std::invalid_argument("Use an object of setting names and values");
+                for (const auto& [key, value] : values.items())
+                {
+                    const auto* item = draft.Schema().Find(key);
+                    if (!item || (item->KeyPattern && key == item->Key))
+                        throw std::invalid_argument("Unknown setting " + key + "." +
+                                                    Suggest(key, draft.Schema().Settings, &ImportSettingDesc::Key));
+                    draft.Set(key, SettingText(*item, value, *project.GetRuntimeAssetRegistry()));
+                }
+            }
+            Json changes = Json::object();
+            for (const auto& key : draft.Changes())
+                changes[key] = draft.Get(key);
+            if (draft.Settings() != draft.Saved())
+            {
+                const auto resolved = registry.Resolve(source.Path.GetPath(), source.Import.Importer);
+                if (const auto* error = std::get_if<AssetError>(&resolved))
+                    throw std::invalid_argument(error->Message);
+                const auto checked =
+                    std::get<RegisteredImporter>(resolved).Importer->ValidateSettings(draft.Settings());
+                if (const auto* error = std::get_if<AssetError>(&checked))
+                    throw std::invalid_argument(error->Message);
+                auto saved = project.SetSourceImportConfiguration(source.sourceAssetID,
+                                                                  {source.Import.Importer, draft.Settings()});
+                if (const auto* error = std::get_if<AssetError>(&saved))
+                    throw std::invalid_argument(error->Message);
+            }
+            return changes;
+        }
+
+        using Objects = std::map<AssetID, std::string>;
+
+        Objects ImportedObjects(Project& project, const SourceAssetMetadata& source)
+        {
+            Objects    objects;
+            const auto build = project.GetProductStore().FindBuild(source.sourceAssetID, EditorAssetTarget);
+            if (build)
+            {
+                for (const auto& product : build->Products)
+                    objects.emplace(product.Metadata.assetID, AssetTypeName(product.Metadata.Type));
+                for (const auto& [name, local] : source.LocalIDs)
+                    if (auto it = objects.find(AssetID(source.sourceAssetID, local)); it != objects.end())
+                    {
+                        const auto label = ProductNameFromKey(name);
+                        it->second       = label.empty() ? name : std::string(label);
+                    }
+            }
+            return objects;
+        }
+
+        Json ObjectChanges(const Objects& before, const Objects& after)
+        {
+            Json changes = {{"new", Json::array()}, {"gone", Json::array()}, {"renamed", Json::array()}};
+            for (const auto& [id, name] : after)
+            {
+                const auto old = before.find(id);
+                if (old == before.end())
+                    changes["new"].push_back({{"id", id.ToString()}, {"name", name}});
+                else if (old->second != name)
+                    changes["renamed"].push_back({{"id", id.ToString()}, {"from", old->second}, {"to", name}});
+            }
+            for (const auto& [id, name] : before)
+                if (!after.count(id))
+                    changes["gone"].push_back({{"id", id.ToString()}, {"name", name}});
+            return changes;
+        }
+
+        using SceneUses = std::map<SourceAssetID, std::set<std::string>>;
+
+        void
+        CollectUses(Project& project, const std::vector<SourceAssetMetadata>& sources, SceneUses& uses, Json& errors)
+        {
+            for (const auto& source : sources)
+            {
+                if (source.Path.GetPath().extension() != ".kans" || !source.Exists)
+                    continue;
+                try
+                {
+                    const auto document = SceneSerializer::ReadChecked(project.ResolveSourcePath(source.Path));
+                    if (const auto* error = std::get_if<AssetError>(&document))
+                        throw std::runtime_error(error->Message);
+                    const auto& scene = *std::get<std::shared_ptr<const YAML::Node>>(document);
+                    for (const auto& id : CollectSceneAssetReferences(scene))
+                        uses[id.GetSourceID()].insert(source.Path.ToString());
+                }
+                catch (const std::exception& error)
+                {
+                    errors.push_back({{"scene", source.Path.ToString()}, {"error", error.what()}});
+                }
+            }
+        }
+    } // namespace
+
     Json EditorAssetImportService::Import(Project&                   project,
                                           const Json&                arguments,
                                           AssetBuildOptions          options,
@@ -216,6 +568,44 @@ namespace Kans
             }
         }
 
+        std::map<SourceAssetID, Objects> previous;
+        std::map<SourceAssetID, Json>    settings;
+        SceneUses                        uses;
+        Json                             sceneErrors = Json::array();
+        if (arguments.contains("settings"))
+        {
+            const auto& edits = arguments.at("settings");
+            if (!edits.is_object() || arguments.value("all", false))
+                throw std::invalid_argument("Use paths and a settings object keyed by asset-relative path");
+            std::map<std::string, SourceAssetID> targets;
+            for (const auto id : selected)
+                targets.emplace(project.GetSourceAssetDatabase().FindByID(id).Path.ToString(), id);
+            for (const auto& entry : edits.items())
+                if (!targets.count(entry.key()))
+                    throw std::invalid_argument("Include the registered source " + entry.key() + " in paths");
+            for (const auto& [path, edit] : edits.items())
+            {
+                const auto id     = targets.at(path);
+                const auto source = project.GetSourceAssetDatabase().FindByID(id);
+                try
+                {
+                    if (const auto failed = project.GetScanFailures().find(path);
+                        failed != project.GetScanFailures().end())
+                        throw std::invalid_argument(failed->second.Message);
+                    previous[id] = ImportedObjects(project, source);
+                    settings[id] = ConfigureSource(project, registry, source, edit);
+                }
+                catch (const std::invalid_argument& error)
+                {
+                    selected.erase(std::remove(selected.begin(), selected.end(), id), selected.end());
+                    missing.push_back({{"source_path", path},
+                                       {"state", "failed"},
+                                       {"error", {{"code", "invalid_settings"}, {"message", error.what()}}}});
+                }
+            }
+            CollectUses(project, sources, uses, sceneErrors);
+        }
+
         const auto observer       = std::move(options.SourceProgress);
         options.Target            = EditorAssetTarget;
         options.Force             = arguments.value("force", false);
@@ -265,6 +655,14 @@ namespace Kans
                 result["error"] = Json {{"code", "import_failed"}, {"message", message}};
                 failed          = true;
             }
+            if (settings.count(id))
+            {
+                const auto current = project.GetSourceAssetDatabase().FindByID(id);
+                result["settings"] = settings.at(id);
+                result["revision"] = SettingsRevision(current);
+                result["objects"] = ObjectChanges(previous.at(id), ImportedObjects(project, current));
+                result["scenes"] = uses[id];
+            }
             results.push_back(std::move(result));
         }
 
@@ -280,6 +678,8 @@ namespace Kans
         for (auto& item : missing)
             results.push_back(std::move(item));
         Json answer = {{"results", std::move(results)}};
+        if (!sceneErrors.empty())
+            answer["sceneErrors"] = std::move(sceneErrors);
         if (failed)
             answer["error"] = {{"code", "import_failed"}, {"message", "One or more source imports failed"}};
         return answer;
@@ -289,6 +689,7 @@ namespace Kans
                                               const Json&                                 arguments,
                                               const std::map<SourceAssetID, std::string>& failures)
     {
+        Json settings = Json::object();
         Json       rows       = Json::array();
         const auto importers  = project.GetPluginHost().CreateImporters();
         const auto typeFilter = Lower(arguments.value("type", std::string()));
@@ -312,6 +713,7 @@ namespace Kans
                 state = "failed";
             else if (!build || !registry || Stale(project, source, *build, *registry))
                 state = "stale";
+            const auto initial = rows.size();
             auto append = [&](const std::string& type, const std::string& id) {
                 if (!typeFilter.empty() && Lower(type) != typeFilter)
                     return;
@@ -351,8 +753,25 @@ namespace Kans
                     importer = "Texture";
                 append(importer.empty() ? "Unknown" : importer, source.sourceAssetID.ToString());
             }
+            if (arguments.contains("settings") && rows.size() != initial)
+            {
+                try
+                {
+                    if (!registry)
+                        throw std::invalid_argument(std::get<AssetError>(importers).Message);
+                    settings[path] =
+                        DescribeSettings(project, *registry, source, arguments.at("settings") == "describe");
+                }
+                catch (const std::invalid_argument& error)
+                {
+                    settings[path] = {{"error", error.what()}};
+                }
+            }
         }
-        return {{"assets", std::move(rows)}};
+        Json result = {{"assets", std::move(rows)}};
+        if (arguments.contains("settings"))
+            result["settings"] = std::move(settings);
+        return result;
     }
     void EditorAssetImportService::ReportProgress(const AssetSourceProgress& progress)
     {
@@ -815,24 +1234,7 @@ namespace Kans
         auto registry = m_Project->GetPluginHost().CreateImporters();
         if (auto* error = std::get_if<AssetError>(&registry))
             return *error;
-        auto resolved =
-            std::get<ImporterRegistry>(registry).Resolve(metadata.Path.ToString(), metadata.Import.Importer);
-        if (auto* error = std::get_if<AssetError>(&resolved))
-            return *error;
-        ImportContext context;
-        context.SourceID   = source;
-        context.AssetRoot  = m_Config.AssetDirectory;
-        context.SourceFile = ResolveSourcePath(metadata.Path);
-        for (const auto& [prefix, directory] : m_ContentMounts)
-            if (metadata.Path.ToString().rfind(prefix + "/", 0) == 0)
-                context.AssetRoot = directory;
-        for (const auto& [name, plugin] : m_Project->GetPlugins().Plugins)
-            if (plugin.Enabled && !plugin.Manifest.Shaders.empty() &&
-                std::filesystem::is_directory(plugin.Directory / plugin.Manifest.Shaders))
-                context.ShaderIncludeRoots.emplace(name, plugin.Directory / plugin.Manifest.Shaders);
-        context.Settings   = metadata.Import.Settings;
-        context.Target     = EditorAssetTarget;
-        auto inspected     = std::get<RegisteredImporter>(resolved).Importer->Inspect(context);
+        auto inspected = InspectInventory(*m_Project, std::get<ImporterRegistry>(registry), metadata);
         if (auto* inventory = std::get_if<SourceInventory>(&inspected); inventory && !inventory->Meshes.empty())
         {
             const auto build    = m_Project->GetProductStore().FindBuild(source, EditorAssetTarget);

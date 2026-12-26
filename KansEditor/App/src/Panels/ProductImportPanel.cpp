@@ -78,13 +78,6 @@ namespace Kans
                     return one ? "file" : "files";
             }
         }
-        // Text for a number setting: short and stable, so an untouched value still equals its default.
-        std::string Number(double value)
-        {
-            char text[32];
-            std::snprintf(text, sizeof(text), "%.6g", value);
-            return text;
-        }
         // A slot key is "material:<name length>:<name>"; show the name, or a number for an unnamed slot.
         std::string SlotName(const std::string& key, const std::string& name, size_t index)
         {
@@ -1082,7 +1075,7 @@ namespace Kans
                 float number = std::strtof(value.c_str(), nullptr);
                 if (NumberField::Drag("##value", &number, 1, float(setting.Step.value_or(0.01)), float(min), float(max)) &&
                     std::isfinite(number))
-                    m_Draft.Set(key, Number(number));
+                    m_Draft.Set(key, ImportSettingsDraft::Number(number));
             }
         }
         else
@@ -1127,7 +1120,7 @@ namespace Kans
             if (model && group == "Contents")
                 continue;
             const auto shown = [&](const ImportSettingDesc& s) {
-                if ((s.Key == "pc2.first" || s.Key == "pc2.last") && m_Draft.Get("pc2.all") == "true")
+                if (!m_Draft.Visible(s))
                     return false;
                 return !s.KeyPattern && !s.Advanced && s.Group == group;
             };

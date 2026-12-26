@@ -556,12 +556,17 @@ namespace Kans
                         throw std::runtime_error("Asset service unavailable");
                     if (user.Pending->empty())
                     {
+                        if (args.contains("settings") && m_ProductImportPanel.IsDirty() &&
+                            args.at("settings").contains(m_ProductImportPanel.SelectedPath()))
+                            throw std::runtime_error("Save or revert unsaved changes in the Asset Importer first");
                         auto started = m_AssetImports->StartToolImport(args, user.Pending);
                         if (const auto* error = std::get_if<AssetError>(&started))
                             throw std::runtime_error(error->Message);
                         return J(J::value_t::discarded);
                     }
                     result = std::move(*user.Pending);
+                    if (args.contains("settings") && !m_ProductImportPanel.ReloadSources())
+                        result["panelError"] = m_ProductImportPanel.GetError();
                     if (result.contains("error"))
                         row.Error = result.at("error").at("message").get<std::string>();
                 }
@@ -1004,6 +1009,8 @@ namespace Kans
                     row.Label = op + " " + result.value("asset", result.value("kind", ""));
                     if (op == "write" || op == "add" || op == "remove")
                         row.Label += " / " + args.value("path", "");
+                    if (result.value("dirty", false))
+                        row.Label += " (draft not saved yet)";
                 }
                 if (row.Label.rfind("AI ", 0) == 0)
                     row.Label.erase(0, 3);

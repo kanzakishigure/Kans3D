@@ -2021,6 +2021,15 @@ namespace Kans
                     return false;
                 };
         };
+        if (panel.empty())
+            for (const auto& file : m_MaterialEditor.UnsavedDrafts())
+                documents.push_back({file.u8string(), [this, file] {
+                    auto& draft = m_MaterialEditor.Open(file);
+                    if (draft.Save())
+                        return true;
+                    Record(AssetError {AssetErrorCode::IoError, draft.GetStatus()});
+                    return false;
+                }});
         standalone(PanelID::PhysicsMaterial, m_PhysicsMaterialPanel, reload);
         standalone(PanelID::RenderTexture, m_RenderTexturePanel, reload);
         standalone(PanelID::MaterialParameterCollections, m_MaterialParameterCollectionPanel, reload);

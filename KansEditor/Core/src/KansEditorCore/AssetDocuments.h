@@ -23,7 +23,7 @@ namespace Kans
         void        Reset(std::string disk, std::string snapshot);
         void        Commit(std::string snapshot);
         void        Step(bool redo);
-        void        MarkSaved();
+        std::optional<AssetError> Save(const std::filesystem::path& file, std::string snapshot);
         std::string Revision() const;
     };
 

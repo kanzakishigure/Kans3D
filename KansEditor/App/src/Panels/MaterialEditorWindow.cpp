@@ -85,17 +85,26 @@ namespace Kans
         Apply(*document);
         document->Open(file);
         auto found = m_Background.find(CanonicalFile(file));
-        if (found != m_Background.end() && document->GetStatus().empty())
+        if (found != m_Background.end())
         {
             auto& saved = found->second;
-            if (!saved.Current.empty() && (saved.Dirty() || saved.Disk == document->ToolDocument().Disk))
+            if (!saved.Current.empty() && (saved.Dirty() || saved.Disk == document->m_Document.Disk))
             {
-                document->ToolDocument() = std::move(saved);
+                document->m_Document = std::move(saved);
                 document->ApplySnapshot();
             }
             m_Background.erase(found);
         }
         return static_cast<MaterialEditorPanel&>(m_Window.Open(std::move(document)));
+    }
+
+    std::vector<std::filesystem::path> MaterialEditorWindow::UnsavedDrafts() const
+    {
+        std::vector<std::filesystem::path> files;
+        for (const auto& [file, document] : m_Background)
+            if (document.Dirty())
+                files.push_back(file);
+        return files;
     }
 
     AssetDocument* MaterialEditorWindow::ToolDocument(const std::filesystem::path& file, bool editing)
