@@ -16,6 +16,14 @@
 
 namespace Kans
 {
+    std::string EditorLayer::CapturePanel(std::string name) const
+    {
+        if (name == "Inspector")
+            name = PanelID::Properties;
+        if (name == "Scene Settings" || (name == PanelID::Properties && !m_HierarchyPanel.GetSelected()))
+            return PanelID::SceneSettings;
+        return name;
+    }
 
     namespace
     {
@@ -497,9 +505,7 @@ namespace Kans
                 }
                 else if (op == "capture")
                 {
-                    auto panel = args.value("panel", "");
-                    if (panel == "Inspector")
-                        panel = "Properties";
+                    auto panel = CapturePanel(args.value("panel", ""));
                     if (args.contains("size") || args.contains("out"))
                     {
                         auto dimensions = args.value("size", "1280x720");
@@ -715,7 +721,7 @@ namespace Kans
                     auto panels = m_Panels.WindowMenuPanels();
                     if (op != "panels")
                     {
-                        auto id = args.at("panel").get<std::string>();
+                        auto id = CapturePanel(args.at("panel").get<std::string>());
                         if (std::find(panels.begin(), panels.end(), id) == panels.end())
                             throw std::runtime_error("Unknown panel");
                         m_Panels.Open(id, op == "focus_panel");

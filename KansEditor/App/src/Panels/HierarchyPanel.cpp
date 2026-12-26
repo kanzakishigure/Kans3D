@@ -264,6 +264,19 @@ namespace Kans
             for (Entity root : roots)
                 UpdateShown(root);
 
+        if (OpenSceneSettings)
+        {
+            const auto title =
+                std::string(ICON_FA_GLOBE "  ") + m_Scene->GetName() + "  " ICON_FA_CARET_DOWN "###SceneRow";
+            if (ImGui::Button(title.c_str(), {-1, 0}))
+                ImGui::OpenPopup("##SceneMenu");
+            if (ImGui::BeginPopupContextItem("##SceneMenu"))
+            {
+                if (ImGui::MenuItem("Scene Settings"))
+                    OpenSceneSettings();
+                ImGui::EndPopup();
+            }
+        }
         ImGui::BeginChild("##Entities");
         if (!m_Order.empty())
             m_LastOrder = m_Order;

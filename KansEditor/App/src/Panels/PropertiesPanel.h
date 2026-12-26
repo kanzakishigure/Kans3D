@@ -15,7 +15,6 @@
 #include "Components/ComponentRegistry.h"
 #include "HierarchyPanel.h"
 #include "KansEditorCore/EditorAssetChoice.h"
-#include "KansEditorCore/Panels/EnvironmentMapCache.h"
 #include "KansEditorCore/Physics/SecondaryMotionEditing.h"
 
 namespace Kans
@@ -41,14 +40,13 @@ namespace Kans
         std::function<std::string(const std::string&, uint64_t)> NewScript;
         std::function<void(const std::filesystem::path&)> DropScript;
         std::function<std::vector<std::string>()>         ScriptClasses;
-        bool Draw(uint64_t assetListingGeneration = 0);
+        bool Draw();
+        std::function<void()> OpenSceneSettings;
+        bool AssetPickerFor(Entity owner, const char* label, AssetType type, AssetID& id);
         // A picker can apply an import long after the input that requested it.
         bool ConsumeDeferredEdit() { return std::exchange(m_DeferredEdit, false); }
         void ClearPendingPicks();
         void SetPlaying(bool playing);
-        void InvalidateEnvironmentMaps() { m_EnvironmentMaps.Invalidate(); }
-        // Project-relative map the editor lights scenes without environment settings with.
-        void SetDefaultEnvironment(std::filesystem::path map) { m_DefaultEnvironment = std::move(map); }
         void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_AssetChoices = std::move(choices); }
         const std::vector<EditorAssetChoice>& AssetChoices() const { return m_AssetChoices; }
         // Used to show model parts and material names; may be null.
@@ -196,13 +194,9 @@ namespace Kans
         }
 
     private:
-        // Scene-wide settings, shown when no entity is selected.
-        void DrawContents(uint64_t assetListingGeneration);
-        void DrawSearch();
-        bool m_MaterialCollectionConflict = false;
-        void DrawSceneSettings(Scene& scene, uint64_t assetListingGeneration);
-        void DrawEnvironmentGroups(Scene& scene, uint64_t assetListingGeneration);
-        void DrawPostProcess(Scene& scene);
+        void DrawContents();
+        bool AssetComboFor(Entity picked, const char* label, AssetType type, AssetID& id,
+                           const std::function<bool(const std::filesystem::path&)>& accept);
         void DrawHeader(Entity entity);
         void DrawPrefabPart(Entity entity);
         void DrawSection(Entity entity, const ComponentEntry& component);
@@ -236,8 +230,6 @@ namespace Kans
         // Copied component values (Copy/Paste in a section's menu).
         std::type_index m_ClipboardType = typeid(void);
         std::any        m_Clipboard;
-        EnvironmentMapCache                                 m_EnvironmentMaps;
-        std::filesystem::path              m_DefaultEnvironment;
         ThumbnailProvider                                   m_Thumbnail;
         std::function<std::vector<std::filesystem::path>()> m_BrowserSelection;
         MaterialActions                                     m_MaterialActions;

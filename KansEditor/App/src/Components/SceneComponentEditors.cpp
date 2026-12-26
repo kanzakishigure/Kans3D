@@ -60,6 +60,17 @@ namespace Kans::ComponentEditors
         PropertyGrid::End();
     }
 
+    static void SceneSettingsLink(ComponentUI& ui)
+    {
+        auto* panel = dynamic_cast<PropertiesPanel*>(&ui);
+        if (panel && panel->OpenSceneSettings && PropertyGrid::Begin("##SceneLink"))
+        {
+            if (PropertyGrid::Row("Scene") && ImGui::Button("Scene Settings"))
+                panel->OpenSceneSettings();
+            PropertyGrid::End();
+        }
+    }
+
     void DrawCamera(Entity entity, ComponentUI& ui)
     {
         static SceneCamera defaults {}; // Its getters are not const.
@@ -134,6 +145,7 @@ namespace Kans::ComponentEditors
                 if (edits.Temporal)
                     camera.SetPostProcessOverride(settings);
             }
+            SceneSettingsLink(ui);
             // Post-processing normally comes from the scene; an override applies to this camera only.
             bool overridden = camera.GetPostProcessOverride().has_value();
             bool toggled    = false;
@@ -195,8 +207,9 @@ namespace Kans::ComponentEditors
             PropertyGrid::Float("Range (m)", c.Range, .1f, 0, SceneFields::RangeUpper, "%.2f", &defaults.Range);
         }
     } // namespace
-    void DrawFogVolume(Entity entity, ComponentUI&)
+    void DrawFogVolume(Entity entity, ComponentUI& ui)
     {
+        SceneSettingsLink(ui);
         static const FogVolumeComponent defaults;
         entity.PatchComponent<FogVolumeComponent>([](auto& c) {
             if (PropertyGrid::BeginGroup("Medium"))
@@ -219,8 +232,9 @@ namespace Kans::ComponentEditors
             }
         });
     }
-    void DrawDirectionalLight(Entity entity, ComponentUI&)
+    void DrawDirectionalLight(Entity entity, ComponentUI& ui)
     {
+        SceneSettingsLink(ui);
         static const DirLightComponent defaults = [] {
             DirLightComponent light;
             DefaultDirectionalLight(light);
@@ -243,8 +257,9 @@ namespace Kans::ComponentEditors
         });
     }
 
-    void DrawPointLight(Entity entity, ComponentUI&)
+    void DrawPointLight(Entity entity, ComponentUI& ui)
     {
+        SceneSettingsLink(ui);
         static const PointLightComponent defaults = [] {
             PointLightComponent light;
             DefaultPointLight(light);
@@ -300,6 +315,7 @@ namespace Kans::ComponentEditors
 
     void DrawVolume(Entity entity, ComponentUI& ui)
     {
+        SceneSettingsLink(ui);
         entity.PatchComponent<VolumeComponent>([&](auto& p) {
             if (PropertyGrid::BeginGroup("Settings", &p.Enabled))
             {
@@ -659,6 +675,7 @@ namespace Kans::ComponentEditors
 
     void DrawSpotLight(Entity entity, ComponentUI& ui)
     {
+        SceneSettingsLink(ui);
         static const SpotLightComponent defaults;
         entity.PatchComponent<SpotLightComponent>([&](auto& c) {
             if (PropertyGrid::BeginGroup("Light"))
@@ -713,6 +730,7 @@ namespace Kans::ComponentEditors
     }
     void DrawAreaLight(Entity entity, ComponentUI& ui)
     {
+        SceneSettingsLink(ui);
         static const AreaLightComponent defaults;
         entity.PatchComponent<AreaLightComponent>([&](auto& c) {
             // ComponentUI and PropertyGrid provide the shared EditorTheme tokens.

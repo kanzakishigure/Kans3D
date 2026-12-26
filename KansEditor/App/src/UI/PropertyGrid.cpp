@@ -2,6 +2,7 @@
 #include "PropertyRow.h"
 #include "../CaptureControls.h"
 #include <imgui_internal.h>
+#include <misc/cpp/imgui_stdlib.h>
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -67,7 +68,6 @@ namespace Kans::PropertyGrid
             // Counts of closed groups are kept while this stays the same.
             int           Generation = 1, GenerationFrame = -1;
             ImGuiContext* Context    = nullptr; // Whose frame that was.
-            uint64_t      Subject    = 0;
             bool          HasSubject = false; // Between SetSubject() and ClearSubject().
             // The last group heading drawn, and room kept free at the next heading's right end.
             ImVec2 HeadingMin, HeadingMax;
@@ -227,6 +227,22 @@ namespace Kans::PropertyGrid
     } // namespace
 
     // ---------------------------------------------------------------------- filter
+
+    void DrawSearch(std::string& search, bool& modifiedOnly)
+    {
+        // The toggle keeps only rows that differ from their default.
+        const float toggle = ImGui::GetFrameHeight();
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - toggle - ImGui::GetStyle().ItemSpacing.x);
+        ImGui::InputTextWithHint("##Search", ICON_FA_MAGNIFYING_GLASS "  Search properties", &search);
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, modifiedOnly ? EditorTheme::Colors().Selection : ImVec4(0, 0, 0, 0));
+        if (ImGui::Button(ICON_FA_FILTER "##ModifiedOnly", {toggle, toggle}))
+            modifiedOnly = !modifiedOnly;
+        ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip(modifiedOnly ? "Showing modified values only" : "Show modified values only");
+        ImGui::Dummy({0, EditorTheme::Px(2.0f)});
+    }
 
     void SetFilter(const std::string& text, bool modifiedOnly)
     {
@@ -423,8 +439,18 @@ namespace Kans::PropertyGrid
     void SetSubject(uint64_t key)
     {
         UpdateFrame();
-        g.Generation += key != g.Subject;
-        g.Subject    = key;
+        // Scene Settings and Properties can both be visible. Compare with this panel's previous
+        // subject so the two panels don't make each other's closed groups run every frame.
+        auto*      storage = ImGui::GetStateStorage();
+        const auto lower   = ImGui::GetID("##subjectLow");
+        const auto upper   = ImGui::GetID("##subjectHigh");
+        const int  low = int(uint32_t(key)), high = int(key >> 32);
+        if (storage->GetInt(lower, ~low) != low || storage->GetInt(upper, ~high) != high)
+        {
+            storage->SetInt(lower, low);
+            storage->SetInt(upper, high);
+            ++g.Generation;
+        }
         g.HasSubject = true;
     }
     void ClearSubject() { g.HasSubject = false; }

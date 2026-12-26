@@ -16,6 +16,7 @@ namespace Kans::PropertyGrid
 {
     // ---- Filtering (set by the panel around its cards) ----
     // Text matches a card, group or row. The modified-only toggle also applies to matching rows.
+    void DrawSearch(std::string& search, bool& modifiedOnly);
     void SetFilter(const std::string& text, bool modifiedOnly);
     void ClearFilter();
     bool IsFiltering();

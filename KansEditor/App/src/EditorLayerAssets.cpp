@@ -393,7 +393,7 @@ namespace Kans
             if (choice.Type == AssetType::AudioEvent)
                 m_AudioEventNames[choice.ID] = std::filesystem::u8path(choice.Name).stem().u8string();
         m_PropertiesPanel.SetAssetChoices(std::move(choices));
-        m_PropertiesPanel.InvalidateEnvironmentMaps();
+        m_SceneSettingsPanel.InvalidateEnvironmentMaps();
         if (m_Assets)
         {
             auto changed = m_Assets->SetRegistry(std::move(snapshot));
@@ -939,6 +939,20 @@ namespace Kans
             return;
         if (m_Play.IsActive())
             return Record(AssetError {AssetErrorCode::InvalidArgument, "Stop Play or Simulate before placing assets."});
+        if (file.extension() == ".hdr")
+        {
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(file, ec))
+                return Record(AssetError {AssetErrorCode::NotFound,
+                                          "Cannot use sky image " + file.generic_u8string() +
+                                              (ec ? ": " + ec.message() : ": not a file")});
+            auto settings = m_ActiveScene->GetEnvironmentSettings();
+            settings.Map  = file.lexically_relative(KansFileSystem::GetProjectRoot());
+            m_ActiveScene->SetEnvironmentSettings(settings);
+            m_EditPending = true;
+            m_Panels.Open(PanelID::SceneSettings);
+            return;
+        }
         if (AudioEditing::IsAudioFile(file))
         {
             PlaceAudio(file, parent, position);
@@ -1690,6 +1704,7 @@ namespace Kans
         }
         // A pending assignment belongs to this edit scene, even when the next one reuses its UUIDs.
         m_PropertiesPanel.ClearPendingPicks();
+        m_SceneSettingsPanel.ResetScene();
         m_PendingPlacement.reset();
         m_PendingPlacementParent = 0;
         m_PendingPlacementPosition.reset();

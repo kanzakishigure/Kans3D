@@ -70,7 +70,14 @@ namespace Kans
                           [this] { m_HierarchyPanel.Draw(); });
         m_Panels.Register(
             spec(PanelID::Properties, "Properties", ICON_FA_SLIDERS, PanelCategory::Scene, PanelDock::Right, true),
-            [this] { m_EditPending |= m_PropertiesPanel.Draw(m_ContentBrowserPanel.GetAssetListingGeneration()); });
+            [this] { m_EditPending |= m_PropertiesPanel.Draw(); });
+        auto settings =
+            spec(PanelID::SceneSettings, "Scene Settings", ICON_FA_GLOBE, PanelCategory::Scene, PanelDock::Right, true);
+        settings.DockBeside = PanelID::Properties;
+        m_Panels.Register(settings,
+                          [this] { m_SceneSettingsPanel.Draw(m_ContentBrowserPanel.GetAssetListingGeneration()); });
+        m_PropertiesPanel.OpenSceneSettings =
+            m_HierarchyPanel.OpenSceneSettings = [this] { m_Panels.Open(PanelID::SceneSettings); };
 
         // Content Browser and Console open as drawers from the status bar; the Window menu docks them.
         auto browser     = spec(PanelID::ContentBrowser, "Content Browser", ICON_FA_FOLDER_TREE, PanelCategory::Assets,

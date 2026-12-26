@@ -55,6 +55,8 @@ namespace Kans
         // In the default layout: under this panel (its dock area is split), taking `UnderShare` of its height.
         std::string Under;
         float       UnderShare = 0.5f;
+        // Add a new tab to an existing layout only on its first load.
+        std::string DockBeside;
     };
 
     // Owns the editor's dockable windows. Each panel registers a function that

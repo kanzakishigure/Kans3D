@@ -129,7 +129,10 @@ namespace Kans
         PanelRef Panel(std::string name, bool visible = false)
         {
             if (name == "Inspector")
-                name = "Properties";
+                name = PanelID::Properties;
+            // A literal crop can still show the empty Properties hint.
+            if (visible && name == PanelID::Properties && !editor->m_Panels.VisiblePanel(name))
+                name = editor->CapturePanel(name);
             Candidates names;
             PanelRef   result {};
             auto       consider = [&](const std::string& title, const std::string& id, PanelRef panel) {
@@ -177,6 +180,13 @@ namespace Kans
 
         CaptureControls::Item Locate(const Json& s)
         {
+            // Before Scene Settings had its own tab, an empty selection exposed its rows in Properties.
+            auto scope = editor->CapturePanel(s.value("panel", ""));
+            if (scope == PanelID::SceneSettings && !editor->m_Panels.VisiblePanel(scope))
+            {
+                editor->m_Panels.Open(scope);
+                Frame();
+            }
             std::vector<CaptureControls::Item> items;
             struct Reset
             {
@@ -184,7 +194,6 @@ namespace Kans
             } reset;
             CaptureControls::Items = &items;
             Frame();
-            auto                  scope  = s.value("panel", "");
             auto*                 panel  = scope.empty() ? nullptr : Panel(scope, true).Window;
             auto                  label  = s.at("label").get<std::string>();
             auto                  key    = Label(label);
@@ -916,7 +925,6 @@ namespace Kans
                 runner.editor->m_ToolCapture = [&](std::string panel) {
                     auto file = "editor-" + std::to_string(uint64_t(UUID{})) + ".png";
                     Json request = {{"file",file}};
-                    if (panel == "Inspector") panel = "Properties";
                     if (!panel.empty()) request["crop"] = {{"panel",panel}};
                     runner.Save(request);
                     return runner.output / file;

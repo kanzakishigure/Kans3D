@@ -54,6 +54,7 @@
 #include "Panels/ProfilerPanel.h"
 #include "Panels/ProjectSettingsPanel.h"
 #include "Panels/PropertiesPanel.h"
+#include "Panels/SceneSettingsPanel.h"
 #include "Panels/RagdollEditorWindow.h"
 #include "Panels/RenderTexturePanel.h"
 #include "Panels/TimelinePanel.h"
@@ -76,6 +77,7 @@ namespace Kans
     {
         inline constexpr const char* Viewport       = "Viewport";
         inline constexpr const char* Hierarchy      = "Hierarchy";
+        inline constexpr const char* SceneSettings  = "SceneSettings";
         inline constexpr const char* Properties     = "Properties";
         inline constexpr const char* ContentBrowser = "ContentBrowser";
         inline constexpr const char* Console        = "Console";
@@ -446,6 +448,7 @@ namespace Kans
         uint64_t m_CaptureRequest = 0;
         std::filesystem::path m_CaptureFile;
         ImRect m_CaptureRegion;
+        std::string CapturePanel(std::string name) const;
         std::filesystem::path FinishToolCapture();
         std::function<std::filesystem::path(const std::string&)> m_ToolCapture;
         void DrawActivity();
@@ -627,6 +630,7 @@ namespace Kans
         PanelManager        m_Panels;
         HierarchyPanel      m_HierarchyPanel;
         PropertiesPanel     m_PropertiesPanel {m_HierarchyPanel};
+        SceneSettingsPanel  m_SceneSettingsPanel {m_PropertiesPanel};
         ViewportPanel       m_ViewportPanel {m_HierarchyPanel};
         ContentBrowserPanel m_ContentBrowserPanel;
         ProductImportPanel  m_ProductImportPanel;

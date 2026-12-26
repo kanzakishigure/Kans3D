@@ -179,7 +179,7 @@ namespace Kans
         const auto defaultEnvironment = KansFileSystem::GetResoucesFolder() / "Environment/sea_of_clouds_2k.hdr";
         m_ActiveScene->GetRenderWorld().EnvironmentPath = defaultEnvironment;
         m_ActiveScene->GetRenderWorld().EnvironmentRoot = std::filesystem::current_path();
-        m_PropertiesPanel.SetDefaultEnvironment(defaultEnvironment);
+        m_SceneSettingsPanel.SetDefaultEnvironment(defaultEnvironment);
         m_Viewport->PrepareEnvironment();
         // Material previews share the viewport's renderer and environment; their
         // asset cache is bound when the project's assets are (RefreshProductAssets).

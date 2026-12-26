@@ -242,6 +242,7 @@ namespace Kans
 
     void PanelManager::PrepareDockSpace(ImGuiID dockspace, ImVec2 size)
     {
+        const bool firstLayout = !m_DockSpace;
         m_DockSpace = dockspace;
         m_Floating.ApplyPending();
         DockCollapse::ApplyMinimumHeight();
@@ -308,6 +309,35 @@ namespace Kans
                 if (auto* panel = Find(id); panel && panel->Spec.Closable &&
                                             std::find(m_PendingDocks.begin(), m_PendingDocks.end(), id) == m_PendingDocks.end())
                     panel->Open = false;
+        }
+        else if (firstLayout)
+        {
+            // Older layouts have no open-state entry for the new tab. Never re-dock a saved panel.
+            for (const auto& panel : m_Panels)
+            {
+                if (panel.Spec.DockBeside.empty() || m_SavedOpen.count(panel.Spec.ID))
+                    continue;
+                const auto* beside = Find(panel.Spec.DockBeside);
+                if (!beside)
+                    continue;
+                const auto  name  = WindowName(*beside);
+                const auto* saved = ImGui::FindWindowSettingsByID(ImHashStr(name.c_str()));
+                if (!saved)
+                    continue;
+                ImGuiID target = saved->DockId;
+                if (!target || !ImGui::DockBuilderGetNode(target))
+                {
+                    // A standalone floating window needs a tab bar at its existing position.
+                    target = ImGui::DockBuilderAddNode();
+                    ImGui::DockBuilderSetNodePos(
+                        target,
+                        {float(saved->Pos.x + saved->ViewportPos.x), float(saved->Pos.y + saved->ViewportPos.y)});
+                    ImGui::DockBuilderSetNodeSize(target, {float(saved->Size.x), float(saved->Size.y)});
+                    ImGui::DockBuilderDockWindow(name.c_str(), target);
+                }
+                ImGui::DockBuilderDockWindow(WindowName(panel).c_str(), target);
+                ImGui::DockBuilderFinish(target);
+            }
         }
         m_DockDrop.ApplyPending();
         DockPending();
