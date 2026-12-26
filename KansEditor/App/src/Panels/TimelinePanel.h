@@ -60,6 +60,7 @@ namespace Kans
         void Open(Entity owner);
         void                                             OpenFile(const std::filesystem::path& file);
         bool                                             HasChanges() const;
+        bool                                             HasChanges(const std::filesystem::path& file) const;
         bool                                             IsLoaded() const { return m_Loaded; }
         bool                                             SaveChanges(bool includeParents);
         void                                             DiscardChanges();
@@ -186,6 +187,7 @@ namespace Kans
             Activation,
             Particle,
             Property,
+            Fade,
             Pattern,
             Audio,
             Events,
@@ -378,6 +380,7 @@ namespace Kans
         void DrawRow(const Row& row, ImVec2 min, ImVec2 max);
         void DrawInspector();
         void DrawAddTrackMenu(const std::string& binding);
+        void                  DrawScriptMenu(const std::string& binding, TimelinePropertyTrack* repair);
         void DeleteSelection();
         bool AssetCombo(const char* label, AssetType type, AssetID& id);
         void DrawAudioInspector();

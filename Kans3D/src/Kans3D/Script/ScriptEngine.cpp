@@ -211,7 +211,7 @@ namespace Kans
                 s_Native.IsKeyPressed = options.KeyPressed;
             s_Api = {};
             if (s_Initialize(&s_Native, sizeof(s_Native), &s_Api, sizeof(s_Api)) != 0 ||
-                s_Api.Version != Scripting::ApiVersion || s_Api.Size != sizeof(s_Api))
+                s_Api.Version != Scripting::ApiVersion || s_Api.Size != sizeof(s_Api) || !s_Api.CinematicField)
                 return Fail("function table ABI mismatch");
             s_Initialized = true;
             return true;
@@ -289,6 +289,15 @@ namespace Kans
         });
     }
 
+    uint64_t ScriptEngine::CinematicField(uint64_t                handle,
+                                          uint64_t                owner,
+                                          uint64_t                slot,
+                                          const char*             path,
+                                          const char*             type,
+                                          const Scripting::Value* value)
+    {
+        return s_Initialized && s_Scene ? s_Api.CinematicField(handle, owner, slot, path, type, value) : 0;
+    }
     std::string ScriptEngine::ProjectCommand(const std::string& key)
     {
         if (!s_Initialized || !s_Api.ProjectCommand)

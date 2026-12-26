@@ -204,13 +204,22 @@ namespace Kans
             ImGui::PopStyleColor();
             m_Boxes.Validation = LastItem();
         }
-        // The clip and slot the markers belong to, for orientation (edited in the .action text).
         std::string clip = m_Document.Get().Clip.ToString();
         for (const auto& choice : m_Choices)
             if (choice.ID == m_Document.Get().Clip)
                 clip = choice.Name;
-        ImGui::TextDisabled(
-            "Clip %s%s%s", clip.c_str(), m_Document.Get().Slot.empty() ? "" : ", slot ", m_Document.Get().Slot.c_str());
+        if (PropertyGrid::BeginGroup("Action"))
+        {
+            PropertyGrid::Text("Clip", clip.c_str());
+            if (PropertyGrid::Row("Slot"))
+            {
+                auto slot = m_Document.Get().Slot;
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::InputText("##slot", &slot))
+                    Edit([slot](ActionData& next) { next.Slot = slot; });
+            }
+            PropertyGrid::EndGroup();
+        }
         auto        id      = m_Document.Get().RetargetProfile;
         std::string profile = "Animator profile";
         for (auto& choice : m_Choices)

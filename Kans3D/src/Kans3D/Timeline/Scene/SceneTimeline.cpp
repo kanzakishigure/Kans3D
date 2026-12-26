@@ -78,6 +78,13 @@ namespace Kans
         return stats;
     }
 
+    glm::vec4 Scene::TimelineFade() const
+    {
+        for (auto it = m_TimelineFades.rbegin(); it != m_TimelineFades.rend(); ++it)
+            if (auto fade = it->lock())
+                return *fade;
+        return glm::vec4(0);
+    }
     void Scene::UpdateTimelines(double seconds)
     {
         auto loadRequests = TrackLoadRequests();

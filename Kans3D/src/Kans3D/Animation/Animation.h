@@ -196,6 +196,10 @@ namespace Kans
         double Speed             = 1;
 
     private:
+        friend class TimelinePlayer;
+        void            HoldTimelineChannels(const std::string&        slot,
+                                             const std::vector<float>& joints,
+                                             const std::vector<float>& morphs);
         friend void EvaluateIKConstraints(const SkeletonData&,
                                           const IKComponent&,
                                           AnimationPose&,
@@ -275,6 +279,12 @@ namespace Kans
             float         Weight = 0;
         };
         std::map<size_t, TimelineSlotPose>    m_TimelinePoses;
+        struct HeldChannels
+        {
+            std::map<size_t, JointTransform>          Joints;
+            std::map<size_t, std::pair<float, float>> Morphs;
+        };
+        std::map<std::string, HeldChannels>   m_HeldChannels;
         std::vector<ActionWork>               m_Actions;
         std::vector<AnimatorActionStatus>     m_ActionStatus;
         std::vector<AnimationEventOccurrence> m_ActionEvents;

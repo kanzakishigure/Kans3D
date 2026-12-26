@@ -45,6 +45,8 @@ namespace Kans
         std::string   Binding, Path;
         TimelineCurve Curve;
         bool          UseTimelineTime = false;
+        std::string   FieldType;
+        uint64_t      InstanceID = 0;
     };
     struct SpaceSwitchKey
     {
@@ -212,6 +214,11 @@ namespace Kans
         std::string Path;
         std::vector<TimelinePatternClip> Clips;
     };
+    struct TimelineFadeTrack
+    {
+        glm::vec3     Color {0};
+        TimelineCurve Curve;
+    };
     struct TimelineData
     {
         double                               Length = 0, FrameRate = 30;
@@ -232,6 +239,7 @@ namespace Kans
         TempoMap Tempo;
         std::optional<TimelinePattern> PatternPreset;
         std::vector<TimelinePatternTrack> Patterns;
+        std::optional<TimelineFadeTrack>     Fade;
     };
     struct TimelineActiveSections
     {
@@ -297,6 +305,7 @@ namespace Kans
         TimelinePlayer(const TimelinePlayer&)            = delete;
         TimelinePlayer& operator=(const TimelinePlayer&) = delete;
         std::function<void(const std::string&)> Diagnostic;
+        std::function<void(UUID, const TimelinePropertyTrack&, glm::vec4)> PreviewField;
         bool            Play();
         void            Pause();
         void            Stop();

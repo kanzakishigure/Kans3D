@@ -302,6 +302,7 @@ namespace Kans
         m_ActionStatus.assign(controller.Layers.size(), {});
         m_ActionEvents.clear();
         m_TimelinePoses.clear();
+        m_HeldChannels.clear();
         m_ActionError.reset();
         for (size_t l = 0; l < controller.Layers.size(); ++l)
             m_ActionStatus[l].Slot = controller.Layers[l].Slot;
@@ -1635,6 +1636,18 @@ namespace Kans
             EvaluateIK(m_Pose);
         for (auto& weight : m_Pose.MorphWeights)
             weight = std::isfinite(weight) ? std::clamp(weight, 0.f, 1.f) : 0;
+        // Masked timeline layers are applied after the controller, including its IK.
+        // Keep only their final channels fixed while the rest of the controller advances.
+        for (const auto& [slot, held] : m_HeldChannels)
+        {
+            for (const auto& [index, joint] : held.Joints)
+                m_Pose.Local[index] = joint;
+            for (const auto& [index, morph] : held.Morphs)
+            {
+                m_Pose.MorphWeights[index]   = morph.first;
+                m_Pose.MorphInfluence[index] = morph.second;
+            }
+        }
         BuildModelPose(*m_Skeleton, m_Pose);
     }
 } // namespace Kans

@@ -73,7 +73,8 @@ namespace Kans.Interop
                 Version = NativeApi.ApiVersion, Size = (uint)sizeof(ManagedApi), Shutdown = &Shutdown, LoadAssembly = &LoadAssembly,
                 ReloadAssembly = &ReloadAssembly, ClassCount = &ClassCount, ClassName = &ClassName,
                 ClassExists = &ClassExists, Create = &Create, Destroy = &Destroy, Update = &Update,
-                SetPlaying = &SetPlaying, AllocatedBytes = &AllocatedBytes, LastUnloadCollected = &LastUnloadCollected, FixedUpdate = &FixedUpdate, PhysicsEvent = &PhysicsEvent, ControllerHit = &ControllerHit, JointBreak = &JointBreak, Sync = &HierarchyChanged, Fields = &Fields, SceneEvent = &SceneEvent, CollectionCount = &CollectionCount, ProjectCommand = &ProjectCommand
+                SetPlaying = &SetPlaying, AllocatedBytes = &AllocatedBytes, LastUnloadCollected = &LastUnloadCollected, FixedUpdate = &FixedUpdate, PhysicsEvent = &PhysicsEvent, ControllerHit = &ControllerHit, JointBreak = &JointBreak, Sync = &HierarchyChanged, Fields = &Fields, SceneEvent = &SceneEvent, CollectionCount = &CollectionCount, ProjectCommand = &ProjectCommand,
+                CinematicField = &CinematicField
             };
             if (!RuntimeFeature.IsDynamicCodeSupported) s_Registry = ScriptRegistry.Pending;
             return 0;
@@ -123,6 +124,7 @@ namespace Kans.Interop
 
         private static void StopInstances(bool reload)
         {
+            RestoreCinematics();
             UI.Playing = false;
             Rebuild();
             foreach (var i in ordered) Disable(i);
@@ -201,6 +203,7 @@ namespace Kans.Interop
         private static void Release(Instance i)
         {
             if (i.Released) return;
+            RestoreCinematics(i);
             i.Released = true;
             Disable(i);
             using var scope = new UI.ScriptScope(i.Context);
@@ -499,6 +502,7 @@ namespace Kans.Interop
                 var registry = ScriptRegistry.Pending ?? throw new InvalidOperationException("No generated script registry. Reference KansScriptCore.Generators as an analyzer.");
                 ScriptRegistry.Pending = null;
                 Flush();
+                RestoreCinematics();
                 var saved = SaveInstances();
                 EndInstances(s_Playing);
                 DetachContext();

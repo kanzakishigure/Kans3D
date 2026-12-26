@@ -1,11 +1,12 @@
 #include "kspch.h"
 #include "Kans3D/Core/Utilities/YamlFields.h"
 #include "TimelineProduct.h"
-#include "TimelinePatternPhase.h"
-#include "Kans3D/Scene/TransformConstraints.h"
+#include <charconv>
 #include <cstring>
 #include <set>
+#include "Kans3D/Scene/TransformConstraints.h"
 #include "Kans3D/VFX/VfxSystemAsset.h"
+#include "TimelinePatternPhase.h"
 #include "TimelineProperty.h"
 namespace Kans
 {
@@ -322,7 +323,7 @@ namespace Kans
         if (d.Bindings.size() > 4096 || d.Geometry.size() + d.Spaces.size() + d.Transforms.size() + d.Patterns.size() +
                                                 d.Properties.size() + d.Activations.size() + d.Animations.size() +
                                                 d.Particles.size() + d.Events.size() + d.CameraCuts.size() +
-                                                d.Audio.size() + d.Subsequences.size() >
+                                                d.Audio.size() + d.Subsequences.size() + d.Fade.has_value() >
                                             65536)
             return error("too many bindings or tracks");
         std::set<std::string> ids, names;
@@ -331,8 +332,6 @@ namespace Kans
         };
         for (const auto& b : d.Bindings)
         {
-            if (names.count(b.ID) || ids.count(b.Name))
-                return error("A binding name matches another binding's ID. Use a different name.");
             if (b.ID.empty() || b.Name.empty() || !text(b.ID) || !text(b.Name) || !ids.insert(b.ID).second ||
                 !names.insert(b.Name).second)
                 return error("invalid or duplicate binding ID/name");
@@ -380,6 +379,18 @@ namespace Kans
             }
             return true;
         };
+        if (d.Fade)
+        {
+            const auto& fade = *d.Fade;
+            for (int i = 0; i < 3; ++i)
+                if (!(fade.Color[i] >= 0 && fade.Color[i] <= 1))
+                    return error("Fade colour must be between 0 and 1");
+            if (!ValidateTimelineCurve(fade.Curve, d.Length, 1))
+                return error("Invalid fade curve");
+            for (const auto& key : fade.Curve.Keys)
+                if (key.Value.x < 0 || key.Value.x > 1)
+                    return error("Fade opacity must be between 0 and 1");
+        }
         if (!warp(d.Warp))
             return error("time warp must be monotonic");
         for (const auto& s : d.Subsequences)
@@ -418,11 +429,43 @@ namespace Kans
                 return error("unknown binding, duplicate transform or invalid/unsorted transform keys");
         for (const auto& t : d.Properties)
         {
+            const bool script = t.Path.rfind("Script/", 0) == 0;
+            if (script)
+            {
+                const auto split = t.Path.find('/', 7);
+                if (split == std::string::npos || split == 7 || split + 1 == t.Path.size() ||
+                    t.Path.find('/', split + 1) != std::string::npos ||
+                    t.Path.find_first_of(" \r\n\t") != std::string::npos)
+                    return error("Invalid script field path " + t.Path);
+                const auto&    type  = t.FieldType;
+                const bool     step  = type == "int" || type == "bool";
+                const unsigned width = step || type == "float"                        ? 1 :
+                                       type == "Kans.Vector2"                         ? 2 :
+                                       type == "Kans.Vector3"                         ? 3 :
+                                       type == "Kans.Vector4" || type == "Kans.Color" ? 4 :
+                                                                                        0;
+                if (!width || !ValidateTimelineCurve(t.Curve, d.Length, width))
+                    return error("Invalid field type or curve for " + t.Path);
+                if (step)
+                    for (const auto& key : t.Curve.Keys)
+                    {
+                        float value = key.Value.x;
+                        if (key.Interpolation != TimelineInterpolation::Constant ||
+                            (type == "bool" ? value != 0 && value != 1 :
+                                              std::trunc(value) != value || std::abs(value) > 16777216.f))
+                            return error("Expected a constant integer or boolean key for " + t.Path);
+                    }
+            }
+            else if (t.InstanceID || !t.FieldType.empty())
+                return error("Unexpected script field metadata on " + t.Path);
             const bool collection       = MaterialParameterPath(t.Path).has_value();
             const bool collectionPrefix = t.Path.rfind("MaterialParameters.", 0) == 0;
             if ((collectionPrefix && !collection) || (collection ? !t.Binding.empty() : !known(t)) ||
                 (t.UseTimelineTime && (!collection || !t.Curve.Keys.empty())) || t.Path.empty() || !text(t.Path) ||
-                !properties.insert(t.Binding + "\n" + t.Path).second || !curve(t.Curve))
+                !properties
+                     .insert(t.Binding + "\n" + t.Path + (t.InstanceID ? "\n" + std::to_string(t.InstanceID) : ""))
+                     .second ||
+                (!script && !curve(t.Curve)))
                 return error(
                     "unknown binding, duplicate property, invalid property source or invalid/unsorted property keys");
         }
@@ -434,7 +477,8 @@ namespace Kans
             return error("invalid pattern preset");
         for (auto& track : d.Patterns)
         {
-            if (track.Path.empty() || !text(track.Path) || track.Path.rfind("MaterialParameters.", 0) == 0)
+            if (track.Path.empty() || !text(track.Path) || track.Path.rfind("MaterialParameters.", 0) == 0 ||
+                track.Path.rfind("Script/", 0) == 0)
                 return error("invalid pattern property");
             std::set<std::string> members;
             for (auto& id : track.Members)
@@ -698,6 +742,13 @@ namespace Kans
             }
             n["Patterns"].push_back(v);
         }
+        if (d.Fade)
+        {
+            auto fade = n["Fade"];
+            for (int i = 0; i < 3; ++i)
+                fade["Color"].push_back(d.Fade->Color[i]);
+            fade["Keys"] = Curve(d.Fade->Curve);
+        }
         n["Warp"] = Curve(d.Warp);
         for (auto& s : d.Subsequences)
         {
@@ -797,6 +848,10 @@ namespace Kans
             if (!t.Binding.empty())
                 v["Binding"] = t.Binding;
             v["Path"] = t.Path;
+            if (!t.FieldType.empty())
+                v["FieldType"] = t.FieldType;
+            if (t.InstanceID)
+                v["InstanceID"] = std::to_string(t.InstanceID);
             if (t.UseTimelineTime)
                 v["Source"] = "TimelineTime";
             else
@@ -954,6 +1009,21 @@ namespace Kans
         if (!n.IsMap())
             throw std::runtime_error("Timeline must be a YAML map");
         TimelineData d;
+        for (const auto& entry : n)
+            if (entry.first.as<std::string>() == "Fade")
+            {
+                const YAML::Node fade = entry.second;
+                if (d.Fade || !fade.IsMap())
+                    throw std::runtime_error("Timeline: expected one Fade map");
+                auto& track = d.Fade.emplace();
+                if (const YAML::Node color = fade["Color"])
+                {
+                    if (!color.IsSequence() || color.size() != 3)
+                        throw std::runtime_error("Timeline: Fade needs an RGB colour");
+                    track.Color = glm::vec3(Vector(color));
+                }
+                track.Curve = Curve(fade["Keys"], 1);
+            }
         d.Warp = Curve(n["Warp"]);
         Sequence(n["Subsequences"]);
         for (auto v : n["Subsequences"])
@@ -1085,7 +1155,17 @@ namespace Kans
                 d.Properties.push_back({Get(v, "Binding", std::string {}),
                                         v["Path"].as<std::string>(),
                                         Curve(v["Keys"]),
-                                        source == "TimelineTime"});
+                                        source == "TimelineTime",
+                                        Get(v, "FieldType", std::string {})});
+                if (const YAML::Node id = v["InstanceID"])
+                {
+                    const auto text   = id.as<std::string>();
+                    auto&      slot   = d.Properties.back().InstanceID;
+                    const auto end    = text.data() + text.size();
+                    const auto parsed = std::from_chars(text.data(), end, slot);
+                    if (parsed.ec != std::errc() || parsed.ptr != end || !slot)
+                        throw std::runtime_error("Timeline: expected a positive decimal script instance ID");
+                }
             }
         if (n["Spaces"])
             for (const auto& v : n["Spaces"])
@@ -1250,7 +1330,7 @@ namespace Kans
         {
             YAML::Node n;
             n["magic"]   = "KTLN";
-            n["version"] = 5;
+            n["version"] = 6;
             n["data"]    = EncodeTimelineNode(d);
             YAML::Emitter out;
             out.SetDoublePrecision(17);
@@ -1282,7 +1362,7 @@ namespace Kans
             if (!n.IsMap() || n.size() != 3 || n["magic"].as<std::string>() != "KTLN")
                 throw std::runtime_error("Invalid Timeline product header");
             const auto version = n["version"].as<int>();
-            if (version < 1 || version > 5)
+            if (version < 1 || version > 6)
                 throw std::runtime_error("Unsupported Timeline product version");
             return DecodeTimelineNode(n["data"]);
         }

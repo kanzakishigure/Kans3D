@@ -43,6 +43,12 @@ namespace Kans
         static bool                     LoadAppAssembly(const std::filesystem::path& path);
         static bool                     ReloadAppAssembly();
         static std::string ProjectCommand(const std::string& key);
+        static uint64_t                 CinematicField(uint64_t                handle,
+                                                       uint64_t                owner,
+                                                       uint64_t                slot,
+                                                       const char*             path,
+                                                       const char*             type,
+                                                       const Scripting::Value* value);
         static std::string Fields(uint64_t owner, uint64_t slot, const std::string& name, const char* values = nullptr);
         static bool                     EntityClassExists(const std::string& name);
         static std::vector<std::string> GetEntityClasses(bool includeComponents = false);

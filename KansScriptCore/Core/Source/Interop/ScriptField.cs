@@ -5,6 +5,8 @@ using System.Text.Json.Nodes;
 
 namespace Kans
 {
+    [AttributeUsage(AttributeTargets.Field)]
+    public sealed class ExposeToCinematicsAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property)]
     public sealed class SerializeAttribute : Attribute { }
     [AttributeUsage(AttributeTargets.Field | AttributeTargets.Property)]
@@ -44,10 +46,14 @@ namespace Kans.Interop
         internal Action<object, JsonNode?> Apply = null!;
         internal Action<JsonNode?> Validate = null!;
         internal Action<object>? ClearDestroyed;
+        internal string? CinematicType;
+        internal Action<object, Vector4>? WriteSample;
+        internal Func<object, Action>? CaptureOriginal;
         private static bool Destroyed(object? value) => value is Entity { ID: 0 } or Component { Entity.ID: 0 };
 
         public static ScriptField Make<T>(string name, string[] aliases, bool hidden, string header,
-            string tooltip, double? from, double? to, FieldCodec<T> codec, Func<object,T> get, Action<object,T> set)
+            string tooltip, double? from, double? to, FieldCodec<T> codec, Func<object,T> get, Action<object,T> set,
+            string? cinematicType = null, Func<Vector4,T>? convert = null)
         {
             var info = codec.Describe();
             info["name"] = name;
@@ -56,7 +62,16 @@ namespace Kans.Interop
             info["tooltip"] = tooltip;
             info["from"] = from;
             info["to"] = to;
+            if (convert != null)
+            {
+                info["cinematic"] = true;
+                info["width"] = cinematicType switch { "Kans.Vector2" => 2, "Kans.Vector3" => 3,
+                    "Kans.Vector4" or "Kans.Color" => 4, _ => 1 };
+            }
             return new ScriptField { Name = name, Aliases = aliases, Info = info,
+                CinematicType = cinematicType,
+                WriteSample = convert == null ? null : (o,v) => set(o,convert(v)),
+                CaptureOriginal = convert == null ? null : o => { T original = get(o); return () => set(o,original); },
                 Capture = o => new JsonObject { ["type"] = codec.Type, ["value"] = codec.Write(o == null ? default! : get(o)) },
                 Apply = (o,n) => set(o,codec.Read(n)),
                 Validate = n =>

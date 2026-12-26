@@ -14,6 +14,105 @@ public static unsafe partial class Host
     private static readonly Dictionary<string, Table> tables = new();
     private static readonly HashSet<string> warnings = new();
 
+    private sealed class AnimatedField(Instance instance, ScriptField field)
+    {
+        internal readonly Instance Script = instance;
+        internal readonly ScriptField Field = field;
+        internal readonly Action Restore = field.CaptureOriginal!(instance.Target);
+        internal readonly List<Contribution> Layers = new();
+    }
+    private sealed class Contribution(AnimatedField target, ulong handle)
+    {
+        internal readonly AnimatedField Target = target;
+        internal readonly ulong Handle = handle;
+        internal Vector4 Sample;
+    }
+    private static ulong nextContribution;
+    private static readonly Dictionary<ulong, Contribution> contributions = new();
+    private static readonly Dictionary<(ulong, ScriptField), AnimatedField> animated = new();
+
+    private static void RestoreCinematics(Instance? instance = null)
+    {
+        if (animated.Count == 0) return;
+        foreach (var pair in animated)
+        {
+            var target = pair.Value;
+            if (instance != null && target.Script != instance) continue;
+            target.Restore();
+            foreach (var layer in target.Layers) contributions.Remove(layer.Handle);
+            animated.Remove(pair.Key);
+        }
+    }
+
+    private static Contribution? ResolveContribution(ulong owner, ulong slot, string path, string type)
+    {
+        int split = path.LastIndexOf('/');
+        string script = path[7..split], name = path[(split + 1)..];
+        if (!groups.TryGetValue(owner, out var group) || !fieldTables.TryGetValue(script, out var fields))
+            return null;
+        Instance? instance = null;
+        foreach (var item in group)
+            if (!item.Removed && item.Class == script && (slot == 0 || item.ID == slot))
+            {
+                if (instance != null) return null;
+                instance = item;
+            }
+        if (instance == null) return null;
+        var field = Array.Find(fields, f => f.Name == name);
+        if (field == null)
+            foreach (var candidate in fields)
+                if (candidate.CinematicType == type && Array.IndexOf(candidate.Aliases, name) >= 0)
+                {
+                    if (field != null) return null;
+                    field = candidate;
+                }
+        if (field == null || field.CinematicType != type) return null;
+        ApplyPending(instance);
+        var key = (instance.Handle, field);
+        if (!animated.TryGetValue(key, out var target))
+            animated.Add(key, target = new(instance, field));
+        var layer = new Contribution(target, ++nextContribution);
+        contributions.Add(layer.Handle, layer);
+        return layer;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static ulong CinematicField(ulong handle, ulong owner, ulong slot, byte* path, byte* type, PropertyValue* value)
+    {
+        try
+        {
+            if (!contributions.TryGetValue(handle, out var layer))
+            {
+                if (value == null || !s_Playing) return 0;
+                layer = ResolveContribution(owner, slot, Read(path), Read(type));
+                if (layer == null) return 0;
+            }
+            var target = layer.Target;
+            var layers = target.Layers;
+            if (value == null)
+            {
+                contributions.Remove(handle);
+                layers.Remove(layer);
+                if (layers.Count == 0)
+                {
+                    animated.Remove((target.Script.Handle, target.Field));
+                    target.Restore();
+                }
+                else target.Field.WriteSample!(target.Script.Target, layers[^1].Sample);
+                return 0;
+            }
+            if (layers.Count == 0 || layers[^1] != layer)
+            {
+                layers.Remove(layer);
+                layers.Add(layer);
+            }
+            layer.Sample = new(value->X, value->Y, value->Z, value->W);
+            target.Field.WriteSample!(target.Script.Target, layer.Sample);
+            return layer.Handle;
+        }
+        catch (Exception ex) { Error(ex, null, null); return 0; }
+    }
+
     internal static void WarnField(string name, string type, string expected)
     {
         string message = $"Cannot convert script field {name} from {type} to {expected}. Keeping stored data.";

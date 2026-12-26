@@ -6,6 +6,7 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <sstream>
 #include <misc/cpp/imgui_stdlib.h>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Manager/AssetManager.h"
@@ -13,6 +14,7 @@
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Physics/ClothPlayback.h"
 #include "Kans3D/Physics/RigidBake.h"
@@ -23,6 +25,7 @@
 #include "Kans3D/Timeline/TimelinePatternPhase.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
 #include "Kans3D/Timeline/TimelineProperty.h"
+#include "KansEditorCore/GeneratedScriptFields.h"
 #include "../CaptureControls.h"
 #include "../UI/CurveEditor.h"
 #include "Components/ComponentEditors.h"
@@ -33,6 +36,7 @@
 #include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "Panels/PanelFocus.h"
+#include "TimelineFieldPreview.h"
 #include "UI/AssetChoiceRow.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
@@ -69,6 +73,109 @@ namespace Kans
         }
 
         using TimelineKeys::SetKey;
+        struct FieldChoice
+        {
+            std::string              Class, Name, Type;
+            std::vector<std::string> Aliases;
+        };
+
+        const std::vector<FieldChoice>& ScriptChoices(EditorAssetImportService* service)
+        {
+            static std::vector<FieldChoice>        choices;
+            static std::filesystem::path           file;
+            static std::filesystem::file_time_type written;
+            const auto      path = GeneratedScriptFieldsPath(service ? service->GetConfig().RootDirectory :
+                                                                  std::filesystem::current_path());
+            std::error_code error;
+            auto            stamp = std::filesystem::last_write_time(path, error);
+            if (file == path && written == stamp)
+                return choices;
+            choices.clear();
+            file    = path;
+            written = stamp;
+            if (error)
+                return choices;
+            try
+            {
+                for (const auto& row : ReadGeneratedScriptFields(file))
+                    if (row.value("cinematic", false))
+                        choices.push_back({row.at("class").get<std::string>(),
+                                           row.at("name").get<std::string>(),
+                                           row.at("type").get<std::string>(),
+                                           row.at("aliases").get<std::vector<std::string>>()});
+            }
+            catch (const std::exception& failure)
+            {
+                choices.clear();
+                if (Log::GetCoreLogger())
+                    CORE_WARN("Cannot read script fields in {}: {}", file.u8string(), failure.what());
+            }
+            return choices;
+        }
+
+        int FieldWidth(const std::string& type)
+        {
+            return type == "Kans.Vector2"                         ? 2 :
+                   type == "Kans.Vector3"                         ? 3 :
+                   type == "Kans.Vector4" || type == "Kans.Color" ? 4 :
+                                                                    1;
+        }
+
+        struct FieldTarget
+        {
+            uint64_t    Slot   = 0;
+            size_t      Number = 0;
+            std::string Name;
+        };
+
+        FieldTarget FindField(Entity entity, const TimelinePropertyTrack& track, EditorAssetImportService* service)
+        {
+            if (!entity || !entity.HasComponent<ScriptComponent>())
+                return {};
+            const auto  split  = track.Path.rfind('/');
+            const auto  script = track.Path.substr(7, split - 7), name = track.Path.substr(split + 1);
+            FieldTarget result;
+            const auto& entries = entity.GetComponent<ScriptComponent>().Entries;
+            for (size_t i = 0; i < entries.size(); ++i)
+                if (entries[i].ClassName == script && (!track.InstanceID || entries[i].InstanceID == track.InstanceID))
+                {
+                    if (result.Slot)
+                        return {};
+                    result.Slot   = entries[i].InstanceID;
+                    result.Number = i + 1;
+                }
+            bool ambiguous = false;
+            for (const auto& field : ScriptChoices(service))
+                if (field.Class == script)
+                {
+                    if (field.Name == name)
+                    {
+                        result.Name = name;
+                        return field.Type == track.FieldType ? result : FieldTarget {};
+                    }
+                    if (field.Type == track.FieldType &&
+                        std::find(field.Aliases.begin(), field.Aliases.end(), name) != field.Aliases.end())
+                    {
+                        ambiguous |= !result.Name.empty();
+                        result.Name = field.Name;
+                    }
+                }
+            return ambiguous || result.Name.empty() ? FieldTarget {} : result;
+        }
+
+        std::string PreviewValue(const TimelinePropertyTrack& track, glm::vec4 value)
+        {
+            std::ostringstream label;
+            label << "Preview ";
+            if (track.FieldType == "bool")
+                label << (value.x ? "True" : "False");
+            else if (track.FieldType == "int")
+                label << int(value.x);
+            else
+                for (int i = 0; i < FieldWidth(track.FieldType); ++i)
+                    label << (i ? ", " : "") << value[i];
+            return label.str();
+        }
         void SortKeys(TimelineCurve& curve)
         {
             std::stable_sort(
@@ -494,6 +601,14 @@ namespace Kans
     {
         return m_Dirty ||
                std::any_of(m_Parents.begin(), m_Parents.end(), [](const Parent& parent) { return parent.Dirty; });
+    }
+
+    bool TimelinePanel::HasChanges(const std::filesystem::path& file) const
+    {
+        return (m_Dirty && Canonical(m_File) == Canonical(file)) ||
+               std::any_of(m_Parents.begin(), m_Parents.end(), [&](const Parent& parent) {
+                   return parent.Dirty && Canonical(parent.File) == Canonical(file);
+               });
     }
 
     void TimelinePanel::Switch(bool all, std::function<void()> action)
@@ -1036,9 +1151,24 @@ namespace Kans
                 throw std::runtime_error("A different timeline now uses this path. Open it again.");
             if (m_Service && m_Service->IsReadOnly(path))
                 throw std::runtime_error("Plugin content is read-only.");
-            if (auto problem = ValidateTimelineTree(data, id, [this](AssetID child) { return ChildAsset(child); });
-                problem.index())
-                throw std::runtime_error(std::get<AssetError>(problem).Message);
+            // Older sources allowed names to overlap IDs. Preserve existing pairs on unrelated edits.
+            std::set<std::string> ids;
+            for (const auto& binding : data.Bindings)
+                ids.insert(binding.ID);
+            std::optional<TimelineData> original;
+            for (const auto& binding : data.Bindings)
+                if (binding.Name != binding.ID && ids.count(binding.Name))
+                {
+                    if (!original)
+                        original = DecodeTimelineNode(YAML::Load(source.Text));
+                    const auto& previous = original->Bindings;
+                    if (std::none_of(previous.begin(),
+                                     previous.end(),
+                                     [&](const auto& b) { return b.ID == binding.ID && b.Name == binding.Name; }) ||
+                        std::none_of(
+                            previous.begin(), previous.end(), [&](const auto& b) { return b.ID == binding.Name; }))
+                        throw std::runtime_error("The name " + binding.Name + " matches another binding's ID.");
+                }
             auto text = TimelineImporter::SerializeSource(data);
             if (m_Assets)
             {
@@ -1048,7 +1178,41 @@ namespace Kans
                 {
                     auto record = registry->Find(asset, m_Assets->GetTarget());
                     if (!record || record->Metadata.Type != type)
-                        throw std::runtime_error("Missing asset " + asset.ToString() + ". Import it before saving.");
+                    {
+                        std::string name, track;
+                        for (const auto& choice : m_Choices)
+                            if (choice.ID == asset)
+                                name = choice.Name;
+                        auto label = [&](const std::string& key) {
+                            for (const auto& binding : data.Bindings)
+                                if (binding.ID == key)
+                                    return binding.Name;
+                            return key;
+                        };
+                        for (const auto& binding : data.Bindings)
+                            if (binding.Prefab == asset || binding.Skeleton == asset ||
+                                (binding.Particles && binding.Particles->System == asset))
+                                track = binding.Name;
+                        for (const auto& animation : data.Animations)
+                            for (const auto& clip : animation.Clips)
+                                if (clip.Clip == asset || clip.RetargetProfile == asset)
+                                    track = label(animation.Binding) + " animation " + animation.Slot;
+                        for (const auto& audio : data.Audio)
+                            for (const auto& clip : audio.Clips)
+                                if (clip.Clip == asset)
+                                    track = label(audio.Binding) + " audio " + audio.Bus;
+                        for (const auto& pattern : data.Patterns)
+                            for (const auto& clip : pattern.Clips)
+                                if (clip.Preset == asset)
+                                    track = "Pattern " + pattern.Path;
+                        for (size_t i = 0; i < data.Subsequences.size(); ++i)
+                            if (data.Subsequences[i].Child == asset)
+                                track = "Sequence " + std::to_string(i + 1);
+                        if (track.empty())
+                            track = path.stem().u8string();
+                        throw std::runtime_error(track + " needs " + (name.empty() ? "missing asset" : name) + " (" +
+                                                 asset.ToString() + "). Import it before saving.");
+                    }
                     if (type == AssetType::AnimationClip)
                     {
                         auto clip = m_Assets->Load<AnimationClipAsset>(asset);
@@ -1060,6 +1224,9 @@ namespace Kans
                     }
                 }
             }
+            if (auto problem = ValidateTimelineTree(data, id, [this](AssetID child) { return ChildAsset(child); });
+                problem.index())
+                throw std::runtime_error(std::get<AssetError>(problem).Message);
             {
                 std::ifstream input(path, std::ios::binary);
                 if (!input || std::string(std::istreambuf_iterator<char>(input), {}) != source.Text)
@@ -1285,6 +1452,14 @@ namespace Kans
                 source = CreateRef<TimelineAsset>(std::move(wrapper));
             }
             m_Player = std::make_unique<TimelinePlayer>(*GetScene(), m_Owner, source);
+            auto fields            = std::make_shared<TimelineFieldPreview>();
+            fields->World          = GetScene();
+            m_Player->PreviewField = [this, fields](UUID id, const TimelinePropertyTrack& track, glm::vec4 value) {
+                TimelineFieldPreview::Current = fields;
+                auto target                   = FindField(GetScene()->GetEntityByUUID(id), track, m_Service);
+                if (target.Slot)
+                    fields->Values[{id, target.Slot}][target.Name] = PreviewValue(track, value);
+            };
             if (!m_Parents.empty())
                 m_Player->Timelines[m_Asset] = preview;
             auto check = ValidateTimelineTree(m_Data, m_Asset, [&](AssetID id) {
@@ -1308,6 +1483,8 @@ namespace Kans
         }
         if (m_NeedsEvaluate)
         {
+            if (auto preview = TimelineFieldPreview::Current.lock(); preview && preview->World == GetScene())
+                preview->Values.clear();
             bool ok         = m_Player->Evaluate(m_Time);
             WatchPreview();
             m_NeedsEvaluate = m_Player->WaitingForAssets();
@@ -1475,10 +1652,15 @@ namespace Kans
                 binding = "Actor" + std::to_string(uint64_t(uuid));
                 while (Component()->Bindings.count(binding) ||
                        std::any_of(m_Data.Bindings.begin(), m_Data.Bindings.end(), [&](const auto& b) {
-                           return b.ID == binding;
+                           return b.ID == binding || b.Name == binding;
                        }))
                     binding += "_";
-                m_Data.Bindings.push_back({binding, EntityLabel(e)});
+                auto name = EntityLabel(e);
+                if (std::any_of(m_Data.Bindings.begin(), m_Data.Bindings.end(), [&](const auto& b) {
+                        return b.ID == name || b.Name == name;
+                    }))
+                    name = binding;
+                m_Data.Bindings.push_back({binding, name});
                 m_AutoBindings[binding] = uuid;
                 SyncAutoBindings();
             };
@@ -1686,6 +1868,8 @@ namespace Kans
                     return b.ID == m_Data.Audio[i].Binding;
                 }))
                 rows.push_back({RowKind::Audio, i, {}});
+        if (m_Data.Fade)
+            rows.push_back({RowKind::Fade, 0, {}});
         if (!m_Data.Warp.Keys.empty())
             rows.push_back({RowKind::Warp, 0, {}});
         std::set<uint64_t> sequenceRows;
@@ -1803,6 +1987,9 @@ namespace Kans
         };
         switch (kind)
         {
+            case RowKind::Fade:
+                collect(m_Data.Fade->Curve.Keys);
+                break;
             case RowKind::Property:
                 collect(m_Data.Properties[index].Curve.Keys);
                 break;
@@ -1958,6 +2145,8 @@ namespace Kans
 
     int TimelinePanel::PropertyWidth(const TimelinePropertyTrack& track) const
     {
+        if (!track.FieldType.empty())
+            return FieldWidth(track.FieldType);
         if (track.UseTimelineTime)
             return 0;
         int       width = 0;
@@ -2027,7 +2216,8 @@ namespace Kans
                 switch (kind)
                 {
                     case RowKind::Property:
-                        return {data.Properties[i].Binding, data.Properties[i].Path};
+                        return {data.Properties[i].Binding,
+                                data.Properties[i].Path + "\n" + std::to_string(data.Properties[i].InstanceID)};
                     case RowKind::Transform:
                         return {data.Transforms[i].Binding, {}};
                     case RowKind::Particle:
@@ -2111,8 +2301,10 @@ namespace Kans
             auto kind = sources[n].first;
             if (targets[n].first != kind ||
                 std::none_of(rows.begin(), rows.end(), [&](auto& r) { return r.Kind == kind && r.Track == b; }) ||
-                (kind == RowKind::Property && (!PropertyWidth(next.Properties[b]) ||
-                                               (paste && m_Clipboard.Widths[n] != PropertyWidth(next.Properties[b])))))
+                (kind == RowKind::Property &&
+                 (!PropertyWidth(next.Properties[b]) ||
+                  (paste && (m_Clipboard.Widths[n] != PropertyWidth(next.Properties[b]) ||
+                             src.Properties[a].FieldType != next.Properties[b].FieldType)))))
                 return refuse("Destination track has an incompatible value type");
             auto transfer = [&](auto& input, auto& output) {
                 using List = std::decay_t<decltype(output)>;
@@ -2170,6 +2362,9 @@ namespace Kans
             };
             switch (kind)
             {
+                case RowKind::Fade:
+                    transfer(src.Fade->Curve.Keys, next.Fade->Curve.Keys);
+                    break;
                 case RowKind::Property:
                     transfer(src.Properties[a].Curve.Keys, next.Properties[b].Curve.Keys);
                     break;
@@ -2238,7 +2433,7 @@ namespace Kans
             return false;
         }
         for (auto id : tracks)
-            if (id.first != RowKind::Transform &&
+            if (id.first != RowKind::Transform && id.first != RowKind::Fade &&
                 (id.first != RowKind::Property || id.second >= m_Data.Properties.size() ||
                  m_Data.Properties[id.second].UseTimelineTime))
             {
@@ -2295,7 +2490,9 @@ namespace Kans
             SortKeys(curve);
         };
         for (auto id : tracks)
-            if (id.first == RowKind::Property)
+            if (id.first == RowKind::Fade)
+                fill(m_Data.Fade->Curve);
+            else if (id.first == RowKind::Property)
                 fill(m_Data.Properties[id.second].Curve);
             else if (id.second < m_Data.Transforms.size())
             {
@@ -2520,7 +2717,13 @@ namespace Kans
         bool                      angles = true; // Every selected property key is an angle.
         std::map<size_t, int>     widths;
         for (auto s : m_Items)
-            if (s.Kind == RowKind::Property)
+            if (s.Kind == RowKind::Fade)
+            {
+                count  = 1;
+                angles = false;
+                values.push_back(&m_Data.Fade->Curve.Keys[s.Item]);
+            }
+            else if (s.Kind == RowKind::Property)
             {
                 auto& track            = m_Data.Properties[s.Track];
                 auto [entry, inserted] = widths.emplace(s.Track, 0);
@@ -2541,6 +2744,23 @@ namespace Kans
                     scale.push_back(k);
             }
         fields("Value", values, count, angles);
+        for (const auto& selected : m_Items)
+        {
+            if (selected.Kind == RowKind::Fade)
+            {
+                auto& value = m_Data.Fade->Curve.Keys[selected.Item].Value.x;
+                value       = std::clamp(value, 0.f, 1.f);
+            }
+            if (selected.Kind == RowKind::Property)
+            {
+                auto& track = m_Data.Properties[selected.Track];
+                auto& value = track.Curve.Keys[selected.Item].Value.x;
+                if (track.FieldType == "bool")
+                    value = value >= .5f ? 1.f : 0.f;
+                else if (track.FieldType == "int")
+                    value = std::clamp(std::round(value), -16777216.f, 16777216.f);
+            }
+        }
         fields("Position", position, 3);
         fields("Rotation", rotation, 3, true);
         fields("Scale", scale, 3);
@@ -2921,6 +3141,12 @@ namespace Kans
             if (ImGui::MenuItem(ICON_FA_CHART_LINE "  Pattern track"))
             {
                 AddPatternTrack();
+            }
+            if (ImGui::MenuItem("Fade", nullptr, false, !m_Data.Fade))
+            {
+                SetKey(m_Data.Fade.emplace().Curve, 0, glm::vec4(0));
+                Single({RowKind::Fade, 0, 0});
+                Changed();
             }
             if (ImGui::MenuItem("Time warp", nullptr, false, m_Data.Warp.Keys.empty()))
             {
@@ -4366,8 +4592,26 @@ namespace Kans
                 case RowKind::Particle:
                     label = "    Particles";
                     break;
+                case RowKind::Fade:
+                    label = ICON_FA_CHART_LINE "  Fade";
+                    break;
                 case RowKind::Property:
                     label = "    " + m_Data.Properties[row.Track].Path;
+                    if (const auto& track = m_Data.Properties[row.Track]; !track.FieldType.empty())
+                    {
+                        auto target = FindField(BoundEntity(track.Binding), track, m_Service);
+                        if (!target.Slot)
+                            label = "Off  " + track.Path;
+                        else
+                        {
+                            label = "    " + target.Name;
+                            if (track.InstanceID)
+                                label += " (Script " + std::to_string(target.Number) + ")";
+                            if (m_Previewing && !track.Curve.Keys.empty())
+                                label +=
+                                    "  " + PreviewValue(track, track.Curve.Sample(TimelineMap(m_Data.Warp, m_Time)));
+                        }
+                    }
                     if (const auto path = MaterialParameterPath(m_Data.Properties[row.Track].Path))
                     {
                         label = std::string(path->first) + "." + std::string(path->second);
@@ -4395,6 +4639,12 @@ namespace Kans
                 {min.x + EditorTheme::Px(6.0f), min.y + (rowHeight - ImGui::GetFrameHeight()) * 0.5f});
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(label.c_str());
+            if (row.Kind == RowKind::Property && !m_Data.Properties[row.Track].FieldType.empty() &&
+                ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s\nScript effects are visible only in Play.%s",
+                                  m_Data.Properties[row.Track].Path.c_str(),
+                                  label.rfind("Off", 0) == 0 ? "\nScript or field unavailable. Right-click to repair." :
+                                                               "");
             if (row.Kind == RowKind::Cuts && !m_Active.CameraCuts.empty())
             {
                 // The cut the running player shows now.
@@ -4455,6 +4705,8 @@ namespace Kans
                 SelectTrack(row.Kind, row.Track, ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift);
             if (!locked && ImGui::BeginPopupContextItem("##rowmenu"))
             {
+                if (row.Kind == RowKind::Property && !m_Data.Properties[row.Track].FieldType.empty())
+                    DrawScriptMenu(row.Binding, &m_Data.Properties[row.Track]);
                 if (editable && ImGui::MenuItem("Select all in track"))
                     SelectTrack(row.Kind, row.Track, ImGui::GetIO().KeyCtrl, true);
                 if (editable && ImGui::MenuItem("Paste at playhead", nullptr, false, !m_Clipboard.Items.empty()))
@@ -4525,6 +4777,9 @@ namespace Kans
                             break;
                         case RowKind::Particle:
                             m_Data.Particles.erase(m_Data.Particles.begin() + long(row.Track));
+                            break;
+                        case RowKind::Fade:
+                            m_Data.Fade.reset();
                             break;
                         case RowKind::Property:
                             m_Data.Properties.erase(m_Data.Properties.begin() + long(row.Track));
@@ -4678,8 +4933,58 @@ namespace Kans
         };
     }
 
+    void TimelinePanel::DrawScriptMenu(const std::string& binding, TimelinePropertyTrack* repair)
+    {
+        auto e = BoundEntity(binding);
+        if (!e || !e.HasComponent<ScriptComponent>() || !ImGui::BeginMenu(repair ? "Repair field" : "Script"))
+            return;
+        const auto& entries = e.GetComponent<ScriptComponent>().Entries;
+        const auto& choices = ScriptChoices(m_Service);
+        if (choices.empty())
+            ImGui::TextDisabled("Build scripts to list exposed fields.");
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            const auto& entry    = entries[i];
+            const bool  repeated = std::count_if(entries.begin(), entries.end(), [&](const auto& other) {
+                                      return other.ClassName == entry.ClassName;
+                                  }) > 1;
+            const auto  title    = entry.ClassName + (repeated ? " (Script " + std::to_string(i + 1) + ")" : "");
+            if (!ImGui::BeginMenu(title.c_str()))
+                continue;
+            for (const auto& field : choices)
+                if (field.Class == entry.ClassName && (!repair || repair->FieldType == field.Type))
+                {
+                    const auto path = "Script/" + entry.ClassName + "/" + field.Name;
+                    const auto slot = repeated ? entry.InstanceID : 0;
+                    const bool used =
+                        std::any_of(m_Data.Properties.begin(), m_Data.Properties.end(), [&](const auto& row) {
+                            return row.Binding == binding && row.Path == path && row.InstanceID == slot;
+                        });
+                    if (!ImGui::MenuItem(field.Name.c_str(), nullptr, false, !used))
+                        continue;
+                    if (repair)
+                    {
+                        repair->Path       = path;
+                        repair->InstanceID = slot;
+                    }
+                    else
+                    {
+                        TimelinePropertyTrack track {binding, path, {}, false, field.Type, slot};
+                        SetKey(track.Curve, 0, {});
+                        if (field.Type == "bool" || field.Type == "int")
+                            track.Curve.Keys.front().Interpolation = TimelineInterpolation::Constant;
+                        m_Data.Properties.push_back(std::move(track));
+                        Single({RowKind::Property, m_Data.Properties.size() - 1, 0});
+                    }
+                    Changed();
+                }
+            ImGui::EndMenu();
+        }
+        ImGui::EndMenu();
+    }
     void TimelinePanel::DrawAddTrackMenu(const std::string& binding)
     {
+        DrawScriptMenu(binding, nullptr);
         if (auto e = BoundEntity(binding))
         {
             auto& tracks = m_Data.Transforms;
@@ -4986,6 +5291,8 @@ namespace Kans
                     SortKeys(t.Position), SortKeys(t.Rotation), SortKeys(t.Scale);
                 for (auto& t : m_Data.Properties)
                     SortKeys(t.Curve);
+                if (m_Data.Fade)
+                    SortKeys(m_Data.Fade->Curve);
                 std::stable_sort(m_Data.Events.begin(), m_Data.Events.end(), [](const auto& a, const auto& b) {
                     return a.Time < b.Time;
                 });
@@ -5030,6 +5337,9 @@ namespace Kans
                             keys[sel.Item].Time = t;
                         break;
                     }
+                    case RowKind::Fade:
+                        m_Data.Fade->Curve.Keys[sel.Item].Time = t;
+                        break;
                     case RowKind::Property:
                         m_Data.Properties[sel.Track].Curve.Keys[sel.Item].Time = t;
                         break;
@@ -5142,12 +5452,16 @@ namespace Kans
         const auto  base = name.empty() ? "Actor" : name;
         std::string id   = base;
         for (int i = 2;
-             Component()->Bindings.count(id) ||
-             std::any_of(m_Data.Bindings.begin(), m_Data.Bindings.end(), [&](const auto& b) { return b.ID == id; });
+             Component()->Bindings.count(id) || std::any_of(m_Data.Bindings.begin(),
+                                                            m_Data.Bindings.end(),
+                                                            [&](const auto& b) { return b.ID == id || b.Name == id; });
              ++i)
             id = base + std::to_string(i);
         m_History.Settle(m_Data, false);
-        m_Data.Bindings.push_back({id, name.empty() ? id : name});
+        m_Data.Bindings.push_back({id, id});
+        m_Hierarchy.SetSelected(entity);
+        // Selecting the dropped actor must not open its own player on the next selection update.
+        m_Selection        = {entity.GetUUID()};
         m_AutoBindings[id] = entity.GetUUID();
         SyncAutoBindings();
         Changed();
@@ -5512,13 +5826,15 @@ namespace Kans
                 }
                 break;
             }
+            case RowKind::Fade:
             case RowKind::Property: {
-                const auto& keys = m_Data.Properties[row.Track].Curve.Keys;
+                const auto& keys =
+                    row.Kind == RowKind::Fade ? m_Data.Fade->Curve.Keys : m_Data.Properties[row.Track].Curve.Keys;
                 for (size_t i = 0; i < keys.size(); ++i)
                 {
                     const bool selected = Selected({row.Kind, row.Track, i});
                     if (diamond(keys[i].Time, selected) && clicked)
-                        press({RowKind::Property, row.Track, i, keys[i].Time}, DragKind::Move, keys[i].Time);
+                        press({row.Kind, row.Track, i, keys[i].Time}, DragKind::Move, keys[i].Time);
                 }
                 break;
             }
@@ -5894,6 +6210,15 @@ namespace Kans
                     if (ImGui::MenuItem(ICON_FA_KEY "  Key the transform here"))
                         KeyTransform(BoundEntity(row.Binding));
                     break;
+                case RowKind::Fade:
+                    if (ImGui::MenuItem(ICON_FA_KEY "  Add key here"))
+                    {
+                        auto& curve = m_Data.Fade->Curve;
+                        SetKey(curve, t, {std::clamp(curve.Sample(t).x, 0.f, 1.f), 0, 0, 0});
+                        Single({});
+                        Changed();
+                    }
+                    break;
                 case RowKind::Warp:
                     if (ImGui::MenuItem("Add time warp key"))
                     {
@@ -5911,6 +6236,9 @@ namespace Kans
                         auto&     track = m_Data.Properties[row.Track];
                         glm::vec4 value = track.Curve.Sample(t);
                         SetKey(track.Curve, t, value);
+                        if (track.FieldType == "int" || track.FieldType == "bool")
+                            for (auto& key : track.Curve.Keys)
+                                key.Interpolation = TimelineInterpolation::Constant;
                         Single({});
                         Changed();
                     }
@@ -6363,6 +6691,42 @@ namespace Kans
             if (PropertyGrid::Float(label, v, 0.01f, 0.0f, float(m_Data.Length), "%.3f s"))
                 value = std::clamp(double(v), 0.0, m_Data.Length), changed = true;
         };
+        auto drawCurve = [&](TimelineCurve& curve, int width, const std::string& type) {
+            if (m_Data.Length <= 0)
+                return;
+            // CurveEditor uses normalized time. Slopes are derivatives with respect to that time.
+            auto normalized = curve;
+            for (auto& key : normalized.Keys)
+            {
+                key.Time /= m_Data.Length;
+                key.InTangent *= float(m_Data.Length);
+                key.OutTangent *= float(m_Data.Length);
+            }
+            PropertyGrid::BeginFree();
+            const bool edited = CurveEditor::Draw(
+                "##curve", normalized, width, {}, .01f, "Start", "End", &s.Item, m_Time / m_Data.Length);
+            PropertyGrid::EndFree();
+            if (edited)
+            {
+                for (auto& key : normalized.Keys)
+                {
+                    key.Time *= m_Data.Length;
+                    key.InTangent /= float(m_Data.Length);
+                    key.OutTangent /= float(m_Data.Length);
+                    if (type == "bool" || type == "int")
+                    {
+                        key.Interpolation = TimelineInterpolation::Constant;
+                        key.Value.x       = type == "bool" ? float(key.Value.x >= .5f) :
+                                                             std::clamp(std::round(key.Value.x), -16777216.f, 16777216.f);
+                    }
+                    else if (s.Kind == RowKind::Fade)
+                        key.Value.x = std::clamp(key.Value.x, 0.f, 1.f);
+                }
+                curve   = std::move(normalized);
+                changed = true;
+            }
+            s.Time = curve.Keys[s.Item].Time;
+        };
         const auto curveKey = [&](TimelineKey& key, int channels, bool angles = false) {
             // Angles are stored in radians and shown in degrees.
             const float unit = angles ? glm::degrees(1.0f) : 1.0f, step = angles ? 0.5f : 0.01f;
@@ -6691,6 +7055,19 @@ namespace Kans
                     }
                     break;
                 }
+                case RowKind::Fade:
+                    if (PropertyGrid::BeginGroup("Fade"))
+                    {
+                        auto& fade = *m_Data.Fade;
+                        changed |= PropertyGrid::Color3("Color", fade.Color);
+                        drawCurve(fade.Curve, 1, {});
+                        auto& key = fade.Curve.Keys[s.Item];
+                        time("Time", key.Time);
+                        curveKey(key, 1);
+                        key.Value.x = std::clamp(key.Value.x, 0.f, 1.f);
+                        PropertyGrid::EndGroup();
+                    }
+                    break;
                 case RowKind::Warp:
                     if (PropertyGrid::BeginGroup("Time warp"))
                     {
@@ -6858,6 +7235,8 @@ namespace Kans
                     if (PropertyGrid::BeginGroup(m_Data.Properties[s.Track].Path.c_str()))
                     {
                         auto& track = m_Data.Properties[s.Track];
+                        if (!track.FieldType.empty())
+                            drawCurve(track.Curve, FieldWidth(track.FieldType), track.FieldType);
                         auto& key   = track.Curve.Keys[s.Item];
                         time("Time", key.Time);
                         int components = 4;
@@ -6865,7 +7244,22 @@ namespace Kans
                             if (const auto* p = GetScene()->FindMaterialParameter(names->first, names->second);
                                 p && p->Type == MaterialParameterType::Scalar)
                                 components = 1;
-                        curveKey(key, components, IsAngle(track.Path));
+                        if (track.FieldType == "bool")
+                        {
+                            bool value = key.Value.x != 0;
+                            if (PropertyGrid::Checkbox("Value", value))
+                                key.Value.x = value ? 1.f : 0.f, changed = true;
+                        }
+                        else if (track.FieldType == "int")
+                        {
+                            int value = int(key.Value.x);
+                            if (PropertyGrid::Int("Value", value, -16777216, 16777216))
+                                key.Value.x = float(value), changed = true;
+                        }
+                        else
+                            curveKey(key,
+                                     track.FieldType.empty() ? components : FieldWidth(track.FieldType),
+                                     IsAngle(track.Path));
                         PropertyGrid::EndGroup();
                     }
                     break;
@@ -7073,6 +7467,9 @@ namespace Kans
                     clips.erase(clips.begin() + s.Item);
                 break;
             }
+            case RowKind::Fade:
+                m_Data.Fade->Curve.Keys.erase(m_Data.Fade->Curve.Keys.begin() + s.Item);
+                break;
             case RowKind::Property:
                 m_Data.Properties[s.Track].Curve.Keys.erase(m_Data.Properties[s.Track].Curve.Keys.begin() +
                                                             long(s.Item));

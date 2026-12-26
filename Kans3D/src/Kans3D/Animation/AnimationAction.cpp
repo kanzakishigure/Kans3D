@@ -247,12 +247,26 @@ namespace Kans
         }
         if (l < 0)
             return false;
+        m_HeldChannels.erase(slot);
         m_TimelinePoses[size_t(l)] = {pose, std::clamp(weight, 0.f, 1.f)};
         RebuildPose();
         return true;
     }
+    void Animator::HoldTimelineChannels(const std::string&        slot,
+                                        const std::vector<float>& joints,
+                                        const std::vector<float>& morphs)
+    {
+        auto& held = m_HeldChannels[slot];
+        for (size_t j = 0; j < joints.size(); ++j)
+            if (joints[j] > 0)
+                held.Joints[j] = m_Pose.Local[j];
+        for (size_t k = 0; k < morphs.size(); ++k)
+            if (morphs[k] > 0)
+                held.Morphs[k] = {m_Pose.MorphWeights[k], m_Pose.MorphInfluence[k]};
+    }
     void Animator::ClearTimelinePose(const std::string& slot)
     {
+        const bool held = m_HeldChannels.erase(slot) != 0;
         auto l = SlotLayer(slot);
         if (l >= 0)
         {
@@ -261,6 +275,8 @@ namespace Kans
                 m_ActionStatus[size_t(l)].Slot.clear();
             RebuildPose();
         }
+        else if (held)
+            RebuildPose();
     }
     void Animator::ApplyAction(size_t l, AnimationPose& pose)
     {

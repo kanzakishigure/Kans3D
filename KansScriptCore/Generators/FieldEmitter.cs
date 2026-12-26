@@ -8,6 +8,14 @@ namespace Kans.Generators
 {
     public sealed partial class ScriptGenerator
     {
+        private static string? CinematicValue(ITypeSymbol type) => type.ToDisplayString() switch
+        {
+            "float" => "v.X", "int" => "(int)v.X", "bool" => "v.X != 0",
+            "Kans.Vector2" => "new global::Kans.Vector2(v.X,v.Y)",
+            "Kans.Vector3" => "new global::Kans.Vector3(v.X,v.Y,v.Z)",
+            "Kans.Vector4" => "v", "Kans.Color" => "new global::Kans.Color(v.X,v.Y,v.Z,v.W)",
+            _ => null
+        };
         private sealed class FieldEmitter(SourceProductionContext output, StringBuilder source)
         {
 #pragma warning disable RS2008
@@ -15,6 +23,9 @@ namespace Kans.Generators
                 "Cannot serialize {0} of type {1}. Use a supported field type or mark the field [NonSerialized].", "Serialization", severity, true);
             private static readonly DiagnosticDescriptor ExplicitField = Unsupported(DiagnosticSeverity.Error);
             private static readonly DiagnosticDescriptor PublicField = Unsupported(DiagnosticSeverity.Warning);
+            private static readonly DiagnosticDescriptor HiddenField = new("KANS006", "Hidden cinematic field",
+                "{0} hides a cinematic field or an inherited field of the same name. Use a distinct name.",
+                "Scripting", DiagnosticSeverity.Error, true);
 #pragma warning restore RS2008
             private int index;
             private INamedTypeSymbol[] registered = [];
@@ -36,6 +47,14 @@ namespace Kans.Generators
                     .Append(",\"type\":").Append(JsonString(value.ToDisplayString()))
                     .Append(",\"tooltip\":").Append(JsonString(tooltip))
                     .Append(",\"choices\":[").Append(choices).Append(']');
+                if (Attr(member,"ExposeToCinematics").Any())
+                {
+                    var aliases = Attr(member,"FormerlySerializedAs").Select(a => JsonString((string)a.ConstructorArguments[0].Value!));
+                    int width = value.ToDisplayString() switch { "Kans.Vector2" => 2, "Kans.Vector3" => 3,
+                        "Kans.Vector4" or "Kans.Color" => 4, _ => 1 };
+                    metadata.Append(",\"cinematic\":true,\"width\":").Append(width)
+                        .Append(",\"aliases\":[").Append(string.Join(",",aliases)).Append(']');
+                }
                 if (range != null && range.ConstructorArguments.Length >= 2)
                 {
                     string Number(int i) => System.Convert.ToString(range.ConstructorArguments[i].Value,
@@ -71,7 +90,16 @@ namespace Kans.Generators
                 foreach (var owner in hierarchy)
                 foreach (var member in owner.GetMembers())
                 {
+                    bool exposed = depth == 0 && Attr(member,"ExposeToCinematics").Any();
                     if (member.IsStatic || member.IsImplicitlyDeclared || Attr(member,"NonSerialized").Any()) continue;
+                    if (depth == 0 && member is IFieldSymbol or IPropertySymbol)
+                        for (var parent = owner.BaseType; parent != null; parent = parent.BaseType)
+                            if (parent.GetMembers(member.Name).Any(other => other is IFieldSymbol or IPropertySymbol &&
+                                (Attr(other,"ExposeToCinematics").Any() || (exposed && other.DeclaredAccessibility == Accessibility.Public))))
+                            {
+                                output.ReportDiagnostic(Diagnostic.Create(HiddenField, member.Locations.FirstOrDefault(), member.Name));
+                                break;
+                            }
                     bool marked = Attr(member,"Serialize").Any();
                     ITypeSymbol value;
                     if (member is IFieldSymbol field && !field.IsReadOnly && !field.IsConst &&
@@ -121,8 +149,11 @@ namespace Kans.Generators
                     source.Append('}', wrappers);
                     string aliases = string.Join(",",Attr(member,"FormerlySerializedAs").Select(a => a.ConstructorArguments[0].ToCSharpString()));
                     string hidden = Attr(member,"HideInInspector").Any() ? "true" : "false";
+                    string cinematic = "";
+                    if (exposed && CinematicValue(value) is string expression)
+                        cinematic = $",{Quote(value.ToDisplayString())},v=>{expression}";
                     list.Append($"ScriptField.Make({Quote(member.Name)},new string[]{{{aliases}}},{hidden},{Arg(member,"Header")},{Arg(member,"Tooltip")}," +
-                        $"{Arg(member,"Range",0,"null")},{Arg(member,"Range",1,"null")},{codec},o=>{get},(o,v)=>{set}),\n");
+                        $"{Arg(member,"Range",0,"null")},{Arg(member,"Range",1,"null")},{codec},o=>{get},(o,v)=>{set}{cinematic}),\n");
                 }
                 return list.Append("}").ToString();
             }

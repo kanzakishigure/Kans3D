@@ -308,6 +308,21 @@ namespace Kans
                     if (auto& player = e.GetComponent<AnimatorComponent>().Player)
                         player->ClearTimelinePose(slot);
         }
+        std::shared_ptr<glm::vec4> Fade;
+        struct ScriptSample
+        {
+            uint64_t Handle = 0, Owner = 0;
+            bool     Missing = false;
+            void     Release()
+            {
+                Missing = false;
+                if (Handle)
+                    Handle = ScriptEngine::CinematicField(Handle, 0, 0, nullptr, nullptr, nullptr);
+            }
+            ~ScriptSample() { Release(); }
+        };
+        std::map<const TimelinePropertyTrack*, ScriptSample> ScriptSamples;
+        bool                                                 HoldEndpoint = false;
         bool                                              LiveAdvance = false;
         using Pass                                                    = std::vector<std::pair<size_t, double>>;
         std::set<std::pair<Pass, size_t>>                 NestedEvents;
@@ -684,14 +699,11 @@ namespace Kans
     {
         if (!Component() || !m_Source || !id || !m_Scene.GetEntityByUUID(id))
             return false;
-        for (const auto& b : m_Source->GetData().Bindings)
-            if (b.Name == name || b.ID == name)
+        const auto& bindings = m_Source->GetData().Bindings;
+        const bool  byID = std::any_of(bindings.begin(), bindings.end(), [&](const auto& b) { return b.ID == name; });
+        for (const auto& b : bindings)
+            if ((byID ? b.ID : b.Name) == name)
             {
-                const auto& bindings = m_Source->GetData().Bindings;
-                if (std::any_of(bindings.begin(), bindings.end(), [&](const TimelineBinding& other) {
-                        return &other != &b && (other.Name == name || other.ID == name);
-                    }))
-                    return Fail("More than one binding matches ", name);
                 if (b.Kind != TimelineBindingKind::Possessable)
                     return false;
                 // Release the old actor before taking a new baseline, including while paused in preview.
@@ -1042,6 +1054,9 @@ namespace Kans
                 if (!component.InlineController && !component.ControllerSource &&
                     !animator->SetTimelinePose(slot, animator->GetPose(), 1))
                     return Fail("Animator has no requested slot ", slot, &track);
+                if (m_State->HoldEndpoint && (component.InlineController || component.ControllerSource))
+                    for (const auto& layer : overlays)
+                        animator->HoldTimelineChannels(slot, layer.Joints, layer.Morphs);
             }
             m_Scene.ApplyAnimatorPose(e, animator->GetPose());
         }
@@ -1218,7 +1233,23 @@ namespace Kans
             entry.second.Seen = false;
         m_WaitingForAssets = false;
         const auto& data = m_Source->GetData();
+        m_State->HoldEndpoint = m_Root ? m_Root->m_State->HoldEndpoint :
+                                         m_Playing && t == data.Length && Component() && !Component()->Loop &&
+                                             Component()->WrapMode == TimelineWrapMode::Hold;
         t                  = std::clamp(TimelineMap(data.Warp, std::clamp(t, 0.0, data.Length)), 0.0, data.Length);
+        if (data.Fade && !data.Fade->Curve.Keys.empty())
+        {
+            auto& fade   = m_State->Fade;
+            auto& layers = m_Scene.m_TimelineFades;
+            if (!fade)
+                fade = std::make_shared<glm::vec4>();
+            *fade = glm::vec4(data.Fade->Color, std::clamp(data.Fade->Curve.Sample(t).x, 0.f, 1.f));
+            layers.erase(std::remove_if(layers.begin(),
+                                        layers.end(),
+                                        [&](const auto& layer) { return layer.expired() || layer.lock() == fade; }),
+                         layers.end());
+            layers.emplace_back(fade);
+        }
         if (!m_State->LiveAdvance)
             RestoreChildren();
         else if (!m_Root)
@@ -1539,7 +1570,8 @@ namespace Kans
         {
             KANS_PROFILE_SCOPE("Evaluate timeline properties");
             for (const auto& tr : data.Properties)
-                if (tr.Path.rfind("Light.", 0) == 0 || tr.Path.find("_Intensity") != std::string::npos)
+                if (tr.FieldType.empty() &&
+                    (tr.Path.rfind("Light.", 0) == 0 || tr.Path.find("_Intensity") != std::string::npos))
                     if (auto e = entity(tr.Binding))
                     {
                         auto& captured = m_State->Entities.at(e.GetUUID());
@@ -1571,6 +1603,45 @@ namespace Kans
                     }
             for (const auto& tr : data.Properties)
             {
+                if (!tr.FieldType.empty())
+                {
+                    if (tr.Curve.Keys.empty())
+                        continue;
+                    auto  target  = entity(tr.Binding);
+                    auto& preview = m_Root ? m_Root->PreviewField : PreviewField;
+                    if (preview || ScriptEngine::GetSceneContext() != &m_Scene)
+                    {
+                        if (preview && target)
+                            preview(target.GetUUID(), tr, tr.Curve.Sample(t));
+                        continue;
+                    }
+                    auto&          sample = m_State->ScriptSamples[&tr];
+                    const uint64_t owner  = target ? uint64_t(target.GetUUID()) : 0;
+                    if (sample.Owner != owner)
+                    {
+                        sample.Release();
+                        sample.Owner = owner;
+                    }
+                    if (!owner)
+                        continue;
+                    const auto             v = tr.Curve.Sample(t);
+                    const Scripting::Value value {v.x, v.y, v.z, v.w};
+                    sample.Handle = ScriptEngine::CinematicField(
+                        sample.Handle, owner, tr.InstanceID, tr.Path.c_str(), tr.FieldType.c_str(), &value);
+                    // A missing script is local to this row, including during a paused seek.
+                    if (!sample.Handle && !sample.Missing)
+                    {
+                        sample.Missing = true;
+                        const auto message = "Cannot animate script field " + tr.Path;
+                        if (auto& report = m_Root ? m_Root->Diagnostic : Diagnostic)
+                            report(message);
+                        else if (Log::GetCoreLogger())
+                            CORE_WARN("Timeline: {}", message);
+                    }
+                    else if (sample.Handle)
+                        sample.Missing = false;
+                    continue;
+                }
                 if (tr.Binding.empty())
                 {
                     if (!m_State->MaterialParameters.count(tr.Path))
@@ -1832,8 +1903,9 @@ namespace Kans
             return true;
         if (m_Completed)
         {
-            Stop();
+            RestoreBoundState();
             m_Time = 0;
+            m_Fired.clear();
         }
         if (!CaptureBoundState())
             return false;
@@ -2103,6 +2175,12 @@ namespace Kans
     {
         if (!std::isfinite(time) || !m_Source)
             return false;
+        if (m_Completed)
+        {
+            RestoreBoundState();
+            m_Completed = false;
+            m_Fired.clear();
+        }
         double to = std::clamp(time, 0.0, m_Source->GetData().Length), from = m_Time;
         if (!Evaluate(to))
             return false;
@@ -2125,7 +2203,27 @@ namespace Kans
             return;
         const double end   = m_Time;
         auto         fired = std::move(m_Fired);
-        Stop();
+        if (Component() && Component()->WrapMode == TimelineWrapMode::Hold)
+        {
+            // Keep the sampled slots and the original baseline for replay. Unwind cuts in reverse order.
+            auto hold = [](auto&& self, TimelinePlayer& player) -> void {
+                for (auto it = player.m_Children.rbegin(); it != player.m_Children.rend(); ++it)
+                    self(self, **it);
+                player.m_Playing = false;
+                player.m_Audio.reset();
+                player.RestoreCameras();
+                if (player.m_State)
+                {
+                    player.m_State->ReleaseSimulation(player.m_Scene);
+                    player.m_State->ReleaseParticles(player.m_Scene);
+                    player.m_State->Particles.clear();
+                }
+                player.RemoveSpawned();
+            };
+            hold(hold, *this);
+        }
+        else
+            Stop();
         m_Fired     = std::move(fired);
         m_Time      = end;
         m_Completed = true;

@@ -59,9 +59,17 @@ namespace Kans::ComponentEditors
         const double        fps  = data && data->FrameRate > 0 ? data->FrameRate : 30.0;
         if (PropertyGrid::BeginGroup("Clock", nullptr, nullptr, true))
         {
-            const char* clocks[] {"Timeline", "Audio"};
-            changed |= PropertyGrid::Combo("Clock source", clocks, 2, clock);
-            ImGui::BeginDisabled(clock == int(TimelineClockSource::Timeline));
+            const char* clocks[] {"Timeline", "Audio", "Music Set"};
+            changed |= PropertyGrid::Combo("Clock source", clocks, 3, clock);
+            if (clock == int(TimelineClockSource::MusicSet))
+            {
+                const bool assigned = entity.HasComponent<MusicSetPlayerComponent>() &&
+                                      entity.GetComponent<MusicSetPlayerComponent>().Asset.IsValid();
+                PropertyGrid::Text("Music Set",
+                                   assigned ? "Follows playback on this object" : "Assign a Music Set on this object",
+                                   true);
+            }
+            ImGui::BeginDisabled(clock != int(TimelineClockSource::Audio));
             if (PropertyGrid::Row("Audio clock track", "The audio track whose playback drives the timeline"))
             {
                 const auto name = [&](size_t index) {

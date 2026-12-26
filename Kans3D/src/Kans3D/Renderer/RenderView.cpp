@@ -316,6 +316,7 @@ namespace Kans
         RenderView view;
         ApplyProjectSpotShadows(view);
         view.Scene.PostProcess            = scene.GetPostProcessSettings();
+        view.Fade                           = scene.TimelineFade();
         view.FrameTimeDelta               = scene.GetFrameTimeDelta();
         view.Viewport                     = viewport;
         view.Scene.sceneCamera.camera     = entity.GetComponent<CameraComponent>().SceneCamera;

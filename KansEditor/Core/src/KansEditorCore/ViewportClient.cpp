@@ -236,6 +236,8 @@ namespace Kans
         if (!m_Scene)
             return;
         m_LastWasEditor = editorFeatures;
+        if (view.ExtractWorldUI)
+            view.Fade = m_Scene->TimelineFade();
         for (const char* name : EditorOnlyFeatures)
             m_Features.SetEnabled(name, editorFeatures);
         RefreshEnvironment();

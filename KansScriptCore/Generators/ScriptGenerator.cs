@@ -13,6 +13,19 @@ namespace Kans.Generators
     {
         public void Initialize(IncrementalGeneratorInitializationContext context)
         {
+            var exposed = context.SyntaxProvider.ForAttributeWithMetadataName("Kans.ExposeToCinematicsAttribute",
+                (_, _) => true, (syntax, _) => syntax.TargetSymbol);
+            context.RegisterSourceOutput(exposed, (output, member) =>
+            {
+                if (member is IFieldSymbol { IsStatic:false, IsConst:false, IsReadOnly:false,
+                    DeclaredAccessibility:Accessibility.Public } field && CinematicValue(field.Type) != null &&
+                    !field.GetAttributes().Any(a => a.AttributeClass?.ToDisplayString() == "System.NonSerializedAttribute"))
+                    for (var t = field.ContainingType.BaseType; t != null; t = t.BaseType)
+                        if (t.ToDisplayString() == "Kans.Script") return;
+                output.ReportDiagnostic(Diagnostic.Create(new DiagnosticDescriptor("KANS005", "Invalid cinematic field",
+                    "{0} must be a public writable serialized instance field on a script of type float, int, bool, Vector2, Vector3, Vector4 or Color",
+                    "Scripting", DiagnosticSeverity.Error, true), member.Locations.FirstOrDefault(), member.Name));
+            });
             var components = context.AdditionalTextsProvider.Where(f => f.Path.EndsWith("ComponentTypes.def"));
             context.RegisterSourceOutput(components, (output, file) =>
             {

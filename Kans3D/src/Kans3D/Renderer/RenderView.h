@@ -375,6 +375,7 @@ namespace Kans
         bool                                              ExtractWorld = true;
         // With ExtractWorld: the scene's screen and world UI join the view (off: the view leaves them out).
         bool                                              ExtractWorldUI = true;
+        glm::vec4                                         Fade {0}; // sRGB colour and linear opacity
         EnvironmentSettings Environment; // Effective settings; independent when UseWorldEnvironment is false.
         std::optional<std::filesystem::path> EnvironmentPath; // nullopt inherits world; empty disables IBL.
         bool                                 DrawEnvironment     = true;

@@ -193,6 +193,7 @@ namespace Kans
         void                           SetEntityActive(Entity entity, bool active);
         bool                           PrepareTimeline(Entity owner);
         void                           UpdateTimelines(double seconds);
+        glm::vec4                      TimelineFade() const;
         TimelineAudioStats             GetTimelineAudioStats() const;
         AssetManager*                  GetAssetManager() const { return m_PrefabAssets; }
         bool                           PrepareAnimator(Entity root);
@@ -629,6 +630,7 @@ namespace Kans
     private:
         friend class Entity;
         friend class TimelinePlayer;
+        std::vector<std::weak_ptr<glm::vec4>> m_TimelineFades;
         friend class RenderWorld;
         friend class PhysicsWorld;
         friend class RigidBake;

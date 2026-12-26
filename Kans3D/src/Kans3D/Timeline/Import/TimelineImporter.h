@@ -13,7 +13,7 @@ namespace Kans
         inline static constexpr const char*       RootObjectKey = "timeline:root";
         bool                                      RequiresProductBytes() const override { return true; }
         std::variant<ImportInputs, AssetError>    DiscoverInputs(const ImportContext&) const override;
-        uint32_t                                  GetVersion() const override { return 5; }
+        uint32_t                                  GetVersion() const override { return 6; }
         std::optional<RootProduct> GetRootProduct(const std::filesystem::path&) const override
         {
             return RootProduct {RootObjectKey, AssetType::Timeline};

@@ -45,6 +45,8 @@ namespace Kans
         void                  Finish(RenderGraph& graph, RenderFrame& renderer);
         void BuildMSAA(RenderGraph& graph, RenderFrame& frame);
         void                  AddScreenUI(RenderGraph&, RenderFrame&);
+        RenderHardware::Handle<RenderHardware::Shader> m_FadeShader;
+        void                                           DrawFade(RenderGraphContext&, RenderFrame&, GraphTexture);
         void AddFXAA(RenderGraph& graph, RenderFrame& frame);
         void AddReconstructionFilter(RenderGraph& graph, RenderFrame& frame);
     };

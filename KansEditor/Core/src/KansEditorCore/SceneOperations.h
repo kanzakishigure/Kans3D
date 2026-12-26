@@ -56,6 +56,12 @@ namespace Kans
         static Json Observe(ScenePlaySession& play, Scene& scene, const std::string& initial,
                             const std::string& op, const Json& args, Json* pending = nullptr);
         static void Advance(ScenePlaySession& play, Scene& scene, int frames);
+        static Json TimelineFile(const std::filesystem::path&                             project,
+                                 const std::filesystem::path&                             directory,
+                                 const std::string&                                       op,
+                                 const Json&                                              args,
+                                 AssetManager*                                            assets,
+                                 const std::function<bool(const std::filesystem::path&)>& dirty = {});
         static Json UIFile(const std::filesystem::path&                             directory,
                            const std::string&                                       op,
                            const Json&                                              args,

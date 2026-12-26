@@ -626,6 +626,23 @@ namespace Kans
                     row.Label = op == "watch" ? "Recorded " + std::to_string(result.at("rows").size()) + " samples" :
                                 result.at("timeout") == true ? "Wait timed out" : "Wait condition met";
                 }
+                else if (op == "timeline_tracks" || op == "timeline_fade_set" || op == "timeline_script_set")
+                {
+                    if (!m_AssetImports || (m_Play.IsActive() && op != "timeline_tracks"))
+                        throw std::runtime_error("Open a project and stop Play before editing a timeline");
+                    const auto& config = m_AssetImports->GetConfig();
+                    result             = SceneOperations::TimelineFile(
+                        config.RootDirectory,
+                        config.AssetDirectory,
+                        op,
+                        args,
+                        m_Assets.get(),
+                        [&](const std::filesystem::path& file) {
+                            if (op != "timeline_tracks" && m_AssetImports->IsReadOnly(file))
+                                throw std::runtime_error("Plugin content is read-only.");
+                            return m_TimelinePanel.HasChanges(file);
+                        });
+                }
                 else if (op == "ui_new" || op == "ui_visual_get" || op == "ui_visual_set" || op == "ui_animations" ||
                          op == "ui_animation_sample" || op == "ui_animation_set")
                 {

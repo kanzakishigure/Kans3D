@@ -1117,6 +1117,54 @@ namespace Kans
         Inject(RenderExtensionPoint::Overlay, featureContext);
     }
 
+    void ForwardPipeline::DrawFade(RenderGraphContext& c, RenderFrame& frame, GraphTexture srgb)
+    {
+        using namespace RenderHardware;
+        if (!m_FadeShader)
+        {
+            auto built = CreateInternalShader(c.Device,
+                                              "Timeline fade",
+                                              R"(#version 450
+void main() {
+    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    gl_Position = vec4(p * 2 - 1, 0, 1);
+}
+)",
+                                              R"(#version 450
+layout(push_constant) uniform Fade { vec4 tint; };
+layout(location = 0) out vec4 color;
+void main() {
+    vec3 rgb = tint.rgb;
+    color = vec4(mix(pow((rgb + 0.055) / 1.055, vec3(2.4)), rgb / 12.92,
+                     lessThanEqual(rgb, vec3(0.04045))), tint.a);
+}
+)");
+            if (auto* error = std::get_if<AssetError>(&built))
+                throw std::runtime_error(error->Message);
+            m_FadeShader = std::get<Handle<Shader>>(std::move(built));
+        }
+        PipelineDesc pipeline;
+        pipeline.Program           = m_FadeShader;
+        pipeline.PushConstantBytes = sizeof(glm::vec4);
+        pipeline.ColorFormats      = {Format::RGBA8Srgb};
+        pipeline.Rasterizer.Cull   = CullMode::None;
+        auto& blend                = pipeline.Blends.emplace_back();
+        blend.Enabled              = true;
+        blend.SourceColor          = BlendFactor::SourceAlpha;
+        blend.DestinationColor     = BlendFactor::OneMinusSourceAlpha;
+        blend.WriteMask            = 7;
+        auto          state        = frame.Services.CachedPipeline(pipeline);
+        const auto    size         = frame.View.Viewport;
+        RenderingDesc target;
+        target.Colors.push_back({c.Texture(srgb), {}, LoadOp::Load});
+        c.Commands.BeginRendering(target);
+        c.Commands.SetViewport({0, 0, float(size.x), float(size.y)});
+        c.Commands.SetScissor({0, 0, size.x, size.y});
+        c.Commands.BindPipeline(state);
+        c.Commands.PushConstants(0, &frame.View.Fade, sizeof(glm::vec4));
+        c.Commands.Draw(3);
+        c.Commands.EndRendering();
+    }
     void ForwardPipeline::AddScreenUI(RenderGraph& graph, RenderFrame& frame)
     {
         using namespace RenderHardware;
@@ -1125,7 +1173,8 @@ namespace Kans
             worldOverlays && std::any_of(frame.View.Texts.begin(), frame.View.Texts.end(), [](auto& t) {
                 return t.Style.AlwaysOnTop && !t.Style.Text.empty();
             });
-        if (!overlayText && std::none_of(frame.View.UIs.begin(), frame.View.UIs.end(), [&](auto& ui) {
+        if (frame.View.Fade.a <= 0 && !overlayText &&
+            std::none_of(frame.View.UIs.begin(), frame.View.UIs.end(), [&](auto& ui) {
                 return ui.Screen || (worldOverlays && ui.AlwaysOnTop);
             }))
             return;
@@ -1188,6 +1237,10 @@ namespace Kans
                         if (!ui.Screen && ui.AlwaysOnTop)
                             frame.Services.GetUIRenderer().Draw(c.Commands, ui, worldProjection, target, viewport);
                 }
+            });
+        if (frame.View.Fade.a > 0)
+            append("Timeline fade", {{srgb, GraphAccess::ColorReadWrite}}, [this, &frame, srgb](auto& c) {
+                DrawFade(c, frame, srgb);
             });
         append("UI display copy",
                {{srgb, GraphAccess::TransferRead}, {output, GraphAccess::TransferWrite}},

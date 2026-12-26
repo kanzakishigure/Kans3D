@@ -458,6 +458,7 @@ namespace Kans::SceneQueries
             auto& world = scene.GetRenderWorld();
             world.Synchronize(false);
             view.ExtractWorldUI = false;
+            view.Fade           = scene.TimelineFade();
             view.UIs = world.CollectUIs(view.Scene.sceneCamera);
             for (auto& ui : view.UIs)
                 if (ui.Instance)

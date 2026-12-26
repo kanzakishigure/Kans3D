@@ -14,7 +14,7 @@
 namespace Kans::Scripting
 {
     // Native and managed tables must change together.
-    constexpr uint32_t ApiVersion = 21;
+    constexpr uint32_t ApiVersion = 22;
     enum class ComponentType : uint32_t
     {
 #define KANS_COMPONENT(id, name) name = id,
@@ -195,11 +195,17 @@ namespace Kans::Scripting
         void(KANS_SCRIPT_CALL* SceneEvent)(int32_t, uint64_t, float, const char*, const char*)          = nullptr;
         int32_t(KANS_SCRIPT_CALL* CollectionCount)(int32_t)                          = nullptr;
         int32_t(KANS_SCRIPT_CALL* ProjectCommand)(const char*, char*, int32_t) = nullptr;
+        uint64_t(KANS_SCRIPT_CALL* CinematicField)(uint64_t,
+                                                   uint64_t,
+                                                   uint64_t,
+                                                   const char*,
+                                                   const char*,
+                                                   const Value*)                                        = nullptr;
     };
     using InitializeFn = int32_t(KANS_SCRIPT_CALL*)(const NativeApi*, int32_t, ManagedApi*, int32_t);
     static_assert(sizeof(Vector3) == 12);
     static_assert(sizeof(Value) == 24);
     static_assert(sizeof(UIEventData) == 64);
     static_assert(sizeof(NativeApi) == 8 + 28 * sizeof(void*));
-    static_assert(sizeof(ManagedApi) == 8 + 21 * sizeof(void*));
+    static_assert(sizeof(ManagedApi) == 8 + 22 * sizeof(void*));
 } // namespace Kans::Scripting

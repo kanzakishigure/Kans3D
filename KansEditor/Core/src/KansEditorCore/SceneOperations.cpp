@@ -1,4 +1,3 @@
-#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "SceneOperations.h"
 #include <algorithm>
 #include <cctype>
@@ -9,6 +8,7 @@
 #include <future>
 #include <set>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Animation/AnimationData.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"
@@ -17,6 +17,7 @@
 #include "Kans3D/Audio/AudioEngine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Scene/Entity.h"
@@ -26,11 +27,14 @@
 #include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Text/FontAsset.h"
+#include "Kans3D/Timeline/Import/TimelineImporter.h"
+#include "Kans3D/Timeline/TimelineProduct.h"
 #include "Kans3D/UI/UIAsset.h"
 #include "Kans3D/UI/UIInstance.h"
 #include "ColliderFields.h"
 #include "EditorLink.h"
 #include "EntityCreation.h"
+#include "GeneratedScriptFields.h"
 #include "Physics/PhysicsEditing.h"
 #include "SceneFieldTypes.h"
 #include "ScriptTools.h"
@@ -787,28 +791,17 @@ namespace Kans
 
         J ScriptFields(const fs::path& root, const J& args)
         {
-            auto metadata = ManagedFields(args.at("script").get<std::string>());
-            auto file =
-                root /
-                "Scripts/obj/KansSources/KansScriptCore.Generators/Kans.Generators.ScriptGenerator/ScriptFields.g.cs";
-            std::ifstream input(file);
-            Require(input.good(), "Build scripts to generate field metadata");
-            J           rows = J::array();
-            std::string line;
-            while (std::getline(input, line))
-            {
-                auto marker = line.find("//");
-                if (marker == std::string::npos)
-                    continue;
-                auto row = J::parse(line.substr(marker + 2));
-                if (row.at("class") == args.at("script"))
-                {
-                    for (const auto& field : metadata)
-                        if (field.at("name") == row.at("name"))
-                            row["default"] = ScriptValue(field.at("default").at("value"));
-                    rows.push_back(std::move(row));
-                }
-            }
+            auto name     = args.at("script").get<std::string>();
+            auto rows     = ReadGeneratedScriptFields(GeneratedScriptFieldsPath(root), name);
+            // Asking the host for defaults constructs a sample script. Keep cinematic discovery offline.
+            if (!ScriptEngine::GetSceneContext() &&
+                std::any_of(rows.begin(), rows.end(), [](const J& row) { return row.value("cinematic", false); }))
+                return {{"fields", std::move(rows)}};
+            auto metadata = ManagedFields(name);
+            for (auto& row : rows)
+                for (const auto& field : metadata)
+                    if (field.at("name") == row.at("name"))
+                        row["default"] = ScriptValue(field.at("default").at("value"));
             return {{"fields", std::move(rows)}};
         }
 
@@ -2151,6 +2144,9 @@ namespace Kans
     const SceneOperations::Json& SceneOperations::Catalog()
     {
         static const J catalog = J::parse(std::string(R"ops([
+{"name":"timeline_tracks","description":"List script and fade tracks in an asset-relative .timeline file and optionally sample at seconds.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"seconds":{"type":"number"}},"required":["asset"],"additionalProperties":false}},
+{"name":"timeline_script_set","description":"Set a script property track with Binding, Path, FieldType, optional InstanceID and Keys. To remove, supply remove with Binding, Path and optional InstanceID.","access":"edit","schema":{"type":"object","properties":{"asset":{"type":"string"},"revision":{"type":"string"},"track":{"type":"object"},"remove":{"type":"object"}},"required":["asset","revision"],"additionalProperties":false}},
+{"name":"timeline_fade_set","description":"Set the fade track with Color and Keys or pass remove=true.","access":"edit","schema":{"type":"object","properties":{"asset":{"type":"string"},"revision":{"type":"string"},"track":{"type":"object"},"remove":{"type":"boolean"}},"required":["asset","revision"],"additionalProperties":false}},
 {"name":"frame_stats","description":"Game update CPU and available viewport GPU statistics over recent game seconds, up to 1800 frames.","access":"read","schema":{"type":"object","properties":{"seconds":{"type":"number"}},"required":[],"additionalProperties":false}},
 {"name":"log_read","description":"Read up to 200 log entries after since. Continue at position.","access":"read","schema":{"type":"object","properties":{"since":{"type":"integer"},"level":{"type":"string"},"source":{"type":"string"},"text":{"type":"string"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
 {"name":"capture","description":"Capture game camera as PNG with size WIDTHxHEIGHT, out path and up to eight times. Set strictRayMaterials to reject ray tracing fallbacks. Set fileOnly to omit embedded PNG data. Editor panels use panel only.","access":"read","schema":{"type":"object","properties":{"panel":{"type":"string"},"fileOnly":{"type":"boolean"},"strictRayMaterials":{"type":"boolean"},"size":{"type":"string"},"out":{"type":"string"},"times":{"type":"array"}},"required":[],"additionalProperties":false}},
@@ -2520,7 +2516,7 @@ namespace Kans
             return result;
         }
 
-        void StoreUI(const fs::path& file, const std::string& source)
+        void StoreSource(const fs::path& file, const std::string& source)
         {
             auto temporary = file;
             temporary += "." + SourceAssetID::Generate().ToString() + ".tmp";
@@ -2673,7 +2669,7 @@ namespace Kans
                 {
                     const auto* start = reinterpret_cast<const std::byte*>(source.data());
                     revision          = ComputeContentDigest({start, start + source.size()});
-                    StoreUI(file, source);
+                    StoreSource(file, source);
                 }
             }
             J result = {{"file", file.generic_u8string()}, {"changed", changed}, {"revision", revision}};
@@ -2744,6 +2740,178 @@ namespace Kans
             return result;
         }
     } // namespace
+
+    J SceneOperations::TimelineFile(const fs::path&                             project,
+                                    const fs::path&                             directory,
+                                    const std::string&                          op,
+                                    const J&                                    args,
+                                    AssetManager*                               assets,
+                                    const std::function<bool(const fs::path&)>& dirty)
+    {
+        Check(op, args, OperationAccess::Edit);
+        const auto path     = args.at("asset").get<std::string>();
+        const auto relative = fs::u8path(path);
+        Require(!directory.empty() && !relative.has_root_path() && relative.extension() == ".timeline" &&
+                    path.find('\0') == path.npos && path.find(':') == path.npos &&
+                    std::find(relative.begin(), relative.end(), "..") == relative.end(),
+                "Choose a .timeline file relative to the asset folder");
+        const auto root  = fs::canonical(directory);
+        const auto file  = fs::canonical(root / relative);
+        const auto local = file.lexically_relative(root);
+        Require(!local.empty() && *local.begin() != ".." && file.extension() == ".timeline" &&
+                    fs::is_regular_file(file),
+                "Choose a timeline inside the asset folder");
+        Require(!dirty || !dirty(file), "Save or revert unsaved changes to " + path + " first");
+        auto read     = [&] { return CheckedUI(ReadProductFile(file, TimelineImporter::SourceBytes)); };
+        auto bytes    = read();
+        auto revision = ComputeContentDigest(bytes);
+        auto source   = YAML::Load(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+        auto data     = DecodeTimelineNode(source);
+        bool changed  = false;
+        if (op != "timeline_tracks")
+        {
+            Require(args.at("revision") == revision, "Timeline changed. Read the tracks again.");
+            const bool remove = args.contains("remove");
+            Require(remove != args.contains("track"), "Supply either track or remove");
+            const auto& input = args.at(remove ? "remove" : "track");
+            const bool  fade  = op == "timeline_fade_set";
+            if (!remove)
+            {
+                Require(input.contains("Keys") && input.at("Keys").is_array(), "Supply a Keys array");
+                for (const auto& [key, value] : input.items())
+                    Require(key == "Keys" ||
+                                (fade ? key == "Color" :
+                                        key == "Binding" || key == "Path" || key == "FieldType" || key == "InstanceID"),
+                            "Unknown timeline field " + key);
+                for (const auto& key : input.at("Keys"))
+                {
+                    Require(key.is_object() && key.contains("Time") && key.contains("Value"), "Invalid timeline key");
+                    for (const auto& [name, value] : key.items())
+                        Require(name == "Time" || name == "Value" || name == "Interpolation" || name == "InTangent" ||
+                                    name == "OutTangent",
+                                "Unknown key field " + name);
+                }
+            }
+            if (fade)
+            {
+                if (remove)
+                    Require(input == true && source.remove("Fade"), "No fade track to remove");
+                else
+                    source["Fade"] = YAML::Load(input.dump());
+            }
+            else
+            {
+                const auto binding   = input.at("Binding").get<std::string>();
+                const auto fieldPath = input.at("Path").get<std::string>();
+                const auto slot      = input.value("InstanceID", "");
+                Require(fieldPath.rfind("Script/", 0) == 0, "Choose a script field");
+                auto   properties = source["Properties"];
+                size_t index      = 0;
+                for (; index < data.Properties.size(); ++index)
+                {
+                    const auto& row = data.Properties[index];
+                    if (row.Binding == binding && row.Path == fieldPath &&
+                        (row.InstanceID ? std::to_string(row.InstanceID) : "") == slot)
+                        break;
+                }
+                if (remove)
+                    Require(index < data.Properties.size() && properties.remove(index), "No matching script track");
+                else
+                {
+                    const auto split = fieldPath.rfind('/');
+                    Require(split > 7, "Expected Script/class/field");
+                    const auto fields =
+                        ReadGeneratedScriptFields(GeneratedScriptFieldsPath(project), fieldPath.substr(7, split - 7));
+                    const auto name    = fieldPath.substr(split + 1);
+                    unsigned   matches = 0;
+                    for (const auto& field : fields)
+                    {
+                        const bool compatible =
+                            field.value("cinematic", false) && field.at("type") == input.at("FieldType");
+                        if (field.at("name") == name)
+                        {
+                            matches = compatible ? 1 : 0;
+                            break;
+                        }
+                        if (compatible)
+                            for (const auto& alias : field.at("aliases"))
+                                if (alias == name)
+                                    ++matches;
+                    }
+                    Require(matches == 1, "Check field exposure and type for " + fieldPath);
+                    if (index == data.Properties.size())
+                        properties.push_back(YAML::Load(input.dump()));
+                    else
+                        properties[index] = YAML::Load(input.dump());
+                }
+            }
+            auto       next = DecodeTimelineNode(source);
+            const auto text = TimelineImporter::SerializeSource(next);
+            changed         = text != TimelineImporter::SerializeSource(data);
+            if (changed)
+            {
+                const auto inputs = TimelineImporter::Inputs(next);
+                for (const auto& [asset, type] : inputs.ProductsWithDependencies)
+                {
+                    Require(assets != nullptr, "Open the asset registry to verify " + asset.ToString());
+                    auto record = assets->GetRegistry()->Find(asset, assets->GetTarget());
+                    Require(record && record->Metadata.Type == type, "Missing timeline asset " + asset.ToString());
+                    if (type == AssetType::AnimationClip)
+                    {
+                        auto clip = CheckedUI(assets->Load<AnimationClipAsset>(asset));
+                        if (auto issue = TimelineImporter::CheckTrim(next, asset, clip->GetData().Duration))
+                            throw std::invalid_argument(issue->Message);
+                    }
+                }
+                auto valid = ValidateTimelineTree(
+                    next, {}, [&](AssetID child) { return CheckedUI(assets->Load<TimelineAsset>(child)); });
+                if (auto error = std::get_if<AssetError>(&valid))
+                    throw std::invalid_argument(error->Message);
+                Require(bytes == read(), "Timeline changed while editing. Read the tracks again.");
+                StoreSource(file, text);
+                const auto* start = reinterpret_cast<const std::byte*>(text.data());
+                revision          = ComputeContentDigest({start, start + text.size()});
+                data              = std::move(next);
+            }
+        }
+        J result       = {{"revision", revision}, {"changed", changed}, {"Properties", J::array()}, {"Fade", nullptr}};
+        const double t = TimelineMap(data.Warp, std::clamp(args.value("seconds", 0.), 0., data.Length));
+        auto         keys = [](const TimelineCurve& curve) {
+            J list = J::array();
+            for (const YAML::Node key : EncodeTimelineCurve(curve))
+            {
+                J item;
+                for (const auto& field : key)
+                    item[field.first.Scalar()] = LookValue(field.second);
+                list.push_back(std::move(item));
+            }
+            return list;
+        };
+        for (const auto& track : data.Properties)
+            if (!track.FieldType.empty())
+            {
+                J item = {{"Binding", track.Binding},
+                          {"Path", track.Path},
+                          {"FieldType", track.FieldType},
+                          {"Keys", keys(track.Curve)}};
+                if (track.InstanceID)
+                    item["InstanceID"] = std::to_string(track.InstanceID);
+                if (args.contains("seconds") && !track.Curve.Keys.empty())
+                {
+                    auto value     = track.Curve.Sample(t);
+                    item["sample"] = {value.x, value.y, value.z, value.w};
+                }
+                result["Properties"].push_back(std::move(item));
+            }
+        if (data.Fade)
+        {
+            auto color     = data.Fade->Color;
+            result["Fade"] = {{"Color", {color.r, color.g, color.b}}, {"Keys", keys(data.Fade->Curve)}};
+            if (args.contains("seconds"))
+                result["Fade"]["sample"] = std::clamp(data.Fade->Curve.Sample(t).x, 0.f, 1.f);
+        }
+        return result;
+    }
 
     J SceneOperations::UIFile(const fs::path&                             directory,
                               const std::string&                          op,
@@ -2873,7 +3041,7 @@ namespace Kans
         if (selected)
             result["id"] = selected->ID;
         if (changed)
-            StoreUI(file, source);
+            StoreSource(file, source);
         return result;
     }
 
@@ -4037,6 +4205,11 @@ namespace Kans
             return Stats(Play, args);
         if (name == "log_read")
             return LogRead(args);
+        if (name == "timeline_tracks" || name == "timeline_script_set" || name == "timeline_fade_set")
+        {
+            Require(!Play.IsActive() || name == "timeline_tracks", "Stop Play before editing a timeline");
+            return TimelineFile(Root, AssetDirectory, name, args, GameAssets ? GameAssets() : nullptr);
+        }
         if (name == "ui_new" || name == "ui_visual_get" || name == "ui_visual_set" || name == "ui_animations" ||
             name == "ui_animation_sample" || name == "ui_animation_set")
         {

@@ -18,6 +18,7 @@
 #include "UI/PropertyRow.h"
 #include <misc/cpp/imgui_stdlib.h>
 #include "../Panels/PropertiesPanel.h"
+#include "../Panels/TimelineFieldPreview.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "UI/BloomSettingsWidget.h"
@@ -786,6 +787,21 @@ namespace Kans::ComponentEditors
     {
         if (!PropertyGrid::Begin("##Script"))
             return;
+        if (auto preview = TimelineFieldPreview::Current.lock(); preview && preview->World == ui.GetScene())
+        {
+            const auto& scripts = entity.GetComponent<ScriptComponent>().Entries;
+            for (size_t i = 0; i < scripts.size(); ++i)
+            {
+                auto& script = scripts[i];
+                PropertyGrid::Text(("Script " + std::to_string(i + 1)).c_str(), script.ClassName);
+                auto found = preview->Values.find({entity.GetUUID(), script.InstanceID});
+                if (found != preview->Values.end())
+                    for (const auto& [name, value] : found->second)
+                        PropertyGrid::Text(name.c_str(), value);
+            }
+            PropertyGrid::End();
+            return;
+        }
         entity.PatchComponent<ScriptComponent>([&](ScriptComponent& c) {
             const auto classes = ScriptEngine::GetEntityClasses(true);
             const float size = ImGui::GetFrameHeight();
