@@ -361,6 +361,22 @@ namespace Kans
             std::optional<glm::vec3> Position;
         };
         std::deque<Drop> m_Drops; // Dropped while something was imported or placed.
+        struct OutsideFiles
+        {
+            std::vector<std::filesystem::path> Files;
+            std::filesystem::path              Directory;
+            bool                               Scene  = false;
+            UUID                               Parent = 0;
+            std::optional<glm::vec3>           Position;
+            Browser::DropChoice                Choice = Browser::DropChoice::Ask;
+            std::vector<std::filesystem::path> Conflicts;
+        };
+        std::deque<OutsideFiles> m_OutsideFiles;
+        std::deque<OutsideFiles> m_FilePlacements;
+        void                     DrawFileConflicts();
+        void                     ProcessFileDrops();
+        void                     PlaceImported(const OutsideFiles& batch);
+        void                     CancelFileDrops();
         // Instances created from slot rows, assigned to their slots when their build is published.
         struct SlotTarget
         {

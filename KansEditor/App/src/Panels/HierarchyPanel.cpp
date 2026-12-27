@@ -1,5 +1,4 @@
 #include "HierarchyPanel.h"
-#include "Panels/PanelFocus.h"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <algorithm>
@@ -10,9 +9,11 @@
 #include "Kans3D/Scene/SceneClipboard.h"
 #include "../CaptureControls.h"
 #include "Components/ComponentRegistry.h"
-#include "KansEditorCore/EntityNames.h"
+#include "FileDropTargets.h"
 #include "KansEditorCore/EditorVisibilityStore.h"
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/Panels/HierarchyVisibility.h"
+#include "Panels/PanelFocus.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 #include "UI/Widgets.h"
@@ -671,6 +672,11 @@ namespace Kans
 
     void HierarchyPanel::AcceptDrop(Entity target, float level)
     {
+        if (OutsideDrop)
+            FileDropTargets::Add(GImGui->LastItemData.Rect,
+                                 [this, id = target ? target.GetUUID() : UUID(0)](auto files, ImVec2) {
+                                     OutsideDrop(std::move(files), id);
+                                 });
         if (!ImGui::BeginDragDropTarget())
             return;
         const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();

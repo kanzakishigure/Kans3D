@@ -118,6 +118,26 @@ namespace Kans
             inputs.PreviousLocalIDs.insert(stored->LocalIDs.begin(), stored->LocalIDs.end());
         inputs.ProductInputs = build.ProductInputs;
         FileDigestCache digests;
+        AssetBuildOptions options;
+        options.Target = EditorAssetTarget;
+        if (inputs.Importer.Name == "ModelImporter")
+        {
+            auto path = [&](SourceAssetID id) {
+                const auto metadata = project.GetSourceAssetDatabase().FindByID(id);
+                return metadata.Exists ? project.ResolveSourcePath(metadata.Path) : fs::path {};
+            };
+            const auto registry = project.GetRuntimeAssetRegistry();
+            if (!CurrentModelBuild(inputs, build, path, options, *registry, digests))
+                return true;
+            for (const auto& entry : inputs.ProductsBySource)
+            {
+                const auto id      = entry.second.GetSourceID();
+                const auto texture = project.GetProductStore().FindBuild(id, EditorAssetTarget);
+                if (!texture || Stale(project, project.GetSourceAssetDatabase().FindByID(id), *texture, importers))
+                    return true;
+            }
+            return false;
+        }
         auto            seed = [&](SourceAssetID id, const fs::path& file) {
             if (const auto stamp = build.Files.find(id); stamp != build.Files.end())
                 digests.Seed(file, stamp->second);
@@ -150,9 +170,7 @@ namespace Kans
                 checkedModules = true;
             }
         }
-        AssetBuildOptions options;
-        options.Target = EditorAssetTarget;
-        auto key       = PrepareImportKey(inputs, options, *project.GetRuntimeAssetRegistry(), digests);
+        auto key = PrepareImportKey(inputs, options, *project.GetRuntimeAssetRegistry(), digests);
         if (std::holds_alternative<AssetError>(key))
             return true;
         const auto fingerprint = ComputeImportFingerprint(std::get<ImportFingerprintInput>(key));

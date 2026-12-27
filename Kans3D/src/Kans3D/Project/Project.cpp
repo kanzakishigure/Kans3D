@@ -104,54 +104,19 @@ namespace Kans
             if (target == source->Targets.end())
                 return {};
             const auto& build = target->second;
-            if (build.Bindings && !build.Bindings->Complete)
-                return {};
             auto path = [&](SourceAssetID input) {
                 const auto metadata = project.m_SourceAssetDatabase.FindByID(input);
                 return metadata.Exists ? project.SourceFile(metadata) : fs::path {};
             };
-            if (!RestoreModelBindings(inputs, build, path))
-                return {};
-            const auto   registry = project.m_ProductStore->Snapshot();
-            ImportInputs found;
-            // Older catalogs only list IDs. Use the current locations as candidates,
-            // and accept them only if they reproduce the published fingerprint.
-            if (!build.Bindings)
-                for (auto input : build.SourceInputs)
-                {
-                    const auto file = path(input);
-                    if (file.empty())
-                        return {};
-                    inputs.SourceInputs.emplace(file, input);
-                }
-            for (auto product : build.ProductInputs)
-            {
-                const auto record = registry->Find(product, Options.Target);
-                if (!record)
-                    return {};
-                if (record->Metadata.Type == AssetType::Material)
-                    found.OptionalProducts.emplace(product, AssetType::Material);
-                if (!build.Bindings && record->Metadata.Type == AssetType::Texture)
-                {
-                    const auto file = path(product.GetSourceID());
-                    if (file.empty())
-                        return {};
-                    inputs.ProductsBySource.emplace(file, product);
-                }
-            }
-            for (const auto& [input, stamp] : build.Files)
-                project.m_Digests.Seed(path(input), stamp);
+            const auto registry     = project.m_ProductStore->Snapshot();
             inputs.PreviousLocalIDs = inputs.Source.LocalIDs;
             inputs.PreviousLocalIDs.insert(source->LocalIDs.begin(), source->LocalIDs.end());
-            inputs.ProductInputs = build.ProductInputs;
-            auto        prepared = PrepareImportKey(inputs, Options, *registry, project.m_Digests);
-            const auto* key      = std::get_if<ImportFingerprintInput>(&prepared);
-            if (!key)
+            if (!CurrentModelBuild(inputs, build, path, Options, *registry, project.m_Digests))
                 return {};
-            const auto  fingerprint = ComputeImportFingerprint(*key);
-            const auto* value       = std::get_if<std::string>(&fingerprint);
-            if (!value || *value != build.Fingerprint)
-                return {};
+            ImportInputs found;
+            for (auto product : build.ProductInputs)
+                if (registry->Find(product, Options.Target)->Metadata.Type == AssetType::Material)
+                    found.OptionalProducts.emplace(product, AssetType::Material);
 
             // Replay discovery through the normal graph so texture edits, failures and
             // settings suggestions still reach the producer before the final build check.

@@ -28,6 +28,7 @@ namespace Kans
     class ContentBrowserPanel : public EditorPanel
     {
     public:
+        std::function<void(std::vector<std::filesystem::path>, const std::filesystem::path&)> OutsideDrop;
         using PathCallback = std::function<void(const std::filesystem::path&)>;
 
         ContentBrowserPanel();
@@ -110,6 +111,12 @@ namespace Kans
         // Plays imported audio files from the preview; null disables playback.
         void SetAudioPreview(AudioClipPreview* preview) { m_AudioPreview = preview; }
 
+        Browser::AssetFileOperations& Operations() { return m_Operations; }
+        void SelectDrop(const std::filesystem::path& directory, const std::vector<std::filesystem::path>& files)
+        {
+            Navigate(directory);
+            SelectAfterChange(files);
+        }
         const std::filesystem::path& GetCurrentFolder() const { return m_Current; }
         bool ThumbnailsPending() const { return m_Thumbnails.Pending(); }
         void OpenSource(const std::filesystem::path& path) { m_OpenFile(path); }
@@ -198,6 +205,13 @@ namespace Kans
         std::filesystem::path NavigationRoot(const std::filesystem::path& file) const;
         void SyncMounts();
         void DrawDeleteDialog();
+        bool                               AskMove(const std::vector<std::filesystem::path>& items,
+                                                   const std::filesystem::path&              directory,
+                                                   bool                                      rename = false);
+        void                               DrawMoveDialog();
+        std::vector<std::filesystem::path> m_MoveItems, m_RelatedFiles;
+        std::filesystem::path              m_MoveDirectory;
+        bool                               m_MoveForRename = false;
         void DrawExtensionDialog();
         void Rename(const std::filesystem::path& item, const std::string& name);
         void DrawIcon(const Browser::Entry& entry, ImVec2 min, ImVec2 max);

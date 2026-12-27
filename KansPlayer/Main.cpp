@@ -227,6 +227,13 @@ namespace Kans::Player
             if (Window.Current.Mode == GameWindowMode::Windowed)
             {
                 glfwSetWindowAttrib(Handle, GLFW_DECORATED, GLFW_TRUE);
+                if (!toggle)
+                {
+                    glm::ivec4 work {}, frame {};
+                    glfwGetMonitorWorkarea(monitors[Window.Current.Monitor], &work.x, &work.y, &work.z, &work.w);
+                    glfwGetWindowFrameSize(Handle, &frame.x, &frame.y, &frame.z, &frame.w);
+                    Window.Fit(work, frame);
+                }
                 glfwSetWindowSize(Handle, int(Window.Current.Size.x), int(Window.Current.Size.y));
                 glfwSetWindowPos(Handle, Window.Position.x, Window.Position.y);
                 if (Window.Maximized)
@@ -578,8 +585,22 @@ namespace Kans::Player
 } // namespace Kans::Player
 
 #ifdef _WIN32
-static int WindowsMain()
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 {
+    // Preserve redirected pipes and files when the parent is a shell or a test runner.
+    if (AttachConsole(ATTACH_PARENT_PROCESS))
+    {
+        for (auto stream : {stdout, stderr})
+        {
+            const auto handle = GetStdHandle(stream == stdout ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
+            if (GetFileType(handle) == FILE_TYPE_CHAR)
+            {
+                FILE* opened = nullptr;
+                if (freopen_s(&opened, "CONOUT$", "w", stream) == 0)
+                    setvbuf(opened, nullptr, _IONBF, 0);
+            }
+        }
+    }
     int  count = 0;
     auto argv  = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!argv)
@@ -590,11 +611,6 @@ static int WindowsMain()
     LocalFree(argv);
     return Kans::Player::Run(args);
 }
-#ifdef KS_DIST
-int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) { return WindowsMain(); }
-#else
-int main() { return WindowsMain(); }
-#endif
 #else
 int main(int argc, char** argv) { return Kans::Player::Run({argv + 1, argv + argc}); }
 #endif

@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <optional>
+#include <set>
 #include <variant>
 #include <vector>
 #include "KansEditorCore/EditorAssetImportService.h"
@@ -22,11 +23,33 @@ namespace Kans::Browser
     // sources move with their sidecars through the project, so references to
     // them stay valid. Copies are new sources (new identity) with the original
     // import settings. Paths are absolute. The service must be idle.
+    enum class DropChoice
+    {
+        Ask,
+        Replace,
+        KeepBoth,
+        Skip
+    };
+    struct FileDrop
+    {
+        std::vector<fs::path> Selected, Imports, Place, Conflicts;
+        std::set<std::string> Unsupported;
+    };
+
     class AssetFileOperations
     {
     public:
         explicit AssetFileOperations(EditorAssetImportService* service = nullptr) : m_Service(service) {}
         void SetService(EditorAssetImportService* service) { m_Service = service; }
+        std::variant<FileDrop, AssetError>              Drop(const std::vector<fs::path>& items,
+                                                             const fs::path&              directory,
+                                                             bool                         scene,
+                                                             bool                         playing,
+                                                             DropChoice                   choice = DropChoice::Ask);
+        std::variant<std::vector<fs::path>, AssetError> Related(const std::vector<fs::path>& items) const;
+        std::variant<std::vector<fs::path>, AssetError> MoveTogether(const std::vector<fs::path>& items,
+                                                                     const fs::path&              directory,
+                                                                     const std::vector<fs::path>& confirmed);
         bool IsAvailable() const { return m_Service != nullptr; }
 
         // Called for each file or folder that Rename or Move has given another path: open documents follow it.
@@ -55,8 +78,13 @@ namespace Kans::Browser
         std::variant<std::monostate, AssetError>        Delete(const std::vector<fs::path>& items);
 
     private:
-        std::variant<std::vector<fs::path>, AssetError>
-        CopyTo(const std::vector<fs::path>& items, const fs::path& directory, const fs::path& exact);
+        // An exact target replaces the free name that Copy looks for.
+        std::variant<std::vector<fs::path>, AssetError> CopyFiles(const std::vector<fs::path>& items,
+                                                                  const fs::path&              directory,
+                                                                  DropChoice                   choice,
+                                                                  FileDrop*                    drop,
+                                                                  const ImporterRegistry*      importers,
+                                                                  const fs::path&              exact = {});
         std::optional<AssetError>                RequireIdle() const;
         std::optional<AssetError>                CheckInside(const fs::path& path) const;
         std::variant<std::monostate, AssetError> MoveOne(const fs::path& from, const fs::path& to);

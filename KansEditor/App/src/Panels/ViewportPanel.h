@@ -47,6 +47,7 @@ namespace Kans
     {
         friend struct CaptureRunner;
     public:
+        std::function<void(std::vector<std::filesystem::path>, std::optional<glm::vec3>)> OutsideDrop;
         enum class Tool : uint8_t
         {
             Select,

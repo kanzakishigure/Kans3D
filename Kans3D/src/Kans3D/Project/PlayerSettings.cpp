@@ -33,8 +33,12 @@ namespace Kans::Player
                     throw std::invalid_argument("Missing value for " + key);
                 return args[i];
             };
-            if (key == "--project")
-                result.Project = fs::u8path(value());
+            if (key == "--project" || (key.compare(0, 2, "--") != 0 && IsProjectFileName(fs::u8path(key))))
+            {
+                if (!result.Project.empty())
+                    throw std::invalid_argument("Choose one project");
+                result.Project = fs::u8path(key == "--project" ? value() : key);
+            }
             else if (key == "--profile")
                 result.Profile = true;
             else if (key == "--scene")

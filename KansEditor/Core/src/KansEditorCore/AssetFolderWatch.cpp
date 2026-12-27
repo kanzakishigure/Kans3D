@@ -137,22 +137,30 @@ namespace Kans
         m_Next = now + Interval;
         if (!files)
             return change; // An unfinished listing says nothing about the files it did not reach.
+        // One long copy must not hide another file that is ready.
         const bool settled = *files == m_Last;
-        m_Last             = std::move(*files);
-        if (!settled || m_Last == m_Reported)
+        if (settled && m_Last == m_Reported)
             return change;
-        for (const auto& [path, stamp] : m_Last)
+        for (const auto& [path, stamp] : *files)
         {
+            const auto last = m_Last.find(path);
+            if (last == m_Last.end() || last->second != stamp || (!settled && path.extension() == ".cs"))
+                continue;
             const auto previous = m_Reported.find(path);
             if (previous == m_Reported.end())
                 change.Added.push_back(path);
             else if (previous->second != stamp)
                 change.Modified.emplace(path, stamp);
+            else
+                continue;
+            m_Reported.insert_or_assign(path, stamp);
         }
         for (const auto& entry : m_Reported)
-            if (!m_Last.count(entry.first))
+            if (!files->count(entry.first) && !m_Last.count(entry.first))
                 change.Removed.push_back(entry.first);
-        m_Reported = m_Last;
+        for (const auto& path : change.Removed)
+            m_Reported.erase(path);
+        m_Last = std::move(*files);
         return change;
     }
 } // namespace Kans

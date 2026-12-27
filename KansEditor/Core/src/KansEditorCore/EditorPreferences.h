@@ -44,6 +44,7 @@ namespace Kans
     {
         bool EditorTools = true;
         bool AutoBuildScripts = true;
+        bool        AutoImportAssets = true;
         std::string ScriptEditor = "VS Code";
         std::string ScriptCommand;
         // Play.

@@ -4,11 +4,26 @@
 #include <typeindex>
 #include <vector>
 #include <glm/glm.hpp>
+#include "Kans3D/Asset/AssetType.h"
 #include "Kans3D/Scene/Entity.h"
 namespace Kans
 {
     class Scene;
     struct ComponentEntry;
+    class SceneHistory;
+    struct DroppedAsset
+    {
+        AssetType   Type;
+        AssetID     ID;
+        std::string Name;
+    };
+    Entity
+    PlaceModel(Scene& scene, AssetID model, const std::string& name, UUID parent, std::optional<glm::vec3> position);
+    std::vector<Entity> PlaceDroppedAssets(Scene&                           scene,
+                                           SceneHistory&                    history,
+                                           Entity                           parent,
+                                           std::optional<glm::vec3>         position,
+                                           const std::vector<DroppedAsset>& assets);
     struct EntityPreset
     {
         std::type_index Type;

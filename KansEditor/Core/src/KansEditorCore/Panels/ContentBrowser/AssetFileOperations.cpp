@@ -169,7 +169,7 @@ namespace Kans::Browser
         }
         if (copy)
         {
-            auto result = CopyTo({item}, target.parent_path(), target);
+            auto result = CopyFiles({item}, target.parent_path(), DropChoice::KeepBoth, nullptr, nullptr, target);
             if (auto* error = std::get_if<AssetError>(&result))
                 return *error;
             return target;
@@ -252,14 +252,84 @@ namespace Kans::Browser
         return moved;
     }
 
+    std::variant<FileDrop, AssetError> AssetFileOperations::Drop(const std::vector<fs::path>& items,
+                                                                 const fs::path&              directory,
+                                                                 bool                         scene,
+                                                                 bool                         playing,
+                                                                 DropChoice                   choice)
+    {
+        if (auto error = RequireIdle())
+            return *error;
+        auto created = m_Service->CreateImporters();
+        if (auto* error = std::get_if<AssetError>(&created))
+            return *error;
+        const auto&           importers = std::get<ImporterRegistry>(created);
+        FileDrop              result;
+        std::vector<fs::path> accepted;
+        std::set<fs::path>    names;
+        std::error_code       ec;
+        for (const auto& item : items)
+        {
+            const auto file   = Normal(item);
+            const bool folder = fs::is_directory(file, ec);
+            if (ec)
+                return Failure(AssetErrorCode::IoError, item.u8string() + ": " + ec.message());
+            if (!folder && !importers.Supports(file))
+            {
+                result.Unsupported.insert(file.has_extension() ? file.extension().u8string() :
+                                                                 file.filename().u8string());
+                continue;
+            }
+            if (IsWithin(file, AssetRoot()) || m_Service->IsReadOnly(file))
+            {
+                result.Selected.push_back(file);
+                if (!folder)
+                    result.Imports.push_back(file);
+                continue;
+            }
+            const auto target = directory / file.filename();
+            const bool exists = fs::exists(target, ec);
+            if (ec)
+                return Failure(AssetErrorCode::IoError, target.u8string() + ": " + ec.message());
+            if (exists || !names.insert(target).second)
+            {
+                if (choice == DropChoice::Ask)
+                    result.Conflicts.push_back(target);
+                if (choice == DropChoice::Skip)
+                    continue;
+            }
+            accepted.push_back(file);
+        }
+        if (!result.Conflicts.empty())
+            return result;
+        auto copied = CopyFiles(accepted, directory, choice, &result, &importers);
+        if (auto* error = std::get_if<AssetError>(&copied))
+            return *error;
+        const auto& paths = std::get<std::vector<fs::path>>(copied);
+        result.Selected.insert(result.Selected.begin(), paths.begin(), paths.end());
+        if (scene && !playing)
+            for (const auto& file : result.Imports)
+            {
+                const auto kind = KindOf(file, false);
+                if (kind == AssetKind::Texture || kind == AssetKind::Audio || kind == AssetKind::Video ||
+                    kind == AssetKind::Model)
+                    result.Place.push_back(file);
+            }
+        return result;
+    }
+
     std::variant<std::vector<fs::path>, AssetError> AssetFileOperations::Copy(const std::vector<fs::path>& items,
                                                                               const fs::path&              directory)
     {
-        return CopyTo(items, directory, {});
+        return CopyFiles(items, directory, DropChoice::KeepBoth, nullptr, nullptr);
     }
 
-    std::variant<std::vector<fs::path>, AssetError>
-    AssetFileOperations::CopyTo(const std::vector<fs::path>& items, const fs::path& directory, const fs::path& exact)
+    std::variant<std::vector<fs::path>, AssetError> AssetFileOperations::CopyFiles(const std::vector<fs::path>& items,
+                                                                                   const fs::path&         directory,
+                                                                                   DropChoice              choice,
+                                                                                   FileDrop*               drop,
+                                                                                   const ImporterRegistry* importers,
+                                                                                   const fs::path&         exact)
     {
         if (auto error = RequireIdle())
             return *error;
@@ -269,6 +339,12 @@ namespace Kans::Browser
         std::vector<fs::path>                                         copies;
         std::vector<std::pair<SourceImportConfiguration, fs::path>> settings; // Import settings to carry over.
         const auto keepSettings = [&](const fs::path& original, const fs::path& copy) {
+            if (drop)
+            {
+                if (importers->Supports(copy))
+                    drop->Imports.push_back(copy);
+                return;
+            }
             if (const auto source = FindSource(original);
                 source && (!source->Import.Importer.empty() || !source->Import.Settings.empty()))
                 settings.emplace_back(source->Import, copy);
@@ -276,15 +352,21 @@ namespace Kans::Browser
         std::error_code error;
         for (const auto& item : items)
         {
-            if (auto failure = CheckInside(item))
-                return *failure;
+            if (!drop)
+                if (auto failure = CheckInside(item))
+                    return *failure;
             const bool folder = fs::is_directory(item, error);
             if (error)
                 return Failure(AssetErrorCode::IoError, "Cannot read " + item.u8string() + ". " + error.message());
+            const bool replace = choice == DropChoice::Replace;
+            const auto mode    = replace ? fs::copy_options::overwrite_existing : fs::copy_options::none;
             const auto target =
-                !exact.empty() ? exact :
-                folder         ? UniqueChildPath(directory, item.filename().u8string(), "") :
-                                 UniqueChildPath(directory, item.stem().u8string(), item.extension().u8string());
+                !exact.empty()                 ? exact :
+                choice != DropChoice::KeepBoth ? directory / item.filename() :
+                folder                         ? UniqueChildPath(directory, item.filename().u8string(), "") :
+                         UniqueChildPath(directory, item.stem().u8string(), item.extension().u8string());
+            if (replace && Normal(target) != Normal(directory) / target.filename())
+                return Failure(AssetErrorCode::InvalidArgument, "Cannot replace a link: " + target.u8string());
             if (target.empty())
                 return Failure(AssetErrorCode::IoError, "Cannot find a free name for " + item.filename().u8string());
             if (folder)
@@ -293,13 +375,15 @@ namespace Kans::Browser
                     return Failure(AssetErrorCode::InvalidArgument,
                                    "Cannot copy " + item.filename().u8string() + " into itself");
                 // Only remove the destination if this operation created it.
-                if (!fs::create_directory(target, error))
+                const bool created = fs::create_directory(target, error);
+                if (!created && (!replace || error))
                     return Failure(AssetErrorCode::IoError, "Cannot create " + target.u8string() + ". " +
                                                        (error ? error.message() : "The folder already exists."));
                 const auto failed = [&](const fs::path& child) {
                     auto message = "Cannot copy " + child.u8string() + ". " + error.message();
                     std::error_code cleanup;
-                    fs::remove_all(target, cleanup);
+                    if (created)
+                        fs::remove_all(target, cleanup);
                     if (cleanup)
                         message += " Cannot remove " + target.u8string() + ". " + cleanup.message();
                     return Failure(AssetErrorCode::IoError, std::move(message));
@@ -318,6 +402,11 @@ namespace Kans::Browser
                         const auto type = it->symlink_status(error);
                         if (error)
                             return failed(child);
+                        if (replace && Normal(destination) != Normal(target) / child.lexically_relative(item))
+                        {
+                            error = std::make_error_code(std::errc::too_many_symbolic_link_levels);
+                            return failed(destination);
+                        }
                         if (fs::is_symlink(type)
 #ifdef _MSC_VER
                             || type.type() == fs::file_type::junction
@@ -330,7 +419,7 @@ namespace Kans::Browser
                         }
                         else if (fs::is_directory(type))
                         {
-                            if (!fs::create_directory(destination, error))
+                            if (!fs::create_directory(destination, error) && (!replace || error))
                             {
                                 if (!error)
                                     error = std::make_error_code(std::errc::file_exists);
@@ -339,7 +428,16 @@ namespace Kans::Browser
                         }
                         else
                         {
-                            if (!fs::copy_file(child, destination, error))
+                            const auto extension = Lowercase(child.extension().u8string());
+                            if (drop && !importers->Supports(child) && extension != ".mtl" && extension != ".bin")
+                            {
+                                drop->Unsupported.insert(extension.empty() ? child.filename().u8string() : extension);
+                                it.increment(error);
+                                if (error)
+                                    return failed(child);
+                                continue;
+                            }
+                            if (!fs::copy_file(child, destination, mode, error))
                                 return failed(child);
                             keepSettings(child, destination);
                         }
@@ -351,7 +449,7 @@ namespace Kans::Browser
             }
             else
             {
-                if (!fs::copy_file(item, target, error))
+                if (!fs::copy_file(item, target, mode, error))
                     return Failure(AssetErrorCode::IoError, "Cannot copy " + item.u8string() + ". " + error.message());
                 keepSettings(item, target);
             }

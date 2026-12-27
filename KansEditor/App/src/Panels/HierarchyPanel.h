@@ -24,6 +24,7 @@ namespace Kans
     class HierarchyPanel
     {
     public:
+        std::function<void(std::vector<std::filesystem::path>, UUID)> OutsideDrop;
         // Display filter: hide model nodes without a mesh or components (bones), or all model parts.
         void SetHideEmptyModelNodes(bool hide) { m_HideEmptyModelNodes = hide; }
         void SetHideModelParts(bool hide) { m_HideModelParts = hide; }

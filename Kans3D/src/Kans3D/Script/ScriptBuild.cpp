@@ -1,8 +1,11 @@
 #include "kspch.h"
 #include "ScriptBuild.h"
 #include <algorithm>
-#include <regex>
+#include <charconv>
 #include <fstream>
+#include <regex>
+#include <set>
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #if defined(_WIN32)
 #include <Windows.h>
 #else
@@ -190,15 +193,135 @@ namespace Kans
         return true;
     }
 
-    std::vector<std::string> ScriptBuild::Arguments(const std::filesystem::path& csproj,
-                                                    Config                       config,
-                                                    const std::filesystem::path& scriptCoreDir)
+    std::filesystem::path ScriptBuild::FindSdk(const std::filesystem::path&              directory,
+                                               const std::map<std::string, std::string>& environment,
+                                               const std::vector<std::filesystem::path>& defaults,
+                                               unsigned                                  major,
+                                               std::string&                              error)
     {
-        std::vector<std::string> args {KANS_DOTNET_EXECUTABLE,
+        namespace fs = std::filesystem;
+#ifdef _WIN32
+        constexpr char separator = ';';
+        const auto     host      = "dotnet.exe";
+#else
+        constexpr char separator = ':';
+        const auto     host      = "dotnet";
+#endif
+        std::vector<fs::path> roots {directory};
+        if (const auto root = environment.find("DOTNET_ROOT"); root != environment.end())
+            roots.push_back(fs::u8path(root->second));
+        if (const auto path = environment.find("PATH"); path != environment.end())
+        {
+            std::istringstream list(path->second);
+            std::string        part;
+            while (std::getline(list, part, separator))
+            {
+                if (part.size() >= 2 && part.front() == '"' && part.back() == '"')
+                    part = part.substr(1, part.size() - 2);
+                if (!part.empty())
+                    roots.push_back(fs::u8path(part));
+            }
+        }
+        roots.insert(roots.end(), defaults.begin(), defaults.end());
+        std::set<fs::path> visited;
+        error.clear();
+        std::string checked;
+        for (const auto& root : roots)
+        {
+            if (root.empty() || !visited.insert(root).second)
+                continue;
+            checked += (checked.empty() ? "" : ", ") + root.u8string();
+            std::error_code ec;
+            const auto      executable = fs::canonical(root / host, ec);
+            if (ec || !fs::is_regular_file(executable, ec))
+                continue;
+#ifndef _WIN32
+            if (access(executable.c_str(), X_OK))
+                continue;
+#endif
+            for (fs::directory_iterator it(executable.parent_path() / "sdk", ec), end; !ec && it != end;
+                 it.increment(ec))
+            {
+                const auto sdk     = it->path();
+                const auto name    = sdk.filename().u8string();
+                unsigned   version = 0;
+                const auto parsed  = std::from_chars(name.data(), name.data() + name.size(), version);
+                if (parsed.ec != std::errc() || parsed.ptr == name.data() + name.size() || *parsed.ptr != '.' ||
+                    version < major)
+                    continue;
+                std::error_code check;
+                if (fs::is_regular_file(sdk / "dotnet.dll", check) && fs::is_regular_file(sdk / "MSBuild.dll", check) &&
+                    fs::is_regular_file(sdk / "Sdks/Microsoft.NET.Sdk/Sdk/Sdk.props", check))
+                    return executable;
+            }
+        }
+        error = ".NET SDK " + std::to_string(major) +
+                "+ missing. Install and retry. Checked editor, DOTNET_ROOT, PATH and system folders: " + checked;
+        return {};
+    }
+
+    static std::filesystem::path ProjectSdk(const std::filesystem::path& project, std::string& error)
+    {
+        namespace fs                  = std::filesystem;
+        unsigned                major = 10; // ScriptCore and newly created projects.
+        std::ifstream           input(project);
+        const std::string       text((std::istreambuf_iterator<char>(input)), {});
+        static const std::regex framework(R"(<TargetFrameworks?>\s*([^<]+))", std::regex::icase);
+        static const std::regex target(R"(net([0-9]+)\.)", std::regex::icase);
+        for (std::sregex_iterator group(text.begin(), text.end(), framework), end; group != end; ++group)
+        {
+            const auto values = (*group)[1].str();
+            for (std::sregex_iterator match(values.begin(), values.end(), target); match != end; ++match)
+            {
+                const auto number  = (*match)[1].str();
+                unsigned   version = 0;
+                if (std::from_chars(number.data(), number.data() + number.size(), version).ec == std::errc() &&
+                    version > major)
+                    major = version;
+            }
+        }
+        std::map<std::string, std::string> environment;
+        std::vector<fs::path>              defaults;
+#ifdef _WIN32
+        if (const auto* root = _wgetenv(L"DOTNET_ROOT"))
+            environment["DOTNET_ROOT"] = fs::path(root).u8string();
+        if (const auto* path = _wgetenv(L"PATH"))
+            environment["PATH"] = fs::path(path).u8string();
+        for (const auto* key : {L"ProgramW6432", L"ProgramFiles", L"ProgramFiles(x86)"})
+            if (const auto* dir = _wgetenv(key))
+                defaults.push_back(fs::path(dir) / "dotnet");
+        if (const auto* home = _wgetenv(L"USERPROFILE"))
+            defaults.push_back(fs::path(home) / ".dotnet");
+#else
+        for (const auto* key : {"DOTNET_ROOT", "PATH"})
+            if (const auto* value = std::getenv(key))
+                environment[key] = value;
+        if (const auto* home = std::getenv("HOME"))
+            defaults.push_back(fs::path(home) / ".dotnet");
+        for (const auto* dir : {"/usr/share/dotnet",
+                                "/usr/local/share/dotnet",
+                                "/usr/lib/dotnet",
+                                "/opt/dotnet",
+                                "/snap/dotnet-sdk/current"})
+            defaults.emplace_back(dir);
+#endif
+        defaults.push_back(fs::u8path(KANS_DOTNET_EXECUTABLE).parent_path());
+        return ScriptBuild::FindSdk(KansFileSystem::GetExecutableDirectory(), environment, defaults, major, error);
+    }
+
+    static std::vector<std::string> BuildArguments(const std::filesystem::path& csproj,
+                                                   ScriptBuild::Config          config,
+                                                   const std::filesystem::path& scriptCoreDir,
+                                                   std::string&                 error)
+    {
+        const auto sdk = ProjectSdk(csproj, error);
+        if (sdk.empty())
+            return {};
+        std::vector<std::string> args {sdk.u8string(),
                                        "build",
                                        std::filesystem::absolute(csproj).u8string(),
                                        "-c",
-                                       config == Config::Debug ? "Debug" : "Release",
+                                       config == ScriptBuild::Config::Debug ? "Debug" : "Release",
                                        "-m:1",
                                        "-nr:false",
                                        "--nologo",
@@ -207,6 +330,14 @@ namespace Kans
         if (!scriptCoreDir.empty())
             args.push_back("-p:KansScriptCoreDir=" + std::filesystem::absolute(scriptCoreDir).generic_u8string());
         return args;
+    }
+
+    std::vector<std::string> ScriptBuild::Arguments(const std::filesystem::path& csproj,
+                                                    Config                       config,
+                                                    const std::filesystem::path& scriptCoreDir)
+    {
+        std::string error;
+        return BuildArguments(csproj, config, scriptCoreDir, error);
     }
 
     ScriptBuild::Step ScriptBuild::StepForLine(std::string_view line, Step previous)
@@ -234,7 +365,15 @@ namespace Kans
                                            Cancellation*                cancel)
     {
         Result result;
-        auto   args = Arguments(csproj, config, scriptCoreDir);
+        auto   args = BuildArguments(csproj, config, scriptCoreDir, result.Output);
+        if (args.empty())
+        {
+            result.ErrorCount = 1;
+            result.Diagnostics.push_back({csproj, 1, 1, "error", "SDK", result.Output});
+            if (onLine)
+                onLine(result.Output);
+            return result;
+        }
         if (config == Config::Debug)
         {
             // Command-line properties flow through ProjectReference. Scope compiler settings

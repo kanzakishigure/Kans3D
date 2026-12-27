@@ -379,7 +379,16 @@ namespace Kans::Launcher
                 }
             }
             if (firstBenchmarkFlag.empty())
+            {
+                for (auto value : positional)
+                    if (IsProjectFileName(fs::u8path(value)))
+                    {
+                        if (!arguments.Project.empty())
+                            throw invalid("--project", "requires exactly one project path");
+                        arguments.Project = fs::absolute(fs::u8path(value)).lexically_normal();
+                    }
                 return arguments;
+            }
             if (benchmark.Scene.empty())
                 throw invalid(firstBenchmarkFlag, "requires --benchmark");
             if (benchmark.SceneCamera && benchmark.Scene == Benchmark::ComplexScene)

@@ -1,25 +1,27 @@
 #include <imgui.h>
 #include <imgui_internal.h>
-#include "Panels/PanelFocus.h"
 #include <cstring>
+#include <GLFW/glfw3.h>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/Input/Input.h"
-#include "Kans3D/Script/ScriptInput.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/Project/RecentProjects.h"
+#include "Kans3D/Script/ScriptInput.h"
 #include "Components/ComponentEditors.h"
 #include "EditorLayer.h"
-#include "Kans3D/ImGui/OffscreenSession.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "KansEditorCore/Launcher/ProjectGrid.h"
+#include "Panels/FileDropTargets.h"
+#include "Panels/PanelFocus.h"
 #include "UI/BloomSettingsWidget.h"
-#include "UI/EditorIcons.h"
-#include "UI/PropertyGrid.h"
 #include "UI/ClusterStatistics.h"
-#include "UI/Widgets.h"
+#include "UI/EditorIcons.h"
 #include "UI/MainWindowCommands.h"
+#include "UI/PropertyGrid.h"
+#include "UI/Widgets.h"
 
 // Editor window layout: menu bar, main toolbar, dock space with the panels, and
 // the viewport with its overlay toolbar.
@@ -290,8 +292,29 @@ namespace Kans
 
     // ------------------------------------------------------------------ frame
 
+    static void ReceiveFiles(GLFWwindow* window, int count, const char** paths)
+    {
+        auto* viewport = ImGui::FindViewportByPlatformHandle(window);
+        if (!viewport)
+            return;
+        double x, y;
+        glfwGetCursorPos(window, &x, &y);
+        FileDropTargets::Paths files;
+        for (int i = 0; i < count; ++i)
+            files.push_back(std::filesystem::u8path(paths[i]));
+        if (!FileDropTargets::Receive(
+                viewport->ID, {viewport->Pos.x + float(x), viewport->Pos.y + float(y)}, std::move(files)))
+            CORE_WARN("Drop files on a folder, the Content Browser, Hierarchy or Viewport.");
+    }
+
     void EditorLayer::OnImGuiRender()
     {
+        FileDropTargets::Targets.clear();
+        if (const char* backend = ImGui::GetIO().BackendPlatformName;
+            backend && std::string_view(backend).find("imgui_impl_glfw") == 0)
+            for (auto* viewport : ImGui::GetPlatformIO().Viewports)
+                if (auto* window = static_cast<GLFWwindow*>(viewport->PlatformHandle))
+                    glfwSetDropCallback(window, ReceiveFiles);
         KANS_PROFILE_FUNCTION();
         if (!m_Startup.Finished())
         {
@@ -399,6 +422,7 @@ namespace Kans
                                    m_Viewport ? &m_Viewport->GetLastResult().FrameStats : nullptr,
                                    previous.Frame ? &previous : nullptr);
         }
+        DrawFileConflicts();
         if (m_PlayErrorNotification)
         {
             ImGui::OpenPopup("Play stopped after an error");

@@ -123,10 +123,11 @@ namespace Kans
     bool operator==(const EditorPreferences& a, const EditorPreferences& b)
     {
         return a.Mode == b.Mode && a.NewWindowResolution == b.NewWindowResolution && a.EditorTools == b.EditorTools &&
-               a.AutoBuildScripts == b.AutoBuildScripts && a.ScriptEditor == b.ScriptEditor &&
-               a.ScriptCommand == b.ScriptCommand && a.CentreNewWindow == b.CentreNewWindow &&
-               a.NewWindowPosition == b.NewWindowPosition && a.VfxSolidBackground == b.VfxSolidBackground &&
-               a.VfxBackground == b.VfxBackground && SameGrid(a.Grid, b.Grid) && a.DrawerHeights == b.DrawerHeights &&
+               a.AutoImportAssets == b.AutoImportAssets && a.AutoBuildScripts == b.AutoBuildScripts &&
+               a.ScriptEditor == b.ScriptEditor && a.ScriptCommand == b.ScriptCommand &&
+               a.CentreNewWindow == b.CentreNewWindow && a.NewWindowPosition == b.NewWindowPosition &&
+               a.VfxSolidBackground == b.VfxSolidBackground && a.VfxBackground == b.VfxBackground &&
+               SameGrid(a.Grid, b.Grid) && a.DrawerHeights == b.DrawerHeights &&
                a.AssetEditorOpen == b.AssetEditorOpen && a.AssetEditorLastHosts == b.AssetEditorLastHosts;
     }
 
@@ -182,6 +183,7 @@ namespace Kans
             auto& p = m_Preferences;
             Read(root,"EditorTools",p.EditorTools);
             Read(root,"AutoBuildScripts",p.AutoBuildScripts);
+            Read(root, "AutoImportAssets", p.AutoImportAssets);
             Read(root,"ScriptEditor",p.ScriptEditor);
             Read(root,"ScriptCommand",p.ScriptCommand);
             if (const auto play = root["Play"]; play && play.IsMap())
@@ -279,6 +281,7 @@ namespace Kans
             out << YAML::BeginMap << YAML::Key << "Version" << YAML::Value << Version;
             out << YAML::Key << "EditorTools" << YAML::Value << p.EditorTools;
             out << YAML::Key << "AutoBuildScripts" << YAML::Value << p.AutoBuildScripts;
+            out << YAML::Key << "AutoImportAssets" << YAML::Value << p.AutoImportAssets;
             out << YAML::Key << "ScriptEditor" << YAML::Value << p.ScriptEditor;
             out << YAML::Key << "ScriptCommand" << YAML::Value << p.ScriptCommand;
             out << YAML::Key << "Play" << YAML::Value << YAML::BeginMap;

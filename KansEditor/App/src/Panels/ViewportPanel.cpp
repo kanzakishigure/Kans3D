@@ -1,27 +1,27 @@
 #include "ViewportPanel.h"
-#include "Panels/PanelFocus.h"
-#include "../CaptureControls.h"
-#include "Components/ComponentEditors.h"
-#include "VolumeShell.h"
-#include "LightHelpers.h"
-#include <glm/gtc/packing.hpp>
-#include "Kans3D/Renderer/Renderer.h"
-#include "Kans3D/Renderer/Lighting/DynamicGI.h"
-#include "Kans3D/RHI/Backend.h"
 #include <imgui_internal.h>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/packing.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Core/Input/Input.h"
 #include "Kans3D/Core/Math/Math.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/RHI/Backend.h"
+#include "Kans3D/Renderer/Lighting/DynamicGI.h"
 #include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/Components.h"
-#include "KansEditorCore/EntityNames.h"
+#include "../CaptureControls.h"
+#include "Components/ComponentEditors.h"
+#include "FileDropTargets.h"
 #include "KansEditorCore/Audio/AudioEditing.h"
 #include "KansEditorCore/DropPlacement.h"
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/Gizmo/ViewCube.h"
+#include "LightHelpers.h"
+#include "Panels/PanelFocus.h"
 #include "UI/BloomSettingsWidget.h"
 #include "UI/EditorIcons.h"
 #include "UI/MaterialSlotRow.h"
@@ -29,6 +29,7 @@
 #include "UI/PlayWindow.h"
 #include "UI/PropertyGrid.h"
 #include "UI/Widgets.h"
+#include "VolumeShell.h"
 
 namespace Kans
 {
@@ -468,6 +469,13 @@ namespace Kans
 
     void ViewportPanel::AcceptDrop()
     {
+        if (OutsideDrop)
+            FileDropTargets::Add({m_Min, m_Max}, [this](auto files, ImVec2 point) {
+                std::optional<glm::vec3> position;
+                if (!UsesSceneCamera())
+                    position = DropPosition(point, {});
+                OutsideDrop(std::move(files), position);
+            });
         if (!ImGui::BeginDragDropTarget())
         {
             m_DragFile.clear();

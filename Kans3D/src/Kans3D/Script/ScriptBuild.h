@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -11,6 +12,11 @@ namespace Kans
     class ScriptBuild
     {
     public:
+        static std::filesystem::path FindSdk(const std::filesystem::path&              directory,
+                                             const std::map<std::string, std::string>& environment,
+                                             const std::vector<std::filesystem::path>& defaults,
+                                             unsigned                                  major,
+                                             std::string&                              error);
         enum class Step
         {
             Restoring,

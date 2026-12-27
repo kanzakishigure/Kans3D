@@ -272,12 +272,30 @@ namespace Kans
             expected.begin(), expected.end(), [this](SourceAssetID source) { return m_Referenced.count(source) != 0; }));
     }
 
+    void SceneAssetImportQueue::UpdateBackground(const AssetFolderWatch::Change& change)
+    {
+        for (const auto& path : change.Removed)
+            m_Background.erase(CanonicalFile(path));
+        for (const auto& [path, stamp] : change.Modified)
+            if (auto found = m_Background.find(CanonicalFile(path)); found != m_Background.end())
+                found->second = stamp;
+    }
+
+    void SceneAssetImportQueue::Background(const std::vector<std::filesystem::path>& files)
+    {
+        for (const auto& file : files)
+            if (!Requested(file))
+                if (const auto stamp = AssetFolderWatch::Revision(file))
+                    m_Background.insert_or_assign(CanonicalFile(file), *stamp);
+    }
+
     void SceneAssetImportQueue::Request(const std::vector<std::filesystem::path>& files)
     {
         for (const auto& file : files)
             if (!Requested(file))
             {
                 m_Requests.push_back(CanonicalFile(file));
+                m_Background.erase(m_Requests.back());
                 m_RequestErrors.erase(m_Requests.back());
             }
     }
@@ -358,7 +376,7 @@ namespace Kans
             if (auto error = std::get_if<AssetError>(&collected))
                 return *error;
         }
-        if (m_AutoImports.empty())
+        if (m_AutoImports.empty() && (m_Background.empty() || m_ProjectRead))
             return std::monostate {};
         if (std::get<EditorAssetImportSnapshot>(snapshot).State == EditorAssetImportState::Building)
             return std::monostate {};
@@ -367,19 +385,35 @@ namespace Kans
         for (const auto& record : service.GetRuntimeAssetRegistry()->GetAllProducts())
             if (record.Target == EditorAssetTarget)
                 published.insert(record.Metadata.assetID.GetSourceID());
+        for (auto it = m_Background.begin(); m_AutoImports.empty() && !m_ProjectRead && it != m_Background.end();)
+        {
+            if (AssetFolderWatch::Revision(it->first) != it->second)
+            {
+                ++it; // The watch will report the settled revision.
+                continue;
+            }
+            const auto file = it->first;
+            it              = m_Background.erase(it);
+            auto source     = FindSource(service, file);
+            if (auto* error = std::get_if<AssetError>(&source))
+                return *error;
+            const auto id = std::get<SourceAssetMetadata>(source).sourceAssetID;
+            if (!published.count(id) && m_AutoImported.insert(id).second)
+                m_AutoImports.push_back(id);
+        }
         while (!m_AutoImports.empty())
         {
-            const auto source = m_AutoImports.front();
+            const auto id = m_AutoImports.front();
             m_AutoImports.pop_front();
-            if (published.count(source))
+            if (published.count(id))
                 continue;
             AssetBuildOptions options;
             options.Target = EditorAssetTarget;
-            auto started   = service.Start(source, options);
+            auto started   = service.Start(id, options);
             if (const auto* error = std::get_if<AssetError>(&started))
-                m_Failures[source] = error->Message;
+                m_Failures[id] = error->Message;
             else
-                Started(service, source);
+                Started(service, id);
             return started;
         }
         return std::monostate {};

@@ -189,8 +189,12 @@ namespace Kans::Player
                     const auto found = files.find(input);
                     return found == files.end() ? fs::path {} : found->second.second;
                 };
-                if (!RestoreModelBindings(inputs, build, scannedPath))
-                    throw std::runtime_error(inputs.SourceFile.u8string() + ": a model input has moved");
+                if (inputs.Importer.Name == "ModelImporter")
+                {
+                    if (!CurrentModelBuild(inputs, build, scannedPath, options, *registry, digests))
+                        report(needed, inputs.SourceFile.u8string());
+                    continue;
+                }
                 const bool vfx = inputs.Importer.Name == "VfxImporter" && inputs.SourceFile.extension() != ".vfxfield";
                 if (vfx && !build.SourceInputs.empty() && !modules)
                 {
@@ -219,22 +223,6 @@ namespace Kans::Player
                 key.Sources.insert(key.Sources.end(), embedded.begin(), embedded.end());
                 if (Require(ComputeImportFingerprint(key), inputs.SourceFile) == build.Fingerprint)
                     continue;
-                // Transitional catalogs hashed the texture paths but did not save them.
-                // Recover that key from the scanned ID index without touching the model.
-                if (!build.Bindings && key.Importer == "ModelImporter")
-                {
-                    for (auto product : build.ProductInputs)
-                        if (registry->Find(product, spec.Target)->Metadata.Type == AssetType::Texture)
-                        {
-                            const auto path = scannedPath(product.GetSourceID());
-                            if (!path.empty())
-                                key.ProductPaths.emplace(
-                                    path.lexically_relative(inputs.SourceFile.parent_path()).generic_u8string(),
-                                    product);
-                        }
-                    if (Require(ComputeImportFingerprint(key), inputs.SourceFile) == build.Fingerprint)
-                        continue;
-                }
 
                 // Recheck with the published include digests to distinguish an engine-only
                 // update from a simultaneous edit to the project or importer.

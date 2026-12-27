@@ -91,9 +91,12 @@ namespace Kans
     };
 
     // Validate against the scanned sidecars. Never open a path supplied by the catalog.
-    bool RestoreModelBindings(AssetBuildInputs&                                          inputs,
-                              const ProductBuildRecord&                                  build,
-                              const std::function<std::filesystem::path(SourceAssetID)>& sourcePath);
+    bool CurrentModelBuild(AssetBuildInputs&                                          inputs,
+                           const ProductBuildRecord&                                  build,
+                           const std::function<std::filesystem::path(SourceAssetID)>& sourcePath,
+                           const AssetBuildOptions&                                   options,
+                           const AssetRegistry&                                       registry,
+                           FileDigestCache&                                           digests);
 
     std::variant<ImportFingerprintInput, AssetError> PrepareImportKey(
         const AssetBuildInputs& inputs, const AssetBuildOptions& options,

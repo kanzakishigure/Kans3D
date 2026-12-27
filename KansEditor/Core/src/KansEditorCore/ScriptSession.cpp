@@ -228,6 +228,11 @@ namespace Kans
                 for (auto& d : result.Diagnostics)
                     if (d.Severity == "error")
                     {
+                        if (d.Code == "SDK")
+                        {
+                            FirstError = d.Message.substr(0, d.Message.find(": "));
+                            break;
+                        }
                         FirstError = d.File.filename().u8string() + "(" + std::to_string(d.Line) + ") " + d.Code + " " +
                                      d.Message;
                         break;
@@ -272,6 +277,8 @@ namespace Kans
             return "Compiling scripts (Play waiting)";
         if (Building() || (m_Dirty && m_Auto))
             return "Compiling scripts...";
+        if (m_Errors && FirstError.rfind(".NET SDK ", 0) == 0)
+            return FirstError;
         if (m_Errors)
             return std::to_string(m_Errors) + (m_Errors == 1 ? " script error" : " script errors");
         if (m_Reload)

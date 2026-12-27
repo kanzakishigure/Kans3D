@@ -1,45 +1,44 @@
-#include "KansEditorCore/AssetChoiceNames.h"
-#include "CaptureControls.h"
-#include "Components/ComponentEditors.h"
-#include "UI/PropertyGrid.h"
-#include <fstream>
 #include <imgui.h>
 #include <algorithm>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
-#include <utility>
 #include <set>
+#include <utility>
 #include "Kans3D/Asset/Importer/MaterialSource.h"
-#include "KansEditorCore/SurfaceShaderTemplate.h"
 #include "Kans3D/Asset/Storage/AssetProvider.h"
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Project/ProjectThumbnail.h"
 #include "Kans3D/Project/RecentProjects.h"
+#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
+#include "CaptureControls.h"
 #include "Components/ComponentEditors.h"
 #include "Components/ReflectionProbeBake.h"
-#include "Kans3D/Renderer/Renderer.h"
-#include "Kans3D/Renderer/RenderWorld.h"
 #include "EditorLayer.h"
-#include "Kans3D/ImGui/OffscreenSession.h"
 #include "KansEditorCore/Animation/ActionMarkerEditing.h"
+#include "KansEditorCore/AssetChoiceNames.h"
 #include "KansEditorCore/Audio/AudioAttenuationEditing.h"
 #include "KansEditorCore/Audio/AudioEditing.h"
 #include "KansEditorCore/Audio/AudioEventEditing.h"
 #include "KansEditorCore/Audio/MusicSetEditing.h"
 #include "KansEditorCore/Components/MaterialAssignment.h"
 #include "KansEditorCore/Components/ParticleSystemEditing.h"
+#include "KansEditorCore/EntityCreation.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
+#include "KansEditorCore/SurfaceShaderTemplate.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/AssetChoiceRow.h"
 #include "UI/EditorIcons.h"
 #include "UI/Picker.h"
+#include "UI/PropertyGrid.h"
 
 namespace Kans
 {
@@ -944,6 +943,142 @@ namespace Kans
         return std::nullopt;
     }
 
+    void EditorLayer::CancelFileDrops()
+    {
+        if (!m_OutsideFiles.empty() || !m_FilePlacements.empty() || !m_Drops.empty() || !m_PendingAudio.empty() ||
+            m_PendingPlacement)
+            CORE_WARN("The scene closed before the file drop finished. Files already copied stay in the project.");
+        m_OutsideFiles.clear();
+        m_FilePlacements.clear();
+    }
+
+    void EditorLayer::DrawFileConflicts()
+    {
+        constexpr const char* title = "Files already exist##Browser";
+        if (!m_OutsideFiles.empty() && !m_OutsideFiles.front().Conflicts.empty() && !ImGui::IsPopupOpen(title))
+            ImGui::OpenPopup(title);
+        if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+        if (m_OutsideFiles.empty() || m_OutsideFiles.front().Conflicts.empty())
+            ImGui::CloseCurrentPopup();
+        else
+        {
+            auto& drop = m_OutsideFiles.front();
+            ImGui::TextUnformatted("Replace matching files, keep both copies or skip these names?");
+            ImGui::BeginChild("Names", {420, 120});
+            for (const auto& path : drop.Conflicts)
+                ImGui::TextUnformatted(path.filename().u8string().c_str());
+            ImGui::EndChild();
+            auto answer = [&](Browser::DropChoice choice) {
+                drop.Choice = choice;
+                drop.Conflicts.clear();
+                ImGui::CloseCurrentPopup();
+            };
+            if (ImGui::Button("Replace"))
+                answer(Browser::DropChoice::Replace);
+            ImGui::SameLine();
+            if (ImGui::Button("Keep both"))
+                answer(Browser::DropChoice::KeepBoth);
+            ImGui::SetItemDefaultFocus();
+            ImGui::SameLine();
+            if (ImGui::Button("Skip") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+                answer(Browser::DropChoice::Skip);
+        }
+        ImGui::EndPopup();
+    }
+
+    void EditorLayer::ProcessFileDrops()
+    {
+        if (!m_AssetImports || !m_ActiveScene || (m_OutsideFiles.empty() && m_FilePlacements.empty()))
+            return;
+        auto snapshot = m_AssetImports->GetSnapshot();
+        if (auto* failure = std::get_if<AssetError>(&snapshot))
+            return Record(*failure);
+        if (std::get<EditorAssetImportSnapshot>(snapshot).State == EditorAssetImportState::Building)
+            return;
+        if (!m_FilePlacements.empty() && !m_Play.IsActive())
+        {
+            const auto& batch = m_FilePlacements.front();
+            if (std::none_of(batch.Files.begin(), batch.Files.end(), [this](const auto& file) {
+                    return m_SceneAssetImports.Requested(file);
+                }))
+            {
+                PlaceImported(batch);
+                m_FilePlacements.pop_front();
+            }
+        }
+        if (m_OutsideFiles.empty() || !m_OutsideFiles.front().Conflicts.empty())
+            return;
+        auto& drop   = m_OutsideFiles.front();
+        auto  result = m_ContentBrowserPanel.Operations().Drop(
+            drop.Files, drop.Directory, drop.Scene, m_Play.IsActive(), drop.Choice);
+        if (const auto* failure = std::get_if<AssetError>(&result))
+            Record(*failure);
+        else
+        {
+            auto& files = std::get<Browser::FileDrop>(result);
+            if (!files.Conflicts.empty())
+            {
+                drop.Conflicts = std::move(files.Conflicts);
+                return;
+            }
+            if (!files.Unsupported.empty())
+            {
+                std::string message = "No importer for";
+                for (const auto& extension : files.Unsupported)
+                    message += " " + extension;
+                Record(AssetError {AssetErrorCode::InvalidArgument, message});
+            }
+            if (!files.Selected.empty())
+                m_ContentBrowserPanel.SelectDrop(drop.Directory, files.Selected);
+            m_SceneAssetImports.Request(files.Imports);
+            if (!files.Place.empty())
+            {
+                drop.Files = std::move(files.Place);
+                m_FilePlacements.push_back(std::move(drop));
+            }
+        }
+        m_OutsideFiles.pop_front();
+    }
+
+    void EditorLayer::PlaceImported(const OutsideFiles& batch)
+    {
+        const auto parent = m_ActiveScene->GetEntityByUUID(batch.Parent);
+        if (batch.Parent && !parent)
+            return Record(AssetError {AssetErrorCode::NotFound, "The parent for the dropped files was deleted."});
+        std::vector<DroppedAsset> assets;
+        for (const auto& file : batch.Files)
+        {
+            const auto  kind  = Browser::KindOf(file, false);
+            const auto  type  = kind == Browser::AssetKind::Model ? AssetType::Model :
+                                kind == Browser::AssetKind::Audio ? AssetType::AudioClip :
+                                kind == Browser::AssetKind::Video ? AssetType::VideoClip :
+                                                                    AssetType::Texture;
+            const auto* build = m_AssetImports->LastBuild(file);
+            const auto  id    = FindPublished(file, type);
+            if (!id.IsValid() || (build && build->Failed))
+            {
+                Record(AssetError {AssetErrorCode::InvalidData,
+                                   "Cannot place " + file.filename().u8string() +
+                                       (build ? ": " + build->Status : ". Check the import in the Console.")});
+                continue;
+            }
+            if (file.extension() == ".hdr")
+            {
+                PlaceAsset(file, parent, batch.Position);
+                continue;
+            }
+            assets.push_back({type, id, file.stem().u8string()});
+        }
+        const auto placed = PlaceDroppedAssets(*m_ActiveScene, m_History, parent, batch.Position, assets);
+        if (!placed.empty())
+        {
+            m_HierarchyPanel.SetSelected(placed.front());
+            for (size_t i = 1; i < placed.size(); ++i)
+                m_HierarchyPanel.ToggleSelected(placed[i]);
+        }
+    }
+
     void EditorLayer::PlaceAsset(const std::filesystem::path& file, Entity parent, std::optional<glm::vec3> position)
     {
         if (!m_AssetImports || !m_ActiveScene)
@@ -1008,6 +1143,18 @@ namespace Kans
     void EditorLayer::DropAssets(const std::filesystem::path& file, Entity parent, std::optional<glm::vec3> position)
     {
         const auto files = m_ContentBrowserPanel.Dragged(file);
+        if (files.size() == 1 && file.extension() == ".hdr")
+            return PlaceAsset(file, parent, position);
+        if (!m_Play.IsActive() && std::all_of(files.begin(), files.end(), [](const auto& item) {
+                const auto kind = Browser::KindOf(item, false);
+                return kind == Browser::AssetKind::Texture || kind == Browser::AssetKind::Video ||
+                       kind == Browser::AssetKind::Model || kind == Browser::AssetKind::Audio;
+            }))
+        {
+            m_SceneAssetImports.Request(files);
+            m_FilePlacements.push_back({files, {}, true, parent ? parent.GetUUID() : UUID(0), position});
+            return;
+        }
         if (files.size() == 1)
             return PlaceAsset(file, parent, position);
         std::vector<std::filesystem::path> imported;
@@ -1166,8 +1313,25 @@ namespace Kans
     {
         if (!m_AssetImports)
             return;
+        if (!m_Preferences.Get().AutoImportAssets)
+            m_SceneAssetImports.ClearBackground();
         if (const auto change = m_AssetFolder.Poll())
         {
+            if (m_Preferences.Get().AutoImportAssets && !change.Added.empty())
+            {
+                auto importers = m_AssetImports->CreateImporters();
+                if (const auto* failure = std::get_if<AssetError>(&importers))
+                    Record(*failure);
+                else
+                {
+                    std::vector<std::filesystem::path> files;
+                    for (const auto& file : change.Added)
+                        if (std::get<ImporterRegistry>(importers).Supports(file))
+                            files.push_back(file);
+                    m_SceneAssetImports.Background(files);
+                }
+            }
+            m_SceneAssetImports.UpdateBackground(change);
             // The script session lists the folder again with the browser.
             m_ContentBrowserPanel.Refresh();
             const auto isScript = [](const std::filesystem::path& file) { return file.extension() == ".cs"; };
@@ -1608,17 +1772,7 @@ namespace Kans
             for (const auto& metadata : *list)
                 if (metadata.sourceAssetID == source)
                     name = metadata.Path.GetPath().stem().u8string();
-        // The instance's parts appear once the prefab system has the prefab's data.
-        auto entity = m_ActiveScene->InstantiatePrefab(model, {}, parent);
-        entity.GetComponent<TagComponent>().Tag = name;
-        if (position)
-        {
-            // Keep the model's world position under the parent.
-            glm::mat4 world = m_ActiveScene->GetWorldTransform(entity);
-            world[3]        = glm::vec4(*position, 1.0f);
-            m_ActiveScene->SetWorldTransform(entity, world);
-        }
-        m_HierarchyPanel.SetSelected(entity);
+        m_HierarchyPanel.SetSelected(PlaceModel(*m_ActiveScene, model, name, parent, position));
     }
 
     static Bounds SceneViewBounds(Scene& scene)
@@ -1713,6 +1867,7 @@ namespace Kans
             m_Play.Discard(*m_ActiveScene);
             m_ActiveScene->SetAudioEngine(nullptr); // The new scene takes it on the next update.
         }
+        CancelFileDrops();
         // A pending assignment belongs to this edit scene, even when the next one reuses its UUIDs.
         m_PropertiesPanel.ClearPendingPicks();
         m_SceneSettingsPanel.ResetScene();
@@ -1913,7 +2068,7 @@ namespace Kans
 
     void EditorLayer::StartNextAutoImport()
     {
-        if (m_AssetImports && !m_PendingPlacement)
+        if (m_AssetImports && !m_PendingPlacement && !m_RegisterSources)
             Record(m_SceneAssetImports.StartNext(*m_AssetImports));
         ImportVfxAssets();
         // What is still to be imported is no failure of the scene.

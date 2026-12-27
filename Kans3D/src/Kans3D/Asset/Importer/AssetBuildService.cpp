@@ -148,28 +148,71 @@ namespace Kans
         }
     } // namespace
 
-    bool RestoreModelBindings(AssetBuildInputs&                             inputs,
-                              const ProductBuildRecord&                     build,
-                              const std::function<fs::path(SourceAssetID)>& sourcePath)
+    bool CurrentModelBuild(AssetBuildInputs&                             inputs,
+                           const ProductBuildRecord&                     build,
+                           const std::function<fs::path(SourceAssetID)>& sourcePath,
+                           const AssetBuildOptions&                      options,
+                           const AssetRegistry&                          registry,
+                           FileDigestCache&                              digests)
     {
-        if (!build.Bindings)
-            return true;
         const auto directory = inputs.SourceFile.parent_path();
-        for (const auto& [path, id] : build.Bindings->Sources)
+        if (build.Bindings && !build.Bindings->Complete)
+            return false;
+        for (auto id : build.SourceInputs)
         {
-            const auto current = sourcePath(id);
-            if (current.empty() || current.lexically_relative(directory).generic_u8string() != path)
+            const auto file = sourcePath(id);
+            if (file.empty())
                 return false;
-            inputs.SourceInputs.emplace(current, id);
+            if (build.Bindings)
+            {
+                const auto& paths = build.Bindings->Sources;
+                const auto  found = paths.find(file.lexically_relative(directory).generic_u8string());
+                if (found == paths.end() || found->second != id)
+                    return false;
+            }
+            inputs.SourceInputs.emplace(file, id);
         }
-        for (const auto& [path, id] : build.Bindings->Products)
+        for (auto id : build.ProductInputs)
         {
-            const auto current = sourcePath(id.GetSourceID());
-            if (current.empty() || current.lexically_relative(directory).generic_u8string() != path)
+            const auto record = registry.Find(id, options.Target);
+            if (!record)
                 return false;
-            inputs.ProductsBySource.emplace(current, id);
+            if (record->Metadata.Type != AssetType::Texture)
+                continue;
+            const auto file = sourcePath(id.GetSourceID());
+            if (file.empty())
+                return false;
+            if (build.Bindings)
+            {
+                const auto& paths = build.Bindings->Products;
+                const auto  found = paths.find(file.lexically_relative(directory).generic_u8string());
+                if (found == paths.end() || found->second != id)
+                    return false;
+            }
+            inputs.ProductsBySource.emplace(file, id);
         }
-        return true;
+        if (build.Bindings && (build.Bindings->Products.size() != inputs.ProductsBySource.size() ||
+                               build.Bindings->Sources.size() != inputs.SourceInputs.size()))
+            return false;
+        for (const auto& [id, stamp] : build.Files)
+            digests.Seed(sourcePath(id), stamp);
+        inputs.ProductInputs = build.ProductInputs;
+        auto  prepared       = PrepareImportKey(inputs, options, registry, digests);
+        auto* key            = std::get_if<ImportFingerprintInput>(&prepared);
+        if (!key)
+            return false;
+        auto matches = [&] {
+            const auto  fingerprint = ComputeImportFingerprint(*key);
+            const auto* value       = std::get_if<std::string>(&fingerprint);
+            return value && *value == build.Fingerprint;
+        };
+        if (matches())
+            return true;
+        // Before paths were part of the key, catalogs recorded only the input IDs.
+        if (build.Bindings || key->ProductPaths.empty())
+            return false;
+        key->ProductPaths.clear();
+        return matches();
     }
 
     std::variant<ImportFingerprintInput, AssetError> PrepareImportKey(

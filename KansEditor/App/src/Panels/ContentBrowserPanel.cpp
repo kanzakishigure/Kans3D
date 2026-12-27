@@ -1,5 +1,3 @@
-#include "../CaptureControls.h"
-#include "Panels/PanelFocus.h"
 #include "ContentBrowserPanel.h"
 #include <imgui_internal.h>
 #include <algorithm>
@@ -11,10 +9,13 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "../CaptureControls.h"
+#include "FileDropTargets.h"
 #include "KansEditorCore/Audio/AudioEditing.h"
 #include "KansEditorCore/Audio/AudioSpatialEditing.h"
 #include "KansEditorCore/EditorResources.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
+#include "Panels/PanelFocus.h"
 #include "UI/EditorIcons.h"
 #include "UI/EditorMenus.h"
 #include "UI/PropertyGrid.h"
@@ -318,6 +319,11 @@ namespace Kans
 
     void ContentBrowserPanel::Bind(EditorAssetImportService* service)
     {
+        if (!m_MoveItems.empty() || !m_ExtensionItem.empty())
+            CORE_WARN("The project changed. The pending move or rename was cancelled.");
+        m_MoveItems.clear();
+        m_RelatedFiles.clear();
+        m_ExtensionItem.clear();
         m_Service = service;
         m_ServiceMounts.clear();
         m_Mounts.clear();
@@ -354,7 +360,11 @@ namespace Kans
     {
         Refresh();
         if (m_Service)
-            (void)m_Service->RefreshSources();
+        {
+            auto result = m_Service->RefreshSources();
+            if (const auto* failure = std::get_if<AssetError>(&result))
+                Report(*failure);
+        }
         // After the rescan, so the products refresh from the sources as they are now.
         if (m_RefreshProducts)
             m_RefreshProducts();
@@ -694,6 +704,7 @@ namespace Kans
         DrawContextMenus();
         DrawDeleteDialog();
         DrawExtensionDialog();
+        DrawMoveDialog();
         DrawNewAssetChoice();
     }
 
@@ -1182,6 +1193,10 @@ namespace Kans
     {
         ImGui::PushStyleColor(ImGuiCol_ChildBg, EditorTheme::Colors().Inset);
         ImGui::BeginChild("##Items", {0, m_ColumnHeight}, ImGuiChildFlags_AlwaysUseWindowPadding);
+        if (OutsideDrop)
+            FileDropTargets::Add(
+                ImGui::GetCurrentWindow()->InnerRect,
+                [this, directory = m_Current](auto files, ImVec2) { OutsideDrop(std::move(files), directory); });
         ImGui::PopStyleColor();
         if (m_Visible.empty())
         {
@@ -1555,6 +1570,9 @@ namespace Kans
 
     void ContentBrowserPanel::AcceptDrop(const fs::path& directory)
     {
+        if (OutsideDrop)
+            FileDropTargets::Add(GImGui->LastItemData.Rect,
+                                 [this, directory](auto files, ImVec2) { OutsideDrop(std::move(files), directory); });
         if (!ImGui::BeginDragDropTarget())
             return;
         if (const auto* payload = Kans::AcceptPanelDrop("asset_payload"))
@@ -2044,6 +2062,57 @@ namespace Kans
         }
     }
 
+    bool ContentBrowserPanel::AskMove(const std::vector<fs::path>& items, const fs::path& directory, bool rename)
+    {
+        auto related = m_Operations.Related(items);
+        if (auto* error = std::get_if<AssetError>(&related))
+        {
+            Report(*error);
+            return true;
+        }
+        m_RelatedFiles = std::get<std::vector<fs::path>>(std::move(related));
+        if (m_RelatedFiles.empty())
+            return false;
+        m_MoveItems     = items;
+        m_MoveDirectory = directory;
+        m_MoveForRename = rename;
+        return true;
+    }
+
+    void ContentBrowserPanel::DrawMoveDialog()
+    {
+        constexpr const char* title = "Move related files?##Browser";
+        if (!m_MoveItems.empty() && !ImGui::IsPopupOpen(title))
+            ImGui::OpenPopup(title);
+        if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+        ImGui::TextUnformatted("These files use relative paths. Moving them together keeps the links.");
+        if (m_MoveForRename)
+            ImGui::TextUnformatted("Renaming would break links. Keep the names and move to a folder instead.");
+        ImGui::Text("Folder: %s", m_MoveDirectory.filename().u8string().c_str());
+        ImGui::BeginChild("Related files", {460, 140});
+        for (const auto& file : m_RelatedFiles)
+            ImGui::TextUnformatted(file.lexically_relative(m_Root).generic_u8string().c_str());
+        ImGui::EndChild();
+        if (ImGui::Button("Move together"))
+        {
+            auto moved = m_Operations.MoveTogether(m_MoveItems, m_MoveDirectory, m_RelatedFiles);
+            if (const auto* failure = std::get_if<AssetError>(&moved))
+                Report(*failure);
+            else
+                SelectAfterChange(std::get<std::vector<fs::path>>(moved));
+            m_MoveItems.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+        {
+            m_MoveItems.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+
     void ContentBrowserPanel::DrawExtensionDialog()
     {
         constexpr const char* Title = "Change File Extension##Browser";
@@ -2290,6 +2359,9 @@ namespace Kans
 
     void ContentBrowserPanel::Rename(const fs::path& item, const std::string& name)
     {
+        if (Browser::ValidName(name) && item.filename() != fs::u8path(name) &&
+            AskMove({item}, item.parent_path() / fs::u8path(name).stem(), true))
+            return;
         auto renamed = m_Operations.Rename(item, name);
         if (const auto* error = std::get_if<AssetError>(&renamed))
             Report(*error);
@@ -2367,6 +2439,8 @@ namespace Kans
             if (Normal(item.parent_path()) != Normal(directory) && Normal(item) != Normal(directory))
                 moving.push_back(item);
         if (moving.empty())
+            return;
+        if (AskMove(moving, directory))
             return;
         auto moved = m_Operations.Move(moving, directory);
         if (const auto* error = std::get_if<AssetError>(&moved))

@@ -64,6 +64,7 @@ namespace Kans
         }
         if (PropertyGrid::BeginGroup("Scripts"))
         {
+            PropertyGrid::Checkbox("Import new assets", p.AutoImportAssets, &defaults.AutoImportAssets);
             PropertyGrid::Checkbox("Build scripts automatically", p.AutoBuildScripts, &defaults.AutoBuildScripts);
             const char* choices[] = {"VS Code", "Visual Studio", "Rider", "Custom"};
             int selected = 0;

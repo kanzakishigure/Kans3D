@@ -46,6 +46,7 @@ namespace Kans
         std::vector<std::string>                Order, Diagnostics;
     };
     std::filesystem::path EnginePluginDirectory();
+    std::filesystem::path EnginePluginDirectory(const std::filesystem::path& executableDirectory);
     PluginResolution      DiscoverPlugins(const std::filesystem::path&       engineRoot,
                                           const std::filesystem::path&       projectRoot,
                                           const std::map<std::string, bool>& overrides     = {},

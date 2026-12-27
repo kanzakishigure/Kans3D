@@ -4,6 +4,8 @@
 #include "Kans3D/Scene/ComponentRegistry.h"
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/UI/UIComponents.h"
+#include "Audio/AudioEditing.h"
+#include "SceneHistory.h"
 namespace Kans
 {
     namespace ComponentEditors
@@ -46,6 +48,48 @@ namespace Kans
             scene.SetWorldTransform(entity, world);
         }
         return entity;
+    }
+
+    Entity
+    PlaceModel(Scene& scene, AssetID model, const std::string& name, UUID parent, std::optional<glm::vec3> position)
+    {
+        auto entity                             = scene.InstantiatePrefab(model, {}, parent);
+        entity.GetComponent<TagComponent>().Tag = name;
+        if (position)
+        {
+            auto world = scene.GetWorldTransform(entity);
+            world[3]   = glm::vec4(*position, 1.0f);
+            scene.SetWorldTransform(entity, world);
+        }
+        return entity;
+    }
+
+    std::vector<Entity> PlaceDroppedAssets(Scene&                           scene,
+                                           SceneHistory&                    history,
+                                           Entity                           parent,
+                                           std::optional<glm::vec3>         position,
+                                           const std::vector<DroppedAsset>& assets)
+    {
+        std::vector<Entity> placed;
+        for (const auto& asset : assets)
+        {
+            if (asset.Type == AssetType::Model)
+                placed.push_back(
+                    PlaceModel(scene, asset.ID, asset.Name, parent ? parent.GetUUID() : UUID(0), position));
+            else if (asset.Type == AssetType::AudioClip)
+                placed.push_back(AudioEditing::PlaceAudioSource(scene, asset.ID, asset.Name, parent, position));
+            else
+            {
+                auto entity = PlaceEntity(scene, asset.Name, parent, position);
+                if (asset.Type == AssetType::VideoClip)
+                    entity.AddComponent<VideoPlayerComponent>().Clip = asset.ID;
+                else
+                    entity.AddComponent<SpriteRendererComponent>().Texture = asset.ID;
+                placed.push_back(entity);
+            }
+        }
+        history.Record(scene);
+        return placed;
     }
 
     void ResetEditorText(Entity e)

@@ -1,12 +1,14 @@
 #include "EditorLayer.h"
-#include "CaptureControls.h"
-#include "Kans3D/ImGui/OffscreenSession.h"
-#include "UI/MainWindowCommands.h"
 #include <imgui.h>
 #include <filesystem>
+#include <GLFW/glfw3.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include "Kans3D/ImGui/OffscreenSession.h"
+#include "CaptureControls.h"
 #include "KansEditorCore/Components/MaterialAssignment.h"
+#include "Panels/FileDropTargets.h"
+#include "UI/MainWindowCommands.h"
 
 // TestInclude
 #include "Kans3D/Audio/AudioSystem.h"
@@ -209,6 +211,17 @@ namespace Kans
                                                         "Editor/ViewState.yaml");
         m_ViewState->Load();
         m_ViewportPanel.ApplyViewOptions(m_ViewState->Options());
+        m_ContentBrowserPanel.OutsideDrop = [this](auto files, const auto& directory) {
+            m_OutsideFiles.push_back({std::move(files), directory});
+        };
+        m_HierarchyPanel.OutsideDrop = [this](auto files, UUID parent) {
+            m_OutsideFiles.push_back(
+                {std::move(files), m_ContentBrowserPanel.GetCurrentFolder(), !m_Play.IsActive(), parent});
+        };
+        m_ViewportPanel.OutsideDrop = [this](auto files, auto position) {
+            m_OutsideFiles.push_back(
+                {std::move(files), m_ContentBrowserPanel.GetCurrentFolder(), !m_Play.IsActive(), 0, position});
+        };
         m_ViewportPanel.SetFileDropCallback(
             [this](const std::filesystem::path& file, std::optional<glm::vec3> position) {
                 if (file.extension() == ".kans")
@@ -268,6 +281,13 @@ namespace Kans
         m_TimelinePanel.EndTake("Scene closed.");
         if (!OffscreenSession::Current) SaveViewState(); // Before play mode is discarded and the viewport unbound.
         m_Titlebar.Detach();
+        CancelFileDrops();
+        FileDropTargets::Targets.clear();
+        if (const char* backend = ImGui::GetIO().BackendPlatformName;
+            backend && std::string_view(backend).find("imgui_impl_glfw") == 0)
+            for (auto* viewport : ImGui::GetPlatformIO().Viewports)
+                if (auto* window = static_cast<GLFWwindow*>(viewport->PlatformHandle))
+                    glfwSetDropCallback(window, nullptr);
         PlatformWindowFrames::Uninstall();
         if (m_Placements)
             m_Placements->Remember(Application::Get().GetWindow().GetPlacement());
@@ -466,6 +486,7 @@ namespace Kans
         }
 
         PumpProbeBake();
+        ProcessFileDrops();
         PlaceNextDrop();
         Record(m_Controllers.StartNextBuild());
         StartNextAutoImport();

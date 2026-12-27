@@ -32,6 +32,9 @@ namespace Kans
         Requirement Require(EditorAssetImportService& service, const std::vector<AssetID>& missing);
         // Files the user asked to import, in this order and before the assets of scenes, also those that are
         // published already. Works while an import runs: they follow it. Cancelling one drops the rest.
+        void Background(const std::vector<std::filesystem::path>& files);
+        void UpdateBackground(const AssetFolderWatch::Change& change);
+        void ClearBackground() { m_Background.clear(); }
         void Request(const std::vector<std::filesystem::path>& files);
         // Whether a requested file still waits for its import.
         bool Requested(const std::filesystem::path& file) const;
@@ -48,8 +51,8 @@ namespace Kans
         std::set<SourceAssetID> Expected(const EditorAssetImportService& service);
         // How many of them the scene of the last Collect uses.
         size_t                                   PendingOfScene(const EditorAssetImportService& service);
-        size_t                                   PendingCount() const { return m_Requests.size() + m_AutoImports.size(); }
-        bool                                     Empty() const { return m_Requests.empty() && m_AutoImports.empty(); }
+        size_t PendingCount() const { return m_Requests.size() + m_AutoImports.size() + m_Background.size(); }
+        bool   Empty() const { return m_Requests.empty() && m_AutoImports.empty() && m_Background.empty(); }
 
     private:
         std::variant<std::monostate, AssetError> CollectSources(EditorAssetImportService& service);
@@ -83,6 +86,7 @@ namespace Kans
         std::map<SourceAssetID, Revision> m_Revisions;
         std::variant<std::monostate, AssetError> StartRequest(EditorAssetImportService& service);
         void                                     Started(const EditorAssetImportService& service, SourceAssetID source);
+        AssetFolderWatch::Files                  m_Background;
         std::deque<std::filesystem::path> m_Requests;
         // The sources of the requests Expected saw last.
         std::deque<std::filesystem::path> m_MatchedRequests;

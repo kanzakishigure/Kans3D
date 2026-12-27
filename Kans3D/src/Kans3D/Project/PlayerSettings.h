@@ -55,6 +55,19 @@ namespace Kans::Player
         glm::ivec2 Position {};
         bool       Maximized = false;
 
+        void Fit(glm::ivec4 work, glm::ivec4 frame)
+        {
+            const glm::ivec2 available(work.z - frame.x - frame.z, work.w - frame.y - frame.w);
+            if (available.x <= 0 || available.y <= 0)
+                return;
+            auto size = glm::ivec2(Current.Size);
+            if (size.x > available.x)
+                size.x = available.x;
+            if (size.y > available.y)
+                size.y = available.y;
+            Current.Size = size;
+            Position     = glm::ivec2(work) + glm::ivec2(frame) + (available - size) / 2;
+        }
         void Resize(glm::uvec2 size)
         {
             if (Current.Mode == GameWindowMode::Windowed && !Maximized && size != Current.Size)
