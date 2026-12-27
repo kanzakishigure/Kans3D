@@ -133,6 +133,26 @@ namespace Kans
                                                      left ? "NavLeft" :
                                                             "NavRight",
                                                      "");
+        if (!name.empty() && w->Key.find(':') != std::string::npos)
+            for (const auto& item : choices)
+            {
+                const auto& instance = item.Surface->Instance;
+                if (instance->Find(w->Path) != w)
+                    continue;
+                auto path = w->Path;
+                while (path.find('/') != std::string::npos)
+                {
+                    path.resize(path.rfind('/'));
+                    auto* owner = instance->Find(path);
+                    if (owner && owner->Data.Type == UIWidgetType::UIInstance &&
+                        w->Key.rfind(owner->Key + ':', 0) == 0 && instance->Find(path + '/' + name))
+                    {
+                        name = path + '/' + name;
+                        break;
+                    }
+                }
+                break;
+            }
         float         best = std::numeric_limits<float>::infinity();
         const Choice* next = nullptr;
         for (auto& item : choices)

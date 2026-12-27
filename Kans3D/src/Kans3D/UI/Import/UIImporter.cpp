@@ -78,11 +78,43 @@ namespace Kans
     }
     std::variant<ImportInputs, AssetError> UIImporter::DiscoverInputs(const ImportContext& c) const
     {
+        return DiscoverInputs(c, {});
+    }
+
+    std::variant<ImportInputs, AssetError> UIImporter::DiscoverInputs(const ImportContext& c,
+                                                                      const SourcePath&    source) const
+    {
         auto r = Read(c);
         if (auto e = std::get_if<AssetError>(&r))
             return *e;
         ImportInputs inputs;
-        for (auto& [id, type] : UIDependencies(std::get<UIData>(r)))
+        auto&                     data = std::get<UIData>(r);
+        std::map<AssetID, UIData> nested;
+        auto                      resolve = [&](AssetID id) -> const UIData* {
+            if (!source)
+                return nullptr;
+            auto found = nested.find(id);
+            if (found != nested.end())
+                return &found->second;
+            ImportContext child;
+            child.SourceFile = source(id.GetSourceID());
+            if (child.SourceFile.empty())
+                return nullptr;
+            auto result = Read(child);
+            if (auto* ui = std::get_if<UIData>(&result))
+                return &nested.emplace(id, std::move(*ui)).first->second;
+            return nullptr; // Building the required UI reports its source error.
+        };
+        std::map<AssetID, AssetType> dependencies;
+        try
+        {
+            dependencies = UIDependencies(data, resolve);
+        }
+        catch (const std::exception& error)
+        {
+            return AssetError {AssetErrorCode::InvalidData, std::string("UI dependencies: ") + error.what()};
+        }
+        for (auto& [id, type] : dependencies)
         {
             if (id.GetSourceID() == c.SourceID)
                 return AssetError {AssetErrorCode::InvalidData, "UI instance cycle: source references itself"};
@@ -136,7 +168,10 @@ namespace Kans
             auto       expanded = instance.Refresh();
             if (auto e = std::get_if<AssetError>(&expanded))
                 return *e;
-            auto dependencies = UIDependencies(d);
+            auto dependencies = UIDependencies(d, [&](AssetID id) -> const UIData* {
+                auto found = nested.find(id);
+                return found == nested.end() ? nullptr : &found->second->GetData();
+            });
             // Scalar override names are local to the referenced UI. Resolve them after expansion.
             const auto overrides = [&](auto&& self, const std::vector<UIWidget>& nodes) -> void {
                 for (const auto& node : nodes)

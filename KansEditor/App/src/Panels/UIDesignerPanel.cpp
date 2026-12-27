@@ -44,6 +44,11 @@ namespace Kans
         };
         const Preset Resolutions[] {{"1920 x 1080", 1920, 1080},
                                     {"1280 x 720", 1280, 720},
+                                    {"1366 x 768", 1366, 768},
+                                    {"1920 x 1200", 1920, 1200},
+                                    {"3440 x 1440", 3440, 1440},
+                                    {"3840 x 2160", 3840, 2160},
+                                    {"1080 x 2340", 1080, 2340},
                                     {"2560 x 1440", 2560, 1440},
                                     {"1080 x 1920", 1080, 1920},
                                     {"750 x 1334", 750, 1334},
@@ -124,14 +129,6 @@ namespace Kans
             }
         }
 
-        uint64_t MaxID(const std::vector<UIWidget>& widgets)
-        {
-            uint64_t id = 0;
-            for (const auto& w : widgets)
-                id = std::max({id, w.ID, MaxID(w.Children)});
-            return id;
-        }
-
         bool Contains(const UIWidget& w, uint64_t id)
         {
             return w.ID == id ||
@@ -194,11 +191,11 @@ namespace Kans
         if (!Load(file))
             return false;
         ResetHistory();
-        m_Selected     = 0;
+        Select(0);
         m_Animation.clear();
         m_Recording = m_Playing = m_Sampling = false;
         m_Resolution   = m_Data.ReferenceResolution;
-        m_PreviewState = UIVisualState::Normal;
+        AutoPreview();
         return true;
     }
 
@@ -218,8 +215,40 @@ namespace Kans
         Restored();
     }
 
+    void UIDesignerPanel::ReserveIDs()
+    {
+        auto visit = [&](auto&& self, const std::vector<UIWidget>& nodes) -> void {
+            for (const auto& w : nodes)
+            {
+                if (m_Used.insert(w.ID).second)
+                    m_Next = std::max(m_Next, w.ID);
+                self(self, w.Children);
+            }
+        };
+        visit(visit, m_Data.Widgets);
+    }
+
+    uint64_t UIDesignerPanel::NewID()
+    {
+        do
+            ++m_Next;
+        while (!m_Next || !m_Used.insert(m_Next).second);
+        return m_Next;
+    }
+
+    void UIDesignerPanel::RestoreSelection(Selection selection)
+    {
+        m_Selection   = std::move(selection.IDs);
+        m_Selected    = selection.Primary;
+        m_RangeAnchor = selection.Anchor;
+    }
+
     void UIDesignerPanel::ResetHistory()
     {
+        ReserveIDs();
+        m_ExternalEdits = false;
+        m_Pending       = false;
+        m_Before        = {};
         m_UndoStack.clear();
         m_RedoStack.clear();
         m_Committed     = m_Data;
@@ -231,22 +260,21 @@ namespace Kans
 
     uint32_t UIDesignerPanel::EditHolder() const
     {
-        constexpr uint32_t CanvasDrag = 0xFFFFFFFFu;
-        if (m_Drag != Drag::None)
-            return CanvasDrag;
         return ImGui::GetCurrentContext() ? ImGui::GetActiveID() : 0u;
     }
 
     static void UpdateWidgetLinks(UIData& data, const UIWidget& target, const std::string& original, bool deleting)
     {
         std::string path;
-        auto        locate = [&](auto&& self, const auto& nodes, const std::string& prefix) -> void {
+        std::set<std::string> existing;
+        auto                  locate = [&](auto&& self, const auto& nodes, const std::string& prefix) -> void {
             for (const auto& w : nodes)
             {
+                const auto full = prefix + (&w == &target ? original : w.Name);
+                existing.insert(full);
                 if (&w == &target)
-                    path = prefix + original;
-                else
-                    self(self, w.Children, prefix + w.Name + "/");
+                    path = full;
+                self(self, w.Children, full + "/");
             }
         };
         locate(locate, data.Widgets, "");
@@ -268,9 +296,14 @@ namespace Kans
                 for (auto key : {"NavUp", "NavDown", "NavLeft", "NavRight"})
                     rewrite(key, "");
                 const auto childRoot = prefix + w.Name + "/";
-                if (path.rfind(childRoot, 0) == 0)
-                    for (auto key : {"Fill", "Check", "Handle", "Viewport", "Content", "Placeholder"})
+                for (auto key : {"Fill", "Check", "Handle", "Viewport", "Content", "Placeholder"})
+                {
+                    const auto value = UIProperty<std::string>(w, key, "");
+                    if (path.rfind(childRoot, 0) == 0 && (value.empty() || existing.count(childRoot + value)))
                         rewrite(key, childRoot);
+                    else if (!value.empty() && !existing.count(childRoot + value))
+                        rewrite(key, "");
+                }
                 self(self, w.Children, childRoot);
             }
         };
@@ -281,9 +314,14 @@ namespace Kans
     {
         if (!m_Loaded)
             return;
+        if (!finish && (m_Drag != Drag::None || (!m_Pending && !m_ExternalEdits)))
+            return;
+        if (!finish && m_Pending && m_EditHolder && EditHolder() == m_EditHolder)
+            return;
         auto text = DumpUISource(m_Data);
         if (text == m_CommittedText)
         {
+            m_Pending    = false;
             m_EditHolder = 0;
             m_Dirty      = m_CommittedText != m_SavedText;
             return;
@@ -306,7 +344,17 @@ namespace Kans
                     continue;
                 if (before[i].Name != after[i].Name)
                 {
-                    UpdateWidgetLinks(m_Data, after[i], before[i].Name, false);
+                    auto* renamed = Find(after[i].ID);
+                    if (after[i].Name.empty() || after[i].Name.find('/') != std::string::npos ||
+                        std::any_of(after.begin(), after.end(), [&](const UIWidget& sibling) {
+                            return sibling.ID != after[i].ID && sibling.Name == after[i].Name;
+                        }))
+                    {
+                        m_Status      = "Choose a unique widget name without a slash.";
+                        renamed->Name = before[i].Name;
+                    }
+                    else
+                        UpdateWidgetLinks(m_Data, after[i], before[i].Name, false);
                     return true;
                 }
                 if (self(self, before[i].Children, after[i].Children))
@@ -318,8 +366,18 @@ namespace Kans
         {
             m_LayoutDirty = true;
             text          = DumpUISource(m_Data);
+            if (text == m_CommittedText)
+            {
+                m_Dirty      = text != m_SavedText;
+                m_Pending    = false;
+                m_EditHolder = 0;
+                return;
+            }
         }
-        m_UndoStack.push_back(std::move(m_Committed));
+        ReserveIDs();
+        m_Pending = false;
+        m_UndoStack.push_back({std::move(m_Committed), m_Before});
+        m_Before = CurrentSelection();
         if (m_UndoStack.size() > MaxHistory)
             m_UndoStack.erase(m_UndoStack.begin());
         m_RedoStack.clear();
@@ -341,7 +399,8 @@ namespace Kans
 
     bool UIDesignerPanel::CanUndo() const
     {
-        return !m_UndoStack.empty() || (m_Loaded && DumpUISource(m_Data) != m_CommittedText);
+        return !m_UndoStack.empty() || m_Pending ||
+               (m_Loaded && m_ExternalEdits && m_Drag == Drag::None && DumpUISource(m_Data) != m_CommittedText);
     }
 
     void UIDesignerPanel::Restored()
@@ -351,7 +410,13 @@ namespace Kans
         m_EditHolder  = 0;
         m_Guides.clear();
         if (!Find(m_Selected))
-            m_Selected = 0;
+            Select(0);
+        else
+            for (auto it = m_Selection.begin(); it != m_Selection.end();)
+                if (!Find(*it))
+                    it = m_Selection.erase(it);
+                else
+                    ++it;
         m_Dirty = m_CommittedText != m_SavedText;
     }
 
@@ -360,8 +425,10 @@ namespace Kans
         EndInteraction(); // An edit in progress becomes the step this takes back.
         if (m_UndoStack.empty())
             return;
-        m_RedoStack.push_back(std::move(m_Committed));
-        m_Committed = std::move(m_UndoStack.back());
+        m_RedoStack.push_back({std::move(m_Committed), CurrentSelection()});
+        RestoreSelection(std::move(m_UndoStack.back().Selected));
+        m_Before    = CurrentSelection();
+        m_Committed = std::move(m_UndoStack.back().Data);
         m_UndoStack.pop_back();
         m_Data          = m_Committed;
         m_CommittedText = DumpUISource(m_Committed);
@@ -373,8 +440,10 @@ namespace Kans
         EndInteraction();
         if (m_RedoStack.empty())
             return;
-        m_UndoStack.push_back(std::move(m_Committed));
-        m_Committed = std::move(m_RedoStack.back());
+        m_UndoStack.push_back({std::move(m_Committed), CurrentSelection()});
+        RestoreSelection(std::move(m_RedoStack.back().Selected));
+        m_Before    = CurrentSelection();
+        m_Committed = std::move(m_RedoStack.back().Data);
         m_RedoStack.pop_back();
         m_Data          = m_Committed;
         m_CommittedText = DumpUISource(m_Committed);
@@ -392,6 +461,8 @@ namespace Kans
             return false;
         // An edit in progress (Ctrl+S during a drag) is a step of its own, and part of what is written.
         TrackEdits(true);
+        if (!m_Dirty)
+            return true;
         if (auto problem = ValidateUI(m_Data); std::holds_alternative<AssetError>(problem))
         {
             m_Status = "Not saved: " + std::get<AssetError>(problem).Message;
@@ -417,18 +488,22 @@ namespace Kans
         {
             std::error_code ignored;
             std::filesystem::remove(temporary, ignored);
-            m_Status = "Cannot write " + m_File.filename().u8string();
+            m_Status = "Cannot write " + m_File.filename().u8string() + ". " + std::get<AssetError>(stored).Message;
             return false;
         }
         // Undoing past what was saved makes the document unsaved again.
         m_SavedText = std::get<std::string>(std::move(text));
         m_Dirty     = DumpUISource(m_Data) != m_SavedText;
+        m_LastExport.clear();
         m_Status    = BuildSavedSource(m_Service, m_File);
         return true;
     }
 
     void UIDesignerPanel::Changed()
     {
+        if (!m_Pending)
+            m_Before = CurrentSelection();
+        m_Pending     = true;
         m_Dirty       = true;
         m_LayoutDirty = true;
     }
@@ -458,6 +533,7 @@ namespace Kans
             for (auto& root : preview.Widgets)
                 if (reveal(reveal, root))
                     break;
+            m_Runtime.clear();
             m_Layout = std::make_shared<UIInstance>(CreateRef<const UIAsset>(std::move(preview)), m_UIResolver);
             m_Layout->SetStyles(m_StyleResolver);
             m_Layout->SetPreviewLocale(m_PreviewLocale);
@@ -470,10 +546,128 @@ namespace Kans
         m_LayoutError        = error ? error->Message : std::string();
         if (!error && std::get<bool>(refreshed) && m_Sampling && m_Layout->PlayAnimation(m_Animation))
             m_Layout->AdvanceAnimations(m_AnimationTime);
+        if (!error && std::get<bool>(refreshed))
+        {
+            m_Runtime.clear();
+            auto index = [&](auto&& self, const std::vector<UIRuntimeWidget>& nodes) -> void {
+                for (const auto& w : nodes)
+                    if (w.Key == std::to_string(w.Data.ID))
+                    {
+                        m_Runtime.emplace(w.Data.ID, &w);
+                        self(self, w.Children);
+                    }
+            };
+            index(index, m_Layout->Widgets());
+        }
         // Laid out with the fonts the game and the preview use (text that fits its size measures the same).
         m_Layout->SetSafeInsets(m_SafePreview ? m_SafeInsets : glm::vec4(0));
         m_Layout->Update(m_Resolution, &FontSystem::Default(), m_FontResolver);
         return *m_Layout;
+    }
+
+    void UIDesignerPanel::Select(uint64_t id, bool toggle, bool range)
+    {
+        if (range && id)
+        {
+            auto a = std::find(m_Rows.begin(), m_Rows.end(), m_RangeAnchor);
+            auto b = std::find(m_Rows.begin(), m_Rows.end(), id);
+            if (a != m_Rows.end() && b != m_Rows.end())
+            {
+                if (!toggle)
+                    m_Selection.clear();
+                if (a > b)
+                    std::swap(a, b);
+                m_Selection.insert(a, b + 1);
+                m_Selected = id;
+                return;
+            }
+            toggle = false;
+        }
+        if (!toggle)
+            m_Selection.clear();
+        if (!id && toggle)
+            return;
+        m_RangeAnchor = id;
+        if (id && !m_Selection.insert(id).second)
+        {
+            m_Selection.erase(id);
+            if (id != m_Selected)
+                return;
+            id         = 0;
+            auto visit = [&](auto&& self, const std::vector<UIWidget>& nodes) -> void {
+                for (const auto& node : nodes)
+                {
+                    if (IsSelected(node.ID))
+                        id = node.ID;
+                    self(self, node.Children);
+                }
+            };
+            visit(visit, m_Data.Widgets);
+        }
+        m_Selected = id;
+    }
+
+    std::vector<uint64_t> UIDesignerPanel::SelectionRoots() const
+    {
+        std::vector<uint64_t> roots;
+        auto                  visit = [&](auto&& self, const std::vector<UIWidget>& nodes) -> void {
+            for (const auto& node : nodes)
+                if (IsSelected(node.ID))
+                    roots.push_back(node.ID);
+                else
+                    self(self, node.Children);
+        };
+        visit(visit, m_Data.Widgets);
+        return roots;
+    }
+
+    // Nested keys start with the placing instance's key. Authored children have their own unscoped key.
+    static void VisitCanvas(const std::vector<UIRuntimeWidget>&                          nodes,
+                            uint64_t                                                     owner,
+                            const std::function<void(const UIRuntimeWidget&, uint64_t)>& visit)
+    {
+        for (const auto& w : nodes)
+        {
+            if (!w.Visible || std::abs(glm::determinant(w.Transform)) < 1e-8f)
+                continue;
+            const auto id = w.Key.find(':') == std::string::npos ? w.Data.ID : owner;
+            visit(w, id);
+            VisitCanvas(w.Children, id, visit);
+        }
+    }
+
+    uint64_t UIDesignerPanel::Pick(glm::vec2 point)
+    {
+        uint64_t hit = 0;
+        VisitCanvas(Layout().Widgets(), 0, [&](const UIRuntimeWidget& w, uint64_t id) {
+            if (point.x < w.Clip.x || point.y < w.Clip.y || point.x >= w.Clip.z || point.y >= w.Clip.w)
+                return;
+            const auto local = glm::inverse(w.Transform) * glm::vec4(point, 0, 1);
+            if (local.x >= 0 && local.y >= 0 && local.x < w.Size.x && local.y < w.Size.y)
+                hit = id;
+        });
+        return hit;
+    }
+
+    void UIDesignerPanel::SelectBox(glm::vec2 start, glm::vec2 end, bool extend)
+    {
+        if (!extend)
+            Select(0);
+        VisitCanvas(Layout().Widgets(), 0, [&](const UIRuntimeWidget& w, uint64_t id) {
+            const auto lo = glm::max(glm::vec2(w.Clip), glm::min(start, end));
+            const auto hi = glm::min(glm::vec2(w.Clip.z, w.Clip.w), glm::max(start, end));
+            if (lo.x >= hi.x || lo.y >= hi.y || hi.x <= w.Bounds.x || hi.y <= w.Bounds.y || lo.x >= w.Bounds.z ||
+                lo.y >= w.Bounds.w || IsSelected(id))
+                return;
+            // Test the other two separating axes in widget space.
+            const auto      inv = glm::inverse(w.Transform);
+            const glm::vec2 centre(inv * glm::vec4((lo + hi) * .5f, 0, 1));
+            const auto      radius =
+                (glm::abs(glm::vec2(inv[0])) * (hi.x - lo.x) + glm::abs(glm::vec2(inv[1])) * (hi.y - lo.y)) * .5f;
+            if (centre.x + radius.x > 0 && centre.y + radius.y > 0 && centre.x - radius.x < w.Size.x &&
+                centre.y - radius.y < w.Size.y)
+                Select(id, true);
+        });
     }
 
     UIWidget* UIDesignerPanel::Find(uint64_t id, std::vector<UIWidget>** siblings, UIWidget** parent)
@@ -500,40 +694,27 @@ namespace Kans
 
     const UIRuntimeWidget* UIDesignerPanel::RuntimeOf(uint64_t id)
     {
-        std::function<const UIRuntimeWidget*(const std::vector<UIRuntimeWidget>&)> search =
-            [&](const std::vector<UIRuntimeWidget>& list) -> const UIRuntimeWidget* {
-            for (const auto& w : list)
-            {
-                if (w.Data.ID == id && w.Key.find(':') == std::string::npos)
-                    return &w;
-                if (auto* found = search(w.Children))
-                    return found;
-            }
-            return nullptr;
-        };
-        return search(Layout().Widgets());
-    }
-
-    glm::vec4 UIDesignerPanel::ParentBounds(uint64_t id)
-    {
-        UIWidget* parent = nullptr;
-        Find(id, nullptr, &parent);
-        if (parent)
-            if (const auto* rt = RuntimeOf(parent->ID))
-                return rt->Bounds;
-        return {0, 0, m_Resolution.x, m_Resolution.y};
+        if (!m_Layout || m_LayoutDirty || m_PreviewSelection != m_Selected)
+            Layout();
+        auto found = m_Runtime.find(id);
+        return found == m_Runtime.end() ? nullptr : found->second;
     }
 
     uint64_t UIDesignerPanel::AddWidget(UIWidgetType type)
     {
         UIWidget* parent = Find(m_Selected);
+        if (parent && parent->Type == UIWidgetType::ListView)
+        {
+            m_Status = "Use an item template for List View rows.";
+            return 0;
+        }
         if (parent && parent->Type == UIWidgetType::BackgroundBlur && !parent->Children.empty())
         {
             m_Status = BlurChildError;
             return 0;
         }
         TrackEdits();
-        uint64_t   id    = MaxID(m_Data.Widgets) + 1;
+        const uint64_t id    = NewID();
         const auto named = [&](const char* base) { return std::string(base) + std::to_string(id); };
         UIWidget   w;
         switch (type)
@@ -556,7 +737,7 @@ namespace Kans
                 for (int page = 1; page <= 2; ++page)
                 {
                     auto child            = Make(UIWidgetType::Panel, "Page" + std::to_string(page), {400, 248});
-                    child.ID              = id + page;
+                    child.ID              = NewID();
                     child.Rect.AnchorsMin = {};
                     child.Rect.AnchorsMax = {1, 1};
                     child.Properties["BackgroundColor"] = UIEncode(NewPanelFill);
@@ -583,7 +764,7 @@ namespace Kans
                 w = Make(type, named("Button"), {240, 64});
                 // Its label is a stretched Text child, so it can be styled like any text.
                 UIWidget label = Make(UIWidgetType::Text, "Label", {0, 0});
-                label.ID       = id + 1;
+                label.ID       = NewID();
                 Stretch(label);
                 label.Properties["Text"]                = "Button";
                 label.Properties["Size"]                = 28;
@@ -596,7 +777,7 @@ namespace Kans
                 w = Make(type, named("Toggle"), {40, 40});
                 w.Properties["Check"] = "Check";
                 auto check = Make(UIWidgetType::Panel, "Check", {0, 0});
-                check.ID = id + 1;
+                check.ID              = NewID();
                 Stretch(check, 8);
                 check.Properties["BackgroundColor"] = UIEncode(glm::vec4(.23f, .51f, .96f, 1));
                 w.Children.push_back(check);
@@ -611,21 +792,21 @@ namespace Kans
                 w.Properties["Fill"] = "Fill";
                 w.Properties["Handle"] = "Area/Handle";
                 auto track = Make(UIWidgetType::Panel, "Track", {0, 8});
-                track.ID = id + 1;
+                track.ID                            = NewID();
                 track.Rect.AnchorsMin.x = 0;
                 track.Rect.AnchorsMax.x = 1;
                 track.Properties["BackgroundColor"] = UIEncode(DefaultFill(type));
                 auto fill = Make(UIWidgetType::Panel, "Fill", {8, 8});
-                fill.ID = id + 2;
+                fill.ID                             = NewID();
                 fill.Properties["BackgroundColor"] = UIEncode(glm::vec4(.23f, .51f, .96f, 1));
                 auto area = Make(UIWidgetType::Panel, "Area", {0, 0});
-                area.ID = id + 3;
+                area.ID                             = NewID();
                 area.Properties["BackgroundColor"] = UIEncode(glm::vec4(0));
                 Stretch(area);
                 // The handle's centre travels between the half-size insets on either axis.
                 area.Rect.Offsets = {8, 14, 8, 14};
                 auto handle = Make(UIWidgetType::Panel, "Handle", {16, 28});
-                handle.ID = id + 4;
+                handle.ID                            = NewID();
                 handle.Properties["BackgroundColor"] = UIEncode(glm::vec4(.82f, .85f, .9f, 1));
                 area.Children.push_back(handle);
                 w.Children = {track, fill, area};
@@ -635,11 +816,11 @@ namespace Kans
                 w                 = Make(type, named("ScrollView"), {400, 300});
                 w.Properties["Color"] = UIEncode(DefaultFill(type));
                 UIWidget viewport = Make(UIWidgetType::Panel, "Viewport", {0, 0});
-                viewport.ID       = id + 1;
+                viewport.ID           = NewID();
                 Stretch(viewport);
                 viewport.Properties["ClipChildren"] = true;
                 UIWidget content                    = Make(UIWidgetType::Panel, "Content", {400, 600});
-                content.ID                          = id + 2;
+                content.ID                          = NewID();
                 content.Rect.AnchorsMin = content.Rect.AnchorsMax = {0, 0};
                 content.Rect.Pivot                                = {0, 0};
                 viewport.Children.push_back(content);
@@ -655,7 +836,7 @@ namespace Kans
                 w.Properties["Size"]        = 24;
                 // Shown while the field is empty.
                 UIWidget placeholder = Make(UIWidgetType::Text, "Placeholder", {0, 0});
-                placeholder.ID       = id + 1;
+                placeholder.ID       = NewID();
                 Stretch(placeholder);
                 placeholder.Properties["Text"]  = "Enter text...";
                 placeholder.Properties["Size"]  = 24;
@@ -665,6 +846,12 @@ namespace Kans
             }
             case UIWidgetType::UIInstance:
                 w = Make(type, named("UI"), {400, 300});
+                if (m_Placing.IsValid())
+                {
+                    w.Properties["UI"] = m_Placing.ToString();
+                    if (auto asset = m_UIResolver ? m_UIResolver(m_Placing) : nullptr)
+                        w.Rect.Size = asset->GetData().ReferenceResolution;
+                }
                 break;
         }
         if (type == UIWidgetType::Button || type == UIWidgetType::Toggle || type == UIWidgetType::Slider)
@@ -707,73 +894,103 @@ namespace Kans
         }
         w.ID              = id;
         auto&     targets = parent ? parent->Children : m_Data.Widgets;
+        while (std::any_of(targets.begin(), targets.end(), [&](const UIWidget& other) { return w.Name == other.Name; }))
+            w.Name += "2";
         targets.push_back(std::move(w));
-        m_Selected = id;
         Changed();
+        Select(id);
         TrackEdits();
         return id;
     }
 
-    bool UIDesignerPanel::DeleteSelected()
-    {
-        TrackEdits(); // Each of these edits is an undo step of its own (a canvas drag is one).
-        std::vector<UIWidget>* siblings = nullptr;
-        UIWidget*              parent   = nullptr;
-        UIWidget*              w        = Find(m_Selected, &siblings, &parent);
-        if (!w)
-            return false;
-        UpdateWidgetLinks(m_Data, *w, w->Name, true);
-        auto removed = [&](auto&& self, const UIWidget& node, uint64_t id) -> bool {
-            if (node.ID == id)
-                return true;
-            for (auto& child : node.Children)
-                if (self(self, child, id))
-                    return true;
-            return false;
-        };
-        for (auto& animation : m_Data.Animations)
-        {
-            auto& tracks = animation.Tracks;
-            tracks.erase(std::remove_if(tracks.begin(),
-                                        tracks.end(),
-                                        [&](const auto& t) { return removed(removed, *w, t.WidgetID); }),
-                         tracks.end());
-        }
-        auto& exposed = m_Data.Exposed;
-        exposed.erase(
-            std::remove_if(exposed.begin(),
-                           exposed.end(),
-                           [&](const UIExposedProperty& item) { return removed(removed, *w, item.WidgetID); }),
-            exposed.end());
-        siblings->erase(siblings->begin() + (w - siblings->data()));
-        m_Selected = parent ? parent->ID : 0;
-        Changed();
-        TrackEdits();
-        return true;
-    }
+    std::optional<UIDesignerPanel::Clipboard> UIDesignerPanel::s_Clipboard;
 
     namespace
     {
-        std::optional<UIWidget> CopiedWidget;
-
-        std::filesystem::path CopiedFrom;
-        void Renumber(UIWidget& widget, uint64_t& next, std::map<uint64_t, uint64_t>& ids, const UIData& data)
+        template<class Nodes, class F>
+        void WalkWidgets(Nodes& nodes, F visit, const std::string& prefix = {})
         {
-            ids.emplace(widget.ID, next);
-            widget.ID = next++;
-            if (const YAML::Node states = std::as_const(widget.Properties)["States"])
-                for (const auto& entry : states)
-                    if (const YAML::Node trigger = entry.second["Animation"])
-                        if (std::none_of(data.Animations.begin(), data.Animations.end(), [&](const auto& clip) {
-                                return clip.Name == trigger.Scalar();
-                            }))
-                            widget.Properties["States"][entry.first.Scalar()].remove("Animation");
-            for (auto& child : widget.Children)
-                Renumber(child, next, ids, data);
+            for (auto& w : nodes)
+            {
+                auto path = prefix + w.Name;
+                visit(w, path);
+                WalkWidgets(w.Children, visit, path + "/");
+            }
+        }
+
+        template<class T, class Predicate>
+        void RemoveWhere(std::vector<T>& items, Predicate remove)
+        {
+            items.erase(std::remove_if(items.begin(), items.end(), remove), items.end());
+        }
+
+        void FilterTargets(UIData& data, const std::function<bool(uint64_t)>& keep)
+        {
+            for (auto& clip : data.Animations)
+                RemoveWhere(clip.Tracks, [&](const UIAnimationTrack& track) { return !keep(track.WidgetID); });
+            RemoveWhere(data.Exposed, [&](const UIExposedProperty& item) { return !keep(item.WidgetID); });
+        }
+
+        void Translate(UIRect& rect, glm::vec2 delta)
+        {
+            for (int axis = 0; axis < 2; ++axis)
+                if (rect.AnchorsMin[axis] == rect.AnchorsMax[axis])
+                    rect.Position[axis] += delta[axis];
+                else
+                {
+                    rect.Offsets[axis] += delta[axis];
+                    rect.Offsets[axis + 2] -= delta[axis];
+                }
+        }
+
+        // Navigation uses document paths. Component slots are relative to their owner and travel
+        // intact with its children. A path into a nested asset follows its placing instance.
+        std::string RewriteLinks(UIWidget&                                 w,
+                                 const std::map<std::string, std::string>& paths,
+                                 bool                                      external,
+                                 const std::string&                        source)
+        {
+            std::string cleared;
+            for (auto key : {"NavUp",
+                             "NavDown",
+                             "NavLeft",
+                             "NavRight",
+                             "Fill",
+                             "Check",
+                             "Handle",
+                             "Viewport",
+                             "Content",
+                             "Placeholder"})
+            {
+                const auto value = UIProperty<std::string>(w, key, "");
+                if (value.empty())
+                    continue;
+                if (std::string_view(key).substr(0, 3) != "Nav")
+                {
+                    auto relative = source + "/" + value;
+                    while (relative.size() > source.size() && !paths.count(relative))
+                        relative.resize(relative.rfind('/'));
+                    if (relative.size() > source.size())
+                        continue;
+                }
+                auto part = value;
+                while (!paths.count(part) && part.find('/') != std::string::npos)
+                    part.resize(part.rfind('/'));
+                auto found = paths.find(part);
+                if (found != paths.end())
+                    w.Properties[key] = found->second + value.substr(part.size());
+                else if (external)
+                {
+                    cleared += " " + w.Name + "." + key + " (" + value + ")";
+                    w.Properties[key] = "";
+                }
+            }
+            return cleared;
         }
 
         // "Button2" becomes the first of "Button3", "Button4", ... that no sibling has.
-        std::string FreeWidgetName(const std::vector<UIWidget>& siblings, const std::string& name)
+        template<class T>
+        std::string FreeWidgetName(const std::vector<T>& siblings, const std::string& name)
         {
             const auto taken = [&](const std::string& candidate) {
                 return std::any_of(siblings.begin(), siblings.end(), [&](const auto& w) { return w.Name == candidate; });
@@ -790,130 +1007,608 @@ namespace Kans
         }
     } // namespace
 
-    uint64_t UIDesignerPanel::Insert(UIWidget widget, bool copyTracks)
+    bool UIDesignerPanel::CommitTree(UIData candidate, std::vector<uint64_t> selection)
     {
-        std::vector<UIWidget>* siblings = nullptr;
-        UIWidget*              parent   = nullptr;
-        UIWidget*              selected = Find(m_Selected, &siblings, &parent);
-        if (parent && parent->Type == UIWidgetType::BackgroundBlur)
+        if (auto result = SerializeUISource(candidate); std::holds_alternative<AssetError>(result))
         {
-            m_Status = BlurChildError;
-            return 0;
+            m_Status = std::get<AssetError>(result).Message;
+            return false;
         }
-        TrackEdits();
-        auto&                  target   = selected ? *siblings : m_Data.Widgets;
-        const auto             at       = selected ? selected - target.data() + 1 : std::ptrdiff_t(target.size());
-        uint64_t               next     = MaxID(m_Data.Widgets) + 1;
-        const uint64_t         id       = next;
-        std::map<uint64_t, uint64_t> ids;
-        Renumber(widget, next, ids, m_Data);
-        if (copyTracks)
-            for (auto& clip : m_Data.Animations)
-            {
-                const auto count = clip.Tracks.size();
-                for (size_t i = 0; i < count; ++i)
-                    if (auto found = ids.find(clip.Tracks[i].WidgetID); found != ids.end())
-                    {
-                        auto track     = clip.Tracks[i];
-                        track.WidgetID = found->second;
-                        clip.Tracks.push_back(std::move(track));
-                    }
-            }
-        // Beside the original, not hidden exactly on it.
-        const auto covers = [&](const UIWidget& w) {
-            return w.Rect.AnchorsMin == widget.Rect.AnchorsMin && w.Rect.AnchorsMax == widget.Rect.AnchorsMax &&
-                   w.Rect.Position == widget.Rect.Position && w.Rect.Offsets == widget.Rect.Offsets;
-        };
-        while (std::any_of(target.begin(), target.end(), covers))
-        {
-            widget.Rect.Position += glm::vec2(20);
-            widget.Rect.Offsets += glm::vec4(20, 20, -20, -20);
-        }
-        widget.Name = FreeWidgetName(target, widget.Name);
-        target.insert(target.begin() + at, std::move(widget));
-        m_Selected = id;
+        TrackEdits(true);
+        m_Data = std::move(candidate);
         Changed();
-        TrackEdits();
-        return id;
+        Select(0);
+        for (auto id : selection)
+            Select(id, true);
+        TrackEdits(true);
+        return true;
+    }
+
+    bool UIDesignerPanel::DeleteSelected()
+    {
+        if (!m_Selected)
+            return false;
+        UIData                       candidate = m_Data;
+        uint64_t                     parent    = 0;
+        std::unordered_set<uint64_t> removed;
+        auto                         erase = [&](auto&& self, std::vector<UIWidget>& nodes, uint64_t owner) -> void {
+            for (auto& node : nodes)
+                if (IsSelected(node.ID))
+                {
+                    if (Contains(node, m_Selected))
+                        parent = owner;
+                    removed.insert(node.ID);
+                    WalkWidgets(node.Children, [&](const UIWidget& w, const std::string&) { removed.insert(w.ID); });
+                    UpdateWidgetLinks(candidate, node, node.Name, true);
+                }
+                else
+                    self(self, node.Children, node.ID);
+            RemoveWhere(nodes, [&](const UIWidget& node) { return IsSelected(node.ID); });
+        };
+        erase(erase, candidate.Widgets, 0);
+        FilterTargets(candidate, [&](uint64_t id) { return !removed.count(id); });
+        return !removed.empty() && CommitTree(std::move(candidate), {parent});
+    }
+
+    UIDesignerPanel::Clipboard UIDesignerPanel::CopyRoots() const
+    {
+        Clipboard copy;
+        copy.Source                        = m_File;
+        auto                         roots = SelectionRoots();
+        std::unordered_set<uint64_t> wanted(roots.begin(), roots.end());
+        WalkWidgets(m_Data.Widgets, [&](const UIWidget& w, const std::string& path) {
+            if (wanted.count(w.ID))
+            {
+                copy.Part.Widgets.push_back(w);
+                copy.Paths.emplace(w.ID, path);
+                WalkWidgets(w.Children, [&](const UIWidget& c, const std::string& suffix) {
+                    copy.Paths.emplace(c.ID, path + "/" + suffix);
+                });
+            }
+        });
+        copy.Part.Animations = m_Data.Animations;
+        copy.Part.Exposed    = m_Data.Exposed;
+        FilterTargets(copy.Part, [&](uint64_t id) { return copy.Paths.count(id) != 0; });
+        std::set<std::string> triggers;
+        WalkWidgets(copy.Part.Widgets, [&](const UIWidget& w, const std::string&) {
+            if (const YAML::Node states = w.Properties["States"])
+                for (const auto& state : states)
+                    if (const YAML::Node trigger = state.second["Animation"])
+                        triggers.insert(trigger.Scalar());
+        });
+        RemoveWhere(copy.Part.Animations,
+                    [&](const UIAnimation& clip) { return clip.Tracks.empty() && !triggers.count(clip.Name); });
+        return copy;
+    }
+
+    bool UIDesignerPanel::CutSelected()
+    {
+        auto copy = CopyRoots();
+        copy.Cut  = true;
+        if (copy.Part.Widgets.empty() || !DeleteSelected())
+            return false;
+        s_Clipboard = std::move(copy);
+        return true;
     }
 
     bool UIDesignerPanel::CopySelected() const
     {
-        const UIWidget* selected = const_cast<UIDesignerPanel*>(this)->Find(m_Selected);
-        if (selected)
-            CopiedWidget = *selected, CopiedFrom = m_File;
-        return selected != nullptr;
+        auto copy = CopyRoots();
+        if (copy.Part.Widgets.empty())
+            return false;
+        s_Clipboard = std::move(copy);
+        return true;
     }
 
-    uint64_t UIDesignerPanel::Paste() { return CopiedWidget ? Insert(*CopiedWidget, CopiedFrom == m_File) : 0; }
+    uint64_t UIDesignerPanel::Paste() { return s_Clipboard ? Insert(*s_Clipboard, false) : 0; }
+    uint64_t UIDesignerPanel::DuplicateSelected() { return Insert(CopyRoots(), true); }
 
-    uint64_t UIDesignerPanel::DuplicateSelected()
+    uint64_t UIDesignerPanel::Insert(Clipboard copy, bool duplicate)
     {
-        const UIWidget* selected = Find(m_Selected);
-        return selected ? Insert(*selected, true) : 0;
+        auto& part = copy.Part;
+        if (part.Widgets.empty())
+            return 0;
+        const bool                   external  = !SameEditorSource(copy.Source, m_File);
+        UIData                       candidate = m_Data;
+        auto                         used      = m_Used;
+        auto                         next      = m_Next;
+        std::map<uint64_t, uint64_t> ids;
+        for (const auto& entry : copy.Paths)
+            used.insert(entry.first);
+        WalkWidgets(candidate.Widgets, [&](const UIWidget& w, const std::string&) { used.insert(w.ID); });
+        for (const auto& entry : copy.Paths)
+        {
+            do
+                ++next;
+            while (!next || !used.insert(next).second);
+            ids.emplace(entry.first, next);
+        }
+        std::map<std::string, std::string> animations;
+        for (auto& clip : part.Animations)
+        {
+            for (auto& track : clip.Tracks)
+                track.WidgetID = ids.at(track.WidgetID);
+            auto& clips = candidate.Animations;
+            auto  found = std::find_if(clips.begin(), clips.end(), [&](const auto& c) { return c.Name == clip.Name; });
+            if (!external && found != clips.end() && found->Length == clip.Length)
+                found->Tracks.insert(found->Tracks.end(), clip.Tracks.begin(), clip.Tracks.end());
+            else
+            {
+                auto name = FreeWidgetName(clips, clip.Name);
+                animations.emplace(clip.Name, name);
+                clip.Name = name;
+                clips.push_back(std::move(clip));
+            }
+        }
+        if (external || copy.Cut)
+            for (auto& item : part.Exposed)
+            {
+                if (!external && std::any_of(candidate.Exposed.begin(),
+                                             candidate.Exposed.end(),
+                                             [&](const UIExposedProperty& e) { return e.Name == item.Name; }))
+                    continue;
+                item.WidgetID = ids.at(item.WidgetID);
+                item.Name     = FreeWidgetName(candidate.Exposed, item.Name);
+                candidate.Exposed.push_back(std::move(item));
+            }
+
+        std::vector<uint64_t> selection;
+        for (const auto& root : part.Widgets)
+            selection.push_back(ids.at(root.ID));
+        // Gather insertion points before changing sibling arrays. Insert bottom up so iterators
+        // into another parent's children cannot be invalidated.
+        auto insert = [&](auto&& self, std::vector<UIWidget>& nodes, bool top) -> void {
+            size_t                 at = nodes.size();
+            std::vector<UIWidget*> batch;
+            for (size_t i = 0; i < nodes.size(); ++i)
+            {
+                auto& node = nodes[i];
+                self(self, node.Children, false);
+                if (duplicate && ids.count(node.ID) && IsSelected(node.ID))
+                {
+                    for (auto& root : part.Widgets)
+                        if (root.ID == node.ID)
+                            batch.push_back(&root);
+                    at = i + 1;
+                }
+                if (!duplicate && node.ID == m_Selected)
+                    at = i + 1;
+            }
+            if (!duplicate && ((!m_Selected && top) || (m_Selected && at && nodes[at - 1].ID == m_Selected)))
+                for (auto& root : part.Widgets)
+                    batch.push_back(&root);
+            if (batch.empty())
+                return;
+            float offset   = 0;
+            auto  overlaps = [&] {
+                for (auto* root : batch)
+                {
+                    auto r = root->Rect;
+                    Translate(r, glm::vec2(offset));
+                    for (const auto& node : nodes)
+                        if (node.Rect.AnchorsMin == r.AnchorsMin && node.Rect.AnchorsMax == r.AnchorsMax &&
+                            node.Rect.Position == r.Position && node.Rect.Offsets == r.Offsets)
+                            return true;
+                }
+                return false;
+            };
+            while (overlaps())
+            {
+                offset += 20;
+                if (offset > 2000)
+                {
+                    offset   = 20;
+                    m_Status = "No free offset found. Some copies may overlap.";
+                    break;
+                }
+            }
+            for (auto* root : batch)
+            {
+                Translate(root->Rect, glm::vec2(offset));
+                root->Name    = FreeWidgetName(nodes, root->Name);
+                auto renumber = [&](UIWidget& w) {
+                    w.ID = ids.at(w.ID);
+                    if (const YAML::Node states = std::as_const(w.Properties)["States"])
+                        for (const auto& state : states)
+                            if (const YAML::Node trigger = state.second["Animation"])
+                                if (animations.count(trigger.Scalar()))
+                                    w.Properties["States"][state.first.Scalar()]["Animation"] =
+                                        animations.at(trigger.Scalar());
+                };
+                renumber(*root);
+                WalkWidgets(root->Children, [&](UIWidget& w, const std::string&) { renumber(w); });
+                nodes.insert(nodes.begin() + at++, std::move(*root));
+            }
+        };
+        insert(insert, candidate.Widgets, true);
+        std::map<uint64_t, std::string> original;
+        for (auto& entry : ids)
+            original.emplace(entry.second, copy.Paths.at(entry.first));
+        std::map<std::string, std::string> paths;
+        WalkWidgets(candidate.Widgets, [&](const UIWidget& w, const std::string& path) {
+            if (original.count(w.ID))
+                paths.emplace(original.at(w.ID), path);
+        });
+        if (paths.size() != ids.size())
+        {
+            m_Status = "Cannot paste. The selection or its destination has changed.";
+            return 0;
+        }
+        std::string cleared;
+        WalkWidgets(candidate.Widgets, [&](UIWidget& w, const std::string&) {
+            if (original.count(w.ID))
+                cleared += RewriteLinks(w, paths, external, original.at(w.ID));
+        });
+        if (!CommitTree(std::move(candidate), selection))
+            return 0;
+        if (!cleared.empty())
+            m_Status = "Cleared links to another file:" + cleared;
+        return m_Selected;
+    }
+
+    void UIDesignerPanel::SelectAll()
+    {
+        Select(0);
+        WalkWidgets(m_Data.Widgets, [&](const UIWidget& w, const std::string&) { Select(w.ID, true); });
+    }
+
+    void UIDesignerPanel::CommandMenu()
+    {
+        ImGui::BeginDisabled(m_Drag != Drag::None);
+        if (ImGui::MenuItem(ICON_FA_ARROW_UP "  Move up", "Alt+Up", false, SelectionCount() == 1))
+            m_AfterTree = [this] { Reorder(-1); };
+        if (ImGui::MenuItem(ICON_FA_ARROW_DOWN "  Move down", "Alt+Down", false, SelectionCount() == 1))
+            m_AfterTree = [this] { Reorder(1); };
+        ImGui::Separator();
+        if (ImGui::MenuItem("Select all", "Ctrl+A", false, !m_Data.Widgets.empty()))
+            SelectAll();
+        if (ImGui::MenuItem(ICON_FA_COPY "  Copy", "Ctrl+C", false, m_Selected != 0))
+            CopySelected();
+        if (ImGui::MenuItem("Cut", "Ctrl+X", false, m_Selected != 0))
+            m_AfterTree = [this] { CutSelected(); };
+        if (ImGui::MenuItem(ICON_FA_PASTE "  Paste", "Ctrl+V", false, s_Clipboard.has_value()))
+            m_AfterTree = [this] { Paste(); };
+        if (ImGui::MenuItem(ICON_FA_CLONE "  Duplicate", "Ctrl+D", false, m_Selected != 0))
+            m_AfterTree = [this] { DuplicateSelected(); };
+        if (ImGui::MenuItem(ICON_FA_TRASH "  Delete", "Del", false, m_Selected != 0))
+            m_AfterTree = [this] { DeleteSelected(); };
+        if (ImGui::BeginMenu("Align", m_Selected != 0))
+        {
+            DrawAlign();
+            ImGui::EndMenu();
+        }
+        const bool singleRoot = SelectionRoots().size() == 1;
+        if (ImGui::MenuItem("Save as reusable UI...", "Ctrl+Shift+U", false, singleRoot))
+            m_SavePart = true;
+        if (!singleRoot && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Select one root widget. Put separate widgets under a Panel first.");
+        ImGui::EndDisabled();
     }
 
     void UIDesignerPanel::HandleClipboardKeys()
     {
         const auto& io = ImGui::GetIO();
-        if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || io.WantTextInput || !io.KeyCtrl)
+        if (m_Drag != Drag::None || m_Marquee || !ImGui::IsWindowFocused() || io.WantTextInput ||
+            ImGui::IsAnyItemActive() ||
+            ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
             return;
-        if (ImGui::IsKeyPressed(ImGuiKey_C, false))
-            CopySelected();
-        else if (ImGui::IsKeyPressed(ImGuiKey_X, false) && CopySelected())
+        if (io.KeyCtrl)
+        {
+            if (ImGui::IsKeyPressed(ImGuiKey_C, false))
+                CopySelected();
+            else if (ImGui::IsKeyPressed(ImGuiKey_X, false))
+                CutSelected();
+            else if (ImGui::IsKeyPressed(ImGuiKey_V, false))
+                Paste();
+            else if (ImGui::IsKeyPressed(ImGuiKey_D, false))
+                DuplicateSelected();
+            else if (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_U, false))
+                m_SavePart = true;
+            else if (ImGui::IsKeyPressed(ImGuiKey_A, false))
+                SelectAll();
+            return;
+        }
+        if (io.KeyAlt)
+        {
+            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, false))
+                Reorder(-1);
+            if (ImGui::IsKeyPressed(ImGuiKey_DownArrow, false))
+                Reorder(1);
+            for (int i = 0; i < 8; ++i)
+                if (ImGui::IsKeyPressed(ImGuiKey(ImGuiKey_1 + i), false))
+                    Align(Alignment(i));
+            return;
+        }
+        if (ImGui::IsKeyPressed(ImGuiKey_Delete, false))
             DeleteSelected();
-        else if (ImGui::IsKeyPressed(ImGuiKey_V, false))
-            Paste();
-        else if (ImGui::IsKeyPressed(ImGuiKey_D, false))
-            DuplicateSelected();
+        const float step = io.KeyShift ? 10.f : 1.f;
+        glm::vec2   delta(0);
+        if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow))
+            delta.x -= step;
+        if (ImGui::IsKeyPressed(ImGuiKey_RightArrow))
+            delta.x += step;
+        if (ImGui::IsKeyPressed(ImGuiKey_UpArrow))
+            delta.y -= step;
+        if (ImGui::IsKeyPressed(ImGuiKey_DownArrow))
+            delta.y += step;
+        if (delta != glm::vec2(0))
+            MoveSelected(delta);
+    }
+
+    static glm::vec4 BoxOf(const glm::mat4& transform, glm::vec2 size)
+    {
+        glm::vec2 lo(transform[3]), hi = lo;
+        for (const auto point : {glm::vec2(size.x, 0), glm::vec2(0, size.y), size})
+        {
+            glm::vec2 corner(transform * glm::vec4(point, 0, 1));
+            lo = glm::min(lo, corner);
+            hi = glm::max(hi, corner);
+        }
+        return {lo, hi};
+    }
+
+    std::string UIDesignerPanel::MeasureSelection(Geometry& group, bool targets)
+    {
+        auto roots = SelectionRoots();
+        if (roots.empty())
+            return "Select a widget first.";
+        group       = {};
+        group.Scale = Layout().PixelScale();
+        if (!m_LayoutError.empty())
+            return m_LayoutError;
+        UIWidget*              parent   = nullptr;
+        std::vector<UIWidget>* siblings = nullptr;
+        Find(roots.front(), &siblings, &parent);
+        const auto* owner = parent ? RuntimeOf(parent->ID) : nullptr;
+        if (parent && !owner)
+            return "The parent is not available.";
+        group.Size = owner ? owner->Size : m_Resolution;
+        if (owner)
+            group.Transform = owner->Transform;
+        if (std::abs(glm::determinant(group.Transform)) < 1e-8f || group.Scale <= 0)
+            return "The parent has no usable scale.";
+        const auto inverse = glm::inverse(group.Transform);
+        if (targets)
+            group.Targets.emplace_back(0, 0, group.Size);
+        for (const auto& node : *siblings)
+        {
+            if (!targets && !IsSelected(node.ID))
+                continue;
+            const auto* rt = RuntimeOf(node.ID);
+            if (!rt)
+                continue;
+            auto local = inverse * rt->Transform;
+            auto box   = BoxOf(local, rt->Size);
+            if (IsSelected(node.ID))
+            {
+                if (rt->Driven)
+                    return "The parent layout positions this widget. Turn on Ignore layout to move it.";
+                if (group.Items.empty())
+                    group.Frame = box;
+                else
+                    for (int axis = 0; axis < 2; ++axis)
+                    {
+                        group.Frame[axis]     = std::min(group.Frame[axis], box[axis]);
+                        group.Frame[axis + 2] = std::max(group.Frame[axis + 2], box[axis + 2]);
+                    }
+                group.Items.push_back({node.ID,
+                                       m_Recording && SelectedAnimation() ? rt->EffectiveRect() : node.Rect,
+                                       box,
+                                       rt->Size,
+                                       local,
+                                       rt->Path});
+            }
+            else if (targets && rt->Visible)
+                group.Targets.push_back(box);
+        }
+        if (group.Items.size() != roots.size())
+            return "Select widgets with the same parent.";
+        return {};
+    }
+
+    static float GuideAt(glm::vec4 box, int axis, int edge) { return glm::mix(box[axis], box[axis + 2], edge * .5f); }
+
+    bool UIDesignerPanel::Align(Alignment mode)
+    {
+        Geometry group;
+        auto     error = MeasureSelection(group, false);
+        if (!error.empty())
+        {
+            m_Status = error;
+            return false;
+        }
+        auto&      items      = group.Items;
+        const bool distribute = int(mode) >= 6;
+        const int  axis       = distribute ? int(mode) - 6 : int(mode) / 3;
+        const int  edge       = int(mode) % 3;
+        auto       frame      = items.size() == 1 ? glm::vec4(0, 0, group.Size) : group.Frame;
+        float      cursor = frame[axis], gap = 0;
+        if (distribute)
+        {
+            if (items.size() < 3)
+                return false;
+            std::stable_sort(items.begin(), items.end(), [&](const Placement& a, const Placement& b) {
+                return a.Box[axis] < b.Box[axis];
+            });
+            float freeSpace = frame[axis + 2] - cursor;
+            for (const auto& item : items)
+                freeSpace -= item.Box[axis + 2] - item.Box[axis];
+            gap = freeSpace / float(items.size() - 1);
+        }
+        TrackEdits(true);
+        for (const auto& item : items)
+        {
+            glm::vec2 delta(0);
+            delta[axis] =
+                distribute ? cursor - item.Box[axis] : GuideAt(frame, axis, edge) - GuideAt(item.Box, axis, edge);
+            Translate(Find(item.ID)->Rect, delta / group.Scale);
+            cursor += item.Box[axis + 2] - item.Box[axis] + gap;
+        }
+        Changed();
+        TrackEdits(true);
+        return true;
+    }
+
+    void UIDesignerPanel::DrawAlign()
+    {
+        Geometry           group;
+        auto               error    = MeasureSelection(group, false);
+        static const char* labels[] = {"Left",
+                                       "Horizontal centre",
+                                       "Right",
+                                       "Top",
+                                       "Vertical centre",
+                                       "Bottom",
+                                       "Distribute horizontally",
+                                       "Distribute vertically"};
+        for (int i = 0; i < 8; ++i)
+        {
+            auto reason = i >= 6 && error.empty() && group.Items.size() < 3 ? "Select at least three widgets." : error;
+            if (ImGui::MenuItem(labels[i], ("Alt+" + std::to_string(i + 1)).c_str(), false, reason.empty()))
+                Align(Alignment(i));
+            if (!reason.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", reason.c_str());
+        }
+    }
+
+    bool UIDesignerPanel::BeginDrag(glm::vec2 mouse, bool resize)
+    {
+        if (m_Drag != Drag::None || (resize && SelectionCount() != 1))
+            return false;
+        auto error = MeasureSelection(m_Start, true);
+        if (!error.empty())
+        {
+            m_Status = error;
+            return false;
+        }
+        if (resize && std::abs(glm::determinant(m_Start.Items.front().Local)) < 1e-8f)
+            return false;
+        if (m_Pending || m_ExternalEdits)
+            TrackEdits(true);
+        m_DragOrigin = mouse;
+        m_Drag       = resize ? Drag::Resize : Drag::Move;
+        return true;
+    }
+
+    void UIDesignerPanel::DragTo(glm::vec2 mouse, float zoom, bool snap, float dpi)
+    {
+        if (m_Drag == Drag::None)
+            return;
+        const auto& g       = m_Start;
+        const auto  inverse = glm::inverse(g.Transform);
+        glm::vec2   delta(inverse * glm::vec4(mouse - m_DragOrigin, 0, 0));
+        m_Guides.clear();
+        const bool      resize = m_Drag == Drag::Resize;
+        const auto&     first  = g.Items.front();
+        const glm::vec2 handle(first.Local * glm::vec4(first.Size, 0, 1));
+        if (snap)
+            for (int axis = 0; axis < 2; ++axis)
+            {
+                const float distance   = 6.f * dpi * glm::length(glm::vec2(inverse[0][axis], inverse[1][axis])) / zoom;
+                float       adjustment = 0, target = 0;
+                bool        found = false;
+                std::tuple<float, bool, bool, size_t, float> best;
+                for (size_t index = 0; index < g.Targets.size(); ++index)
+                    for (int edge = resize ? 2 : 0; edge < 3; ++edge)
+                        for (int other = 0; other < 3; ++other)
+                        {
+                            const float line   = GuideAt(g.Targets[index], axis, other);
+                            const float origin = resize ? handle[axis] : GuideAt(g.Frame, axis, edge);
+                            const float shift  = line - (origin + delta[axis]);
+                            const auto  rank = std::make_tuple(std::abs(shift), index != 0, edge != other, index, line);
+                            if (std::abs(shift) <= distance && (!found || rank < best))
+                            {
+                                best       = rank;
+                                adjustment = shift;
+                                target     = line;
+                                found      = true;
+                            }
+                        }
+                if (!found)
+                {
+                    const float origin = resize ? handle[axis] : g.Frame[axis];
+                    delta[axis]        = std::round(origin + delta[axis]) - origin;
+                }
+                else
+                {
+                    delta[axis] += adjustment;
+                    glm::vec2 a(0), b = g.Size;
+                    a[axis] = b[axis] = target;
+                    m_Guides.emplace_back(glm::vec2(g.Transform * glm::vec4(a, 0, 1)),
+                                          glm::vec2(g.Transform * glm::vec4(b, 0, 1)));
+                }
+            }
+        for (const auto& item : g.Items)
+        {
+            auto rect = item.Before;
+            if (!resize)
+                Translate(rect, delta / g.Scale);
+            else
+            {
+                glm::vec2 growth(glm::inverse(item.Local) * glm::vec4(delta, 0, 0));
+                growth                = glm::max(growth, glm::vec2(g.Scale) - item.Size);
+                const auto      pivot = growth * rect.Pivot;
+                const glm::vec2 correction(item.Local * glm::vec4(pivot, 0, 0));
+                Translate(rect, (correction - pivot) / g.Scale);
+                for (int i = 0; i < 2; ++i)
+                    if (rect.AnchorsMin[i] != rect.AnchorsMax[i])
+                        rect.Offsets[i + 2] -= growth[i] / g.Scale;
+                    else
+                    {
+                        rect.Size[i] += growth[i] / g.Scale;
+                        rect.Position[i] += pivot[i] / g.Scale;
+                    }
+            }
+            if (m_Recording && SelectedAnimation() && g.Items.size() == 1)
+            {
+                KeyProperty(resize ? "Rect.Size" : "Rect.Position", {resize ? rect.Size : rect.Position, 0, 0});
+                continue;
+            }
+            auto* widget = Find(item.ID);
+            if (!widget || widget->Rect == rect)
+                continue;
+            widget->Rect = rect;
+            if (!m_Pending)
+                m_Before = CurrentSelection();
+            m_Pending = m_Dirty = true;
+            if (!m_Layout->SetRect(item.Path, rect))
+                m_LayoutDirty = true;
+        }
+    }
+
+    void UIDesignerPanel::FinishDrag(bool cancel)
+    {
+        if (m_Drag == Drag::None)
+            return;
+        m_Drag    = Drag::None;
+        m_Pressed = 0;
+        m_Guides.clear();
+        if (cancel && m_Pending)
+        {
+            m_Data        = m_Committed;
+            m_LayoutDirty = true;
+            m_Dirty       = m_CommittedText != m_SavedText;
+            m_Pending     = false;
+        }
+        else if (m_Pending)
+        {
+            TrackEdits(true);
+            // Refresh the preview source too, so a later nested reload keeps the final rectangles.
+            m_LayoutDirty = true;
+        }
+        m_Start = {};
     }
 
     void UIDesignerPanel::MoveSelected(glm::vec2 delta, bool resize)
     {
-        TrackEdits(); // Each of these edits is an undo step of its own (a canvas drag is one).
-        UIWidget* w = Find(m_Selected);
-        if (!w || delta == glm::vec2(0))
+        if (delta == glm::vec2(0))
             return;
-        const float scale = std::max(Layout().PixelScale(), 1e-6f);
-        const auto  d     = delta / scale;
-        if (m_Recording && SelectedAnimation())
-        {
-            auto runtime = RuntimeOf(w->ID);
-            if (!runtime || runtime->Driven)
-                return;
-            auto rect  = runtime->EffectiveRect();
-            auto value = resize ? rect.Size : rect.Position;
-            for (int i = 0; i < 2; ++i)
-                if (rect.AnchorsMin[i] == rect.AnchorsMax[i])
-                    value[i] += d[i];
-            if (resize)
-                value = glm::max(value, glm::vec2(0));
-            KeyProperty(resize ? "Rect.Size" : "Rect.Position", {value, 0, 0});
-            return;
-        }
-        auto&       r     = w->Rect;
-        for (int i = 0; i < 2; ++i)
-        {
-            const bool stretched = r.AnchorsMin[i] != r.AnchorsMax[i];
-            if (!resize)
-            {
-                if (stretched)
-                    r.Offsets[i] += d[i], r.Offsets[i + 2] -= d[i];
-                else
-                    r.Position[i] += d[i];
-            }
-            else if (stretched)
-                r.Offsets[i + 2] -= d[i];
-            else
-            {
-                // The top-left corner stays put: the pivot moves with a share of the growth.
-                const float grown = std::max(1.0f, r.Size[i] + d[i]) - r.Size[i];
-                r.Size[i] += grown;
-                r.Position[i] += grown * r.Pivot[i];
-            }
-        }
-        Changed();
         TrackEdits();
+        if (BeginDrag({}, resize))
+        {
+            DragTo(delta, 1, false);
+            FinishDrag();
+        }
     }
 
     void UIDesignerPanel::SetAnchors(glm::vec2 anchorMin, glm::vec2 anchorMax)
@@ -923,11 +1618,15 @@ namespace Kans
         const auto* rt = w ? RuntimeOf(w->ID) : nullptr;
         if (!w || !rt)
             return;
-        const auto      parent = ParentBounds(w->ID);
-        const float     scale  = std::max(Layout().PixelScale(), 1e-6f);
-        const glm::vec2 parentSize {parent.z - parent.x, parent.w - parent.y};
-        const glm::vec2 localMin {rt->Bounds.x - parent.x, rt->Bounds.y - parent.y};
-        const glm::vec2 size {rt->Bounds.z - rt->Bounds.x, rt->Bounds.w - rt->Bounds.y};
+        Geometry g;
+        if (!MeasureSelection(g, false).empty() || g.Items.size() != 1)
+            return;
+        const auto&     item       = g.Items.front();
+        const auto      scale      = g.Scale;
+        const auto      parentSize = g.Size;
+        const auto      size       = rt->Size;
+        const auto      pivot      = size * w->Rect.Pivot;
+        const auto      localMin   = glm::vec2(item.Local * glm::vec4(pivot, 0, 1)) - pivot;
         auto&           r = w->Rect;
         for (int i = 0; i < 2; ++i)
         {
@@ -955,6 +1654,7 @@ namespace Kans
             ImGui::TextDisabled("%s", m_Status.c_str());
             return;
         }
+        ImGui::BeginDisabled(m_Drag != Drag::None && panel != DesignerPanel);
         if (panel == PalettePanel)
             DrawPalette();
         else if (panel == WidgetTreePanel)
@@ -965,23 +1665,35 @@ namespace Kans
             DrawAnimations();
         else if (panel == DetailsPanel)
             DrawDetails();
+        ImGui::EndDisabled();
     }
 
     void UIDesignerPanel::DrawWidgetTree()
     {
         HandleClipboardKeys();
+        m_Rows.clear();
         DrawTree(m_Data.Widgets);
+        if (auto id = std::exchange(m_RowClick, std::nullopt))
+            Select(*id, ImGui::GetIO().KeyCtrl, ImGui::GetIO().KeyShift);
         // Dropping a widget on empty space moves it to the root.
         const ImVec2 rest = ImGui::GetContentRegionAvail();
         ImGui::InvisibleButton("##root", {std::max(rest.x, 1.0f), std::max(rest.y, 1.0f)});
-        if (ImGui::IsItemClicked())
-            m_Selected = 0;
+        if (ImGui::IsItemClicked() && !ImGui::GetIO().KeyCtrl)
+            Select(0);
+        if (ImGui::BeginPopupContextItem("##rootCommands"))
+        {
+            CommandMenu();
+            ImGui::EndPopup();
+        }
         if (ImGui::BeginDragDropTarget())
         {
             if (const auto* payload = ImGui::AcceptDragDropPayload("ui_widget"))
                 m_Drop = std::make_pair(*static_cast<const uint64_t*>(payload->Data), uint64_t(0));
             ImGui::EndDragDropTarget();
         }
+        if (auto command = std::exchange(m_AfterTree, {}))
+            command();
+        DrawReusableDialog();
         // A drop moves the widget once the tree is drawn (never while the loop walks the widgets it would move).
         if (const auto drop = std::exchange(m_Drop, std::nullopt))
             Reparent(drop->first, drop->second);
@@ -999,7 +1711,15 @@ namespace Kans
             m_Status = BlurChildError;
             return false;
         }
-        TrackEdits(); // A step of its own.
+        if (auto* target = Find(parent); target && target->Type == UIWidgetType::ListView)
+        {
+            m_Status = "Use an item template for List View rows.";
+            return false;
+        }
+        TrackEdits(true);
+        std::map<uint64_t, std::string> old;
+        WalkWidgets(m_Data.Widgets, [&](const UIWidget& w, const std::string& path) { old.emplace(w.ID, path); });
+        auto     before = m_Data;
         UIWidget moved = std::move(*dragged);
         siblings->erase(siblings->begin() + (dragged - siblings->data()));
         // Found again by its ID: the erase moved the widgets after the dragged one.
@@ -1007,8 +1727,29 @@ namespace Kans
             target->Children.push_back(std::move(moved));
         else
             m_Data.Widgets.push_back(std::move(moved));
+        std::map<std::string, std::string> paths;
+        WalkWidgets(m_Data.Widgets,
+                    [&](const UIWidget& w, const std::string& path) { paths.emplace(old.at(w.ID), path); });
+        WalkWidgets(m_Data.Widgets, [&](UIWidget& w, const std::string& path) {
+            auto source = old.at(w.ID);
+            RewriteLinks(w, paths, false, source);
+            for (auto key : {"Check", "Fill", "Handle", "Content", "Viewport", "Placeholder"})
+            {
+                auto relative = UIProperty<std::string>(w, key, "");
+                auto dest     = paths.find(source + "/" + relative);
+                if (dest != paths.end())
+                    w.Properties[key] =
+                        dest->second.rfind(path + "/", 0) == 0 ? dest->second.substr(path.size() + 1) : dest->second;
+            }
+        });
+        if (auto valid = ValidateUI(m_Data); std::holds_alternative<AssetError>(valid))
+        {
+            m_Status = std::get<AssetError>(valid).Message;
+            m_Data   = std::move(before);
+            return false;
+        }
         Changed();
-        TrackEdits();
+        TrackEdits(true);
         return true;
     }
 
@@ -1028,6 +1769,15 @@ namespace Kans
             for (const auto& r : Resolutions)
                 if (ImGui::Selectable(r.Name, m_Resolution == glm::vec2(r.Width, r.Height)))
                     SetResolution({r.Width, r.Height});
+            int size[] = {int(m_Resolution.x), int(m_Resolution.y)};
+            ImGui::SetNextItemWidth(EditorTheme::Px(164));
+            if (ImGui::InputInt2("Custom", size, ImGuiInputTextFlags_EnterReturnsTrue))
+            {
+                if (size[0] > 0 && size[1] > 0)
+                    SetResolution({float(size[0]), float(size[1])});
+                else
+                    m_Status = "Width and height must be positive.";
+            }
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())
@@ -1035,7 +1785,15 @@ namespace Kans
         ImGui::SameLine();
         ImGui::Checkbox(ICON_FA_MAGNET, &m_Snap);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Snap to whole pixels and to the parent's edges and centre");
+            ImGui::SetTooltip("Snap to widgets and pixels. Hold Ctrl to invert.");
+        ImGui::SameLine();
+        if (ImGui::Button("Align"))
+            ImGui::OpenPopup("Alignment");
+        if (ImGui::BeginPopup("Alignment"))
+        {
+            DrawAlign();
+            ImGui::EndPopup();
+        }
         ImGui::SameLine();
         ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
         ImGui::SameLine();
@@ -1074,7 +1832,7 @@ namespace Kans
             }
             ImGui::EndPopup();
         }
-        UpdateSavedStatus(m_Service, m_File, m_Status);
+        UpdateSavedStatus(m_Service, m_LastExport.empty() ? m_File : m_LastExport, m_Status);
         if (!m_Status.empty())
         {
             ImGui::SameLine();
@@ -1126,19 +1884,21 @@ namespace Kans
     {
         const char* names[] {"Normal", "Hovered", "Pressed", "Disabled", "Selected"};
         const bool  states = SelectionHasStates();
-        ImGui::SetNextItemWidth(EditorTheme::Px(100.0f));
+        ImGui::SetNextItemWidth(EditorTheme::Px(100));
         ImGui::BeginDisabled(!states);
-        if (ImGui::BeginCombo("##state", names[states ? int(m_PreviewState) : 0]))
+        if (ImGui::BeginCombo("##state", states && m_PreviewState ? names[int(*m_PreviewState)] : "Auto"))
         {
-            for (int i = 0; i < 5; ++i)
-                if (ImGui::Selectable(names[i], int(m_PreviewState) == i))
-                    SetPreviewState(UIVisualState(i)); // A look to preview, not an edit of the asset.
+            if (ImGui::Selectable("Auto", !m_PreviewState))
+                AutoPreview();
+            for (int i : {0, 1, 2, 4, 3})
+                if (ImGui::Selectable(names[i], m_PreviewState == UIVisualState(i)))
+                    SetPreviewState(UIVisualState(i));
             ImGui::EndCombo();
         }
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip(states ? "Show the selected widget in this state (preview only, not saved)" :
-                                       "The selected widget has no Normal / Hover / Pressed / Disabled looks");
+                                       "Select an interactive widget to preview its states");
     }
 
     void UIDesignerPanel::DrawPalette()
@@ -1169,12 +1929,26 @@ namespace Kans
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("%s", TypeName(types[i]));
         }
+        bool heading = false;
+        for (const auto& choice : m_Choices)
+            if (choice.Type == AssetType::UI && choice.Imported && choice.ID.IsValid() && choice.SourcePath != m_File)
+            {
+                if (!heading)
+                    ImGui::SeparatorText("Reusable UI");
+                heading = true;
+                ImGui::PushID(choice.ID.ToString().c_str());
+                if (ImGui::Selectable(AssetChoiceImport::Get().Label(choice).c_str()))
+                {
+                    m_Placing = choice.ID;
+                    AddWidget(UIWidgetType::UIInstance);
+                    m_Placing = {};
+                }
+                ImGui::PopID();
+            }
     }
 
     void UIDesignerPanel::DrawTree(std::vector<UIWidget>& widgets)
     {
-        std::optional<std::pair<uint64_t, int>> move; // Widget and direction among its siblings.
-        uint64_t (UIDesignerPanel::*edit)() = nullptr;    // Done after the loop: it adds widgets to the list.
         for (auto& w : widgets)
         {
             ImGui::PushID(reinterpret_cast<const void*>(uintptr_t(w.ID)));
@@ -1182,7 +1956,8 @@ namespace Kans
                 ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_DefaultOpen;
             if (w.Children.empty())
                 flags |= ImGuiTreeNodeFlags_Leaf;
-            if (w.ID == m_Selected)
+            m_Rows.push_back(w.ID);
+            if (IsSelected(w.ID))
                 flags |= ImGuiTreeNodeFlags_Selected;
             const std::string label = std::string(TypeIcon(w.Type)) + "  " + w.Name;
             if (!w.Visible)
@@ -1193,8 +1968,8 @@ namespace Kans
             if (!w.Visible)
                 ImGui::PopStyleColor();
             if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen())
-                m_Selected = w.ID;
-            if (ImGui::BeginDragDropSource())
+                m_RowClick = w.ID;
+            if ((!IsSelected(w.ID) || SelectionCount() == 1) && ImGui::BeginDragDropSource())
             {
                 ImGui::SetDragDropPayload("ui_widget", &w.ID, sizeof(w.ID));
                 ImGui::TextUnformatted(label.c_str());
@@ -1209,21 +1984,9 @@ namespace Kans
             }
             if (ImGui::BeginPopupContextItem("##menu"))
             {
-                m_Selected = w.ID;
-                if (ImGui::MenuItem(ICON_FA_ARROW_UP "  Move up"))
-                    move = {w.ID, -1};
-                if (ImGui::MenuItem(ICON_FA_ARROW_DOWN "  Move down"))
-                    move = {w.ID, 1};
-                ImGui::Separator();
-                if (ImGui::MenuItem(ICON_FA_CLONE "  Duplicate", "Ctrl+D"))
-                    edit = &UIDesignerPanel::DuplicateSelected;
-                if (ImGui::MenuItem(ICON_FA_COPY "  Copy", "Ctrl+C"))
-                    CopySelected();
-                if (ImGui::MenuItem(ICON_FA_PASTE "  Paste", "Ctrl+V", false, CopiedWidget.has_value()))
-                    edit = &UIDesignerPanel::Paste;
-                ImGui::Separator();
-                if (ImGui::MenuItem(ICON_FA_TRASH "  Delete", "Del"))
-                    move = {w.ID, 0};
+                if (!IsSelected(w.ID))
+                    Select(w.ID);
+                CommandMenu();
                 ImGui::EndPopup();
             }
             if (open)
@@ -1232,26 +1995,26 @@ namespace Kans
                 ImGui::TreePop();
             }
             ImGui::PopID();
-            if (move || edit)
+            if (m_AfterTree)
                 break;
         }
-        if (edit)
-            (this->*edit)();
-        if (!move)
+    }
+
+    void UIDesignerPanel::Reorder(int direction)
+    {
+        if (SelectionCount() != 1)
             return;
-        auto [id, direction] = *move;
-        if (direction == 0)
-        {
-            m_Selected = id;
-            DeleteSelected();
-            return;
-        }
         std::vector<UIWidget>* siblings = nullptr;
-        if (UIWidget* w = Find(id, &siblings))
+        if (auto* w = Find(m_Selected, &siblings))
         {
-            const long index = long(w - siblings->data()), to = index + direction;
-            if (to >= 0 && to < long(siblings->size()))
-                std::swap((*siblings)[size_t(index)], (*siblings)[size_t(to)]), Changed();
+            const auto index = w - siblings->data(), to = index + direction;
+            if (to >= 0 && size_t(to) < siblings->size())
+            {
+                TrackEdits(true);
+                std::swap((*siblings)[size_t(index)], (*siblings)[size_t(to)]);
+                Changed();
+                TrackEdits(true);
+            }
         }
     }
 
@@ -1341,8 +2104,7 @@ namespace Kans
         UIPreviewOptions options;
         options.Time = CaptureControls::PreviewTime();
         options.Size = glm::uvec2(pixels);
-        if (m_Data.ScaleMode == UIScaleMode::ConstantPixelSize)
-            options.LayoutSize = glm::uvec2(m_Resolution);
+        options.LayoutSize = glm::uvec2(m_Resolution);
         switch (Background())
         {
             case Backdrop::Scene: {
@@ -1375,9 +2137,9 @@ namespace Kans
                 options.Background = UIPreviewBackground::Color {m_BackgroundColor};
                 break;
         }
-        if (m_PreviewState != UIVisualState::Normal && SelectionHasStates())
+        if (m_PreviewState && SelectionHasStates())
             if (const auto* w = RuntimeOf(m_Selected))
-                options.StateOverride = UIStateOverride {w->Path, m_PreviewState};
+                options.StateOverride = UIStateOverride {w->Path, *m_PreviewState};
         const auto* selected = RuntimeOf(m_Selected);
         m_Layout->PreviewPopup(
             m_ShowPopup && selected && selected->Data.Type == UIWidgetType::Dropdown ? selected->Path : "");
@@ -1396,117 +2158,87 @@ namespace Kans
         const ImGuiIO& io    = ImGui::GetIO();
         auto*          draw  = ImGui::GetWindowDrawList();
         const ImVec2   avail = ImGui::GetContentRegionAvail(), start = ImGui::GetCursorScreenPos();
-        const float  zoom = std::max(0.01f, std::min((avail.x - 24) / m_Resolution.x, (avail.y - 24) / m_Resolution.y));
+        const float    zoom = std::max(1.f / std::max(m_Resolution.x, m_Resolution.y),
+                                       std::min((avail.x - 24) / m_Resolution.x, (avail.y - 24) / m_Resolution.y));
         const ImVec2 origin {start.x + (avail.x - m_Resolution.x * zoom) * 0.5f,
                              start.y + (avail.y - m_Resolution.y * zoom) * 0.5f};
         m_Canvas         = {origin, zoom, avail};
         const ImVec2 end = ToScreen(m_Resolution);
         draw->AddRectFilled(origin, end, Color(p.Inset));
-        const auto& layout = Layout();
+        Layout();
 
         ImGui::SetCursorScreenPos(start);
         ImGui::InvisibleButton("##surface", {std::max(avail.x, 1.0f), std::max(avail.y, 1.0f)});
         const bool      hovered = ImGui::IsItemHovered();
         const glm::vec2 mouse {(io.MousePos.x - origin.x) / zoom, (io.MousePos.y - origin.y) / zoom};
-        // The topmost visible widget under the mouse (children draw over their parents).
-        m_Hovered                                                     = 0;
-        std::function<void(const std::vector<UIRuntimeWidget>&)> pick = [&](const std::vector<UIRuntimeWidget>& list) {
-            for (const auto& w : list)
-            {
-                if (!w.Data.Visible || w.Key.find(':') != std::string::npos)
-                    continue;
-                if (mouse.x >= w.Bounds.x && mouse.y >= w.Bounds.y && mouse.x <= w.Bounds.z && mouse.y <= w.Bounds.w)
-                    m_Hovered = w.Data.ID;
-                pick(w.Children);
-            }
-        };
-        if (hovered)
-            pick(layout.Widgets());
+        m_Hovered            = hovered && m_Drag == Drag::None ? Pick(mouse) : 0;
         const auto* selected = RuntimeOf(m_Selected);
         const float handle   = EditorTheme::Px(4.0f);
         ImVec2      corner {};
-        if (selected)
-            corner = ToScreen({selected->Bounds.z, selected->Bounds.w});
-        const bool overCorner = selected && std::abs(io.MousePos.x - corner.x) <= handle * 2 &&
+        if (selected && !selected->Driven)
+            corner = ToScreen(glm::vec2(selected->Transform * glm::vec4(selected->Size, 0, 1)));
+        const bool overCorner = SelectionCount() == 1 && selected && !selected->Driven &&
+                                std::abs(io.MousePos.x - corner.x) <= handle * 2 &&
                                 std::abs(io.MousePos.y - corner.y) <= handle * 2;
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
         {
-            if (overCorner)
-                m_Drag = Drag::Resize;
-            else
+            m_Pressed = 0;
+            if (io.KeyCtrl && m_Hovered)
+                Select(m_Hovered, true);
+            else if (overCorner)
+                BeginDrag(mouse, true);
+            else if (m_Hovered)
             {
-                m_Selected = m_Hovered;
-                m_Drag     = m_Hovered ? Drag::Move : Drag::None;
+                if (!IsSelected(m_Hovered))
+                    Select(m_Hovered);
+                m_Pressed = m_Hovered;
+                BeginDrag(mouse);
             }
-            m_DragLast = mouse;
-            m_DragRest = {0, 0};
+            else
+                m_Marquee = mouse;
+        }
+        if (m_Marquee)
+        {
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+                m_Marquee.reset();
+            else if (!ImGui::IsMouseDown(0))
+            {
+                SelectBox(*m_Marquee, mouse, io.KeyCtrl);
+                m_Marquee.reset();
+            }
+        }
+        if (m_Pressed && !ImGui::IsMouseDown(0))
+        {
+            if (!ImGui::IsMouseDragPastThreshold(0))
+                Select(m_Pressed);
+            m_Pressed = 0;
         }
         if (overCorner || m_Drag == Drag::Resize)
             ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNWSE);
-        m_Guides.clear();
         if (m_Drag != Drag::None)
         {
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
-                m_Drag = Drag::None;
-            else if (mouse != m_DragLast)
-            {
-                glm::vec2 raw  = mouse - m_DragLast + m_DragRest;
-                glm::vec2 step = m_Snap ? glm::round(raw) : raw;
-                m_DragRest     = raw - step;
-                m_DragLast     = mouse;
-                MoveSelected(step, m_Drag == Drag::Resize);
-                // Guides: an edge or the centre near the parent's edges or centre snaps to them.
-                if (m_Snap && m_Drag == Drag::Move)
-                    if (const auto* rt = RuntimeOf(m_Selected))
-                    {
-                        const auto parent = ParentBounds(m_Selected);
-                        glm::vec2  adjust {0};
-                        for (int axis = 0; axis < 2; ++axis)
-                        {
-                            const float lo = rt->Bounds[axis], hi = rt->Bounds[axis + 2];
-                            const float plo = parent[axis], phi = parent[axis + 2];
-                            const float mine[] {lo, (lo + hi) * 0.5f, hi}, theirs[] {plo, (plo + phi) * 0.5f, phi};
-                            float       best = 6.0f / zoom;
-                            for (float m : mine)
-                                for (float t : theirs)
-                                    if (std::abs(t - m) < best)
-                                    {
-                                        best                 = std::abs(t - m);
-                                        adjust[axis]         = t - m;
-                                        const glm::vec4 line = axis == 0 ? glm::vec4(t, parent.y, t, parent.w) :
-                                                                           glm::vec4(parent.x, t, parent.z, t);
-                                        if (m_Guides.size() <= size_t(axis))
-                                            m_Guides.resize(size_t(axis) + 1);
-                                        m_Guides[size_t(axis)] = line;
-                                    }
-                        }
-                        if (adjust != glm::vec2(0))
-                        {
-                            MoveSelected(adjust);
-                            m_DragRest -= adjust;
-                        }
-                    }
-            }
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape))
+                FinishDrag(true);
+            else if (!ImGui::IsMouseDown(0))
+                FinishDrag();
+            else if (ImGui::IsMouseDragging(0) && !(io.KeyCtrl && ImGui::IsKeyDown(ImGuiKey_S)))
+                DragTo(mouse, zoom, m_Snap != io.KeyCtrl, EditorTheme::Px(1));
         }
         HandleClipboardKeys();
-        // Keyboard: arrows nudge (Shift: 10 px), Delete removes.
-        if (ImGui::IsWindowFocused() && m_Selected)
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
         {
-            const float step = io.KeyShift ? 10.0f : 1.0f;
-            glm::vec2   nudge {0};
-            if (ImGui::IsKeyPressed(ImGuiKey_LeftArrow))
-                nudge.x -= step;
-            if (ImGui::IsKeyPressed(ImGuiKey_RightArrow))
-                nudge.x += step;
-            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow))
-                nudge.y -= step;
-            if (ImGui::IsKeyPressed(ImGuiKey_DownArrow))
-                nudge.y += step;
-            if (nudge != glm::vec2(0))
-                MoveSelected(nudge);
-            if (ImGui::IsKeyPressed(ImGuiKey_Delete))
-                DeleteSelected();
+            if (!IsSelected(m_Hovered))
+                Select(m_Hovered);
+            ImGui::OpenPopup("Canvas commands");
         }
+        if (ImGui::BeginPopup("Canvas commands"))
+        {
+            CommandMenu();
+            ImGui::EndPopup();
+        }
+        if (auto command = std::exchange(m_AfterTree, {}))
+            command();
+        DrawReusableDialog();
         // The image after this frame's edits, so it and the outlines show the same layout; none while the OS window
         // the canvas is in is minimized (the last image stays for when it is shown again).
         Layout();
@@ -1527,18 +2259,37 @@ namespace Kans
             draw->AddRect(ToScreen({safe.x, safe.y}), ToScreen({safe.z, safe.w}), Color(p.Accent), 0, 0, 2.0f);
         }
         // Hover and selection outlines, the resize handle, the pivot and the anchors.
+        if (m_Marquee)
+            draw->AddRect(
+                ToScreen(glm::min(mouse, *m_Marquee)), ToScreen(glm::max(mouse, *m_Marquee)), Color(p.Accent));
+        for (auto id : m_Selection)
+            if (id != m_Selected)
+                if (const auto* item = RuntimeOf(id))
+                {
+                    auto point = [&](glm::vec2 at) {
+                        return ToScreen(glm::vec2(item->Transform * glm::vec4(at, 0, 1)));
+                    };
+                    draw->AddQuad(point({0, 0}),
+                                  point({item->Size.x, 0}),
+                                  point(item->Size),
+                                  point({0, item->Size.y}),
+                                  Color(p.Accent),
+                                  1.5f);
+                }
         if (const auto hover = ScreenRect(m_Hovered); hover && m_Hovered != m_Selected)
             draw->AddRect({hover->x, hover->y}, {hover->z, hover->w}, Color(p.Accent, 0.5f));
         if (const auto* sel = RuntimeOf(m_Selected))
         {
-            const ImVec2 a = ToScreen({sel->Bounds.x, sel->Bounds.y});
-            const ImVec2 b = ToScreen({sel->Bounds.z, sel->Bounds.w});
-            draw->AddRect(a, b, Color(p.Accent), 0, 0, 2.0f);
-            for (ImVec2 c : {a, ImVec2(b.x, a.y), ImVec2(a.x, b.y), b})
-                draw->AddRectFilled({c.x - handle, c.y - handle},
-                                    {c.x + handle, c.y + handle},
-                                    Color(c.x == b.x && c.y == b.y ? p.Accent : p.Text));
-            if (sel->Interactable && !m_ShowTip && !m_ShowPopup)
+            auto screen = [&](glm::vec2 point) { return ToScreen(glm::vec2(sel->Transform * glm::vec4(point, 0, 1))); };
+            const auto a = screen({0, 0}), b = screen(sel->Size);
+            const auto x = screen({sel->Size.x, 0}), y = screen({0, sel->Size.y});
+            draw->AddQuad(a, x, b, y, Color(p.Accent), 2);
+            if (SelectionCount() == 1 && !sel->Driven)
+                for (ImVec2 c : {a, x, y, b})
+                    draw->AddRectFilled({c.x - handle, c.y - handle},
+                                        {c.x + handle, c.y + handle},
+                                        Color(c.x == b.x && c.y == b.y ? p.Accent : p.Text));
+            if (SelectionCount() == 1 && sel->Interactable && !m_ShowTip && !m_ShowPopup)
             {
                 ViewUI view;
                 view.Instance = m_Layout;
@@ -1566,16 +2317,19 @@ namespace Kans
                 }
             }
             const auto&  r = sel->Data.Rect;
-            const ImVec2 pivot {a.x + (b.x - a.x) * r.Pivot.x, a.y + (b.y - a.y) * r.Pivot.y};
+            const ImVec2 pivot = screen(r.Pivot * sel->Size);
             draw->AddCircle(pivot, handle * 1.2f, Color(p.Warning), 0, 2.0f);
-            const auto parent = ParentBounds(m_Selected);
+            UIWidget* parent = nullptr;
+            Find(m_Selected, nullptr, &parent);
+            const auto* owner = parent ? RuntimeOf(parent->ID) : nullptr;
             for (glm::vec2 anchor : {r.AnchorsMin,
                                      r.AnchorsMax,
                                      glm::vec2(r.AnchorsMin.x, r.AnchorsMax.y),
                                      glm::vec2(r.AnchorsMax.x, r.AnchorsMin.y)})
             {
-                const ImVec2 at = ToScreen({parent.x + (parent.z - parent.x) * anchor.x,
-                                            parent.y + (parent.w - parent.y) * anchor.y});
+                const auto point =
+                    owner ? glm::vec2(owner->Transform * glm::vec4(owner->Size * anchor, 0, 1)) : m_Resolution * anchor;
+                const ImVec2 at = ToScreen(point);
                 draw->AddTriangleFilled({at.x, at.y},
                                         {at.x - handle, at.y - handle * 2},
                                         {at.x + handle, at.y - handle * 2},
@@ -1645,7 +2399,7 @@ namespace Kans
         const AssetID id      = AssetID::FromString(value);
         std::string   current = value.empty() ? "(none)" : value;
         for (const auto& choice : m_Choices)
-            if (choice.ID == id)
+            if (id.IsValid() && choice.ID == id)
                 current = AssetChoiceImport::Get().Label(choice);
         bool changed = false;
         ImGui::PushID(label);
@@ -1659,7 +2413,7 @@ namespace Kans
                     value = choice.ID.ToString(), changed = true;
             ImGui::EndCombo();
         }
-        if (type == AssetType::UIStyle && ImGui::BeginPopupContextItem("##styleMenu"))
+        if (SelectionCount() == 1 && type == AssetType::UIStyle && ImGui::BeginPopupContextItem("##styleMenu"))
         {
             if (ImGui::MenuItem("Create style from widget", nullptr, false, m_Service && !m_File.empty()))
                 CreateStyleFromWidget();
@@ -1980,6 +2734,29 @@ namespace Kans
                 return;
             if (AssetCombo(label ? label : name, type, value, !value.empty()))
             {
+                if (w.Type == UIWidgetType::UIInstance && type == AssetType::UI && std::as_const(props)["Overrides"])
+                {
+                    auto before = m_UIResolver ?
+                                      m_UIResolver(AssetID::FromString(UIProperty<std::string>(w, "UI", ""))) :
+                                      nullptr;
+                    auto after  = m_UIResolver && !value.empty() ? m_UIResolver(AssetID::FromString(value)) : nullptr;
+                    for (const auto& item : std::as_const(props)["Overrides"])
+                    {
+                        auto property = [&](const Ref<const UIAsset>& asset) {
+                            if (asset)
+                                for (const auto& entry : asset->GetData().Exposed)
+                                    if (entry.Name == item.first.Scalar())
+                                        return entry.Property;
+                            return std::string();
+                        };
+                        const auto next = property(after);
+                        if (next.empty() || property(before) != next)
+                        {
+                            m_Status = "Reset the incompatible override before changing UI: " + item.first.Scalar();
+                            return;
+                        }
+                    }
+                }
                 // The colour of a panel tints its picture: the dark one of a new panel would hide it.
                 if (w.Type == UIWidgetType::Panel && std::string(name) == "Texture" && !value.empty() &&
                     !props["Texture"].IsDefined())
@@ -2970,7 +3747,7 @@ namespace Kans
             if (ImGui::IsItemClicked())
             {
                 m_TrackIndex = index;
-                m_Selected   = track.WidgetID;
+                Select(track.WidgetID);
                 if (!ImGui::GetIO().KeyCtrl)
                     m_KeySelection.clear();
                 m_BoxStart      = ImGui::GetMousePos();
@@ -3155,8 +3932,657 @@ namespace Kans
         }
     }
 
+    bool UIDesignerPanel::SaveReusable(const std::string& name)
+    {
+        auto  copy = CopyRoots();
+        auto& part = copy.Part;
+        if (part.Widgets.size() != 1 || m_File.empty())
+        {
+            m_Status = "Select one root widget to save.";
+            return false;
+        }
+        if (name.empty() || name == "." || name == ".." || name.find_first_of(R"(\/:*?"<>|)") != std::string::npos ||
+            name.find_first_of("\r\n\t") != std::string::npos)
+        {
+            m_Status = "Choose a file name without a folder or special characters.";
+            return false;
+        }
+        auto file = m_File.parent_path() / std::filesystem::u8path(name);
+        if (file.extension() != ".kui")
+            file += ".kui";
+        if (m_Service && (m_Service->IsReadOnly(file) || m_Service->IsReadOnly(m_File)))
+        {
+            m_Status = "Choose a writable project folder.";
+            return false;
+        }
+        auto& root    = part.Widgets.front();
+        auto* runtime = RuntimeOf(root.ID);
+        if (!runtime)
+        {
+            m_Status = "Cannot measure the selected widget. " + m_LayoutError;
+            return false;
+        }
+        part.ReferenceResolution = glm::max(glm::vec2(1), runtime->Size / m_Layout->PixelScale());
+        Stretch(root);
+        root.Rect.Position = {};
+        std::map<std::string, std::string> paths;
+        WalkWidgets(part.Widgets,
+                    [&](const UIWidget& w, const std::string& path) { paths.emplace(copy.Paths.at(w.ID), path); });
+        std::string outside;
+        WalkWidgets(part.Widgets, [&](UIWidget& w, const std::string&) {
+            outside += RewriteLinks(w, paths, true, copy.Paths.at(w.ID));
+        });
+        if (!outside.empty())
+        {
+            m_Status = "Remove links outside the selection first:" + outside;
+            return false;
+        }
+        auto text = SerializeUISource(part);
+        if (auto* error = std::get_if<AssetError>(&text))
+        {
+            m_Status = error->Message;
+            return false;
+        }
+        if (auto error = WriteEditorSource(file, std::get<std::string>(text), false))
+        {
+            m_Status = error->Message;
+            return false;
+        }
+        m_LastExport = file;
+        m_Status     = BuildSavedSource(m_Service, file);
+        return true;
+    }
+
+    void UIDesignerPanel::DrawReusableDialog()
+    {
+        if (std::exchange(m_SavePart, false))
+        {
+            auto roots = SelectionRoots();
+            if (roots.size() != 1)
+                m_Status = "Select one root widget to save.";
+            else
+            {
+                m_ReusableName = Find(roots.front())->Name;
+                ImGui::OpenPopup("Save as reusable UI");
+            }
+        }
+        if (ImGui::BeginPopupModal("Save as reusable UI", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+        {
+            ImGui::TextUnformatted(m_File.parent_path().u8string().c_str());
+            ImGui::InputText("File name", &m_ReusableName);
+            if (ImGui::Button("Save") && SaveReusable(m_ReusableName))
+                ImGui::CloseCurrentPopup();
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel"))
+                ImGui::CloseCurrentPopup();
+            ImGui::TextWrapped("%s", m_Status.c_str());
+            ImGui::EndPopup();
+        }
+    }
+
+    static const UIWidget* ExposedTarget(const UIData& data, uint64_t id)
+    {
+        const UIWidget* target = nullptr;
+        WalkWidgets(data.Widgets, [&](const UIWidget& w, const std::string&) {
+            if (w.ID == id)
+                target = &w;
+        });
+        return target;
+    }
+
+    static YAML::Node ExposedValue(const UIWidget& w, const std::string& key)
+    {
+        if (key == "Visible")
+            return YAML::Node(w.Visible);
+        if (key == "Enabled")
+            return YAML::Node(w.Enabled);
+        if (key == "Rect")
+            return UIEncode(w.Rect);
+        return w.Properties[key];
+    }
+
+    void UIDesignerPanel::DrawExposed()
+    {
+        if (!PropertyGrid::BeginGroup("Exposed", nullptr, nullptr, !m_Data.Exposed.empty()))
+            return;
+        auto&  entries = m_Data.Exposed;
+        size_t remove  = entries.size();
+        for (size_t i = 0; i < entries.size(); ++i)
+        {
+            auto& entry = entries[i];
+            ImGui::PushID(int(i));
+            if (PropertyGrid::InputText("Name", entry.Name))
+                Changed();
+            auto* target = Find(entry.WidgetID);
+            if (PropertyGrid::Row("Widget") && ImGui::BeginCombo("##widget", target ? target->Name.c_str() : "Missing"))
+            {
+                WalkWidgets(m_Data.Widgets, [&](const UIWidget& w, const std::string& path) {
+                    if (ImGui::Selectable(path.c_str(), entry.WidgetID == w.ID) && entry.WidgetID != w.ID)
+                    {
+                        entry.WidgetID = w.ID;
+                        entry.Property = "Visible";
+                        Changed();
+                    }
+                });
+                ImGui::EndCombo();
+            }
+            target = Find(entry.WidgetID);
+            if (target && PropertyGrid::Row("Property") && ImGui::BeginCombo("##property", entry.Property.c_str()))
+            {
+                auto choice = [&](const std::string& key) {
+                    if (ImGui::Selectable(key.c_str(), entry.Property == key))
+                    {
+                        entry.Property = key;
+                        Changed();
+                    }
+                };
+                for (auto key : {"Visible", "Enabled", "Rect"})
+                    choice(key);
+                for (const auto& property : std::as_const(target->Properties))
+                {
+                    auto     key = property.first.Scalar();
+                    UIWidget check;
+                    check.Type = target->Type;
+                    if (key != "Overrides" &&
+                        std::holds_alternative<std::monostate>(UISetProperty(check, key, property.second)))
+                        choice(key);
+                }
+                ImGui::EndCombo();
+            }
+            if (PropertyGrid::Row("Remove") && ImGui::SmallButton(ICON_FA_TRASH))
+                remove = i;
+            ImGui::PopID();
+        }
+        if (remove < entries.size())
+        {
+            entries.erase(entries.begin() + remove);
+            Changed();
+        }
+        if (m_Selected && PropertyGrid::Row("Add") && ImGui::Button("Expose property"))
+        {
+            entries.push_back({FreeWidgetName(entries, "Visible"), m_Selected, "Visible"});
+            Changed();
+        }
+        PropertyGrid::EndGroup();
+    }
+
+    bool UIDesignerPanel::SetOverride(const std::string& name, const YAML::Node& value)
+    {
+        auto* w = Find(m_Selected);
+        if (!w || w->Type != UIWidgetType::UIInstance)
+            return false;
+        auto& props = w->Properties;
+        if (!value || value.IsNull())
+        {
+            if (!std::as_const(props)["Overrides"] || !props["Overrides"].remove(name))
+                return false;
+            if (!props["Overrides"].size())
+                props.remove("Overrides");
+            Changed();
+            return true;
+        }
+        auto asset = m_UIResolver ? m_UIResolver(AssetID::FromString(UIProperty<std::string>(*w, "UI", ""))) : nullptr;
+        if (!asset)
+            return false;
+        const auto& data = asset->GetData();
+        for (const auto& entry : data.Exposed)
+            if (entry.Name == name)
+                if (auto* target = ExposedTarget(data, entry.WidgetID))
+                {
+                    UIWidget check;
+                    check.Type  = target->Type;
+                    auto result = UISetProperty(check, entry.Property, value);
+                    if (auto* error = std::get_if<AssetError>(&result))
+                    {
+                        m_Status = error->Message;
+                        return false;
+                    }
+                    props["Overrides"][name] = YAML::Clone(value);
+                    Changed();
+                    return true;
+                }
+        return false;
+    }
+
+    static AssetType OverrideAsset(const std::string& key)
+    {
+        if (key == "Texture" || key == "CursorTexture" || key == "GamepadTexture")
+            return AssetType::Texture;
+        if (key == "Style" || key == "ItemStyle" || key == "TooltipStyle")
+            return AssetType::UIStyle;
+        if (key == "UI" || key == "ItemTemplate")
+            return AssetType::UI;
+        if (key == "Font")
+            return AssetType::Font;
+        if (key == "Material")
+            return AssetType::Material;
+        if (key == "StringTable")
+            return AssetType::StringTable;
+        return AssetType::None;
+    }
+
+    void UIDesignerPanel::DrawOverrides(UIWidget& widget)
+    {
+        if (!PropertyGrid::BeginGroup("Overrides"))
+            return;
+        const auto            id     = AssetID::FromString(UIProperty<std::string>(widget, "UI", ""));
+        auto                  asset  = id.IsValid() && m_UIResolver ? m_UIResolver(id) : nullptr;
+        const auto            values = std::as_const(widget.Properties)["Overrides"];
+        std::set<std::string> unused;
+        if (values)
+            for (const auto& item : values)
+                unused.insert(item.first.Scalar());
+        std::string reset;
+        if (!asset)
+            ImGui::TextDisabled("Choose a published UI.");
+        else if (asset->GetData().Exposed.empty())
+            ImGui::TextDisabled("This UI has no exposed properties.");
+        else
+            for (const auto& entry : asset->GetData().Exposed)
+            {
+                auto* target = ExposedTarget(asset->GetData(), entry.WidgetID);
+                if (!target)
+                    continue;
+                const auto& key       = entry.Property;
+                const auto& name      = entry.Name;
+                const bool  modified  = unused.erase(name) != 0;
+                const auto  inherited = ExposedValue(*target, key);
+                const auto  value     = modified ? values[name] : inherited;
+                UIWidget    check;
+                check.Type = target->Type;
+                if (auto valid = UISetProperty(check, key, value); std::holds_alternative<AssetError>(valid))
+                {
+                    unused.insert(name);
+                    continue;
+                }
+                ImGui::PushID(name.c_str());
+                auto       label = name.c_str();
+                const auto type  = OverrideAsset(key);
+                if (std::find(UIStyleKeys().begin(), UIStyleKeys().end(), key) != UIStyleKeys().end())
+                {
+                    const auto change = DrawUIStyleValue(key,
+                                                         label,
+                                                         value,
+                                                         modified,
+                                                         m_Choices,
+                                                         modified ? nullptr : "Inherited",
+                                                         m_PreviewAssets.get());
+                    if (change.IsDefined())
+                        SetOverride(name, change);
+                }
+                else if (type != AssetType::None)
+                {
+                    auto text = value.as<std::string>("");
+                    if (AssetCombo(label, type, text, modified))
+                    {
+                        if (text.empty())
+                            reset = name;
+                        else
+                            SetOverride(name, YAML::Node(text));
+                    }
+                }
+                else if (PropertyGrid::Row(label, modified ? "Reset to the inherited value" : "Inherited", modified))
+                {
+                    auto set = [&](const YAML::Node& v) { SetOverride(name, v); };
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    static const std::set<std::string> flags {"Visible",
+                                                              "Enabled",
+                                                              "Interactable",
+                                                              "BlockPointer",
+                                                              "IsOn",
+                                                              "WholeNumbers",
+                                                              "Horizontal",
+                                                              "Vertical",
+                                                              "Inertia",
+                                                              "Multiline",
+                                                              "IgnoreLayout",
+                                                              "ControlWidth",
+                                                              "ControlHeight",
+                                                              "ForceExpandWidth",
+                                                              "ForceExpandHeight",
+                                                              "FitWidth",
+                                                              "FitHeight",
+                                                              "ClipChildren",
+                                                              "RichText"};
+                    static const std::set<std::string> integers {
+                        "ItemCount", "SelectedIndex", "BlurRadius", "CharacterLimit", "ConstraintCount"};
+                    static const std::set<std::string>                           numbers {"Min",
+                                                                                          "Max",
+                                                                                          "Value",
+                                                                                          "Step",
+                                                                                          "WheelSpeed",
+                                                                                          "Spacing",
+                                                                                          "MinWidth",
+                                                                                          "MinHeight",
+                                                                                          "PreferredWidth",
+                                                                                          "PreferredHeight",
+                                                                                          "FlexibleWidth",
+                                                                                          "FlexibleHeight",
+                                                                                          "RowHeight",
+                                                                                          "HeaderHeight",
+                                                                                          "Opacity",
+                                                                                          "MinimumSize"};
+                    static const std::map<std::string, std::vector<const char*>> choices {
+                        {"Direction", {"LeftToRight", "RightToLeft", "BottomToTop", "TopToBottom"}},
+                        {"Movement", {"Clamped", "Elastic"}},
+                        {"ContentType", {"Any", "Integer", "Decimal", "Alphanumeric", "Password"}},
+                        {"Layout", {"None", "Horizontal", "Vertical", "Grid"}},
+                        {"Constraint", {"Columns", "Rows"}},
+                        {"Overflow", {"Overflow", "Wrap", "Ellipsis", "ShrinkToFit"}}};
+                    if (auto list = choices.find(key); list != choices.end())
+                    {
+                        if (ImGui::BeginCombo("##value", value.Scalar().c_str()))
+                        {
+                            for (auto option : list->second)
+                                if (ImGui::Selectable(option, value.Scalar() == option))
+                                    set(YAML::Node(option));
+                            ImGui::EndCombo();
+                        }
+                    }
+                    else if (flags.count(key))
+                    {
+                        bool flag = value.as<bool>();
+                        if (ImGui::Checkbox("##value", &flag))
+                            set(YAML::Node(flag));
+                    }
+                    else if (integers.count(key))
+                    {
+                        int number = value.as<int>();
+                        if (ImGui::DragInt("##value",
+                                           &number,
+                                           1,
+                                           key == "SelectedIndex" ? -1 : 0,
+                                           key == "BlurRadius" ? 32 : INT_MAX))
+                            set(YAML::Node(number));
+                    }
+                    else if (numbers.count(key))
+                    {
+                        float number = value.as<float>();
+                        if (ImGui::DragFloat("##value",
+                                             &number,
+                                             .01f,
+                                             key == "Opacity" ? 0.f : -FLT_MAX,
+                                             key == "Opacity" ? 1.f : FLT_MAX))
+                            set(YAML::Node(number));
+                    }
+                    else if (key == "Items" || key == "Icons" || key == "States" || key == "Rect")
+                    {
+                        const bool open = ImGui::TreeNodeEx(
+                            "##parts",
+                            ImGuiTreeNodeFlags_NoTreePushOnOpen,
+                            "%s",
+                            key == "Rect" ? "Rectangle" : (std::to_string(value.size()) + " entries").c_str());
+                        if (modified && PropertyGrid::RowReset(true))
+                            reset = name;
+                        if (open && key == "Rect")
+                        {
+                            auto rect = UIDecodeRect(value);
+                            auto pair = [](const char* field, glm::vec2& v, float speed) {
+                                ImGui::PushID(field);
+                                bool edited = PropertyGrid::Row(field) && ImGui::DragFloat2("##pair", &v.x, speed);
+                                ImGui::PopID();
+                                return edited;
+                            };
+                            bool edited = pair("Position", rect.Position, 1);
+                            edited |= pair("Size", rect.Size, 1);
+                            edited |= pair("Anchor min", rect.AnchorsMin, .01f);
+                            edited |= pair("Anchor max", rect.AnchorsMax, .01f);
+                            if (PropertyGrid::Row("Insets"))
+                                edited |= ImGui::DragFloat4("##insets", &rect.Offsets.x);
+                            edited |= pair("Pivot", rect.Pivot, .01f);
+                            edited |= PropertyGrid::Float("Rotation", rect.Rotation);
+                            edited |= pair("Scale", rect.Scale, .01f);
+                            if (edited)
+                                set(UIEncode(rect));
+                        }
+                        else if (open && key == "Items")
+                        {
+                            for (size_t i = 0; i < value.size(); ++i)
+                            {
+                                ImGui::PushID(int(i));
+                                const YAML::Node item  = value[i];
+                                const bool       keyed = item.IsMap() && item["TextKey"];
+                                auto text = item.IsScalar() ? item.Scalar() : item[keyed ? "TextKey" : "Text"].Scalar();
+                                if (PropertyGrid::InputText(keyed ? "Text key" : "Text", text))
+                                {
+                                    auto next = YAML::Clone(value);
+                                    if (item.IsScalar())
+                                        next[i] = text;
+                                    else
+                                        next[i][keyed ? "TextKey" : "Text"] = text;
+                                    set(next);
+                                }
+                                if (PropertyGrid::Row("Remove") && ImGui::SmallButton(ICON_FA_TRASH))
+                                {
+                                    auto next = YAML::Clone(value);
+                                    next.remove(i);
+                                    set(next);
+                                }
+                                ImGui::PopID();
+                            }
+                            if (PropertyGrid::Row("Add") && ImGui::SmallButton("Add item"))
+                            {
+                                auto next = YAML::Clone(value);
+                                next.push_back("Item");
+                                set(next);
+                            }
+                        }
+                        else if (open && key == "Icons")
+                        {
+                            for (const auto& icon : value)
+                            {
+                                auto       text  = icon.second.Scalar();
+                                const auto field = icon.first.Scalar();
+                                if (AssetCombo(field.c_str(), AssetType::Texture, text, true))
+                                {
+                                    auto next = YAML::Clone(value);
+                                    if (text.empty())
+                                        next.remove(field);
+                                    else
+                                        next[field] = text;
+                                    set(next);
+                                }
+                            }
+                            PropertyGrid::InputText("New icon", m_IconName);
+                            std::string picture;
+                            if (!m_IconName.empty() && AssetCombo("Picture", AssetType::Texture, picture, false) &&
+                                !picture.empty())
+                            {
+                                auto next        = YAML::Clone(value);
+                                next[m_IconName] = picture;
+                                set(next);
+                            }
+                        }
+                        else if (open)
+                        {
+                            for (auto state : {"Normal", "Hovered", "Pressed", "Selected", "Disabled"})
+                            {
+                                ImGui::PushID(state);
+                                const auto block = value[state];
+                                if (PropertyGrid::Row(state) &&
+                                    ImGui::TreeNodeEx("Appearance", ImGuiTreeNodeFlags_NoTreePushOnOpen))
+                                {
+                                    for (const auto& field : UIStyleKeys())
+                                    {
+                                        if (field == "Material" && target->Type == UIWidgetType::Text)
+                                            continue;
+                                        const auto current =
+                                            block ? block[field] : YAML::Node(YAML::NodeType::Undefined);
+                                        const auto change = DrawUIStyleValue(field,
+                                                                             field.c_str(),
+                                                                             current,
+                                                                             current.IsDefined(),
+                                                                             m_Choices,
+                                                                             nullptr,
+                                                                             m_PreviewAssets.get());
+                                        if (change.IsDefined())
+                                        {
+                                            auto next = YAML::Clone(value);
+                                            if (change.IsNull())
+                                                next[state].remove(field);
+                                            else
+                                                next[state][field] = change;
+                                            set(next);
+                                        }
+                                    }
+                                }
+                                ImGui::PopID();
+                            }
+                        }
+                        if (modified)
+                        {
+                            YAML::Emitter summary;
+                            summary << YAML::Flow << inherited;
+                            PropertyGrid::Text("Inherited", summary.c_str(), true);
+                        }
+                        ImGui::PopID();
+                        continue;
+                    }
+                    else if (value.IsSequence() && key != "Items" && value.size() == 2)
+                    {
+                        auto vector = UIVec2(value);
+                        if (ImGui::DragFloat2("##value", &vector.x, .1f))
+                            set(UIEncode(vector));
+                    }
+                    else if (value.IsSequence() && key != "Items" && value.size() == 4)
+                    {
+                        auto vector = UIVec4(value);
+                        if (key.find("Color") != std::string::npos ? ImGui::ColorEdit4("##value", &vector.x) :
+                                                                     ImGui::DragFloat4("##value", &vector.x, .1f))
+                            set(UIEncode(vector));
+                    }
+                    else
+                    {
+                        auto text = value.Scalar();
+                        if (ImGui::InputText("##value", &text))
+                            set(YAML::Node(text));
+                    }
+                    if (modified && PropertyGrid::RowReset(true))
+                        reset = name;
+                }
+                if (modified)
+                    PropertyGrid::Text("Inherited", YAML::Dump(inherited), true);
+                ImGui::PopID();
+            }
+        for (auto& name : unused)
+        {
+            ImGui::PushID(name.c_str());
+            if (PropertyGrid::Row(name.c_str(), "Missing or incompatible property") &&
+                ImGui::Button("Remove invalid override"))
+                reset = name;
+            ImGui::PopID();
+        }
+        if (!reset.empty())
+            SetOverride(reset, {});
+        PropertyGrid::EndGroup();
+    }
+
+    void UIDesignerPanel::DrawSelection()
+    {
+        if (!PropertyGrid::BeginGroup("Selection"))
+            return;
+        std::vector<UIWidget*> selected;
+        WalkWidgets(m_Data.Widgets, [&](UIWidget& node, const std::string&) {
+            if (IsSelected(node.ID))
+                selected.push_back(&node);
+        });
+        if (selected.empty())
+        {
+            PropertyGrid::EndGroup();
+            return;
+        }
+        PropertyGrid::Text("Selected", std::to_string(selected.size()) + " widgets");
+        PropertyGrid::Text("Move together", std::to_string(SelectionRoots().size()) + " roots");
+        if (auto* primary = Find(m_Selected))
+            PropertyGrid::Text("Primary", primary->Name);
+        Geometry geometry;
+        auto     reason = MeasureSelection(geometry, false);
+        if (PropertyGrid::Row("Align"))
+        {
+            ImGui::BeginDisabled(!reason.empty());
+            if (ImGui::Button("Align and distribute"))
+                ImGui::OpenPopup("Commands");
+            ImGui::EndDisabled();
+            if (!reason.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", reason.c_str());
+            if (ImGui::BeginPopup("Commands"))
+            {
+                DrawAlign();
+                ImGui::EndPopup();
+            }
+        }
+        auto row = [&](auto read, auto draw, auto write) {
+            auto value = read(*selected.front());
+            bool mixed =
+                std::any_of(selected.begin() + 1, selected.end(), [&](const UIWidget* w) { return read(*w) != value; });
+            if (draw(value, mixed))
+            {
+                for (auto* w : selected)
+                    write(*w, value);
+                Changed();
+            }
+        };
+        auto checkbox = [&](const char* label, bool UIWidget::* field) {
+            row([&](const UIWidget& w) { return w.*field; },
+                [&](bool& value, bool mixed) {
+                    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed);
+                    bool changed = PropertyGrid::Checkbox(label, value);
+                    ImGui::PopItemFlag();
+                    return changed;
+                },
+                [&](UIWidget& w, bool value) { w.*field = value; });
+        };
+        checkbox("Visible", &UIWidget::Visible);
+        checkbox("Enabled", &UIWidget::Enabled);
+        row([](const UIWidget& w) { return w.SortOrder; },
+            [](int& value, bool mixed) {
+                if (!PropertyGrid::Row("Sort order"))
+                    return false;
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                return ImGui::DragInt("##order", &value, 1, 0, 0, mixed ? "Mixed" : "%d");
+            },
+            [](UIWidget& w, int value) { w.SortOrder = value; });
+        row([](const UIWidget& w) { return UIProperty<float>(w, "Opacity", 1); },
+            [](float& value, bool mixed) {
+                return PropertyGrid::Float("Opacity", value, .01f, 0, 1, mixed ? "Mixed" : "%.2f");
+            },
+            [](UIWidget& w, float value) { w.Properties["Opacity"] = value; });
+        row([](const UIWidget& w) { return UIProperty<std::string>(w, "Style", ""); },
+            [&](std::string& value, bool mixed) {
+                if (mixed)
+                    value = "Mixed";
+                return AssetCombo("Style", AssetType::UIStyle, value, true);
+            },
+            [](UIWidget& w, const std::string& value) {
+                if (value.empty())
+                    w.Properties.remove("Style");
+                else
+                    w.Properties["Style"] = value;
+            });
+        auto colorKey = [](const UIWidget& w) { return w.Type == UIWidgetType::Panel ? "BackgroundColor" : "Color"; };
+        if (std::all_of(selected.begin(), selected.end(), [&](const UIWidget* w) {
+                return std::as_const(w->Properties)[colorKey(*w)] || w->Type == UIWidgetType::Text ||
+                       w->Type == UIWidgetType::Image || w->Type == UIWidgetType::Panel || UIInteractive(w->Type);
+            }))
+            row(
+                [&](const UIWidget& w) {
+                    return UIVec4(w.Properties[colorKey(w)],
+                                  w.Type == UIWidgetType::Text ? glm::vec4(1) : DefaultFill(w.Type));
+                },
+                [](glm::vec4& value, bool mixed) {
+                    return PropertyGrid::Color4(mixed ? "Color (mixed)" : "Color", value);
+                },
+                [&](UIWidget& w, glm::vec4 value) { w.Properties[colorKey(w)] = UIEncode(value); });
+        PropertyGrid::EndGroup();
+    }
+
     void UIDesignerPanel::DrawDetails()
     {
+        if (SelectionCount() > 1)
+        {
+            DrawSelection();
+            return;
+        }
         UIWidget* w = Find(m_Selected);
         if (!w)
         {
@@ -3181,6 +4607,7 @@ namespace Kans
                     Changed();
                 PropertyGrid::EndGroup();
             }
+            DrawExposed();
             ImGui::TextDisabled("Select a widget to edit it.");
             return;
         }
@@ -3200,6 +4627,11 @@ namespace Kans
         }
         if (PropertyGrid::BeginGroup("Rect"))
         {
+            const auto* runtime = RuntimeOf(m_Selected);
+            const bool  driven  = runtime && runtime->Driven;
+            if (driven)
+                ImGui::TextWrapped("The parent layout positions this widget. Turn on Ignore layout to move it.");
+            ImGui::BeginDisabled(driven);
             DrawAnchorPresets();
             w               = Find(m_Selected); // Anchoring rewrites the rect.
             auto&      r    = w->Rect;
@@ -3227,6 +4659,7 @@ namespace Kans
             }
             pair("Anchor min", r.AnchorsMin, 0.01f, 0, 1);
             pair("Anchor max", r.AnchorsMax, 0.01f, 0, 1);
+            ImGui::EndDisabled();
             pair("Pivot", r.Pivot, 0.01f, 0, 1);
             KeyButton("Rect.Rotation", {r.Rotation, 0, 0, 0});
             changed |= PropertyGrid::Float("Rotation", r.Rotation, 0.5f, -360, 360, "%.1f deg");
@@ -3237,6 +4670,9 @@ namespace Kans
         if (changed)
             Changed();
         DrawProperties(*w);
+        if (w->Type == UIWidgetType::UIInstance)
+            DrawOverrides(*w);
+        DrawExposed();
         if (SelectedAnimation() && m_PreviewAssets)
             if (auto runtime = RuntimeOf(w->ID); runtime && runtime->Material().IsValid())
                 if (auto bindings = m_PreviewAssets->GetMaterialBindings(runtime->Material());

@@ -7,6 +7,7 @@
 #include "Kans3D/Asset/SourceAssetDatabaseSerializer.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Core/FileSystem/PathResolution.h"
+#include "Kans3D/UI/Import/UIImporter.h"
 #include "ProjectFile.h"
 #include "SourceTransaction.h"
 
@@ -171,7 +172,15 @@ namespace Kans
             discovery.ShaderIncludeRoots = project.m_ShaderRoots;
             discovery.Target             = Options.Target;
             discovery.Settings           = metadata.Import.Settings;
-            auto discovered              = inputs.Importer.Importer->DiscoverInputs(discovery);
+            const auto* ui               = dynamic_cast<const UIImporter*>(inputs.Importer.Importer.get());
+            auto        discovered       = ui ? ui->DiscoverInputs(discovery,
+                                                                   [&](SourceAssetID source) {
+                                                          auto child = project.m_SourceAssetDatabase.FindByID(source);
+                                                          return child.IsValid() && child.Exists ?
+                                                                     project.SourceFile(child) :
+                                                                     fs::path();
+                                                                   }) :
+                                                inputs.Importer.Importer->DiscoverInputs(discovery);
             if (auto* error = std::get_if<AssetError>(&discovered))
                 return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
             return Prepared {std::move(inputs), std::get<ImportInputs>(std::move(discovered))};

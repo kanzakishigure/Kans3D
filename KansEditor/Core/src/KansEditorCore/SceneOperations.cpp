@@ -3035,7 +3035,13 @@ namespace Kans
                 J      errors = J::array(), missing = J::array(), dependencies = J::array();
                 size_t count = 0;
                 std::map<AssetID, Ref<const StringTableAsset>> tables;
-                for (const auto& [id, type] : UIDependencies(data))
+                std::map<AssetID, Ref<const UIAsset>>          sources;
+                for (const auto& [id, type] : UIDependencies(data, [&](AssetID child) {
+                         auto& asset = sources[child];
+                         if (!asset)
+                             asset = UIProduct<UIAsset>(assets, child);
+                         return &asset->GetData();
+                     }))
                     dependencies.push_back(id.ToString());
                 auto visit = [&](auto&& self, const std::vector<UIRuntimeWidget>& nodes, AssetID parent) -> void {
                     for (const auto& node : nodes)

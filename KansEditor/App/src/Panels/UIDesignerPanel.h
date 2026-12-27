@@ -5,10 +5,12 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
-#include "KansEditorCore/EditorAssetChoice.h"
 #include "Kans3D/Renderer/UIPreviewRenderer.h"
 #include "Kans3D/UI/UIInstance.h"
+#include "KansEditorCore/EditorAssetChoice.h"
 #include "UI/AssetEditorWindow.h"
 
 namespace Kans
@@ -107,11 +109,21 @@ namespace Kans
         void                         DrawToolbarExtras() override;
 
         // For tests.
-        UIData&                      Data() { return m_Data; }
+        const UIData& Data() const { return m_Data; }
+        UIData&       Data()
+        {
+            m_ExternalEdits = true;
+            return m_Data;
+        }
         const std::filesystem::path& File() const { return m_File; }
         // Adds a widget of `type` under the selection (or at the root) and selects it.
         uint64_t AddWidget(UIWidgetType type);
-        void     Select(uint64_t id) { m_Selected = id; }
+        void                  Select(uint64_t id, bool toggle = false, bool range = false);
+        bool                  IsSelected(uint64_t id) const { return m_Selection.count(id) != 0; }
+        size_t                SelectionCount() const { return m_Selection.size(); }
+        std::vector<uint64_t> SelectionRoots() const;
+        uint64_t              Pick(glm::vec2 point);
+        void                  SelectBox(glm::vec2 start, glm::vec2 end, bool extend);
         void     PreviewDropdown(bool show) { m_ShowPopup = show; }
         void     PreviewTooltip(bool show) { m_ShowTip = show; }
         uint64_t Selected() const { return m_Selected; }
@@ -121,14 +133,33 @@ namespace Kans
         void     SeekAnimation(double seconds);
         void     SetRecording(bool record) { m_Recording = record; }
         void     KeyProperty(const std::string&, glm::vec4 value);
-        // A widget with everything below it. The copy goes next to the selected widget (to the root without one), gets
-        // a free name there and is selected. What was copied can be pasted into every open document.
-        bool     CopySelected() const;
+        // Copy selected roots and all their descendants. Paste beside the primary, or at the root
+        // without one. Duplicate preserves the original parents and leaves the clipboard alone.
+        bool        CopySelected() const;
+        bool        CutSelected();
+        static void ClearClipboard() { s_Clipboard.reset(); }
         uint64_t Paste();
         uint64_t DuplicateSelected();
+        bool        SaveReusable(const std::string& name);
+        bool        SetOverride(const std::string& name, const YAML::Node& value);
         void     CreateStyleFromWidget();
         void     SetControlProperty(const char* key, const YAML::Node& value, const char* state = nullptr);
-        // Moves the selected widget by `delta` canvas pixels (or resizes its bottom-right corner).
+        // Geometry commands operate on outermost selected widgets in the same parent space.
+        enum class Alignment
+        {
+            Left,
+            HorizontalCenter,
+            Right,
+            Top,
+            VerticalCenter,
+            Bottom,
+            Horizontal,
+            Vertical
+        };
+        bool Align(Alignment mode);
+        bool BeginDrag(glm::vec2 mouse, bool resize = false);
+        void DragTo(glm::vec2 mouse, float zoom, bool snap, float dpi = 1);
+        void FinishDrag(bool cancel = false);
         void MoveSelected(glm::vec2 delta, bool resize = false);
         // Anchors the selected widget to (anchorMin, anchorMax) of its parent without moving it on the canvas.
         void SetAnchors(glm::vec2 anchorMin, glm::vec2 anchorMax);
@@ -147,10 +178,11 @@ namespace Kans
         const std::string& BackgroundNote() const { return m_BackgroundNote; }
         // Why the widget tree could not be built (a nested UI asset missing, ...); empty when it was.
         const std::string& LayoutError() const { return m_LayoutError; }
-        // The look the canvas shows the selected widget in (never saved; Normal: none).
-        UIVisualState PreviewState() const { return m_PreviewState; }
+        // The look the canvas shows the selected widget in (Auto follows the runtime state).
+        UIVisualState PreviewState() const { return m_PreviewState.value_or(UIVisualState::Normal); }
+        void          AutoPreview() { m_PreviewState.reset(); }
         void          SetPreviewState(UIVisualState state) { m_PreviewState = state; }
-        // Whether the selected widget has Normal / Hover / Pressed / Disabled looks.
+        // Whether the selected widget can preview interaction states.
         bool SelectionHasStates();
         // The canvas as last drawn: its top-left corner on screen, its scale and the area it fits in.
         struct CanvasView
@@ -173,12 +205,24 @@ namespace Kans
         size_t RedoDepth() const { return m_RedoStack.size(); }
 
     private:
-        uint64_t Insert(UIWidget widget, bool copyTracks);
+        struct Clipboard
+        {
+            UIData                          Part;
+            bool                            Cut = false;
+            std::filesystem::path           Source;
+            std::map<uint64_t, std::string> Paths;
+        };
+        static std::optional<Clipboard> s_Clipboard;
+        Clipboard                       CopyRoots() const;
+        uint64_t                        Insert(Clipboard copy, bool duplicate);
+        bool                            CommitTree(UIData candidate, std::vector<uint64_t> selection);
         // Ctrl+C, X, V and D of the canvas and of the widget tree.
         void HandleClipboardKeys();
+        void                   CommandMenu();
+        void                   SelectAll();
+        void                   Reorder(int direction);
         UIWidget* Find(uint64_t id, std::vector<UIWidget>** siblings = nullptr, UIWidget** parent = nullptr);
         const UIRuntimeWidget* RuntimeOf(uint64_t id);
-        glm::vec4              ParentBounds(uint64_t id);
         void                   Changed();
         // Reads the file (false when it cannot be read or parsed).
         bool                   Load(const std::filesystem::path& file);
@@ -201,6 +245,14 @@ namespace Kans
         // Renders the canvas image for the canvas's zoom (cached while nothing it shows changes).
         void                   UpdatePreview(float zoom);
         ImVec2                 ToScreen(glm::vec2 canvas) const;
+        void                   DrawSelection();
+        void                   DrawExposed();
+        void                   DrawOverrides(UIWidget& widget);
+        void                   DrawReusableDialog();
+        std::string            m_ReusableName;
+        std::filesystem::path  m_LastExport;
+        bool                   m_SavePart = false;
+        AssetID                m_Placing;
         void                   DrawDetails();
         void                   DrawAnimations();
         bool                   AnimationChoice(const char* label, std::string& name);
@@ -232,7 +284,25 @@ namespace Kans
         // text last saved.
         UIData                         m_Committed;
         std::string                    m_CommittedText, m_SavedText;
-        std::vector<UIData>            m_UndoStack, m_RedoStack;
+        struct Selection
+        {
+            std::unordered_set<uint64_t> IDs;
+            uint64_t                     Primary = 0, Anchor = 0;
+        };
+        struct Snapshot
+        {
+            UIData    Data;
+            Selection Selected;
+        };
+        Selection                      CurrentSelection() const { return {m_Selection, m_Selected, m_RangeAnchor}; }
+        void                           RestoreSelection(Selection selection);
+        Selection                      m_Before;
+        std::vector<Snapshot>          m_UndoStack, m_RedoStack;
+        bool                           m_Pending = false, m_ExternalEdits = false;
+        std::unordered_set<uint64_t>   m_Used;
+        uint64_t                       m_Next = 0;
+        void                           ReserveIDs();
+        uint64_t                       NewID();
         uint32_t                       m_EditHolder = 0; // The control the uncommitted edit belongs to.
         static constexpr size_t        MaxHistory = 100;
 
@@ -240,15 +310,42 @@ namespace Kans
         bool                        m_LayoutDirty = true;
         glm::vec2                   m_Resolution {1920, 1080};
         uint64_t                    m_Selected = 0, m_Hovered = 0;
+        std::unordered_set<uint64_t>                         m_Selection;
+        uint64_t                                             m_RangeAnchor = 0, m_Pressed = 0;
+        std::vector<uint64_t>                                m_Rows;
+        std::optional<uint64_t>                              m_RowClick;
+        std::function<void()>                                m_AfterTree;
+        std::unordered_map<uint64_t, const UIRuntimeWidget*> m_Runtime;
+        std::optional<glm::vec2>                             m_Marquee;
         bool                        m_Snap = true;
-        // Canvas drag: moving or resizing the selection, with the mouse's last canvas position.
+        // Canvas drag: moving or resizing the selection, from a fixed canvas position.
         enum class Drag
         {
             None,
             Move,
             Resize
         } m_Drag = Drag::None;
-        glm::vec2              m_DragLast {0}, m_DragRest {0};
+        struct Placement
+        {
+            uint64_t    ID;
+            UIRect      Before;
+            glm::vec4   Box;
+            glm::vec2   Size;
+            glm::mat4   Local;
+            std::string Path;
+        };
+        struct Geometry
+        {
+            glm::mat4              Transform {1};
+            glm::vec2              Size {0};
+            glm::vec4              Frame {0};
+            float                  Scale = 1;
+            std::vector<Placement> Items;
+            std::vector<glm::vec4> Targets;
+        } m_Start;
+        std::string            MeasureSelection(Geometry& group, bool targets);
+        void                   DrawAlign();
+        glm::vec2              m_DragOrigin {0};
         std::vector<glm::vec4> m_Guides; // Lines drawn while dragging (x0, y0, x1, y1 in canvas pixels).
         // A Hierarchy drop (the widget, its new parent or 0 for the root), applied once the tree is drawn.
         std::optional<std::pair<uint64_t, uint64_t>> m_Drop;
@@ -275,7 +372,7 @@ namespace Kans
         Backdrop                                        m_Background      = Backdrop::Scene;
         std::string                                     m_BackgroundNote;
         glm::vec4                                       m_BackgroundColor {.2f, .2f, .22f, 1};
-        UIVisualState                                   m_PreviewState = UIVisualState::Normal;
+        std::optional<UIVisualState>                     m_PreviewState;
         bool                                            m_GamepadPreview = false;
         bool                                            m_SafePreview    = false;
         glm::vec4                                       m_SafeInsets {0};

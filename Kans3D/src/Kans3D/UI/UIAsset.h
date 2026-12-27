@@ -1,11 +1,12 @@
 #pragma once
+#include <functional>
 #include <map>
-#include "Kans3D/Timeline/TimelineCurve.h"
 #include <variant>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Asset.h"
 #include "Kans3D/Asset/AssetError.h"
 #include "Kans3D/Text/TextComponent.h"
+#include "Kans3D/Timeline/TimelineCurve.h"
 
 namespace Kans
 {
@@ -152,6 +153,8 @@ namespace Kans
     std::string                              DumpUISource(const UIData&);
     std::variant<std::monostate, AssetError> ValidateUI(const UIData&);
     std::map<AssetID, AssetType>             UIDependencies(const UIData&);
+    // Without a source resolver (standalone inventory), a scalar override may be an asset of unknown type.
+    std::map<AssetID, AssetType> UIDependencies(const UIData&, const std::function<const UIData*(AssetID)>& resolve);
     // Every property that the widgets know (the UI Designer has a row for each).
     std::vector<std::string>                 UIPropertyNames();
     // Applies a typed property (or common Visible/Enabled/Rect); reports invalid names/values.

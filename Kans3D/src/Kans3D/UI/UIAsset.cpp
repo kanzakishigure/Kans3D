@@ -822,7 +822,9 @@ namespace Kans
         }
         return YAML::Dump(n);
     }
-    std::map<AssetID, AssetType> UIDependencies(const UIData& d)
+    std::map<AssetID, AssetType> UIDependencies(const UIData& d) { return UIDependencies(d, {}); }
+
+    std::map<AssetID, AssetType> UIDependencies(const UIData& d, const std::function<const UIData*(AssetID)>& resolve)
     {
         auto defaults = ProjectUIStyles();
         std::map<AssetID, AssetType>                      out;
@@ -831,15 +833,16 @@ namespace Kans
             {
                 if (auto it = defaults->find(w.Type); it != defaults->end())
                     AddReference(out, it->second, AssetType::UIStyle);
-                for (const auto& entry : {std::pair<const char*, AssetType> {"Font", AssetType::Font},
-                                          {"Texture", AssetType::Texture},
-                                          {"GamepadTexture", AssetType::Texture},
-                                          {"CursorTexture", AssetType::Texture},
-                                          {"Material", AssetType::Material},
-                                          {"Style", AssetType::UIStyle},
-                                          {"StringTable", AssetType::StringTable},
-                                          {"ItemTemplate", AssetType::UI},
-                                          {"UI", AssetType::UI}})
+                static const std::pair<const char*, AssetType> fields[] {{"Font", AssetType::Font},
+                                                                         {"Texture", AssetType::Texture},
+                                                                         {"GamepadTexture", AssetType::Texture},
+                                                                         {"CursorTexture", AssetType::Texture},
+                                                                         {"Material", AssetType::Material},
+                                                                         {"Style", AssetType::UIStyle},
+                                                                         {"StringTable", AssetType::StringTable},
+                                                                         {"ItemTemplate", AssetType::UI},
+                                                                         {"UI", AssetType::UI}};
+                for (const auto& entry : fields)
                 {
                     auto id = AssetID::FromString(UIProperty<std::string>(w, entry.first, ""));
                     AddReference(out, id, entry.second);
@@ -848,7 +851,31 @@ namespace Kans
                     for (const auto& icon : icons)
                         AddReference(out, AssetID::FromString(icon.second.Scalar()), AssetType::Texture);
                 CollectStates(out, w.Properties["States"]);
-                // Asset-valued overrides are dependencies too; exact target types are validated during expansion.
+                if (resolve && w.Type == UIWidgetType::UIInstance && w.Properties["Overrides"])
+                    if (auto* source = resolve(AssetID::FromString(UIProperty<std::string>(w, "UI", ""))))
+                    {
+                        const YAML::Node values = w.Properties["Overrides"];
+                        for (const auto& item : source->Exposed)
+                        {
+                            const YAML::Node value = values[item.Name];
+                            if (!value)
+                                continue;
+                            if (item.Property == "States")
+                                CollectStates(out, value);
+                            else if (item.Property == "Icons" && value.IsMap())
+                            {
+                                for (const auto& icon : value)
+                                    AddReference(out, AssetID::FromString(icon.second.Scalar()), AssetType::Texture);
+                            }
+                            else if (value.IsScalar())
+                                for (const auto& field : fields)
+                                    if (item.Property == field.first)
+                                        AddReference(out, AssetID::FromString(value.Scalar()), field.second);
+                        }
+                        visit(w.Children);
+                        continue;
+                    }
+                // Conservative inventory when the referenced source is unavailable.
                 if (w.Type == UIWidgetType::UIInstance && w.Properties["Overrides"])
                     for (auto p : w.Properties["Overrides"])
                     {

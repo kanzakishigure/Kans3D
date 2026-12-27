@@ -63,6 +63,7 @@ namespace Kans
         Path                   original, scratch, output;
         float                  delta = 1.f / 60;
         size_t                 index = 0;
+        bool                   widgetDrag = false;
 
         void Frame(int count = 1)
         {
@@ -526,20 +527,54 @@ namespace Kans
                     {
                         auto* designer = e.m_UIDesigner.Find(path);
                         const auto id = s.at("widgetID").get<uint64_t>();
-                        const auto contains = [&](auto&& self, const std::vector<UIWidget>& widgets) -> bool {
+                        const auto contains =
+                            [&](auto&& self, const std::vector<UIWidget>& widgets, uint64_t wanted) -> bool {
                             for (const auto& widget : widgets)
-                                if (widget.ID == id || self(self, widget.Children))
+                                if (widget.ID == wanted || self(self, widget.Children, wanted))
                                     return true;
                             return false;
                         };
-                        if (!designer || !contains(contains, designer->Data().Widgets))
+                        if (!designer || !contains(contains, std::as_const(*designer).Data().Widgets, id))
                             throw std::runtime_error("missing UI Designer widget " + std::to_string(id));
                         designer->Select(id);
+                        if (s.contains("alsoSelect"))
+                            for (auto& other : s.at("alsoSelect"))
+                            {
+                                auto wanted = other.get<uint64_t>();
+                                if (!contains(contains, std::as_const(*designer).Data().Widgets, wanted))
+                                    throw std::runtime_error("missing UI Designer widget " + std::to_string(wanted));
+                                designer->Select(wanted, true);
+                            }
+                        if (s.contains("resolution"))
+                        {
+                            const auto& size = s.at("resolution");
+                            designer->SetResolution({size.at(0).get<float>(), size.at(1).get<float>()});
+                        }
                         if (s.contains("previewDropdown"))
                             designer->PreviewDropdown(s.at("previewDropdown").get<bool>());
                         if (s.contains("previewTooltip"))
                             designer->PreviewTooltip(s.at("previewTooltip").get<bool>());
                         Frame(2);
+                        if (s.contains("dragWidget"))
+                        {
+                            const auto box = designer->ScreenRect(id);
+                            if (!box)
+                                throw std::runtime_error("missing drag target");
+                            widgetDrag         = true;
+                            const auto& motion = s.at("dragWidget");
+                            const float x      = box->x + (box->z - box->x) * s.value("grabX", .5f);
+                            const float y      = box->y + (box->w - box->y) * s.value("grabY", .5f);
+                            const float zoom   = designer->Canvas().Zoom;
+                            auto&       io     = ImGui::GetIO();
+                            io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+                            io.AddMousePosEvent(x, y);
+                            Frame();
+                            io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+                            Frame();
+                            io.AddMousePosEvent(x + motion.at(0).get<float>() * zoom,
+                                                y + motion.at(1).get<float>() * zoom);
+                            Frame(2);
+                        }
                     }
                     return;
                 }
@@ -879,6 +914,12 @@ namespace Kans
                 Frame();
                 vp.m_GameView = gameView;
                 Save(s);
+                if (std::exchange(widgetDrag, false))
+                {
+                    ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+                    Frame();
+                    ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouse;
+                }
                 CaptureControls::HideOverlays = false;
                 return;
             }

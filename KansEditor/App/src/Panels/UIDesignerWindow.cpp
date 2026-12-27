@@ -88,6 +88,8 @@ namespace Kans
 
     void UIDesignerWindow::Bind(EditorAssetImportService* service)
     {
+        if (m_Service != service)
+            UIDesignerPanel::ClearClipboard();
         m_Service = service;
         for (auto* table : m_Tables.FileDocuments<StringTableDocument>())
             table->Service = service;
