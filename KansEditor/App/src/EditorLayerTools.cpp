@@ -2,7 +2,9 @@
 #include <regex>
 #include <set>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/Project/SourceTransaction.h"
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -462,7 +464,39 @@ namespace Kans
                     }
                     else
                     {
-                        AssetDocuments documents;
+                        AssetDocuments::CheckArguments(op, args);
+                        auto& documents   = m_AssetTools;
+                        documents.Imports = m_AssetImports.get();
+                        documents.Moved   = [this](const fs::path& from, const fs::path& to) { FileMoved(from, to); };
+                        documents.StageScene = [this](std::vector<SourceChange>& files) {
+                            if (m_ScenePath.empty() || m_AssetImports->IsReadOnly(m_ScenePath))
+                                throw std::runtime_error("Choose a named, writable scene first");
+                            if (fs::last_write_time(m_ScenePath) != m_SceneDiskTime)
+                                throw std::runtime_error("Scene changed on disk. Reload it first");
+                            auto read = ReadProductFile(m_ScenePath);
+                            if (auto* error = std::get_if<AssetError>(&read))
+                                throw std::runtime_error(error->Message);
+                            auto encoded = SceneSerializer(m_ActiveScene).EncodeChecked();
+                            if (auto* error = std::get_if<AssetError>(&encoded))
+                                throw std::runtime_error(error->Message);
+                            const auto& bytes = std::get<std::vector<std::byte>>(read);
+                            files.push_back({m_ScenePath,
+                                             std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+                                             std::get<std::string>(std::move(encoded))});
+                        };
+                        documents.SceneBatch = [this](const J&                     batch,
+                                                      const std::function<J()>&    rows,
+                                                      const std::function<void()>& publish) {
+                            CommitSceneEdits();
+                            auto reply = SceneOperations::Apply(
+                                *m_ActiveScene, m_History, "batch", batch, OperationAccess::Edit, rows, publish);
+                            if (batch.at("save") == true)
+                            {
+                                m_SceneDiskTime = fs::last_write_time(m_ScenePath);
+                                m_History.MarkSaved();
+                            }
+                            return reply;
+                        };
                         documents.Preview = [this](const MaterialData& data, const ShaderData* shader, const J& args) {
                             if (!m_Viewport)
                                 throw std::runtime_error("Material preview unavailable");
@@ -480,21 +514,27 @@ namespace Kans
                         documents.Panel  = [this](const fs::path& file, bool editing) {
                             if (file.extension() == ".animcontroller")
                                 return m_Controllers.ToolDocument(file, editing);
+                            if (file.extension() == ".matparams")
+                                return m_MaterialParameterCollectionPanel.ToolDocument(file, editing);
                             return m_MaterialEditor.ToolDocument(file, editing);
                         };
                         documents.RefreshPanel = [this](const fs::path& file) {
                             if (file.extension() == ".animcontroller")
                                 m_Controllers.RefreshPanel(file);
+                            else if (file.extension() == ".matparams")
+                                m_MaterialParameterCollectionPanel.RefreshPanel(file);
                             else if (auto* panel = m_MaterialEditor.Find(file))
                                 panel->ApplySnapshot();
                         };
                         result = documents.Call(
                             m_AssetImports->GetConfig().AssetDirectory, &scene, op, args, m_Play.IsActive());
-                        if (op == "save" || op == "create")
+                        if (op == "save" || op == "create" || result.contains("saved"))
                         {
                             *user.Pending = result;
                             auto reply    = std::shared_ptr<J>(user.Pending, &(*user.Pending)["build"]);
-                            auto started  = m_AssetImports->StartToolImport({{"paths", {result.at("asset")}}}, reply);
+                            const auto paths =
+                                result.contains("saved") ? result.at("saved") : J::array({result.at("asset")});
+                            auto started = m_AssetImports->StartToolImport({{"paths", paths}}, reply);
                             if (auto* error = std::get_if<AssetError>(&started))
                                 throw std::runtime_error("Saved but import failed. " + error->Message);
                             return J(J::value_t::discarded);

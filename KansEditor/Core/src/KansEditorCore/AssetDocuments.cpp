@@ -4,16 +4,30 @@
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
+#include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/PathResolution.h"
 #include "Kans3D/Core/Utilities/YamlFields.h"
+#include "Kans3D/Project/ModelMaterialOperations.h"
+#include "Kans3D/Project/SourceTransaction.h"
+#include "Kans3D/Scene/Scene.h"
+#include "AssetFields.h"
 #include "Components/MaterialAssignment.h"
 #include "ControllerEditing.h"
+#include "Panels/ContentBrowser/AssetFileOperations.h"
 #include "UI/SourceBuild.h"
 
 namespace Kans
 {
+    void SetVectorParameter(MaterialParameterDefinition& parameter, bool vector)
+    {
+        parameter.Type = vector ? MaterialParameterType::Vec4 : MaterialParameterType::Scalar;
+        if (!vector)
+            parameter.Default = glm::vec4(parameter.Default.x, 0, 0, 0);
+    }
+
     namespace fs = std::filesystem;
     namespace
     {
@@ -129,11 +143,13 @@ namespace Kans
             std::optional<MaterialSource> Parent;
             MaterialSchema                Schema;
 
-            MaterialView(const MaterialSource& source, AssetManager* assets)
+            MaterialView(const MaterialSource& source, AssetManager* assets, const MaterialData* staged = nullptr)
             {
                 AssetID                      shader = source.Shader;
                 Ref<const MaterialDataAsset> parent;
-                if (source.Parent.IsValid())
+                if (staged)
+                    shader = staged->Shader;
+                else if (source.Parent.IsValid())
                 {
                     Require(assets, "A parent material needs the project asset manager");
                     parent = Checked(assets->Load<MaterialDataAsset>(source.Parent));
@@ -144,9 +160,9 @@ namespace Kans
                     Require(assets, "A custom shader needs the project asset manager");
                     Shader = Checked(assets->Load<ShaderDataAsset>(shader));
                 }
-                if (parent)
-                    Parent =
-                        Checked(EditableMaterial(parent->GetData(), Shader ? Shader->GetData() : GetStandardShader()));
+                if (parent || staged)
+                    Parent = Checked(EditableMaterial(staged ? *staged : parent->GetData(),
+                                                      Shader ? Shader->GetData() : GetStandardShader()));
                 Schema = Checked(DescribeMaterial(Data()));
             }
 
@@ -165,7 +181,8 @@ namespace Kans
             for (const auto& row : rows)
             {
                 const auto path = row.at("source_path").get<std::string>();
-                if (row.at("id") != key && path != key && fs::u8path(path).stem().u8string() != key)
+                if (row.at("id") != key && (!row.contains("alias") || row.at("alias") != key) && path != key &&
+                    fs::u8path(path).stem().u8string() != key)
                     continue;
                 if (row.at("type") != type)
                     continue;
@@ -277,55 +294,83 @@ namespace Kans
             const std::string&                                   Path;
             std::function<const J&()>                            Products;
             std::function<const AssetDocument*(const fs::path&)> Lookup;
+            bool                                                 Staging;
         };
 
-        // Return a canonical snapshot only for a successful edit. The caller owns all history and saves.
+        std::string NewMaterialText(MaterialSource source, const std::string& name)
+        {
+            source.Name = name;
+            return SerializeMaterialSource(source);
+        }
+
+        // The caller owns history and saves. Return a snapshot only for a successful edit.
         std::optional<std::string> MaterialOperation(const AssetContext& context,
                                                      const std::string&  op,
                                                      const J&            args,
                                                      const std::string&  current,
                                                      J&                  result)
         {
-            const auto& [tools, scene, root, file, path, products, lookup] = context;
-            const auto& Resolve                                            = tools.Resolve;
-            const auto& Preview                                            = tools.Preview;
-            auto        checkParents                                       = [&](AssetID id) {
-                std::set<std::string> visited {path};
+            auto& tools   = context.Tools;
+            auto  parents = [&](AssetID id) {
+                std::vector<MaterialSource> chain;
+                std::set<std::string>       visited {context.Path};
                 while (id.IsValid())
                 {
-                    const auto row    = Reference(products(), id.ToString(), "Material");
+                    const auto row    = Reference(context.Products(), id.ToString(), "Material");
                     const auto parent = row.at("source_path").get<std::string>();
                     Require(visited.insert(parent).second, "Material parent cycle at " + parent);
                     const AssetPath parentPath(fs::u8path(parent));
                     if (parentPath.GetPath().extension() != ".material")
                         break; // A model's embedded material has no authored parent.
-                    const auto location = ResolvePath(Resolve ? Resolve(parentPath) : root / parentPath.GetPath());
-                    Require(location != file, "A material cannot inherit from itself");
-                    const auto* open = lookup(location);
-                    id               = Parse(open ? open->Current : ReadSource(location)).Parent;
+                    const auto location =
+                        ResolvePath(tools.Resolve ? tools.Resolve(parentPath) : context.Root / parentPath.GetPath());
+                    Require(location != context.File, "A material cannot inherit from itself");
+                    const auto* open = context.Lookup(location);
+                    chain.push_back(Parse(open && !open->Current.empty() ? open->Current : ReadSource(location)));
+                    id = chain.back().Parent;
                 }
+                return chain;
             };
             if (op == "create")
             {
-                AssetID parent;
+                MaterialSource created;
                 if (args.contains("source"))
-                    parent = AssetID::FromString(
-                        Reference(products(), StringField(args, "source"), "Material").at("id").get<std::string>());
-                checkParents(parent);
-                Checked(CreateMaterialSource(file.parent_path(), file.stem().u8string(), parent, false));
-                return {};
+                {
+                    const auto row = Reference(context.Products(), StringField(args, "source"), "Material");
+                    created.Parent = AssetID::FromString(row.at("id").get<std::string>());
+                    parents(created.Parent);
+                    if (fs::u8path(row.at("source_path").get<std::string>()).extension() != ".material")
+                    {
+                        Require(tools.Imports, "Open a project to read embedded materials");
+                        created = Checked(EmbeddedMaterialSource(*tools.Imports->GetRuntimeAssetRegistry(),
+                                                                 tools.Imports->GetProductDirectory(),
+                                                                 created.Parent,
+                                                                 EditorAssetTarget));
+                    }
+                }
+                return NewMaterialText(std::move(created), context.File.stem().u8string());
             }
 
             Require(op != "simulate" && op != "reorder", "Choose an .animcontroller for " + op);
-            auto         source  = Parse(current);
-            auto*        manager = tools.Assets ? tools.Assets() : nullptr;
-            MaterialView view(source, manager);
+            auto  source  = Parse(current);
+            auto* manager = tools.Assets ? tools.Assets() : nullptr;
+            auto  viewFor = [&](const MaterialSource& material) {
+                std::optional<MaterialData> resolved;
+                if (context.Staging)
+                {
+                    const auto chain = parents(material.Parent);
+                    for (auto it = chain.rbegin(); it != chain.rend(); ++it)
+                        resolved = MaterialView(*it, manager, resolved ? &*resolved : nullptr).Validate(*it);
+                }
+                return MaterialView(material, manager, resolved ? &*resolved : nullptr);
+            };
+            auto view = viewFor(source);
             if (op == "describe")
                 result = Description(view.Schema);
             else if (op == "capture")
             {
-                Require(bool(Preview), "Material preview requires a renderer");
-                result = Preview(view.Validate(source), view.Data(), args);
+                Require(bool(tools.Preview), "Material preview requires a renderer");
+                result = tools.Preview(view.Validate(source), view.Data(), args);
             }
             else if (op == "read")
             {
@@ -343,11 +388,11 @@ namespace Kans
                     result["inherited"] = Values(*view.Parent);
                 if (args.value("uses", false))
                 {
-                    Require(scene, "Open a scene to list material slots");
-                    const auto id =
-                        AssetID::FromString(Reference(products(), path, "Material").at("id").get<std::string>());
+                    Require(context.World, "Open a scene to list material slots");
+                    const auto id = AssetID::FromString(
+                        Reference(context.Products(), context.Path, "Material").at("id").get<std::string>());
                     result["uses"] = J::array();
-                    for (const auto& use : FindMaterialUses(*scene, id, manager))
+                    for (const auto& use : FindMaterialUses(*context.World, id, manager))
                         result["uses"].push_back({{"entity", std::to_string(uint64_t(use.Entity))},
                                                   {"name", use.EntityName},
                                                   {"slot", use.Slot},
@@ -357,7 +402,8 @@ namespace Kans
             }
             else if (op == "validate" || op == "save")
             {
-                checkParents(source.Parent);
+                if (!context.Staging)
+                    parents(source.Parent);
                 view.Validate(source);
                 result["valid"] = true;
             }
@@ -366,12 +412,13 @@ namespace Kans
                 auto       values    = Values(source);
                 const auto field     = StringField(args, "path");
                 const bool reference = field == "shader" || field == "parent" || field.rfind("textures.", 0) == 0;
-                Edit(values, Description(view.Schema).at("fields"), args, op, reference ? products() : J {});
+                Edit(values, Description(view.Schema).at("fields"), args, op, reference ? context.Products() : J {});
                 values["magic"]   = "KansMaterial";
                 values["version"] = 4;
                 auto next         = Parse(values.dump());
-                checkParents(next.Parent);
-                MaterialView candidate(next, manager);
+                if (!context.Staging)
+                    parents(next.Parent);
+                auto candidate = viewFor(next);
                 if (field == "shader")
                     next = DeclaredValues(std::move(next), candidate.Schema);
                 candidate.Validate(next);
@@ -390,9 +437,7 @@ namespace Kans
             if (op == "create")
             {
                 Require(!args.contains("source"), "Create a controller without a material source");
-                if (auto error = WriteEditorSource(context.File, ControllerSourceText(NewController()), false))
-                    throw std::runtime_error(error->Message);
-                return {};
+                return ControllerSourceText(NewController());
             }
             return ControllerTool(op,
                                   args,
@@ -403,6 +448,148 @@ namespace Kans
                                       return AssetID::FromString(
                                           Reference(context.Products(), key, type).at("id").get<std::string>());
                                   });
+        }
+
+        J DescribeCollection()
+        {
+            return {
+                {"kind", "collection"},
+                {"fields",
+                 {{"name",
+                   "Identifier, up to 64 ASCII letters, digits or underscores. Start with a letter or underscore."},
+                  {"parameters", "Up to 64 unique names. Use parameters[0].default to change a value."},
+                  {"parameters[].type", {"Scalar", "Vec4"}},
+                  {"parameters[].range", "[minimum, maximum] or null"}}},
+                {"defaults", {{"name", "Collection"}, {"parameters", J::array()}}},
+                {"example", {{"op", "add"}, {"path", "parameters"}, {"value", {{"name", "Wind"}, {"default", 0.5}}}}}};
+        }
+
+        std::string CollectionText(const MaterialParameterCollection& data)
+        {
+            return Checked(SerializeMaterialParameterCollection(data)) + '\n';
+        }
+
+        std::optional<std::string> CollectionOperation(const AssetContext& context,
+                                                       const std::string&  op,
+                                                       const J&            args,
+                                                       const std::string&  current,
+                                                       J&                  result)
+        {
+            if (op == "describe")
+            {
+                result = DescribeCollection();
+                return {};
+            }
+            MaterialParameterCollection data;
+            if (op == "create")
+            {
+                Require(!args.contains("source"), "Create a collection without a source");
+                data.Name = context.File.stem().u8string();
+                if (!IsMaterialParameterName(data.Name))
+                    data.Name = "Collection";
+                return CollectionText(data);
+            }
+            data = Checked(ParseMaterialParameterCollection(current));
+            if (op == "validate" || op == "save")
+            {
+                result["issues"] = J::array();
+                return {};
+            }
+            Require(op != "capture" && op != "simulate", "Use validate for a parameter collection");
+            J values = {{"name", data.Name}, {"parameters", J::array()}};
+            for (const auto& p : data.Parameters)
+            {
+                const bool vector = p.Type == MaterialParameterType::Vec4;
+                values["parameters"].push_back(
+                    {{"name", p.Name},
+                     {"type", vector ? "Vec4" : "Scalar"},
+                     {"default",
+                      vector ? J::array({p.Default.x, p.Default.y, p.Default.z, p.Default.w}) : J(p.Default.x)},
+                     {"range", p.Range ? J::array({p.Range->x, p.Range->y}) : J(nullptr)}});
+            }
+            const auto path = args.value("path", "collection");
+            Require(!path.empty(), "Choose collection, name or parameters");
+            auto field = AssetFields::Find(values, path, false, "collection");
+            if (op == "read")
+            {
+                result["value"] = *field.Value;
+                return {};
+            }
+            auto& list = values.at("parameters");
+            if (op == "add" || op == "reorder")
+            {
+                Require(path == "parameters", "Choose parameters for " + op);
+                if (op == "add")
+                    list.push_back(args.at("value"));
+                else
+                    AssetFields::MoveItem(list, args);
+            }
+            else if (op == "remove")
+            {
+                if (field.Parent == &list)
+                    list.erase(field.Index);
+                else
+                {
+                    Require(field.Key == "range", "Remove a parameter by index or its range");
+                    *field.Value = nullptr;
+                }
+            }
+            else
+            {
+                Require(field.Parent && field.Value != &list, "Write a field such as parameters[0].name");
+                if (field.Key == "type" && field.Parameter < data.Parameters.size() && args.at("value") != *field.Value)
+                {
+                    auto& p = data.Parameters[field.Parameter];
+                    SetVectorParameter(p, args.at("value") == "Vec4");
+                    (*field.Parent)["default"] =
+                        p.Type == MaterialParameterType::Vec4 ? J::array({p.Default.x, 0, 0, 0}) : J(p.Default.x);
+                }
+                *field.Value = args.at("value");
+            }
+            data.Name = StringField(values, "name");
+            Require(IsMaterialParameterName(data.Name),
+                    DescribeCollection().at("fields").at("name").get<std::string>());
+            Require(list.size() <= MaterialParameterLimit, "A collection holds up to 64 parameters");
+            data.Parameters.clear();
+            const J keys = {{"name", nullptr}, {"type", nullptr}, {"default", nullptr}, {"range", nullptr}};
+            for (const auto& item : list)
+            {
+                for (const auto& entry : item.items())
+                    Require(keys.contains(entry.key()),
+                            "Unknown parameter field " + entry.key() + AssetFields::Suggest(entry.key(), keys));
+                MaterialParameterDefinition p;
+                p.Name = StringField(item, "name");
+                Require(IsMaterialParameterName(p.Name),
+                        "Invalid parameter '" + p.Name + "'. Use an identifier up to 64 characters");
+                const auto type = item.value("type", "Scalar");
+                Require(type == "Scalar" || type == "Vec4", "Choose Scalar or Vec4 for " + p.Name);
+                SetVectorParameter(p, type == "Vec4");
+                auto number = [&](const J& v) {
+                    Require(v.is_number(), "Use a number for " + p.Name);
+                    return v.get<float>();
+                };
+                if (item.contains("default"))
+                {
+                    const auto& v = item.at("default");
+                    if (type == "Scalar")
+                        p.Default.x = number(v);
+                    else
+                    {
+                        Require(v.is_array() && v.size() == 4, "Use four numbers for " + p.Name);
+                        for (int i = 0; i < 4; ++i)
+                            p.Default[i] = number(v[i]);
+                    }
+                }
+                if (item.contains("range") && !item.at("range").is_null())
+                {
+                    const auto& v = item.at("range");
+                    Require(v.is_array() && v.size() == 2, "Use [minimum, maximum] for " + p.Name);
+                    p.Range = glm::vec2(number(v[0]), number(v[1]));
+                    Require(p.Range->x <= p.Range->y, "Minimum exceeds maximum for " + p.Name);
+                }
+                data.Parameters.push_back(p);
+            }
+            return CollectionText(data);
         }
 
         struct AssetAdapter
@@ -421,6 +608,11 @@ namespace Kans
              [](const std::string& disk) { return SerializeMaterialSource(Parse(disk)); },
              [] { return Description(Checked(DescribeMaterial(nullptr))); },
              MaterialOperation},
+            {"collection",
+             ".matparams",
+             [](const std::string& disk) { return CollectionText(Checked(ParseMaterialParameterCollection(disk))); },
+             DescribeCollection,
+             CollectionOperation},
             {"controller",
              ".animcontroller",
              [](const std::string& disk) { return ControllerSnapshot(ParseControllerSource(disk)); },
@@ -489,7 +681,7 @@ namespace Kans
         ++Generation;
     }
 
-    std::optional<AssetError> AssetDocument::Save(const fs::path& file, std::string snapshot)
+    std::optional<AssetError> AssetDocument::WriteSource(const fs::path& file, const std::string& snapshot) const
     {
         std::error_code ec;
         const bool      replace = fs::exists(file, ec);
@@ -504,7 +696,12 @@ namespace Kans
             if (bytes.size() != Disk.size() || (!bytes.empty() && std::memcmp(bytes.data(), Disk.data(), bytes.size())))
                 return AssetError {AssetErrorCode::IoError, Conflict};
         }
-        if (auto error = WriteEditorSource(file, snapshot, replace))
+        return WriteEditorSource(file, snapshot, replace);
+    }
+
+    std::optional<AssetError> AssetDocument::Save(const fs::path& file, std::string snapshot)
+    {
+        if (auto error = WriteSource(file, snapshot))
             return error;
         Commit(std::move(snapshot));
         UserEdited = false;
@@ -535,20 +732,20 @@ namespace Kans
     }
 
     std::variant<std::filesystem::path, AssetError>
-    CreateMaterialSource(const std::filesystem::path& directory, const std::string& stem, AssetID parent, bool unique)
+    CreateMaterialSource(const std::filesystem::path& directory, const std::string& stem, AssetID parent)
     {
         for (int index = 0; index < 1000; ++index)
         {
             MaterialSource source;
             source.Parent        = parent;
-            source.Name          = stem + (index ? std::to_string(index) : std::string());
-            const auto      file = directory / std::filesystem::u8path(source.Name + ".material");
+            const auto      name = stem + (index ? std::to_string(index) : std::string());
+            const auto      file = directory / std::filesystem::u8path(name + ".material");
             std::error_code error;
-            if (unique && std::filesystem::exists(file, error))
+            if (std::filesystem::exists(file, error))
                 continue;
             if (error)
                 return AssetError {AssetErrorCode::IoError, "Cannot check " + file.u8string() + ". " + error.message()};
-            if (auto failure = WriteEditorSource(file, SerializeMaterialSource(source), false))
+            if (auto failure = WriteEditorSource(file, NewMaterialText(std::move(source), name), false))
                 return *failure;
             return file;
         }
@@ -586,6 +783,12 @@ namespace Kans
         for (auto& entry : catalog)
         {
             const auto op = entry.at("name").get<std::string>();
+            if (op == "batch")
+            {
+                entry["schema"]["properties"]["save"] = {{"type", "boolean"}};
+                entry["description"] = "Edit assets and scene together. Use the starting revision on each asset step. "
+                                       "Set save to persist all edited documents.";
+            }
             if (!Handles(op, {{"asset", "example"}}))
                 continue;
             auto& schema        = entry["schema"];
@@ -593,13 +796,17 @@ namespace Kans
             properties["asset"] = {{"type", "string"}};
             if (entry["access"] == "edit" && op != "create")
                 properties["revision"] = {{"type", "string"}};
-            if (op == "create" || op == "add" || op == "remove")
+            if (op == "create" || op == "add" || op == "remove" || op == "move" || op == "duplicate")
                 properties["path"] = {{"type", "string"}};
             if (op == "create")
-                properties["source"] = {{"type", "string"}};
+                properties["source"] = {
+                    {"type", "string"},
+                    {"description",
+                     "Use a material path for inheritance or an embedded model material ID for an editable copy."}};
             if (op == "describe")
                 properties["kind"] = {{"type", "string"}};
-            if (op == "open" || op == "create" || op == "describe" || op == "add" || op == "remove")
+            if (op == "open" || op == "create" || op == "describe" || op == "add" || op == "remove" || op == "move" ||
+                op == "duplicate")
             {
                 J alternatives = J::array({{{"required", schema.at("required")}}, {{"required", {"asset"}}}});
                 if (op == "create")
@@ -617,7 +824,12 @@ namespace Kans
                 properties["uses"] = {{"type", "boolean"}};
             if (op == "capture")
                 properties["shape"] = {{"type", "string"}, {"enum", {"sphere", "cube", "plane"}}};
-            if (op == "describe")
+            if (op == "move" || op == "duplicate")
+                entry["description"] =
+                    entry["description"].get<std::string>() +
+                    ". For assets use asset and destination path with the same extension. Save drafts first. For "
+                    "editable assets pass revision from read.";
+            else if (op == "describe")
                 entry["description"] = "Show an operation by name, an asset by path or defaults by kind. Choose " +
                                        Choices(&AssetAdapter::Kind);
             else if (op != "validate" && op != "simulate")
@@ -628,10 +840,11 @@ namespace Kans
 
     bool AssetDocuments::Handles(const std::string& op, const Json& args)
     {
+        if (op == "batch" && args.value("save", false))
+            return true;
         if (op == "batch" && args.contains("steps") && args.at("steps").is_array())
             for (const auto& step : args.at("steps"))
-                if (step.is_object() && step.contains("asset") && step.value("op", "") != "batch" &&
-                    Handles(step.value("op", ""), step))
+                if (step.is_object() && step.value("op", "") != "batch" && Handles(step.value("op", ""), step))
                     return true;
         if (op == "describe")
             for (const auto& adapter : Adapters)
@@ -653,77 +866,190 @@ namespace Kans
                                                        "revert",
                                                        "validate",
                                                        "simulate",
+                                                       "move",
+                                                       "duplicate",
                                                        "save"};
         return args.contains("asset") && operations.count(op);
     }
 
-    AssetDocuments::Json
-    AssetDocuments::Call(const Path& root, Scene* scene, const std::string& op, const Json& args, bool /*playing*/)
+    struct AssetDocuments::FileEdit
     {
-        if (op == "batch")
+        std::string               From, To, Digest;
+        SourceAssetID             Identity;
+        SourceImportConfiguration Import;
+        bool                      Copy = false, Reversed = false;
+        std::vector<std::byte>    Source, Sidecar;
+    };
+
+    struct AssetDocuments::Batch
+    {
+        struct Entry
         {
-            const auto& first = args.at("steps").front();
-            Require(first.contains("asset") && first.contains("revision"),
-                    "An asset batch needs an asset and revision on every step");
-            const auto     asset    = StringField(first, "asset");
-            const auto     revision = StringField(first, "revision");
-            AssetDocument  staged;
-            AssetDocument* target = nullptr;
-            Path           file;
-            AssetDocuments batch;
-            batch.Rows     = Rows;
-            batch.Assets   = Assets;
-            batch.Resolve  = Resolve;
-            batch.ReadOnly = ReadOnly;
-            batch.Panel    = [&](const Path& path, bool editing) -> AssetDocument* {
-                if (!editing && path != file)
-                {
-                    if (Panel)
-                        return Panel(path, false);
-                    const auto it = Documents.find(path);
-                    return it == Documents.end() ? nullptr : &it->second;
-                }
-                if (!target)
-                {
-                    file   = path;
-                    target = Panel ? Panel(file, true) : &Documents[file];
-                    Require(target, "Cannot open " + asset);
-                    Require(!target->UserEdited,
-                            "Unsaved editor changes. Save or revert " + asset + " in the editor first");
-                    if (target->Current.empty())
-                    {
-                        const auto disk = ReadSource(file);
-                        target->Reset(disk, AdapterFor(file)->Normalize(disk));
-                    }
-                    Require(target->Revision() == revision, "Revision changed. Read " + asset + " again");
-                    staged.Reset(target->Disk, target->Current);
-                    staged.Generation = target->Generation;
-                }
-                Require(path == file, "Use a single asset in this batch");
-                return &staged;
-            };
-            for (auto step : args.at("steps"))
+            AssetDocument* Target = nullptr;
+            AssetDocument  Draft;
+            std::string    PathName, Revision;
+            bool           Create = false, Save = false;
+        };
+        std::map<Path, Entry>           Entries;
+        std::vector<SourceChange>       Sidecars;
+        J                               Products   = J::array();
+        size_t                          SceneSteps = 0;
+        std::optional<ImporterRegistry> Importers;
+    };
+
+    AssetDocuments::Json
+    AssetDocuments::Call(const Path& root, Scene* scene, const std::string& op, const Json& args, bool playing)
+    {
+        if (op != "batch")
+            return Apply(root, scene, op, args, nullptr);
+        Require(!playing, "Stop Play before editing a batch of assets and scene objects");
+        Batch                              batch;
+        J                                  steps = J::array(), assets = J::array(), paths = J::array();
+        bool                               saveScene = false;
+        const bool                         save      = args.value("save", false);
+        std::map<std::string, std::string> aliases;
+        std::set<std::string>              names;
+        size_t                             index = 0;
+        for (auto step : args.at("steps"))
+        {
+            const auto action = StringField(step, "op");
+            try
             {
-                const auto action = StringField(step, "op");
-                Require((action == "write" || action == "add" || action == "remove" || action == "reorder") &&
-                            step.contains("asset") && step.at("asset") == asset && step.contains("revision") &&
-                            step.at("revision") == revision,
-                        "Batch edits must use write, add, reorder or remove on one asset at the same revision");
-                if (target)
-                    step["revision"] = staged.Revision();
-                batch.Call(root, scene, action, step, false);
+                Require(action != "batch", "Use a single list of steps");
+                if (step.contains("as"))
+                {
+                    const auto alias = StringField(step, "as");
+                    Require(!alias.empty() && names.insert(alias).second, "Use a unique alias. Got '" + alias + "'");
+                }
+                if (!Handles(action, step))
+                {
+                    Require(step.value("path", "").rfind("Project.", 0) != 0, "Edit project settings separately");
+                    if (action == "save")
+                    {
+                        Require(step.size() == 1, "Use save without arguments for the current scene");
+                        saveScene = true;
+                    }
+                    else
+                        steps.push_back(step);
+                }
+                else
+                {
+                    Require(action == "create" || action == "write" || action == "add" || action == "remove" ||
+                                action == "reorder" || action == "save",
+                            "Use create, write, add, remove, reorder or save in an asset batch");
+                    if (step.contains("asset"))
+                    {
+                        const auto key = StringField(step, "asset");
+                        if (!key.empty() && key.front() == '$')
+                        {
+                            Require(aliases.count(key), "Unknown asset alias " + key + ". Create the asset first");
+                            step["asset"] = aliases.at(key);
+                        }
+                    }
+                    auto input = step;
+                    input.erase("as");
+                    input.erase("op");
+                    CheckArguments(action, input);
+                    batch.SceneSteps = steps.size();
+                    auto row         = Apply(root, scene, action, step, &batch);
+                    if (step.contains("as"))
+                    {
+                        const auto alias = "$" + StringField(step, "as");
+                        Require(action == "create" && alias.size() > 1 &&
+                                    aliases.emplace(alias, row.at("asset").get<std::string>()).second,
+                                "Use a unique alias on create");
+                    }
+                }
             }
-            Require(target->Revision() == revision && ReadSource(file) == target->Disk,
-                    "Asset changed during the batch");
-            const bool dirty = target->Dirty();
-            target->Commit(staged.Current);
+            catch (const std::exception& error)
+            {
+                throw std::invalid_argument("steps[" + std::to_string(index) + "] " + action + ": " + error.what());
+            }
+            ++index;
+        }
+        saveScene |= save && !steps.empty();
+        // Recheck material inheritance after later edits to any ancestor.
+        for (const auto& [file, entry] : batch.Entries)
+            if (file.extension() == ".material" && (entry.Create || entry.Save || save))
+                Apply(root, scene, "save", {{"asset", entry.PathName}, {"revision", entry.Revision}}, &batch);
+        auto changes = std::move(batch.Sidecars);
+        for (auto& [file, entry] : batch.Entries)
+        {
+            auto& draft = entry.Draft;
+            if (entry.Create)
+            {
+                auto final = std::move(draft.Current);
+                draft.Reset(draft.Disk, draft.Saved);
+                draft.Commit(std::move(final));
+            }
+            else
+            {
+                Require(entry.Target->Revision() == entry.Revision && ReadSource(file) == draft.Disk,
+                        "Asset changed during the batch. Read " + entry.PathName + " again");
+                auto next = *entry.Target;
+                next.Commit(std::move(draft.Current));
+                draft = std::move(next);
+            }
+            if (entry.Create || ((save || entry.Save) && draft.Dirty()))
+            {
+                changes.push_back(
+                    {file, entry.Create ? std::nullopt : std::optional<std::string>(draft.Disk), draft.Current});
+                paths.push_back(entry.PathName);
+                draft.Disk = draft.Saved = draft.Current;
+                ++draft.Generation;
+            }
+            assets.push_back({{"asset", entry.PathName},
+                              {"revision", draft.Revision()},
+                              {"dirty", draft.Dirty()},
+                              {"hadUnsavedChanges", entry.Target && entry.Target->Dirty()}});
+        }
+        auto publish = [&] {
+            if (saveScene)
+            {
+                Require(bool(StageScene), "Open a scene before saving it");
+                StageScene(changes);
+            }
+            SaveSources(Imports ? Imports->GetConfig().RootDirectory : root, changes);
+        };
+        J result = J::object();
+        if (steps.empty() && !saveScene)
+            publish();
+        else
+        {
+            Require(scene && SceneBatch, "Open a scene before editing scene objects");
+            auto rows = [&] {
+                auto all = Rows ? Rows() : J::array();
+                for (const auto& product : batch.Products)
+                    all.push_back(product);
+                return all;
+            };
+            result = SceneBatch(
+                {{"steps", steps}, {"summary", args.value("summary", false)}, {"save", saveScene}}, rows, publish);
+        }
+        for (auto& [file, entry] : batch.Entries)
+        {
+            auto* target = entry.Create ? (Panel ? Panel(file, true) : &Documents[file]) : entry.Target;
+            Require(target, "Saved but could not open " + entry.PathName);
+            *target = std::move(entry.Draft);
             if (RefreshPanel)
                 RefreshPanel(file);
-            return {{"asset", asset},
-                    {"revision", target->Revision()},
-                    {"dirty", target->Dirty()},
-                    {"hadUnsavedChanges", dirty}};
         }
+        if (assets.size() == 1)
+            result.update(assets.front());
+        result["assets"]  = assets;
+        result["applied"] = index;
+        if (!paths.empty())
+        {
+            result["saved"] = paths;
+            if (Build)
+                result["build"] = Build(paths);
+        }
+        return result;
+    }
+
+    AssetDocuments::Json
+    AssetDocuments::Apply(const Path& root, Scene* scene, const std::string& op, const Json& args, Batch* batch)
+    {
         if (op == "describe" && !args.contains("asset"))
         {
             const auto kind = StringField(args, args.contains("kind") ? "kind" : "name");
@@ -733,7 +1059,10 @@ namespace Kans
             throw std::invalid_argument("Unknown asset kind " + kind + ". Choose " + Choices(&AssetAdapter::Kind));
         }
         Require(!root.empty(), "Open a project before editing assets");
-        const bool create = op == "create";
+        auto history =
+            (op == "undo" || op == "redo") ? FileHistory.find(args.value("revision", "")) : FileHistory.end();
+        const bool transfer = op == "move" || op == "duplicate" || history != FileHistory.end();
+        const bool create   = op == "create";
         const bool read =
             op == "read" || op == "open" || op == "describe" || op == "validate" || op == "simulate" || op == "capture";
         Require(!args.contains("entity") && !args.contains("scene") && !args.contains("component"),
@@ -745,7 +1074,12 @@ namespace Kans
         J           rows;
         auto        products = [&]() -> const J& {
             if (rows.is_null())
+            {
                 rows = Rows ? Rows() : J::array();
+                if (batch)
+                    for (const auto& product : batch->Products)
+                        rows.push_back(product);
+            }
             return rows;
         };
         if (!create && !AdapterFor(fs::u8path(path)))
@@ -759,7 +1093,7 @@ namespace Kans
         }
         const auto  relative = fs::u8path(path);
         const auto* adapter  = AdapterFor(relative);
-        Require(AssetPath(relative).IsValid() && adapter && path.find('\0') == path.npos,
+        Require(AssetPath(relative).IsValid() && (adapter || transfer) && path.find('\0') == path.npos,
                 "Choose an asset path relative to the asset folder ending in " + Choices(&AssetAdapter::Extension));
         const AssetPath sourcePath(relative);
         path           = sourcePath.ToString();
@@ -778,35 +1112,218 @@ namespace Kans
         Require(!RelativePathWithin(file, directory).empty() && AdapterFor(file) == adapter &&
                     !fs::is_symlink(requested),
                 "Use an asset inside the project asset folder");
-        AssetContext context {
-            *this, scene, root, file, path, products, [this](const Path& location) -> const AssetDocument* {
-                if (Panel)
-                    return Panel(location, false);
-                const auto it = Documents.find(location);
-                return it == Documents.end() ? nullptr : &it->second;
-            }};
-        J result;
+        AssetContext context {*this,
+                              scene,
+                              root,
+                              file,
+                              path,
+                              products,
+                              [this, batch](const Path& location) -> const AssetDocument* {
+                                  if (batch && batch->Entries.count(location))
+                                      return &batch->Entries.at(location).Draft;
+                                  if (Panel)
+                                      return Panel(location, false);
+                                  const auto it = Documents.find(location);
+                                  return it == Documents.end() ? nullptr : &it->second;
+                              },
+                              batch != nullptr};
+        J            result;
+        if (transfer)
+        {
+            Require(Imports && args.contains("asset"), "Choose a source asset and a destination path");
+            Browser::AssetFileOperations files(Imports);
+            const bool                   stepping = history != FileHistory.end();
+            auto                         edit     = stepping ? history->second : std::make_shared<FileEdit>();
+            if (!stepping)
+            {
+                edit->From = path;
+                edit->To   = AssetPath(fs::u8path(StringField(args, "path"))).ToString();
+                edit->Copy = op == "duplicate";
+            }
+            else
+            {
+                Require(edit->Reversed == (op == "redo") &&
+                            path == (edit->Reversed && !edit->Copy ? edit->From : edit->To),
+                        "Use the path and revision returned by the previous file operation");
+            }
+            const AssetPath destination(fs::u8path(op == "undo" && !edit->Copy ? edit->From : edit->To));
+            Require(destination.IsValid() && destination.GetPath().extension() == file.extension() &&
+                        destination.ToString().find('\0') == std::string::npos && (!ReadOnly || !ReadOnly(destination)),
+                    "Choose a writable asset path with the same extension");
+            const auto target    = ResolvePath(Imports->ResolveSourcePath(destination));
+            const bool restoring = edit->Copy && op == "redo";
+            if (adapter)
+            {
+                const auto* open = context.Lookup(file);
+                Require(!open || !open->Dirty(), "Save or revert " + path + " first");
+                if (!stepping)
+                {
+                    const auto    disk = ReadSource(file);
+                    AssetDocument source;
+                    if (!open || open->Current.empty())
+                    {
+                        source.Reset(disk, adapter->Normalize(disk));
+                        open = &source;
+                    }
+                    Require(open->Disk == disk && args.contains("revision") && args.at("revision") == open->Revision(),
+                            "Read " + path + " for its current revision");
+                }
+                const auto* other = context.Lookup(target);
+                Require(!other || !other->Dirty(), "Save or revert the destination draft first");
+            }
+            if (!restoring)
+            {
+                const auto source = files.FindSource(file);
+                Require(source && fs::is_regular_file(file), "Choose an existing source asset");
+                if (stepping)
+                    Require(source->sourceAssetID == edit->Identity,
+                            "The source identity changed. Read " + path + " again");
+                if (edit->Copy)
+                {
+                    auto data = Checked(ReadProductFile(file, fs::file_size(file)));
+                    if (stepping)
+                    {
+                        const auto meta    = Path(file) += ".kmeta";
+                        const auto current = Checked(SourceAssetMetaSerializer::Load(meta, sourcePath));
+                        Require(current.sourceAssetID == edit->Identity &&
+                                    current.Import.Importer == edit->Import.Importer &&
+                                    current.Import.Settings == edit->Import.Settings &&
+                                    edit->Digest == ComputeContentDigest(data),
+                                "The copy changed. Keep it or move it to another name");
+                        Require(Checked(files.PlanDelete({file})).Dependents.empty(),
+                                "Other assets use this copy. Remove their references first");
+                        if (scene)
+                            for (auto id : scene->GetReferencedAssets())
+                                Require(id.GetSourceID() != edit->Identity,
+                                        "The scene uses this copy. Remove the reference first");
+                        edit->Source  = std::move(data);
+                        edit->Sidecar = Checked(ReadProductFile(meta));
+                    }
+                    else
+                        edit->Digest = ComputeContentDigest(data);
+                }
+            }
+            files.Moved = [&](const Path& from, const Path& to) {
+                if (Moved)
+                    Moved(from, to);
+                auto node = Documents.extract(from);
+                if (!node.empty())
+                {
+                    Documents.erase(to);
+                    node.key() = to;
+                    Documents.insert(std::move(node));
+                }
+            };
+            const bool removing = edit->Copy && op == "undo";
+            if (removing)
+                Checked(files.Delete({file}));
+            else if (restoring)
+            {
+                Checked(files.RestoreCopy(target, edit->Source, edit->Sidecar));
+                edit->Source  = {};
+                edit->Sidecar = {};
+            }
+            else
+                Checked(files.Transfer(file, target, edit->Copy));
+            if (!stepping)
+            {
+                const auto transferred = files.FindSource(target);
+                Require(bool(transferred), "File transferred but not registered. Check " + destination.ToString());
+                edit->Identity = transferred->sourceAssetID;
+                edit->Import   = transferred->Import;
+            }
+            else
+                FileHistory.erase(history);
+            edit->Reversed      = op == "undo";
+            const auto revision = SourceAssetID::Generate().ToString();
+            FileHistory.emplace(revision, edit);
+            result = {{"asset", destination.ToString()},
+                      {"previous", path},
+                      {"revision", revision},
+                      {"source_id", edit->Identity.ToString()},
+                      {"removed", removing}};
+            if (!removing && target.extension() != ".kans")
+            {
+                result["saved"] = J::array({destination.ToString()});
+                if (Build)
+                    result["build"] = Build(result.at("saved"));
+            }
+            return result;
+        }
+        std::string created;
         if (create)
         {
             Require(StringField(args, "kind") == adapter->Kind, std::string("Choose kind ") + adapter->Kind);
             const auto* existing = context.Lookup(file);
             Require(!existing || !existing->Dirty(), "Unsaved draft. Save or revert " + path + " first");
-            adapter->Apply(context, op, args, {}, result);
+            Require(!fs::exists(fs::symlink_status(file)) && !fs::exists(fs::symlink_status(Path(file) += ".kmeta")) &&
+                        (!batch || !batch->Entries.count(file)),
+                    "Choose an unused asset path. " + path + " already exists");
+            created = adapter->Apply(context, op, args, {}, result).value();
+            if (batch)
+            {
+                if (!batch->Importers)
+                    batch->Importers = Checked(Imports ? Imports->CreateImporters() : CreateDefaultImporterRegistry());
+                auto importer = Checked(batch->Importers->Resolve(file));
+                auto product  = importer.Importer->GetRootProduct(file);
+                Require(bool(product), "No root product for " + path);
+                SourceAssetMetadata metadata;
+                metadata.Path          = sourcePath;
+                metadata.sourceAssetID = SourceAssetID::Generate();
+                metadata.LocalIDs      = Checked(AllocateLocalIDs({}, {product->Key}));
+                const auto sidecar     = Path(file) += ".kmeta";
+                batch->Sidecars.push_back(
+                    {sidecar, std::nullopt, Checked(SourceAssetMetaSerializer::Encode(sidecar, metadata))});
+                const AssetID id(metadata.sourceAssetID, metadata.LocalIDs.at(product->Key));
+                J             row = {{"id", id.ToString()},
+                                     {"source_id", metadata.sourceAssetID.ToString()},
+                                     {"type", AssetTypeName(product->Type)},
+                                     {"source_path", path},
+                                     {"available", batch->SceneSteps}};
+                if (args.contains("as"))
+                    row["alias"] = "$" + StringField(args, "as");
+                batch->Products.push_back(row);
+            }
+            else if (auto error = WriteEditorSource(file, created, false))
+                throw std::runtime_error(error->Message);
         }
 
-        auto*         panel = Panel ? Panel(file, !read || op == "open") : nullptr;
+        auto*      entry = batch ? &batch->Entries[file] : nullptr;
+        const bool first = entry && entry->PathName.empty();
+        if (first)
+        {
+            entry->PathName = path;
+            entry->Create   = create;
+        }
+        auto* panel = Panel && !(entry && entry->Create) ? Panel(file, !read || op == "open") : nullptr;
+        Require(!Panel || read || panel || (entry && entry->Create), "Cannot open " + path + ". Check the source file");
         AssetDocument temporary;
-        auto&         doc     = panel ? *panel : Panel ? temporary : Documents[file];
-        const bool    missing = doc.Dirty() && (op == "save" || read) && !fs::exists(file);
-        const auto    disk    = missing ? doc.Disk : ReadSource(file);
-        if (create || doc.Current.empty() || (read && !panel && !doc.Dirty() && doc.Disk != disk))
-            doc.Reset(disk, adapter->Normalize(disk));
+        auto&         original = panel ? *panel : Panel || (entry && entry->Create) ? temporary : Documents[file];
+        const bool    missing  = original.Dirty() && (op == "save" || read) && !fs::exists(file);
+        const auto    disk     = create                 ? created :
+                                 entry && entry->Create ? entry->Draft.Disk :
+                                 missing                ? original.Disk :
+                                                          ReadSource(file);
+        if ((!entry || first) &&
+            (create || original.Current.empty() || (read && !panel && !original.Dirty() && original.Disk != disk)))
+            original.Reset(disk, adapter->Normalize(disk));
+        if (first)
+        {
+            entry->Target   = create ? nullptr : &original;
+            entry->Revision = original.Revision();
+            entry->Draft    = original;
+            entry->Draft.Undo.clear();
+            entry->Draft.Redo.clear();
+        }
+        auto&      doc     = entry ? entry->Draft : original;
         const bool changed = doc.Disk != disk;
         if (!read && !create)
         {
             Require(!doc.UserEdited, "Unsaved editor changes. Save or revert " + path + " in the editor first");
-            Require(args.contains("revision") && args.at("revision") == doc.Revision(),
-                    "Revision changed or missing. Read " + path + " again");
+            Require(
+                (entry && entry->Create && !args.contains("revision")) ||
+                    (args.contains("revision") && args.at("revision") == (entry ? entry->Revision : doc.Revision())),
+                "Revision changed or missing. Read " + path + " again");
             Require(!changed || op == "revert", Conflict);
         }
         const bool wasDirty = doc.Dirty();
@@ -817,7 +1334,12 @@ namespace Kans
         else if (!create && op != "open")
         {
             if (auto next = adapter->Apply(context, op, args, doc.Current, result))
-                doc.Commit(std::move(*next));
+            {
+                if (entry)
+                    doc.Current = std::move(*next);
+                else
+                    doc.Commit(std::move(*next));
+            }
             if (op == "describe")
                 return result;
             if (op == "capture")
@@ -825,14 +1347,16 @@ namespace Kans
                 result["revision"] = doc.Revision();
                 return result;
             }
-            if (op == "save" && doc.Dirty())
+            if (op == "save" && entry)
+                entry->Save = true;
+            else if (op == "save" && doc.Dirty())
                 if (auto error = doc.Save(file, doc.Current))
                     throw std::runtime_error(error->Message);
         }
-        if (panel && !read && RefreshPanel)
+        if (!entry && panel && !read && RefreshPanel)
             RefreshPanel(file);
-        if ((create || op == "save") && Build)
-            result["build"] = Build(path);
+        if (!entry && (create || op == "save") && Build)
+            result["build"] = Build(J::array({path}));
         result["asset"]    = path;
         result["revision"] = doc.Revision();
         result["dirty"]    = doc.Dirty();

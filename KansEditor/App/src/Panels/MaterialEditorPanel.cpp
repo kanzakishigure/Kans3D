@@ -150,7 +150,7 @@ namespace Kans
     std::variant<std::filesystem::path, AssetError>
     MaterialEditorPanel::CreateSource(const std::filesystem::path& directory, const std::string& stem, AssetID parent)
     {
-        return CreateMaterialSource(directory, stem, parent, true);
+        return CreateMaterialSource(directory, stem, parent);
     }
 
     void MaterialEditorPanel::Create(const std::filesystem::path& directory, const std::string& stem)

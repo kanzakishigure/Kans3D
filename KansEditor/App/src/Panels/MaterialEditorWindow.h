@@ -31,6 +31,7 @@ namespace Kans
                                           std::filesystem::path*       created = nullptr);
         MaterialEditorPanel*       Find(const std::filesystem::path& file) const;
         std::vector<std::filesystem::path> UnsavedDrafts() const;
+        void                       MoveDrafts(const std::filesystem::path& from, const std::filesystem::path& to);
         AssetDocument*             ToolDocument(const std::filesystem::path& file, bool editing);
         MaterialEditorPanel*       Active() const;
         MaterialEditorPanel&       GetDocument(size_t index) const;

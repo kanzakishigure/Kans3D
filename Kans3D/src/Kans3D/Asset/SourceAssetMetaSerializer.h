@@ -16,7 +16,9 @@ namespace Kans
         // file alone. Filesystem observations remain the metadata defaults.
         static std::variant<SourceAssetMetadata, AssetError> Load(const std::filesystem::path& metaPath,
                                                                   const AssetPath&             sourcePath);
-        // Always writes v2; saving legacy v1 metadata preserves its source ID.
+        // Encode without writing so a new source and its sidecar can be installed together.
+        static std::variant<std::string, AssetError>    Encode(const std::filesystem::path& metaPath,
+                                                               const SourceAssetMetadata&   metadata);
         static std::variant<std::monostate, AssetError> Save(const std::filesystem::path& metaPath,
                                                              const SourceAssetMetadata&   metadata);
     };

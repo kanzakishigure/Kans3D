@@ -4,6 +4,7 @@
 #include <sstream>
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
@@ -15,6 +16,7 @@ namespace Kans
         if (m_Service != service)
         {
             m_File.clear();
+            m_Documents.clear();
             m_Status.clear();
             m_Dirty = m_Focused = false;
             m_Service           = service;
@@ -27,6 +29,13 @@ namespace Kans
             return true;
         if (!discard && IsDirty() && !Save())
             return false;
+        const auto existing = m_Documents.find(file);
+        if (!discard && existing != m_Documents.end() && existing->second.Dirty())
+        {
+            m_File = file;
+            RefreshPanel(file);
+            return true;
+        }
         std::ifstream input(file, std::ios::binary);
         if (!input)
         {
@@ -41,11 +50,58 @@ namespace Kans
             m_Status = error->Message;
             return false;
         }
-        m_File = file;
-        m_Data = m_Saved = std::get<MaterialParameterCollection>(std::move(parsed));
-        m_Dirty          = false;
+        m_File    = file;
+        m_Data    = std::get<MaterialParameterCollection>(std::move(parsed));
+        auto& doc = m_Documents[file];
+        if (discard || doc.Current.empty() || doc.Disk != text.str())
+            doc.Reset(text.str(), std::get<std::string>(SerializeMaterialParameterCollection(m_Data)) + '\n');
+        m_Dirty = false;
         m_Status.clear();
         return true;
+    }
+
+    AssetDocument* MaterialParameterCollectionPanel::ToolDocument(const std::filesystem::path& file, bool editing)
+    {
+        const auto it = m_Documents.find(file);
+        if (it == m_Documents.end())
+            return editing ? &m_Documents[file] : nullptr;
+        if (SameEditorSource(m_File, file) && m_Dirty)
+        {
+            auto encoded = SerializeMaterialParameterCollection(m_Data);
+            if (!std::holds_alternative<std::string>(encoded) ||
+                std::get<std::string>(encoded) + '\n' != it->second.Current)
+                throw std::runtime_error("Finish editing the collection first");
+        }
+        return &it->second;
+    }
+
+    void MaterialParameterCollectionPanel::RefreshPanel(const std::filesystem::path& file)
+    {
+        if (!SameEditorSource(m_File, file))
+            return;
+        const auto& doc = m_Documents.at(file);
+        m_Data          = std::get<MaterialParameterCollection>(ParseMaterialParameterCollection(doc.Current));
+        m_Dirty         = doc.Dirty();
+        m_Status.clear();
+    }
+
+    void MaterialParameterCollectionPanel::FileMoved(const std::filesystem::path& from, const std::filesystem::path& to)
+    {
+        if (auto file = Browser::FollowMove(m_File, from, to))
+            m_File = *file;
+        std::map<std::filesystem::path, AssetDocument> moved;
+        for (auto& [path, doc] : m_Documents)
+            moved.emplace(Browser::FollowMove(path, from, to).value_or(path), std::move(doc));
+        m_Documents = std::move(moved);
+    }
+
+    std::vector<std::filesystem::path> MaterialParameterCollectionPanel::UnsavedDrafts() const
+    {
+        std::vector<std::filesystem::path> result;
+        for (const auto& [file, doc] : m_Documents)
+            if (doc.Dirty() && !SameEditorSource(m_File, file))
+                result.push_back(file);
+        return result;
     }
 
     bool MaterialParameterCollectionPanel::Save()
@@ -61,13 +117,16 @@ namespace Kans
             m_Status = error->Message;
             return false;
         }
-        if (auto error = WriteEditorSource(m_File, std::get<std::string>(encoded) + '\n'))
+        auto& doc = m_Documents.at(m_File);
+        if (auto error =
+                m_Dirty ? doc.Save(m_File, std::get<std::string>(encoded) + '\n') : doc.WriteSource(m_File, doc.Disk))
         {
             m_Status = error->Message;
             return false;
         }
+        if (!m_Dirty)
+            return true;
         m_Dirty  = false;
-        m_Saved  = m_Data;
         m_Status = BuildSavedSource(m_Service, m_File);
         return true;
     }
@@ -88,12 +147,21 @@ namespace Kans
             Save();
         ImGui::SameLine();
         if (ImGui::Button("Revert"))
-        {
-            m_Data  = m_Saved;
-            m_Dirty = false;
-            m_Status.clear();
-        }
+            Open(m_File, true);
         ImGui::EndDisabled();
+        auto& doc = m_Documents.at(m_File);
+        for (bool redo : {false, true})
+        {
+            ImGui::SameLine();
+            ImGui::BeginDisabled((redo ? doc.Redo : doc.Undo).empty());
+            if (ImGui::Button(redo ? "Redo" : "Undo"))
+            {
+                doc.Step(redo);
+                doc.UserEdited = doc.Dirty();
+                RefreshPanel(m_File);
+            }
+            ImGui::EndDisabled();
+        }
         if (PropertyGrid::BeginCard("Collection", ICON_FA_SLIDERS, "Collection"))
         {
             if (PropertyGrid::BeginGroup("Settings"))
@@ -126,9 +194,7 @@ namespace Kans
                     int         type    = int(p.Type);
                     if (PropertyGrid::Combo("Type", types, 2, type))
                     {
-                        p.Type = MaterialParameterType(type);
-                        if (p.Type == MaterialParameterType::Scalar)
-                            p.Default = glm::vec4(p.Default.x, 0, 0, 0);
+                        SetVectorParameter(p, type == 1);
                         m_Dirty = true;
                     }
                     if (p.Type == MaterialParameterType::Scalar)
@@ -160,6 +226,19 @@ namespace Kans
         }
         PropertyGrid::EndCard();
         ImGui::EndDisabled();
+        if (m_Dirty && !ImGui::IsAnyItemActive())
+        {
+            auto encoded = SerializeMaterialParameterCollection(m_Data);
+            if (const auto* text = std::get_if<std::string>(&encoded))
+            {
+                if (*text + '\n' != doc.Current)
+                {
+                    doc.Commit(*text + '\n');
+                    doc.UserEdited = doc.Dirty();
+                }
+                m_Dirty = doc.Dirty();
+            }
+        }
         if (!readOnly && m_Focused && m_Dirty && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false))
             Save();
     }

@@ -405,6 +405,7 @@ namespace Kans
         EditorResources::ShutDown();
 
         m_ActiveScene.reset();
+        m_AssetTools = {};
         m_AssetImports.reset();
         m_Console.Detach();
     }

@@ -148,8 +148,8 @@ namespace Kans
         }
     }
 
-    std::variant<std::monostate, AssetError> SourceAssetMetaSerializer::Save(const std::filesystem::path& metaPath,
-                                                                             const SourceAssetMetadata&   metadata)
+    std::variant<std::string, AssetError> SourceAssetMetaSerializer::Encode(const std::filesystem::path& metaPath,
+                                                                            const SourceAssetMetadata&   metadata)
     {
         if (metaPath.empty())
             return MakeMetaError(AssetErrorCode::InvalidArgument, metaPath, "Empty .kmeta path");
@@ -159,9 +159,6 @@ namespace Kans
             return MakeMetaError(AssetErrorCode::UnsupportedVersion,
                                  metaPath,
                                  "Unsupported .kmeta version: " + std::to_string(metadata.MetaVersion));
-        if (const auto checked = CheckMetaFile(metaPath, false); std::holds_alternative<AssetError>(checked))
-            return std::get<AssetError>(checked);
-        TemporaryMetaDirectory temporary;
         try
         {
             YAML::Emitter emitter;
@@ -186,6 +183,27 @@ namespace Kans
             const std::string text = std::string(emitter.c_str()) + '\n';
             if (text.size() > kMaximumMetaBytes)
                 return MakeMetaError(AssetErrorCode::InvalidData, metaPath, "Encoded .kmeta exceeds byte limit");
+            return text;
+        }
+        catch (const std::exception& error)
+        {
+            return MakeMetaError(
+                AssetErrorCode::InvalidData, metaPath, "Cannot encode .kmeta: " + std::string(error.what()));
+        }
+    }
+
+    std::variant<std::monostate, AssetError> SourceAssetMetaSerializer::Save(const std::filesystem::path& metaPath,
+                                                                             const SourceAssetMetadata&   metadata)
+    {
+        auto encoded = Encode(metaPath, metadata);
+        if (auto* error = std::get_if<AssetError>(&encoded))
+            return *error;
+        const auto& text = std::get<std::string>(encoded);
+        if (const auto checked = CheckMetaFile(metaPath, false); std::holds_alternative<AssetError>(checked))
+            return std::get<AssetError>(checked);
+        TemporaryMetaDirectory temporary;
+        try
+        {
             // Own an exclusively created directory beside the destination.
             for (int attempt = 0; attempt < 8; ++attempt)
             {

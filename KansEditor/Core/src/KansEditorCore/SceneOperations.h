@@ -83,9 +83,13 @@ namespace Kans
                                             const Json&                          args,
                                             const std::function<Json()>&         assetRows);
         static Json Apply(SceneDocument& document, const std::string& name, const Json& args, OperationAccess level);
-        static Json
-        Apply(Scene& scene, SceneHistory& history, const std::string& name, const Json& args, OperationAccess level,
-              const std::function<Json()>& assetRows = {});
+        static Json Apply(Scene&                       scene,
+                          SceneHistory&                history,
+                          const std::string&           name,
+                          const Json&                  args,
+                          OperationAccess              level,
+                          const std::function<Json()>& assetRows = {},
+                          const std::function<void()>& publish   = {});
         Ref<Scene> Preview() const;
         Ref<Scene> RunningScene() const;
 

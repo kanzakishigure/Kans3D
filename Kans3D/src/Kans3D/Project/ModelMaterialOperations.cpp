@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "ModelMaterialOperations.h"
 #include <algorithm>
 #include <cstring>
 #include <set>
@@ -40,6 +41,42 @@ namespace Kans
             return result;
         }
     } // namespace
+
+    std::variant<MaterialSource, AssetError> EmbeddedMaterialSource(const AssetRegistry&         registry,
+                                                                    const std::filesystem::path& directory,
+                                                                    AssetID                      id,
+                                                                    const std::string&           target)
+    {
+        const auto record = registry.Find(id, target);
+        if (!record || record->Metadata.Type != AssetType::Material)
+            return AssetError {AssetErrorCode::NotFound, "Choose a built embedded material"};
+        auto bytes = ReadRegisteredProduct(directory, *record);
+        if (const auto* error = std::get_if<AssetError>(&bytes))
+            return *error;
+        const auto& input   = std::get<std::vector<std::byte>>(bytes);
+        auto        decoded = DecodeMaterialProduct(input.data(), input.size());
+        if (const auto* error = std::get_if<AssetError>(&decoded))
+            return *error;
+        const auto& material = std::get<MaterialData>(decoded);
+        ShaderData  shader   = GetStandardShader();
+        if (material.Shader == SixWaySmokeShaderID())
+            shader = GetSixWaySmokeShader();
+        else if (!IsStandardShader(material.Shader))
+        {
+            const auto shaderRecord = registry.Find(material.Shader, target);
+            if (!shaderRecord || shaderRecord->Metadata.Type != AssetType::Shader)
+                return AssetError {AssetErrorCode::NotFound, "Embedded material Shader is unavailable"};
+            auto shaderBytes = ReadRegisteredProduct(directory, *shaderRecord);
+            if (const auto* error = std::get_if<AssetError>(&shaderBytes))
+                return *error;
+            const auto& code       = std::get<std::vector<std::byte>>(shaderBytes);
+            auto        shaderData = DecodeShaderProduct(code.data(), code.size());
+            if (const auto* error = std::get_if<AssetError>(&shaderData))
+                return *error;
+            shader = std::get<ShaderData>(std::move(shaderData));
+        }
+        return EditableMaterial(material, shader);
+    }
 
     std::variant<std::vector<ModelMaterialSlot>, AssetError>
     Project::GetModelMaterialSlots(SourceAssetID source, const std::string& target) const
@@ -149,48 +186,7 @@ namespace Kans
                     result.Skipped.push_back(slot.Key);
                     continue;
                 }
-                const auto record = registry->Find(slot.EmbeddedMaterial, target);
-                auto       bytes  = ReadRegisteredProduct(GetProductDirectory(), *record);
-                if (const auto* error = std::get_if<AssetError>(&bytes))
-                {
-                    result.Error = *error;
-                    return result;
-                }
-                const auto& input   = std::get<std::vector<std::byte>>(bytes);
-                auto        decoded = DecodeMaterialProduct(input.data(), input.size());
-                if (const auto* error = std::get_if<AssetError>(&decoded))
-                {
-                    result.Error = *error;
-                    return result;
-                }
-                const auto& material = std::get<MaterialData>(decoded);
-                ShaderData  shader   = GetStandardShader();
-                if (material.Shader == SixWaySmokeShaderID())
-                    shader = GetSixWaySmokeShader();
-                else if (!IsStandardShader(material.Shader))
-                {
-                    const auto shaderRecord = registry->Find(material.Shader, target);
-                    if (!shaderRecord || shaderRecord->Metadata.Type != AssetType::Shader)
-                    {
-                        result.Error = AssetError {AssetErrorCode::NotFound, "Embedded material Shader is unavailable"};
-                        return result;
-                    }
-                    auto shaderBytes = ReadRegisteredProduct(GetProductDirectory(), *shaderRecord);
-                    if (const auto* error = std::get_if<AssetError>(&shaderBytes))
-                    {
-                        result.Error = *error;
-                        return result;
-                    }
-                    const auto& code       = std::get<std::vector<std::byte>>(shaderBytes);
-                    auto        shaderData = DecodeShaderProduct(code.data(), code.size());
-                    if (const auto* error = std::get_if<AssetError>(&shaderData))
-                    {
-                        result.Error = *error;
-                        return result;
-                    }
-                    shader = std::get<ShaderData>(std::move(shaderData));
-                }
-                auto editable = EditableMaterial(material, shader);
+                auto editable = EmbeddedMaterialSource(*registry, GetProductDirectory(), slot.EmbeddedMaterial, target);
                 if (const auto* error = std::get_if<AssetError>(&editable))
                 {
                     result.Error = *error;

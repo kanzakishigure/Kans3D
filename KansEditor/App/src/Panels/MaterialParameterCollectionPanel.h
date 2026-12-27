@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
+#include "KansEditorCore/AssetDocuments.h"
 
 namespace Kans
 {
@@ -16,13 +17,17 @@ namespace Kans
         const std::string& GetStatus() const { return m_Status; }
         void Draw();
         const std::filesystem::path& GetFile() const { return m_File; }
-        void SetFile(const std::filesystem::path& file) { m_File = file; } // Renamed or moved.
+        AssetDocument*               ToolDocument(const std::filesystem::path& file, bool editing);
+        void                         RefreshPanel(const std::filesystem::path& file);
+        void                         FileMoved(const std::filesystem::path& from, const std::filesystem::path& to);
+        std::vector<std::filesystem::path> UnsavedDrafts() const;
         bool HasFocus() const { return m_Focused; }
 
     private:
         EditorAssetImportService*   m_Service = nullptr;
         std::filesystem::path       m_File;
-        MaterialParameterCollection m_Data, m_Saved;
+        std::map<std::filesystem::path, AssetDocument> m_Documents;
+        MaterialParameterCollection                    m_Data;
         std::string                 m_Status;
         bool                        m_Dirty = false, m_Focused = false;
     };

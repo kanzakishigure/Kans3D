@@ -1,5 +1,9 @@
 #include "ControllerEditing.h"
+#include <algorithm>
+#include <climits>
 #include <cmath>
+#include <cstdint>
+#include <stdexcept>
 #include "Kans3D/Animation/AnimatorComponent.h"
 
 namespace Kans
@@ -80,6 +84,11 @@ namespace Kans
     void RenameControllerParameter(AnimationControllerData& graph, size_t index, const std::string& name)
     {
         auto& previous = graph.Parameters.at(index).Name;
+        if (name.empty() || std::any_of(graph.Parameters.begin(), graph.Parameters.end(), [&](const auto& p) {
+                return &p.Name != &previous && p.Name == name;
+            }))
+            throw std::invalid_argument("Kept '" + previous +
+                                        "'. Choose a nonempty parameter name that is not already used.");
         if (!previous.empty())
         {
             for (auto& motion : graph.Motions)

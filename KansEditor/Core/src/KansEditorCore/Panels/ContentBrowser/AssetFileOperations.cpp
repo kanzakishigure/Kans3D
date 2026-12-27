@@ -1,5 +1,6 @@
 #include "KansEditorCore/Panels/ContentBrowser/AssetFileOperations.h"
 #include <set>
+#include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 
 namespace Kans::Browser
@@ -143,6 +144,36 @@ namespace Kans::Browser
         const auto target = item.parent_path() / fs::u8path(name);
         if (target == item)
             return target;
+        return Transfer(item, target, false);
+    }
+
+    std::variant<fs::path, AssetError>
+    AssetFileOperations::Transfer(const fs::path& item, const fs::path& target, bool copy)
+    {
+        if (auto error = RequireIdle())
+            return *error;
+        if (auto error = CheckInside(item))
+            return *error;
+        if (auto error = CheckInside(target))
+            return *error;
+        if (!ValidName(target.filename().u8string()))
+            return Failure(AssetErrorCode::InvalidArgument, "Choose a valid file name for " + target.u8string());
+        for (const auto& path : {target, Sidecar(target)})
+        {
+            std::error_code error;
+            const auto      status = fs::symlink_status(path, error);
+            if (error && error != std::errc::no_such_file_or_directory)
+                return Failure(AssetErrorCode::IoError, "Cannot check " + path.u8string() + ". " + error.message());
+            if (fs::exists(status))
+                return Failure(AssetErrorCode::DuplicatePath, path.u8string() + " already exists. Choose another name");
+        }
+        if (copy)
+        {
+            auto result = CopyTo({item}, target.parent_path(), target);
+            if (auto* error = std::get_if<AssetError>(&result))
+                return *error;
+            return target;
+        }
         auto moved = MoveOne(item, target);
         if (const auto* error = std::get_if<AssetError>(&moved))
             return *error;
@@ -150,6 +181,29 @@ namespace Kans::Browser
         if (const auto* error = std::get_if<AssetError>(&refreshed))
             return *error;
         return target;
+    }
+
+    std::variant<std::monostate, AssetError> AssetFileOperations::RestoreCopy(const fs::path&               target,
+                                                                              const std::vector<std::byte>& data,
+                                                                              const std::vector<std::byte>& metadata)
+    {
+        if (auto error = RequireIdle())
+            return *error;
+        if (auto error = CheckInside(target))
+            return *error;
+        auto meta = WriteProductFile(Sidecar(target), metadata);
+        if (auto* error = std::get_if<AssetError>(&meta))
+            return *error;
+        auto written = WriteProductFile(target, data);
+        if (auto* error = std::get_if<AssetError>(&written))
+        {
+            std::error_code cleanup;
+            fs::remove(Sidecar(target), cleanup);
+            if (cleanup)
+                error->Message += ". Cannot remove the new sidecar: " + cleanup.message();
+            return *error;
+        }
+        return Refresh();
     }
 
     std::variant<std::vector<fs::path>, AssetError> AssetFileOperations::Move(const std::vector<fs::path>& items,
@@ -201,6 +255,12 @@ namespace Kans::Browser
     std::variant<std::vector<fs::path>, AssetError> AssetFileOperations::Copy(const std::vector<fs::path>& items,
                                                                               const fs::path&              directory)
     {
+        return CopyTo(items, directory, {});
+    }
+
+    std::variant<std::vector<fs::path>, AssetError>
+    AssetFileOperations::CopyTo(const std::vector<fs::path>& items, const fs::path& directory, const fs::path& exact)
+    {
         if (auto error = RequireIdle())
             return *error;
         if (Normal(directory) != AssetRoot())
@@ -221,8 +281,10 @@ namespace Kans::Browser
             const bool folder = fs::is_directory(item, error);
             if (error)
                 return Failure(AssetErrorCode::IoError, "Cannot read " + item.u8string() + ". " + error.message());
-            const auto target = folder ? UniqueChildPath(directory, item.filename().u8string(), "") :
-                                         UniqueChildPath(directory, item.stem().u8string(), item.extension().u8string());
+            const auto target =
+                !exact.empty() ? exact :
+                folder         ? UniqueChildPath(directory, item.filename().u8string(), "") :
+                                 UniqueChildPath(directory, item.stem().u8string(), item.extension().u8string());
             if (target.empty())
                 return Failure(AssetErrorCode::IoError, "Cannot find a free name for " + item.filename().u8string());
             if (folder)

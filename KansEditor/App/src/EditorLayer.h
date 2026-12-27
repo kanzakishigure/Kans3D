@@ -1,7 +1,4 @@
 #pragma once
-#include "KansEditorCore/MaterialThumbnailCache.h"
-#include "KansEditorCore/VfxThumbnail.h"
-#include "KansEditorCore/AssetFolderWatch.h"
 #include <array>
 #include <deque>
 #include <future>
@@ -9,14 +6,18 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Project/Project.h"
 #include <Kans3D.h>
+#include "EditorSceneUpdate.h"
+#include "KansEditorCore/AssetDocuments.h"
+#include "KansEditorCore/AssetFolderWatch.h"
 #include "KansEditorCore/Audio/AudioClipPreview.h"
 #include "KansEditorCore/EditorStartup.h"
 #include "KansEditorCore/ImportProgress.h"
+#include "KansEditorCore/MaterialThumbnailCache.h"
 #include "KansEditorCore/SceneAssetImportQueue.h"
 #include "KansEditorCore/ScriptBuildProgress.h"
+#include "KansEditorCore/VfxThumbnail.h"
 #include "KansEditorCore/Video/VideoEditing.h"
 #include "UI/ProgressPopup.h"
-#include "EditorSceneUpdate.h"
 
 #include "Kans3D/Renderer/MaterialPreviewRenderer.h"
 #include "Kans3D/Scene/ScenePlaySession.h"
@@ -454,6 +455,7 @@ namespace Kans
         std::function<std::filesystem::path(const std::string&)> m_ToolCapture;
         void DrawActivity();
         std::unique_ptr<EditorLink> m_Tools;
+        AssetDocuments                                           m_AssetTools;
         struct Activity
         {
             std::string Time, Client, Label, Error;

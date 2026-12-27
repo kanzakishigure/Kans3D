@@ -278,17 +278,18 @@ namespace Kans::CLI
                 m_RenderCache = m_Renderer->AcquireAssetCache(*m_Operations.GameAssets());
             return SceneQueries::MaterialPicture(m_Renderer, m_RenderCache, data, shader, args);
         };
+        m_Operations.AssetEdits.Imports = &m_Session.Imports();
         m_Operations.AssetEdits.Resolve = [this](const AssetPath& path) {
             return m_Session.GetProject().ResolveSourcePath(path);
         };
         m_Operations.AssetEdits.ReadOnly = [this](const AssetPath& path) {
             return m_Session.GetProject().IsReadOnly(path);
         };
-        m_Operations.AssetEdits.Build = [this](const std::string& path) {
+        m_Operations.AssetEdits.Build = [this](const Json& paths) {
             auto refreshed = m_Session.GetProject().RefreshAssets();
             if (auto* error = std::get_if<AssetError>(&refreshed))
                 throw std::runtime_error(error->Message);
-            auto result = Build({}, {{"paths", {path}}});
+            auto result = Build({}, {{"paths", paths}});
             m_Operations.GameAssets();
             return result;
         };

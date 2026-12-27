@@ -142,6 +142,7 @@ namespace Kans
         const std::filesystem::path& GetProductDirectory() const { return m_ProductDirectory; }
 
     private:
+        friend class HeadlessSession;
         explicit EditorAssetImportService(Scope<Project> project);
         std::optional<AssetError> CheckOwner() const;
         std::optional<AssetError> CheckIdle() const;

@@ -42,6 +42,9 @@ namespace Kans::Browser
         std::variant<fs::path, AssetError> CreateFolder(const fs::path& parent, const std::string& name = "New Folder");
         // Renames in place; returns the new path.
         std::variant<fs::path, AssetError> Rename(const fs::path& item, const std::string& name);
+        std::variant<fs::path, AssetError> Transfer(const fs::path& item, const fs::path& target, bool copy);
+        std::variant<std::monostate, AssetError>
+        RestoreCopy(const fs::path& target, const std::vector<std::byte>& data, const std::vector<std::byte>& metadata);
         // Moves into `directory`, keeping names; returns the new paths.
         std::variant<std::vector<fs::path>, AssetError> Move(const std::vector<fs::path>& items,
                                                              const fs::path&              directory);
@@ -52,6 +55,8 @@ namespace Kans::Browser
         std::variant<std::monostate, AssetError>        Delete(const std::vector<fs::path>& items);
 
     private:
+        std::variant<std::vector<fs::path>, AssetError>
+        CopyTo(const std::vector<fs::path>& items, const fs::path& directory, const fs::path& exact);
         std::optional<AssetError>                RequireIdle() const;
         std::optional<AssetError>                CheckInside(const fs::path& path) const;
         std::variant<std::monostate, AssetError> MoveOne(const fs::path& from, const fs::path& to);

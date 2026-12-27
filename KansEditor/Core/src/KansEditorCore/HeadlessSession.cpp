@@ -1,4 +1,5 @@
 #include "HeadlessSession.h"
+#include "EditorAssetImportService.h"
 
 #include <cstdlib>
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -38,7 +39,7 @@ namespace Kans
             auto opened           = Project::Open(config, options);
             if (const auto* error = std::get_if<AssetError>(&opened))
                 throw std::runtime_error(error->Message);
-            m_Project = std::move(std::get<std::unique_ptr<Project>>(opened));
+            m_Imports.reset(new EditorAssetImportService(std::move(std::get<Scope<Project>>(opened))));
         }
         catch (...)
         {
@@ -61,13 +62,15 @@ namespace Kans
             }
         }
         m_Device.reset();
-        m_Project.reset();
+        m_Imports.reset();
         KansFileSystem::ShutDown();
     }
 
+    Project& HeadlessSession::GetProject() const { return *m_Imports->m_Project; }
+
     fs::path HeadlessSession::ResolveScene(const fs::path& path) const
     {
-        return (m_Project->GetConfig().RootDirectory / path).lexically_normal();
+        return (GetProject().GetConfig().RootDirectory / path).lexically_normal();
     }
 
     const std::shared_ptr<RH::Device>& HeadlessSession::Device(uint32_t framesInFlight)

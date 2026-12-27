@@ -670,7 +670,8 @@ namespace Kans
         follow(m_ActionMarkersPanel);
         follow(m_AudioAttenuationPanel);
         follow(m_AudioMixerPanel);
-        follow(m_MaterialParameterCollectionPanel);
+        m_MaterialParameterCollectionPanel.FileMoved(from, to);
+        m_MaterialEditor.MoveDrafts(from, to);
         follow(m_MusicSetPanel);
         follow(m_PhysicsMaterialPanel);
         follow(m_RenderTexturePanel);
@@ -2030,6 +2031,15 @@ namespace Kans
                     Record(AssetError {AssetErrorCode::IoError, draft.GetStatus()});
                     return false;
                 }});
+        if (panel.empty())
+            for (const auto& file : m_MaterialParameterCollectionPanel.UnsavedDrafts())
+                documents.push_back({file.u8string(), [this, file] {
+                                         auto& panel = m_MaterialParameterCollectionPanel;
+                                         if (panel.Open(file) && panel.Save())
+                                             return true;
+                                         Record(AssetError {AssetErrorCode::IoError, panel.GetStatus()});
+                                         return false;
+                                     }});
         standalone(PanelID::PhysicsMaterial, m_PhysicsMaterialPanel, reload);
         standalone(PanelID::RenderTexture, m_RenderTexturePanel, reload);
         standalone(PanelID::MaterialParameterCollections, m_MaterialParameterCollectionPanel, reload);

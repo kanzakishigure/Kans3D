@@ -3004,11 +3004,10 @@ namespace Kans
         return root;
     }
     SceneSerializer::SceneSerializer(const Ref<Scene>& scene) : m_Scene(scene) {}
-    std::variant<std::monostate, AssetError> SceneSerializer::SerializeChecked(const std::filesystem::path& path)
+    std::variant<std::string, AssetError> SceneSerializer::EncodeChecked()
     {
-        if (!m_Scene || path.empty())
-            return AssetError {AssetErrorCode::InvalidArgument, "Scene/path absent"};
-        std::filesystem::path temporary;
+        if (!m_Scene)
+            return AssetError {AssetErrorCode::InvalidArgument, "Scene absent"};
         try
         {
             m_Scene->UpdatePrefabs();
@@ -3034,6 +3033,25 @@ namespace Kans
             auto checked = DeserializeNodeChecked(YAML::Load(std::string(output.c_str(), output.size())));
             if (auto failure = std::get_if<AssetError>(&checked))
                 return *failure;
+            return std::string(output.c_str(), output.size());
+        }
+        catch (const std::exception& error)
+        {
+            return AssetError {AssetErrorCode::InvalidData, std::string(error.what()).substr(0, 2048)};
+        }
+    }
+
+    std::variant<std::monostate, AssetError> SceneSerializer::SerializeChecked(const std::filesystem::path& path)
+    {
+        if (!m_Scene || path.empty())
+            return AssetError {AssetErrorCode::InvalidArgument, "Scene/path absent"};
+        std::filesystem::path temporary;
+        try
+        {
+            auto encoded = EncodeChecked();
+            if (auto* error = std::get_if<AssetError>(&encoded))
+                return *error;
+            const auto&     output = std::get<std::string>(encoded);
             std::error_code error;
             auto            status = std::filesystem::symlink_status(path, error);
             if (error && error != std::errc::no_such_file_or_directory)

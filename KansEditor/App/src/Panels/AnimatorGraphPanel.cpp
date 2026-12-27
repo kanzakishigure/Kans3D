@@ -317,6 +317,12 @@ namespace Kans
         m_Holder = 0;
         try
         {
+            if (m_ParameterRename)
+            {
+                auto rename = std::move(*m_ParameterRename);
+                m_ParameterRename.reset();
+                RenameControllerParameter(m_Data, rename.first, rename.second);
+            }
             auto snapshot = ControllerSnapshot(m_Data);
             // Incomplete graphs are editable, but an entry beyond a codec limit cannot be restored.
             DecodeControllerDraft(YAML::Load(snapshot));
@@ -328,6 +334,7 @@ namespace Kans
             Restore();
             m_Status      = error.what();
             m_StatusError = true;
+            return;
         }
         m_Status.clear();
     }
@@ -614,6 +621,7 @@ namespace Kans
         {
             m_Data   = DecodeControllerDraft(YAML::Load(m_Document.Current));
             m_Holder = 0;
+            m_ParameterRename.reset();
             ImGui::ClearActiveID();
             ImGui::GetCurrentContext()->InputTextDeactivatedState.ID = 0;
         }
@@ -1127,18 +1135,15 @@ namespace Kans
                 const float spacing = ImGui::GetStyle().ItemSpacing.x, remove = ImGui::GetFrameHeight();
                 const float avail = ImGui::GetContentRegionAvail().x - remove - 3 * spacing;
                 ImGui::SetNextItemWidth(avail * 0.45f);
-                auto name = p.Name;
+                // Keep partial names out of the graph, even while replacing a selection.
+                auto name = m_ParameterRename && m_ParameterRename->first == i ? m_ParameterRename->second : p.Name;
                 if (InputName("##name", name))
                 {
-                    // Start each keystroke from the committed references. A temporary blank or duplicate
-                    // while replacing a name must not lose a condition or rename another parameter's tree.
-                    auto original = DecodeControllerDraft(YAML::Load(m_Document.Current));
-                    RenameControllerParameter(original, i, name);
-                    controller.Layers  = std::move(original.Layers);
-                    controller.Motions = std::move(original.Motions);
-                    p.Name             = name;
-                    changed            = true;
+                    m_ParameterRename.emplace(i, std::move(name));
+                    changed = true;
                 }
+                if (i == 0)
+                    m_Boxes.ParameterName = ImGui::GetCurrentContext()->LastItemData.Rect;
                 ImGui::SameLine();
                 int type = int(p.Type);
                 ImGui::SetNextItemWidth(avail * 0.3f);

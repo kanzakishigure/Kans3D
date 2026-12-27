@@ -20,6 +20,7 @@
 #include "Kans3D/Core/Utilities/YamlFields.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
 #include "Kans3D/Project/ProjectFile.h"
+#include "Kans3D/Project/SourceTransaction.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/FogFields.h"
 #include "Kans3D/Scene/LightFields.h"
@@ -564,11 +565,12 @@ namespace Kans
                     entry["Enabled"] = true;
             return root;
         }
-        Ref<Scene> Checked(std::variant<Ref<Scene>, AssetError> result)
+        template<class T>
+        T Checked(std::variant<T, AssetError> result)
         {
             if (auto error = std::get_if<AssetError>(&result))
                 throw std::invalid_argument(error->Message);
-            return std::get<Ref<Scene>>(result);
+            return std::get<T>(std::move(result));
         }
         J Describe(const J& v, std::string path = "")
         {
@@ -2271,6 +2273,11 @@ namespace Kans
         }();
         return catalog;
     }
+    void AssetDocuments::CheckArguments(const std::string& op, const Json& args)
+    {
+        Check(op, args, OperationAccess::Edit);
+    }
+
     SceneOperations::SceneOperations(fs::path root, OperationAccess level) : Root(fs::canonical(root)), Level(level) {}
     SceneOperations::~SceneOperations()
     {
@@ -3752,7 +3759,7 @@ namespace Kans
             }
             auto path = fs::u8path(source);
             int  rank = 0;
-            if (id == item.at("id"))
+            if (id == item.at("id") || (item.contains("alias") && item.at("alias") == id))
                 rank = 3;
             else if (id == item.at("source_id") || id == source)
                 rank = 2;
@@ -3784,12 +3791,15 @@ namespace Kans
 
     static J PrepareAssets(const std::string& name, const J& args, const std::function<J()>& assetRows)
     {
+        size_t           position = 0;
         std::optional<J> catalogue;
         auto             lookup = [&](const J& query) {
             Require(bool(assetRows), "Project asset source unavailable");
             if (!catalogue)
                 catalogue = assetRows();
-            return MatchAssets(*catalogue, "asset", query).at(0);
+            auto found = MatchAssets(*catalogue, "asset", query).at(0);
+            Require(found.value("available", size_t(0)) <= position, "Create the asset before using it");
+            return found;
         };
         auto normalized = args;
         auto prepare    = [&](const std::string& operation, J& step) {
@@ -3836,6 +3846,7 @@ namespace Kans
                 try
                 {
                     prepare(op, step);
+                    ++position;
                 }
                 catch (const std::exception& error)
                 {
@@ -3847,17 +3858,18 @@ namespace Kans
         return normalized;
     }
 
-    static J ApplyAt(const fs::path&           root,
-                     Scene&                    scene,
-                     SceneHistory&             history,
-                     const std::string&        name,
-                     const J&                  inputArgs,
-                     OperationAccess           level,
-                     bool                      editorReply = false,
-                     const std::function<J()>& assetRows   = {})
+    static J ApplyAt(const fs::path&              root,
+                     Scene&                       scene,
+                     SceneHistory&                history,
+                     const std::string&           name,
+                     const J&                     inputArgs,
+                     OperationAccess              level,
+                     bool                         editorReply = false,
+                     const std::function<J()>&    assetRows   = {},
+                     const std::function<void()>& publish     = {})
     {
         auto             definition = Check(name, inputArgs, level);
-        Require(!AssetDocuments::Handles(name, inputArgs), "Use the asset document for asset edits");
+        Require(publish || !AssetDocuments::Handles(name, inputArgs), "Use the asset document for asset edits");
         std::optional<J> prepared;
         if (name == "write" || name == "insert" || name == "batch" || name == "place")
             prepared = PrepareAssets(name, inputArgs, assetRows);
@@ -3993,8 +4005,11 @@ namespace Kans
             if (project)
                 project->Commit(changes);
             if (!granular || !changes.empty())
-            {
                 scene.CapturePrefabOverrides();
+            if (publish)
+                publish();
+            if (!granular || !changes.empty())
+            {
                 auto label = "AI " + name;
                 if (name == "rename" || name == "create")
                     label += " " + args.at("name").get<std::string>().substr(0, 80);
@@ -4022,14 +4037,15 @@ namespace Kans
         return ApplyAt(KansFileSystem::GetProjectRoot(), *d.Current, d.History, name, args, level);
     }
 
-    J SceneOperations::Apply(Scene&                    scene,
-                             SceneHistory&             history,
-                             const std::string&        name,
-                             const J&                  args,
-                             OperationAccess           level,
-                             const std::function<J()>& assetRows)
+    J SceneOperations::Apply(Scene&                       scene,
+                             SceneHistory&                history,
+                             const std::string&           name,
+                             const J&                     args,
+                             OperationAccess              level,
+                             const std::function<J()>&    assetRows,
+                             const std::function<void()>& publish)
     {
-        return ApplyAt(KansFileSystem::GetProjectRoot(), scene, history, name, args, level, true, assetRows);
+        return ApplyAt(KansFileSystem::GetProjectRoot(), scene, history, name, args, level, true, assetRows, publish);
     }
 
     J SceneOperations::RunTests(Scene& source, const fs::path& root, const fs::path& file, const J& args)
@@ -4224,6 +4240,38 @@ namespace Kans
         Check(name, args, Level);
         if (AssetDocuments::Handles(name, args))
         {
+            AssetEdits.Moved = [this](const fs::path& from, const fs::path& to) {
+                for (auto it = Documents.begin(); it != Documents.end(); ++it)
+                    if (it->second.File == from)
+                    {
+                        auto node          = Documents.extract(it);
+                        node.mapped().File = to;
+                        if (Selected == node.key())
+                            Selected = to.lexically_relative(Root).generic_u8string();
+                        node.key() = to.lexically_relative(Root).generic_u8string();
+                        Documents.insert(std::move(node));
+                        break;
+                    }
+            };
+            AssetEdits.StageScene = [this](std::vector<SourceChange>& files) {
+                auto& doc = Documents.at(Selected);
+                Require(fs::weakly_canonical(doc.File) == doc.File, "Scene path changed");
+                files.push_back({doc.File,
+                                 doc.New ? std::nullopt : std::optional<std::string>(doc.Baseline),
+                                 Checked(SceneSerializer(doc.Current).EncodeChecked())});
+            };
+            AssetEdits.SceneBatch =
+                [this](const J& batch, const std::function<J()>& rows, const std::function<void()>& publish) {
+                    auto& doc   = Documents.at(Selected);
+                    auto result = ApplyAt(Root, *doc.Current, doc.History, "batch", batch, Level, false, rows, publish);
+                    if (batch.at("save") == true)
+                    {
+                        doc.Baseline = Contents(doc.File);
+                        doc.New      = false;
+                        doc.History.MarkSaved();
+                    }
+                    return result;
+                };
             AssetEdits.Rows = AssetRows;
             AssetEdits.Assets = GameAssets;
             return AssetEdits.Call(AssetDirectory, Documents.count(Selected) ? Documents.at(Selected).Current.get() : nullptr,

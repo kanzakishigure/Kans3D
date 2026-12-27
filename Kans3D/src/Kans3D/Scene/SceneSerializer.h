@@ -34,6 +34,7 @@ namespace Kans
         void DeserializeEntity(YAML::Node& entitiesNode, Ref<Scene> scene);
         // Checked persistence: bounded input and atomic save; Load constructs a candidate
         // Scene and leaves the caller's current Scene untouched on any failure.
+        std::variant<std::string, AssetError>    EncodeChecked();
         std::variant<std::monostate, AssetError> SerializeChecked(const std::filesystem::path& path);
         static std::variant<std::shared_ptr<const YAML::Node>, AssetError>
                                                     ReadChecked(const std::filesystem::path& path);

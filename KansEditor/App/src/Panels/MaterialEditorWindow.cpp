@@ -1,4 +1,5 @@
 #include "MaterialEditorWindow.h"
+#include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
 
@@ -105,6 +106,14 @@ namespace Kans
             if (document.Dirty())
                 files.push_back(file);
         return files;
+    }
+
+    void MaterialEditorWindow::MoveDrafts(const std::filesystem::path& from, const std::filesystem::path& to)
+    {
+        decltype(m_Background) moved;
+        for (auto& [path, doc] : m_Background)
+            moved.emplace(Browser::FollowMove(path, from, to).value_or(path), std::move(doc));
+        m_Background = std::move(moved);
     }
 
     AssetDocument* MaterialEditorWindow::ToolDocument(const std::filesystem::path& file, bool editing)

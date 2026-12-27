@@ -42,7 +42,7 @@ namespace Kans
         int SelectedState() const { return m_SelectedState; }
         struct Controls
         {
-            ImRect Canvas, AddState, AddLayer, RemoveLayer, AddParameter, RemoveParameter, DefaultValue;
+            ImRect Canvas, AddState, AddLayer, RemoveLayer, AddParameter, RemoveParameter, ParameterName, DefaultValue;
             ImRect AddCondition, RemoveCondition, AddMotion, RemoveMotion;
             ImRect DebugCombo, DebugNone, DebugLabel, Separator, StatusText;
             ImVec4 StatusColor;
@@ -82,6 +82,7 @@ namespace Kans
         // Committed snapshots include the original file. While a field is active, only m_Data changes.
         AssetDocument       m_Document;
         ImGuiID m_Holder = 0;
+        std::optional<std::pair<size_t, std::string>> m_ParameterRename;
         bool m_SelectLayer = false;
         std::optional<UUID> m_Debug;
         std::string m_Status;
