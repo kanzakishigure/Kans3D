@@ -10,6 +10,7 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
+#include "Kans3D/Renderer/Resource/GpuBuildError.h"
 #include "Kans3D/Renderer/Shading/MeshInstances.h"
 #include "Kans3D/Renderer/Shading/PostSkin.h"
 
@@ -166,7 +167,10 @@ namespace Kans
                 staging->Write(0, stream.data(), bytes);
                 return target;
             };
-            UploadClusters(mesh, data.Meshlets, upload);
+            // A failed transfer must not leave meshlets referencing copies that were never submitted.
+            GpuMesh clusters;
+            if (!mesh.Meshlets)
+                UploadClusters(clusters, data.Meshlets, upload);
             const auto vertexUsage = BufferUsage::Vertex | BufferUsage::Storage | BufferUsage::CopySource;
             auto       vertexBuffer  = upload(vertices, vertexUsage);
             auto [indexStaging, indexBuffer] =
@@ -175,6 +179,13 @@ namespace Kans
             auto       smoothBuffer  = data.HasSmoothNormals() ? upload(smooth, vertexUsage) : nullptr;
             if (!copies.empty())
                 SubmitVulkanInitialUploads(*mesh.Device, copies);
+            if (clusters.Meshlets)
+            {
+                mesh.MeshletVertices = std::move(clusters.MeshletVertices);
+                mesh.MicroIndices    = std::move(clusters.MicroIndices);
+                mesh.MeshletBounds   = std::move(clusters.MeshletBounds);
+                mesh.Meshlets        = std::move(clusters.Meshlets);
+            }
             mesh.Vertices      = std::move(vertexBuffer);
             mesh.Indices       = std::move(indexBuffer);
             mesh.SmoothNormals = std::move(smoothBuffer);
@@ -193,15 +204,30 @@ namespace Kans
         });
     }
 
-    void GpuMesh::EnsureBuffers(bool normalLines) const
+    bool GpuMesh::EnsureBuffers(bool normalLines) const
     {
-        if (!DeferredSource)
-            return;
+        if (!DeferredSource || (Vertices && (!normalLines || NormalLines)))
+            return true;
+        if (BufferError && BufferError->Code != AssetErrorCode::ResourceUnavailable)
+            return false;
         const auto& data = DeferredSource->GetData();
-        if (!Vertices)
-            UploadMeshStreams(*this, data, data.Vertices, data.SmoothNormals);
-        if (normalLines && !NormalLines)
-            UploadNormalLines(*this, data, data.Vertices);
+        try
+        {
+            if (!Vertices)
+                UploadMeshStreams(*this, data, data.Vertices, data.SmoothNormals);
+            if (normalLines && !NormalLines)
+                UploadNormalLines(*this, data, data.Vertices);
+            BufferError.reset();
+            return true;
+        }
+        catch (const std::exception& error)
+        {
+            auto failure = GpuBuildError(error);
+            if ((!BufferError || BufferError->Code != failure.Code) && Log::GetCoreLogger())
+                CORE_ERROR("Mesh {}: {}", DeferredSource->assetID.ToString(), failure.Message);
+            BufferError = std::move(failure);
+            return false;
+        }
     }
 
     bool GpuMesh::HasSmoothNormals() const
@@ -800,26 +826,34 @@ namespace Kans
         auto& entry         = entries[id];
         entry.LastUsedFrame = m_Frame;
         auto status         = m_Assets.Request<T>(id);
-        if (status.State == AssetLoadState::Ready && status.Asset != entry.Source)
+        if (status.State == AssetLoadState::Ready && status.Asset != entry.Source && status.Asset != entry.FailedSource)
         {
-            auto built = [&] {
+            ++entry.BuildAttempts;
+            auto built = TryGpuBuild([&] {
                 if constexpr (std::is_invocable_v<Build, const Ref<const T>&>)
                     return build(status.Asset);
                 else
                     return build(*status.Asset);
-            }();
+            });
             if (auto* error = std::get_if<AssetError>(&built))
+            {
+                if (error->Code != AssetErrorCode::ResourceUnavailable && error->Code != AssetErrorCode::NotFound)
+                    entry.FailedSource = status.Asset;
                 status.Error = std::move(*error);
+            }
             else
             {
                 entry.Value = CreateScope<Resource>(std::get<Resource>(std::move(built)));
                 entry.Source = status.Asset;
+                entry.FailedSource.reset();
                 entry.ReportedError.reset();
             }
         }
-        if (status.Error && (!entry.ReportedError || entry.ReportedError->Message != status.Error->Message))
+        if (status.Error && (!entry.ReportedError || entry.ReportedError->Code != status.Error->Code ||
+                             entry.ReportedError->Message != status.Error->Message))
         {
-            CORE_ERROR("Asset {}: {}", id.ToString(), status.Error->Message);
+            if (Log::GetCoreLogger())
+                CORE_ERROR("Asset {}: {}", id.ToString(), status.Error->Message);
             entry.ReportedError = status.Error;
         }
         if (status.IsReady() && entry.ReportedError)
@@ -857,7 +891,8 @@ namespace Kans
                 return result;
             }
             const auto& d = id.Stream->Data;
-            e.Current     = nullptr;
+            auto*       previous = e.Current;
+            e.Current            = nullptr;
             for (auto& mesh : e.Pool)
                 if (mesh->VertexCount == d.Vertices.size() && mesh->IndexCount == d.Indices.size() &&
                     mesh->Vertices.use_count() == 1 && (!mesh->SmoothNormals || mesh->SmoothNormals.use_count() == 1) &&
@@ -868,11 +903,15 @@ namespace Kans
                 }
             if (!e.Current)
             {
-                auto built = UploadMeshImpl(d, GetDevice(), true);
+                auto built = TryGpuBuild([&] { return UploadMeshImpl(d, GetDevice(), true); });
                 if (auto error = std::get_if<AssetError>(&built))
                 {
-                    CORE_ERROR("Cloth stream upload: {}", error->Message);
-                    return nullptr;
+                    if (Log::GetCoreLogger())
+                        CORE_ERROR("Cloth stream upload: {}", error->Message);
+                    if (error->Code != AssetErrorCode::ResourceUnavailable)
+                        e.Version = id.Stream->Version;
+                    e.Current = previous;
+                    return previous;
                 }
                 e.Pool.push_back(CreateScope<GpuMesh>(std::get<GpuMesh>(std::move(built))));
                 e.Current = e.Pool.back().get();
@@ -920,7 +959,8 @@ namespace Kans
                         const auto* geometry = GetMesh(geometryID, false);
                         if (!geometry)
                             return AssetError {AssetErrorCode::NotFound, "Mesh alias geometry is unavailable"};
-                        geometry->EnsureBuffers(true);
+                        if (!geometry->EnsureBuffers(true))
+                            return AssetError {AssetErrorCode::NotFound, geometry->BufferError->Message};
                         auto mesh             = *geometry;
                         mesh.MaterialSlots    = asset->GetMaterialSlots();
                         mesh.Material         = mesh.MaterialSlots.front().DefaultMaterial;
@@ -938,16 +978,18 @@ namespace Kans
                     metadata.UseTransferUpload = AsyncMaterialPipelines() ||
                         (data.Vertices.size() * sizeof(MeshVertexData) >= 1024 * 1024 &&
                          RenderHardware::GetBackend() == RenderHardware::Backend::Vulkan);
+                    if ((requireBuffers || m_Meshes.at(id.Asset).Value) && !metadata.EnsureBuffers(true))
+                        return *metadata.BufferError;
                     return metadata;
                 });
-            if (mesh && requireBuffers)
-                mesh->EnsureBuffers(true);
+            if (mesh && requireBuffers && !mesh->EnsureBuffers(true))
+                return nullptr;
             return mesh;
         }
         if (id.Runtime->Source->GetData().Indices.empty())
             return nullptr;
         auto& entry = m_EditableMeshes[id.Runtime->Identity];
-        if (!entry.Value && !entry.ReportedError)
+        if (!entry.Value && (!entry.ReportedError || entry.ReportedError->Code == AssetErrorCode::ResourceUnavailable))
         {
             entry.Source     = id.Runtime;
             const auto start = std::chrono::steady_clock::now();
@@ -959,6 +1001,7 @@ namespace Kans
                 else
                 {
                     entry.Value = CreateScope<GpuMesh>(std::get<GpuMesh>(std::move(built)));
+                    entry.ReportedError.reset();
                     ++m_EditableStats.Uploads;
                     m_EditableStats.LastUploadMilliseconds =
                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -966,9 +1009,9 @@ namespace Kans
             }
             catch (const std::exception& error)
             {
-                entry.ReportedError = AssetError {AssetErrorCode::InvalidData, error.what()};
+                entry.ReportedError = GpuBuildError(error);
             }
-            if (entry.ReportedError)
+            if (entry.ReportedError && Log::GetCoreLogger())
                 CORE_ERROR("Runtime mesh {}: {}", id.Runtime->Identity, entry.ReportedError->Message);
         }
         return entry.Value.get();
@@ -1173,6 +1216,10 @@ namespace Kans
                 if (cached.Geometry && !cached.Meshlets)
                     cached.UploadMeshlets(source.Meshlets);
             }
+            catch (const RenderHardware::AllocationFailure&)
+            {
+                cached.TriedGeometryUpload = false;
+            }
             catch (const std::runtime_error&)
             {
                 // A shared allocation is optional. Draws can use the per-mesh streams.
@@ -1184,7 +1231,7 @@ namespace Kans
     void RenderAssetCache::WarnMaterialDomain(AssetID id, bool postList)
     {
         auto& warned = postList ? m_WarnedPost : m_WarnedMesh;
-        if (warned.insert(id).second)
+        if (Log::GetCoreLogger() && warned.insert(id).second)
             CORE_WARN("Material {} ignored: incompatible shader domain for {}",
                       id.ToString(),
                       postList ? "post-process list" : "mesh");
@@ -1269,7 +1316,19 @@ namespace Kans
         // Headless loading and warmup have no presentation deadline. The residency
         // budget still constrains the requested detail.
         const auto uploadBudget = m_HeadlessTextureWarmup ? UINT64_MAX : uint64_t(settings.UploadKiB) * 1024;
-        if (m_TextureStreaming.BeginFrame(*device, budget, uploadBudget, AsyncMaterialPipelines()))
+        bool changed;
+        try
+        {
+            changed = m_TextureStreaming.BeginFrame(*device, budget, uploadBudget, AsyncMaterialPipelines());
+        }
+        catch (const RenderHardware::AllocationFailure& error)
+        {
+            // Completed uploads before the failed staging request may have changed views.
+            if (Log::GetCoreLogger())
+                CORE_WARN("Texture streaming: {}", error.what());
+            changed = true;
+        }
+        if (changed)
         {
             InvalidateTextureBindings();
             for (auto& [id, state] : m_RenderTextures)
@@ -1346,15 +1405,8 @@ namespace Kans
             }
             else if (m_TextureStreaming.Active() && asset.GetData().Kind == TextureKind::Texture2D)
             {
-                try
-                {
-                    m_TextureStreaming.Load(source, GetDevice());
-                    uploaded = Ref<Texture2D>();
-                }
-                catch (const std::exception& error)
-                {
-                    uploaded = AssetError {AssetErrorCode::InvalidData, error.what()};
-                }
+                m_TextureStreaming.Load(source, GetDevice());
+                uploaded = Ref<Texture2D>();
             }
             else
             {
@@ -1404,16 +1456,21 @@ namespace Kans
             entry.LastUsedFrame = m_Frame;
             if (!entry.Source)
                 entry.Source = standard ? GetStandardShaderAsset() : GetSixWaySmokeShaderAsset();
-            if (!entry.Value && !entry.ReportedError)
+            if (!entry.Value &&
+                (!entry.ReportedError || entry.ReportedError->Code == AssetErrorCode::ResourceUnavailable))
             {
-                auto built = GpuShader::Create(entry.Source->GetData(), GetDevice());
+                auto built = TryGpuBuild([&] { return GpuShader::Create(entry.Source->GetData(), GetDevice()); });
                 if (auto* error = std::get_if<AssetError>(&built))
                 {
                     entry.ReportedError = *error;
-                    CORE_ERROR("{} Shader: {}", standard ? "Standard" : "Kans3D/SixWaySmoke", error->Message);
+                    if (Log::GetCoreLogger())
+                        CORE_ERROR("{} Shader: {}", standard ? "Standard" : "Kans3D/SixWaySmoke", error->Message);
                 }
                 else
+                {
+                    entry.ReportedError.reset();
                     entry.Value = CreateScope<GpuShader>(std::get<GpuShader>(std::move(built)));
+                }
             }
             return entry.Value.get();
         }
@@ -1421,8 +1478,8 @@ namespace Kans
         const auto* shader = Resolve(m_Shaders, id, [&](const ShaderDataAsset& asset) {
             return GpuShader::Create(asset.GetData(), GetDevice());
         });
-        // Shader failures must not expose an older program with a newer CPU layout.
-        return status.IsReady() && !m_Shaders.at(id).ReportedError ? shader : nullptr;
+        // ResolveBindings uses the successful source paired with this program.
+        return status.IsReady() ? shader : nullptr;
     }
 
     Bounds RenderAssetCache::GetModelBounds(AssetID model)
@@ -1465,14 +1522,12 @@ namespace Kans
     {
         auto& entry         = (standard ? m_StandardBindings : m_Bindings)[materialID];
         entry.LastUsedFrame = m_Frame;
-        // A null Value with unchanged sources is a cached packing failure. The
-        // separate Standard entry cannot erase that failure or its source identity.
         if (entry.Material != materialSource || entry.Shader != shaderSource)
         {
             KANS_PROFILE_SCOPE("Upload material parameter bindings");
-            entry.Material = materialSource;
-            entry.Shader   = shaderSource;
-            entry.Value.reset();
+            // Previous blocks can only be bound with the program they were packed for.
+            if (entry.Shader != shaderSource)
+                entry.Value.reset();
             MaterialData data = materialSource ? materialSource->GetData() : MaterialData {};
             if (standard)
             {
@@ -1487,16 +1542,27 @@ namespace Kans
                 auto resolved = ResolveStandardMaterial(data);
                 if (auto* error = std::get_if<AssetError>(&resolved))
                 {
-                    CORE_ERROR("Material {}: {}", materialID.ToString(), error->Message);
-                    return nullptr;
+                    if (Log::GetCoreLogger())
+                        CORE_ERROR("Material {}: {}", materialID.ToString(), error->Message);
+                    entry.Material = materialSource;
+                    entry.Shader   = shaderSource;
+                    return entry.Value.get();
                 }
                 data = std::get<MaterialData>(std::move(resolved));
             }
             const auto& shader = *m_Shaders.at(standard ? StandardShaderID() : shaderSource->assetID).Value;
-            auto        built  = MakeGpuMaterialBindings(data, shader.Source()->Reflection, shader.Domain, GetDevice());
+            auto        built  = TryGpuBuild(
+                [&] { return MakeGpuMaterialBindings(data, shader.Source()->Reflection, shader.Domain, GetDevice()); });
+            if (auto* error = std::get_if<AssetError>(&built);
+                !error || error->Code != AssetErrorCode::ResourceUnavailable)
+            {
+                entry.Material = materialSource;
+                entry.Shader   = shaderSource;
+            }
             if (auto* error = std::get_if<AssetError>(&built))
             {
-                CORE_ERROR("Material {}: {}", materialID.ToString(), error->Message);
+                if (Log::GetCoreLogger())
+                    CORE_ERROR("Material {}: {}", materialID.ToString(), error->Message);
             }
             else
                 entry.Value = CreateScope<GpuMaterialBindings>(std::get<GpuMaterialBindings>(std::move(built)));
@@ -1562,7 +1628,8 @@ namespace Kans
                 {
                     const auto status = m_Assets.Request<TextureAsset>(id);
                     if (status.IsReady() && unit == ShaderTextureFallback::Normal &&
-                        status.Asset->GetData().Usage != TextureUsage::Normal && m_WarnedNormalMaps.insert(id).second)
+                        status.Asset->GetData().Usage != TextureUsage::Normal && Log::GetCoreLogger() &&
+                        m_WarnedNormalMaps.insert(id).second)
                         CORE_WARN("Texture {} is used as a normal map. Set import usage to normal and reimport it.",
                                   id.ToString());
                     stable &= status.IsReady() && !status.Asset->GetData().RenderTexture;
@@ -1602,7 +1669,8 @@ namespace Kans
                     auto uploaded = Texture2D::CreateFromProduct(image, GetDevice());
                     if (auto* error = std::get_if<AssetError>(&uploaded))
                     {
-                        CORE_ERROR("Material fallback texture: {}", error->Message);
+                        if (Log::GetCoreLogger())
+                            CORE_ERROR("Material fallback texture: {}", error->Message);
                         complete = false;
                         continue;
                     }
@@ -1894,8 +1962,16 @@ namespace Kans
         auto& entry = m_InstancedPrograms[program.get()];
         if (entry.Source.expired())
         {
-            entry.Variant = MakeInstancedMaterialProgram(*GetDevice(), *program);
-            entry.Source  = program;
+            try
+            {
+                entry.Variant = MakeInstancedMaterialProgram(*GetDevice(), *program);
+                entry.Source  = program;
+            }
+            catch (const RenderHardware::AllocationFailure&)
+            {
+                // This variant is optional. Keep the individual draws and retry on demand.
+                entry.Variant.reset();
+            }
         }
         return entry.Variant;
     }

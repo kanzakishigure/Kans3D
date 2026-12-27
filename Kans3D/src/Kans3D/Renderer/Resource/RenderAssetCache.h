@@ -31,7 +31,8 @@ namespace Kans
     struct GpuMesh
     {
         void                        UploadMeshlets(const MeshletData&) const;
-        void                        EnsureBuffers(bool normalLines = false) const;
+        bool                        EnsureBuffers(bool normalLines = false) const;
+        mutable std::optional<AssetError> BufferError;
         mutable std::vector<MeshIndexRange> MeshletRanges;
         mutable uint32_t MeshletCount = 0;
         bool Deformed = false;
@@ -305,10 +306,13 @@ namespace Kans
 
     private:
         void InvalidateTextureBindings();
+        friend struct RenderAssetCacheProbe;
         template<typename T, typename Resource>
         struct Entry
         {
             Ref<const T>              Source;
+            Ref<const T>              FailedSource;
+            uint64_t                  BuildAttempts = 0;
             Scope<Resource>           Value;
             uint64_t                  LastUsedFrame = 0;
             std::optional<AssetError> ReportedError;
@@ -323,7 +327,7 @@ namespace Kans
             bool DetailChanged = false;
             RenderTextureSchedule                            Schedule;
             std::weak_ptr<const MaterialParameterUniforms>   LastMaterialParameters;
-            std::shared_ptr<const ShaderData>                Source;
+            std::shared_ptr<const ShaderData>                Source, FailedSource;
             Scope<GpuShader>                                 Shader;
             RenderHardware::Handle<RenderHardware::Pipeline> Pipeline;
         };

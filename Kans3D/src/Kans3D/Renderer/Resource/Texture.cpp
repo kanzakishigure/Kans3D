@@ -1,12 +1,13 @@
 #include "kspch.h"
 #include "Texture.h"
-#include "Kans3D/Renderer/Renderer.h"
 #include <cstring>
 #include <stdexcept>
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
+#include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/Resource/GpuBuildError.h"
 #include "TextureFile.h"
 namespace Kans
 {
@@ -282,7 +283,7 @@ namespace Kans
         }
         catch (const std::exception& e)
         {
-            return AssetError {AssetErrorCode::InvalidData, e.what()};
+            return GpuBuildError(e);
         }
     }
 

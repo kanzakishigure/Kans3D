@@ -46,7 +46,7 @@ int KansTile(int id,bool moments) {
 vec3 KansTexel(int b,bool moments) {
     return vec3(unpackHalf2x16(kansVolumes.atlas[b]),moments?0.:unpackHalf2x16(kansVolumes.atlas[b+1]).x);
 }
-vec3 KansAtlas(int id,vec3 d,bool moments,float skyIntensity) {
+vec3 KansAtlas(int id,vec3 d,bool moments,float skyIntensity,out vec3 sky) {
     int side=moments?18:10, stepSize=moments?1:2;
     vec2 q=KansOct(d)*float(side-2)+.5;
     int b=KansTile(id,moments)+(int(q.x)+side*int(q.y))*stepSize;
@@ -54,13 +54,19 @@ vec3 KansAtlas(int id,vec3 d,bool moments,float skyIntensity) {
     int row=b+side*stepSize;
     vec3 value=mix(mix(KansTexel(b,moments),KansTexel(b+stepSize,moments),f.x),
                    mix(KansTexel(row,moments),KansTexel(row+stepSize,moments),f.x),f.y);
+    sky=vec3(0);
     if(!moments && KansSkyWords()!=0 && skyIntensity>0.) {
         b+=kansVolumes.header.y*200;
         row=b+20;
-        value+=skyIntensity*mix(mix(KansTexel(b,false),KansTexel(b+2,false),f.x),
+        sky=mix(mix(KansTexel(b,false),KansTexel(b+2,false),f.x),
                                 mix(KansTexel(row,false),KansTexel(row+2,false),f.x),f.y);
     }
     return value;
+}
+vec3 KansAtlas(int id,vec3 d,bool moments,float intensity) {
+    vec3 sky;
+    vec3 local=KansAtlas(id,d,moments,intensity,sky);
+    return local+intensity*sky;
 }
 // Fog has no surface normal. Share interpolation and visibility between
 // opposite irradiance samples at the same receiver position.
@@ -69,13 +75,16 @@ const bool kansFogPair=true;
 #else
 const bool kansFogPair=false;
 #endif
-vec4 KansCorner(KansVolume v,vec3 local,vec3 normal,vec3 offset,vec3 last,vec3 q,vec3 f,int first,ivec3 stride,int j,float skyIntensity) {
+vec4 KansCorner(KansVolume v,vec3 local,vec3 normal,vec3 offset,vec3 last,vec3 q,vec3 f,int first,ivec3 stride,int j,vec2 intensity,out vec3 specular) {
+    specular=vec3(0);
     ivec3 bit=ivec3(j,j>>1,j>>2)&1;
     vec3 tri=mix(1.-f,f,vec3(bit));
     float w=tri.x*tri.y*tri.z;
+    if(w<=0.) return vec4(0);
     ivec3 p=ivec3(q)+bit;
     int id=first+bit.x*stride.x+bit.y*stride.y+bit.z*stride.z;
     vec4 state=KansState(id);
+    if(state.w<=0.) return vec4(0);
     vec3 delta=mat3(v.basis)*((vec3(p)-.5*last)*v.extentSpacing.w-local)+state.xyz;
     float wrap=kansFogPair?.5:.5+.5*dot(normal,delta/max(length(delta),1e-6));
     vec3 toPoint=offset-delta;
@@ -89,12 +98,14 @@ vec4 KansCorner(KansVolume v,vec3 local,vec3 normal,vec3 offset,vec3 last,vec3 q
     float confidence=(.05+wrap*wrap)*visibility*visibility*visibility;
     float attenuation=min(1.,confidence/.2);
     w*=max(1e-8,confidence*attenuation*attenuation);
-    vec3 irradiance=KansAtlas(id,normal,false,skyIntensity);
-    if(kansFogPair) irradiance=.5*(irradiance+KansAtlas(id,-normal,false,skyIntensity));
-    vec4 contribution=w*vec4(irradiance,1);
-    return state.w>0. && w>0.?contribution:vec4(0);
+    vec3 sky;
+    vec3 light=KansAtlas(id,normal,false,max(intensity.x,intensity.y),sky);
+    vec3 irradiance=light+intensity.x*sky;
+    specular=w*(light+intensity.y*sky);
+    if(kansFogPair) irradiance=.5*(irradiance+KansAtlas(id,-normal,false,intensity.x));
+    return w*vec4(irradiance,1);
 }
-vec4 KansDynamic(KansVolume v,vec3 local,vec3 normal,vec3 offset,float skyIntensity) {
+vec4 KansDynamic(KansVolume v,vec3 local,vec3 normal,vec3 offset,vec2 intensity,out vec3 specular) {
     vec3 last=vec3(v.gridOrder.xyz-1);
     vec3 q=clamp((local+mat3(v.inverseBasis)*offset)/v.extentSpacing.w+.5*last,vec3(0),last);
     vec3 f=fract(q);
@@ -107,12 +118,20 @@ vec4 KansDynamic(KansVolume v,vec3 local,vec3 normal,vec3 offset,float skyIntens
                        KansProbeIndex(v,ivec3(origin.x,upper.y,origin.z)),
                        KansProbeIndex(v,ivec3(origin.xy,upper.z)))-first;
     vec4 sum=vec4(0);
+    specular=vec3(0);
     // Issue independent fetches in pairs, retaining the original summation order.
     for(int j=0;j<8;j+=2) {
-        sum+=KansCorner(v,local,normal,offset,last,q,f,first,stride,j+0,skyIntensity);
-        sum+=KansCorner(v,local,normal,offset,last,q,f,first,stride,j+1,skyIntensity);
+        vec3 a,b;
+        sum+=KansCorner(v,local,normal,offset,last,q,f,first,stride,j+0,intensity,a);
+        sum+=KansCorner(v,local,normal,offset,last,q,f,first,stride,j+1,intensity,b);
+        specular+=a;
+        specular+=b;
     }
     return sum;
+}
+vec4 KansDynamic(KansVolume v,vec3 local,vec3 normal,vec3 offset,float intensity) {
+    vec3 unused;
+    return KansDynamic(v,local,normal,offset,vec2(intensity),unused);
 }
 vec4 KansDynamic(KansVolume v,vec3 local,vec3 normal,vec3 offset) {
     return KansDynamic(v,local,normal,offset,1.);
@@ -215,16 +234,21 @@ vec3 KansRoughGI(vec3 position,vec3 normal,vec3 viewDir,vec3 direction,vec3 sky)
     return result;
 }
 // Return diffuse irradiance E/pi, matching the sky cube before blending.
-vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir, float skyIntensity) {
+vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir, vec2 intensity, out vec3 specular) {
+    float skyIntensity=intensity.x;
     vec2 cs=u_Frame.EnvironmentInfo.zw;
     vec3 d=cs==vec2(1,0)?normal:vec3(cs.x*normal.x-cs.y*normal.z,normal.y,cs.y*normal.x+cs.x*normal.z);
-    vec3 forwardSky=textureLod(u_IrradianceMap,d,0.).rgb*skyIntensity;
+    vec3 environment=textureLod(u_IrradianceMap,d,0.).rgb;
+    vec3 forwardSky=environment*skyIntensity;
+    vec3 specularSky=environment*intensity.y;
+    specular=specularSky;
     vec3 sky=forwardSky, reverseSky=vec3(0);
     if(kansFogPair) {
         reverseSky=textureLod(u_IrradianceMap,-d,0.).rgb*skyIntensity;
         sky=.5*(forwardSky+reverseSky);
     }
     if(kansVolumes.header.x==0) return sky;
+    specular=vec3(0);
     float x=normal.x,y=normal.y,z=normal.z;
     const float b0=1., b1=2./3., b2=.25;
     float h[9]=float[](.282094792*b0,.488602512*y*b1,.488602512*z*b1,.488602512*x*b1,
@@ -240,13 +264,19 @@ vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir, float skyInt
         if(depth<=0.) continue;
         vec3 offset=kansFogPair?vec3(0):normal*v.sampling.z+viewDir*v.sampling.w;
         if(v.gridOrder.w==0) {
-            vec4 sampleGI=KansDynamic(v,local,normal,offset,skyIntensity);
+            vec3 glossy;
+            vec4 sampleGI=KansDynamic(v,local,normal,offset,intensity,glossy);
             if(sampleGI.w>0.) {
                 float fade=v.sampling.x>0.?clamp(depth/v.sampling.x,0.,1.):1.;
                 float weight=fade*(1.-accumulated);
                 // A standalone diffuse map is absent from the probe rays.
                 vec3 indirect=sampleGI.rgb/sampleGI.w*v.sampling.y;
-                if((kansVolumes.header.z&1)!=0) indirect+=sky;
+                glossy=glossy/sampleGI.w*v.sampling.y;
+                if((kansVolumes.header.z&1)!=0) {
+                    indirect+=sky;
+                    glossy+=specularSky;
+                }
+                specular+=glossy*weight;
                 result+=indirect*weight;
                 accumulated+=weight;
             }
@@ -284,7 +314,9 @@ vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir, float skyInt
         if(total<=0.) continue;
         float fade=v.sampling.x>0.?clamp(depth/v.sampling.x,0.,1.):1.;
         float weight=fade*(1.-accumulated);
-        result+=max(light/total,vec3(0))*v.sampling.y*weight;
+        vec3 baked=max(light/total,vec3(0))*v.sampling.y*weight;
+        result+=baked;
+        specular+=baked;
         accumulated+=weight;
     }
     if(accumulated<1. && kansVolumes.header.y>0) {
@@ -292,9 +324,15 @@ vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir, float skyInt
         // Visibility is directional. A clear opposite hemisphere must not
         // admit light from the occluded one.
         sky=forwardSky*visibility;
+        specularSky*=visibility;
         if(kansFogPair) sky=.5*(sky+reverseSky*KansSkyVisibility(position,-normal));
     }
+    specular+=specularSky*(1.-accumulated);
     return result+sky*(1.-accumulated);
+}
+vec3 KansVolumeIrradiance(vec3 position,vec3 normal,vec3 viewDir,float intensity) {
+    vec3 unused;
+    return KansVolumeIrradiance(position,normal,viewDir,vec2(intensity),unused);
 }
 vec3 KansVolumeIrradiance(vec3 position,vec3 normal,vec3 viewDir) {
     return KansVolumeIrradiance(position,normal,viewDir,u_Frame.EnvironmentInfo.x);

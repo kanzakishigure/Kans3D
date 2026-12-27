@@ -381,8 +381,8 @@ namespace Kans
                 IsStandardShader(state.Bindings->Shader) && draw.Stencil == ModelStencilMode::Disabled &&
                 (draw.Render.AlphaMode == MaterialAlphaMode::Opaque || draw.Render.AlphaMode == MaterialAlphaMode::Mask))
             {
-                if (geometry->Deformed)
-                    geometry->EnsureBuffers();
+                if (geometry->Deformed && !geometry->EnsureBuffers())
+                    continue;
                 if (geometry->Meshlets)
                 {
                     if (ClusterMeshes.empty())
@@ -1665,7 +1665,8 @@ void main() {
         }
         if (const GpuMesh* mesh = geometryMesh)
             ForEachSection(instance, *mesh, [&](const auto& part, const auto& section) {
-                mesh->EnsureBuffers(normals);
+                if (!mesh->EnsureBuffers(normals))
+                    return;
                 data.Transform = draw.Transform;
                 BindDrawGroup(*this, *commands, desc.GroupLayouts[0], data);
                 if (mesh->Skin && draw.SkinPose)

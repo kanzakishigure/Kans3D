@@ -1171,7 +1171,8 @@ namespace Kans
                 world.IsIsolated(
                     view.Highlights, proxy.EntityID, proxy.InstanceRoot, mesh->Sections[proxy.Section].MaterialSlot))
             {
-                mesh->EnsureBuffers();
+                if (!mesh->EnsureBuffers())
+                    continue;
                 draws.push_back({mesh,
                                  proxy.Transform,
                                  id,
@@ -1204,7 +1205,8 @@ namespace Kans
                                  proxies[i].InstanceRoot,
                                  mesh->Sections[proxies[i].Section].MaterialSlot))
             {
-                mesh->EnsureBuffers();
+                if (!mesh->EnsureBuffers())
+                    continue;
                 draws.push_back({mesh,
                                  proxies[i].Transform,
                                  uint32_t(i + 1),

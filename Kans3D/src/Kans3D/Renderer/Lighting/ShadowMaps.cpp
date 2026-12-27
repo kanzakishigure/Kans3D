@@ -2417,8 +2417,8 @@ void main() {
                 const auto  offset = uint32_t(frameUpload.Offset);
                 commands->BindGroup(group, &offset, 1);
                 const auto& mesh     = *entry.Mesh;
-                if (!entry.Geometry)
-                    mesh.EnsureBuffers();
+                if (!entry.Geometry && !mesh.EnsureBuffers())
+                    return;
                 const auto& vertices = entry.Geometry    ? entry.Geometry->Vertices :
                                        mesh.BindVertices ? mesh.BindVertices :
                                                            mesh.Vertices;

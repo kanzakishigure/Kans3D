@@ -500,11 +500,11 @@ namespace Kans
             const auto& stream  = proxy.Mesh.Stream;
             const auto& pose    = proxy.SkinPose;
             const bool  dynamic = pose || stream || mesh->Skin || mesh->HasSkeletonSkin || !mesh->MorphTargets.empty();
-            if (!dynamic && !mesh->GeometryIdentity())
-                mesh->EnsureBuffers();
+            if (!dynamic && !mesh->GeometryIdentity() && !mesh->EnsureBuffers())
+                continue;
             auto pool = dynamic ? nullptr : assets ? assets->GetStaticGeometry(proxy.Mesh, *mesh) : mesh->Geometry;
-            if (!pool)
-                mesh->EnsureBuffers();
+            if (!pool && !mesh->EnsureBuffers())
+                continue;
             auto original = pool ? pool->Vertices : mesh->Vertices;
             auto indices  = pool ? pool->Indices : mesh->Indices;
 

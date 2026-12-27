@@ -760,10 +760,11 @@ vec3 KansShadeVolumePbr(vec3 albedo, float metallic, float roughness, float ao, 
     vec3 F = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - NdotV, 5.0);
     vec3 kD = (1.0 - F) * (1.0 - metallic);
     KansEnergy energy = KansGgxEnergy(F0,F,NdotV,roughness);
-    vec3 irradiance = KansEnvironmentDiffuse(worldPos,N,V);
+    vec3 specularIrradiance;
+    vec3 irradiance = KansMaterialIrradiance(worldPos,N,V,specularIrradiance);
     vec3 kdIBL = (1-energy.singleScatter-energy.multiScatter)*(1-metallic);
     vec3 ambient = (kdIBL*irradiance+KansDirectionalAmbient())*albedo*ao;
-    ambient += KansIndirectSpecular(energy,worldPos,N,V,roughness,ao,irradiance,vec4(0));
+    ambient += KansIndirectSpecular(energy,worldPos,N,V,roughness,ao,specularIrradiance,vec4(0));
     vec3 uv = KansParticleVolumeUV(worldPos);
     vec4 diffuse = textureLod(kans_VolumeDiffuse, uv, 0);
     vec3 specular = textureLod(kans_VolumeSpecular, uv, 0).rgb;
@@ -1101,6 +1102,17 @@ vec3 KansEnvironmentDiffuse(vec3 position,vec3 normal,vec3 viewDir)
     return KansVolumeIrradiance(position,KansDiffuseNormal(normal),viewDir);
 #else
     return KansEnvironmentDiffuse(normal);
+#endif
+}
+vec3 KansMaterialIrradiance(vec3 position,vec3 normal,vec3 viewDir,out vec3 specular)
+{
+#ifdef KANS_IRRADIANCE_VOLUMES
+    vec2 intensity=u_Frame.EnvironmentInfo.xy;
+    if(kansVolumes.header.y==0 || kansVolumes.header.w<0) intensity.y=intensity.x;
+    return KansVolumeIrradiance(position,KansDiffuseNormal(normal),viewDir,intensity,specular);
+#else
+    specular=KansEnvironmentDiffuse(normal);
+    return specular;
 #endif
 }
 // The atlas has four independent tiles, including the half-texel bilinear footprint.
@@ -1651,12 +1663,7 @@ vec3 KansIndirectSpecular(KansEnergy energy, vec3 P, vec3 N, vec3 V, float rough
     if(kansVolumes.header.y>0 && kansVolumes.header.w>=0) {
         float cutoff=intBitsToFloat(kansVolumes.header.w);
         hit.a*=KansReflectionWeight(roughness,cutoff);
-        if(hit.a<1.) {
-            sky=KansRoughGI(P,N,V,reflect(-V,N),sky);
-            // The broader multiple-scattering lobe is still a specular response.
-            if(u_Frame.EnvironmentInfo.x!=u_Frame.EnvironmentInfo.y)
-                irradiance=KansVolumeIrradiance(P,KansDiffuseNormal(N),V,u_Frame.EnvironmentInfo.y);
-        }
+        if(hit.a<1.) sky=KansRoughGI(P,N,V,reflect(-V,N),sky);
     }
 #endif
     vec3 probes = sky*energy.singleScatter + irradiance*energy.multiScatter;
@@ -1918,7 +1925,8 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
 #endif
 
     float visibility = min(ao,screenAO);
-    vec3 irradiance = KansAmbientIrradiance(worldPos,N,V);
+    vec3 specularIrradiance;
+    vec3 irradiance = KansMaterialIrradiance(worldPos,N,V,specularIrradiance);
 #ifdef KANS_TEST_SINGLE_SCATTER
     vec3 legacyDiffuse = irradiance*albedo;
     vec3 legacySky = mix(KansEnvironmentSpecular(worldPos,R,roughness),hit.rgb,hit.a);
@@ -1935,15 +1943,17 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
     // Thin sheets collect diffuse irradiance on the opposite hemisphere too.
     if (thin)
         ambient += layers.backlight * KansAmbientIrradiance(worldPos,-N,-V);
-    ambient += KansIndirectSpecular(energy,worldPos,N,V,roughness,visibility,irradiance,
+    ambient += KansIndirectSpecular(energy,worldPos,N,V,roughness,visibility,specularIrradiance,
                                     layers.coat>=.5 ? vec4(0) : hit);
     if (sheenEnabled)
         ambient = ambient*d.sheenTransmission + layers.sheen*sheenE*
                   KansEnvironmentSpecular(worldPos,R,layers.sheenRoughness)*
                   KansSpecularAO(N,V,layers.sheenRoughness,visibility);
     if (layers.coat>0) {
+        vec3 coatIrradiance;
+        KansMaterialIrradiance(worldPos,layers.coatNormal,V,coatIrradiance);
         vec3 coat = KansIndirectSpecular(coatEnergy,worldPos,layers.coatNormal,V,layers.coatRoughness,
-                        visibility,KansAmbientIrradiance(worldPos,layers.coatNormal,V),layers.coat>=.5 ? hit : vec4(0));
+                        visibility,coatIrradiance,layers.coat>=.5 ? hit : vec4(0));
         ambient = ambient*(1-fc*layers.coat) + coat*layers.coat;
     }
     return ambient + Lo;

@@ -70,6 +70,7 @@ namespace Kans
                         CORE_WARN("Material {} ignored: UI shader cannot render into a render texture",
                                   spec.Material.ToString());
                     state.Source = base->Source();
+                    state.FailedSource.reset();
                     state.Shader.reset();
                     state.Pipeline.reset();
                     return false;
@@ -101,15 +102,20 @@ namespace Kans
                     return false;
                 if (state.Source != base->Source())
                 {
+                    if (state.FailedSource == base->Source())
+                        return false;
                     auto built = MakeRenderTextureShader(*base->Source(), GetDevice());
                     if (const auto* e = std::get_if<AssetError>(&built))
                     {
+                        if (e->Code != AssetErrorCode::ResourceUnavailable)
+                            state.FailedSource = base->Source();
                         if (Log::GetCoreLogger())
                             CORE_ERROR("RenderTexture {}: {}", id.ToString(), e->Message);
                         return false;
                     }
                     state.Shader = CreateScope<GpuShader>(std::get<GpuShader>(std::move(built)));
                     state.Source = base->Source();
+                    state.FailedSource.reset();
                     state.Pipeline.reset();
                 }
             }

@@ -3,6 +3,7 @@
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Renderer/Lighting/Fog.h"
 #include "Kans3D/Renderer/Particles/ParticleSprite.h"
+#include "Kans3D/Renderer/Resource/GpuBuildError.h"
 #include "Kans3D/Renderer/Shading/DepthNormals.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 namespace Kans
@@ -102,7 +103,7 @@ namespace Kans
         }
         catch (const std::exception& e)
         {
-            return Failure(e.what());
+            return GpuBuildError(e);
         }
         RenderHardware::BindGroupLayoutDesc engine, material;
         engine.Group   = 0;
@@ -136,7 +137,7 @@ namespace Kans
         }
         catch (const std::exception& e)
         {
-            return Failure(e.what());
+            return GpuBuildError(e);
         }
         for (const auto& resource : resources)
         {

@@ -342,24 +342,36 @@ namespace Kans
         auto entry = m_EditableMeshes.find(handle);
         if (entry == m_EditableMeshes.end())
             return;
-        if (auto key = entry->second.ShapeKey)
+        SetEditableShapeKey(handle, {});
+        m_EditableMeshes.erase(entry);
+        m_EditableSources.erase(handle);
+    }
+
+    void Scene::SetEditableShapeKey(entt::entity handle, std::optional<size_t> key)
+    {
+        auto& current = m_EditableMeshes.at(handle).ShapeKey;
+        if (current == key)
+            return;
+        if (current)
         {
-            auto bucket = m_Shapes.find(*key);
+            auto bucket = m_Shapes.find(*current);
             bucket->second.erase(handle);
             if (bucket->second.empty())
                 m_Shapes.erase(bucket);
         }
-        m_EditableMeshes.erase(entry);
-        m_EditableSources.erase(handle);
+        current = key;
+        if (key)
+            m_Shapes[*key].insert(handle);
     }
 
     void Scene::OnEditableMeshChanged(entt::registry& registry, entt::entity handle)
     {
         const auto  source    = m_EditableSources.find(handle);
         const auto* component = registry.try_get<EditableMeshComponent>(handle);
-        if (!component || source == m_EditableSources.end() || !(component->Mesh == *source->second) ||
-            m_EditableMeshes.at(handle).ShapeKey != ShapeKey(component->Shape))
+        if (!component || source == m_EditableSources.end() || !(component->Mesh == *source->second))
             ForgetEditableMesh(handle);
+        else
+            SetEditableShapeKey(handle, ShapeKey(component->Shape));
         OnRenderComponentChanged(registry, handle);
     }
 

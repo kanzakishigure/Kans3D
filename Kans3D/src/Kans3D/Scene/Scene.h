@@ -533,6 +533,7 @@ namespace Kans
             std::optional<size_t>  ShapeKey;
         };
         void                                                                 ForgetEditableMesh(entt::entity handle);
+        void SetEditableShapeKey(entt::entity handle, std::optional<size_t> key);
         mutable std::unordered_map<entt::entity, EditableEntry>              m_EditableMeshes;
         mutable std::unordered_map<size_t, std::unordered_set<entt::entity>> m_Shapes;
         mutable std::unordered_map<entt::entity, std::shared_ptr<const EditableMesh>> m_EditableSources;

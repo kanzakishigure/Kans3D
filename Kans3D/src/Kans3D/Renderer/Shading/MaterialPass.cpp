@@ -675,8 +675,8 @@ namespace Kans
         }
         if (!material)
             return false;
-        if (!data.Geometry && (!data.VertexSource || data.ParticleMesh))
-            mesh.EnsureBuffers();
+        if (!data.Geometry && (!data.VertexSource || data.ParticleMesh) && !mesh.EnsureBuffers())
+            return false;
         if (data.StandardMask < 31 && !cache.ForceStandardUber)
         {
             // Clone the complete, already transformed pipeline state (including fog, skinning

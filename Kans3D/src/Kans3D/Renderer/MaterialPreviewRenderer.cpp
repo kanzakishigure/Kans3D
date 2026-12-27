@@ -222,6 +222,8 @@ void main() {
                 auto built = GpuShader::Create(*source, m_Device);
                 if (auto* value = std::get_if<GpuShader>(&built))
                     m_Shader = CreateScope<GpuShader>(std::move(*value));
+                else if (std::get<AssetError>(built).Code == AssetErrorCode::ResourceUnavailable)
+                    m_ShaderSource.reset();
             }
             shader = m_Shader.get();
         }

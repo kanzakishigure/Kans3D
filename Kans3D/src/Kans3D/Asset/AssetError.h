@@ -18,6 +18,7 @@ namespace Kans
         Cancelled,
         StaleShaderContract,
         DamagedProduct,
+        ResourceUnavailable,
     };
 
     struct AssetError

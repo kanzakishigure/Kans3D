@@ -931,7 +931,8 @@ void main() {
                 }
                 else
                     commands->BindGroup(UniformStorage->Group(*device, {state.EmptyMaterialLayout, {}}));
-                mesh->EnsureBuffers();
+                if (!mesh->EnsureBuffers())
+                    continue;
                 const auto bindVertices = mesh->BindVertices ? mesh->BindVertices : mesh->Vertices;
                 use({importVelocityBuffer("Velocity bind vertices", bindVertices), GraphAccess::VertexRead});
                 if (skinned)

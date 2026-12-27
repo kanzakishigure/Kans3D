@@ -3,7 +3,7 @@ struct VKRayPipeline final : RayTracingPipeline
 {
     Allocation                    Memory;
     RayTracingPipelineDesc        Desc;
-    uint32_t StackBytes = 0;
+    std::optional<uint32_t>       StackBytes;
     VkPipeline                    Native {};
     VkPipelineLayout              Layout {};
     Handle<VKLayout>              EmptyLayout;

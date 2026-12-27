@@ -89,7 +89,7 @@ vec3 unproject(vec2 uv,float z) {
     return q.xyz*(1./q.w);
 }
 )";
-        append("vec3 normalAt(vec2", "// Velocity");
+        append("vec3 viewNormal(vec2", "// Velocity");
         append("float distribution(", "float ign(");
         // Keep contraction of the interleaved gradient noise identical across
         // compute and raygen. An ulp before fract can select another VNDF sample.

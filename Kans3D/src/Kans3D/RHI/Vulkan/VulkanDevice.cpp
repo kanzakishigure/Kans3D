@@ -179,7 +179,7 @@ namespace Kans::RenderHardware
             void CheckAllocation(VulkanTestProbes::Allocation kind)
             {
                 if (AllocationCountdown && kind == AllocationKind && !--AllocationCountdown)
-                    throw std::runtime_error("Injected Vulkan allocation failure");
+                    throw AllocationFailure("Injected Vulkan allocation failure");
             }
             std::string                            SubmitError;
             bool                                   LostOnSubmit = false;

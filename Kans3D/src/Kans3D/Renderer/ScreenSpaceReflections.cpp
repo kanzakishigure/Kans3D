@@ -34,12 +34,13 @@ vec2 receiverUV(ivec2 id,ivec2 size) {
     ivec2 extent=textureSize(Normal,0);
     return (vec2(((2*id+1)*extent)/(2*size))+.5)/vec2(extent);
 }
-vec3 normalAt(vec2 uv) {
-    vec2 f=textureLod(Normal,uv,0).rg*2-1;
+vec3 viewNormal(vec2 encoded) {
+    vec2 f=encoded*2-1;
     vec3 n=vec3(f,1-abs(f.x)-abs(f.y));
     float t=clamp(-n.z,0,1); n.xy+=mix(vec2(t),vec2(-t),greaterThanEqual(n.xy,vec2(0)));
     return normalize(mat3(p.view)*normalize(n));
 }
+vec3 normalAt(vec2 uv) { return viewNormal(textureLod(Normal,uv,0).rg); }
 // Velocity is previousUV-currentUV without jitter. Both histories retain raster jitter.
 bool historyAt(vec2 uv,vec3 position,out vec2 oldUV) {
     oldUV=uv;
@@ -199,24 +200,65 @@ layout(set=0,binding=9,rgba16f) uniform writeonly image2D Result;
 layout(set=0,binding=10) uniform sampler2D Surface;
 )") + trace.substr(begin, end - begin) +
                    R"(
+#if SSR_STAGE == 2
+// One 8x8 output group covers 4x4 or 8x8 sources, plus two samples on each edge.
+shared vec4 colors[144], normals[144];
+shared vec3 positions[144];
+shared vec2 coordinates[144];
+shared uint anyHits;
+void loadTile(ivec2 start,int side,ivec2 extent) {
+    int lane=int(gl_LocalInvocationIndex);
+    if(lane==0) anyHits=0;
+    barrier();
+    for(int i=lane;i<side*side;i+=64) {
+        ivec2 q=start+ivec2(i%side,i/side);
+        bool valid=all(greaterThanEqual(q,ivec2(0))) && all(lessThan(q,extent));
+        vec4 c=valid?texelFetch(Source,q,0):vec4(0);
+        colors[i]=c;
+        if(c.a>0.) atomicOr(anyHits,1u);
+    }
+    barrier();
+    if(anyHits==0) return;
+    for(int i=lane;i<side*side;i+=64) {
+        ivec2 q=start+ivec2(i%side,i/side);
+        vec2 uv=receiverUV(clamp(q,ivec2(0),extent-1),extent);
+        vec4 packed=textureLod(Normal,uv,0);
+        bool valid=all(greaterThanEqual(q,ivec2(0))) && all(lessThan(q,extent)) &&
+                   (packed.a==1 || packed.a==3) && textureLod(Surface,uv,0).a>=.5;
+        normals[i]=vec4(viewNormal(packed.rg),valid?packed.b:-2.);
+        positions[i]=unproject(uv,textureLod(HiZ,uv,0).r);
+        coordinates[i]=uv;
+    }
+    barrier();
+}
+#endif
 float surfaceWeight(vec2 uv,vec2 other,vec3 origin,vec3 n,float roughness) {
     vec4 packed=textureLod(Normal,other,0);
     if((packed.a!=1 && packed.a!=3) || abs(packed.b-roughness)>.1 || textureLod(Surface,other,0).a<.5) return 0;
     vec3 position=unproject(other,textureLod(HiZ,other,0).r);
     // Plane distance preserves slanted receivers without leaking across depth/normal edges.
     float plane=abs(dot(position-origin,n));
-    return pow(max(0,dot(n,normalAt(other))),32)*exp(-plane/max(.01,abs(origin.z)*.002));
+    return pow(max(0,dot(n,viewNormal(packed.rg))),32)*exp(-plane/max(.01,abs(origin.z)*.002));
 }
 void main() {
     ivec2 id=ivec2(gl_GlobalInvocationID.xy), size=imageSize(Result);
+    ivec2 sourceSize=textureSize(Source,0);
+#if SSR_STAGE == 2
+    bool upsample=any(notEqual(size,sourceSize));
+    int side=upsample?8:12;
+    ivec2 start=ivec2(gl_WorkGroupID.xy)*(side-4)-2;
+    loadTile(start,side,sourceSize);
+#endif
     if(any(greaterThanEqual(id,size))) return;
     imageStore(Result,id,vec4(0));
+#if SSR_STAGE == 2
+    if(anyHits==0) return;
+#endif
     vec2 uv=receiverUV(id,size);
     vec4 packed=textureLod(Normal,uv,0);
     float depth=textureLod(HiZ,uv,0).r, roughness=packed.b;
     if((packed.a!=1 && packed.a!=3) || depth>=1 || roughness>p.search.y || textureLod(Surface,uv,0).a<.5) return;
     vec3 origin=unproject(uv,depth), n=normalAt(uv);
-    ivec2 sourceSize=textureSize(Source,0);
     vec4 center=texelFetch(Source,id*sourceSize/size,0);
 #if SSR_STAGE == 0
     // Stachowiak ratio estimator: sum(L * BRDF*cos/PDF) / sum(BRDF*cos/PDF).
@@ -266,7 +308,6 @@ void main() {
     float weight=.9*exp(-length(textureLod(Velocity,uv,0).rg)*40);
     imageStore(Result,id,mix(center,old,weight));
 #else
-    bool upsample=any(notEqual(size,sourceSize));
     if(!upsample && (roughness<.02 || center.a<=0)) { imageStore(Result,id,center); return; }
     vec3 sum=vec3(0); float hits=0, weights=0;
     float radius=mix(.5,1.5,roughness);
@@ -275,12 +316,15 @@ void main() {
     ivec2 base=upsample?id/2:id;
     int reach=upsample && roughness<.25 ? 1 : 2;
     for(int y=-reach;y<=reach;++y) for(int x=-reach;x<=reach;++x) {
-        ivec2 q=base+ivec2(x,y);
-        if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,sourceSize))) continue;
-        vec2 other=receiverUV(q,sourceSize);
-        vec2 delta=upsample?(other-uv)*vec2(sourceSize):vec2(x,y);
-        float w=exp(-dot(delta,delta)/(2*radius*radius))*surfaceWeight(uv,other,origin,n,roughness);
-        vec4 c=texelFetch(Source,q,0);
+        ivec2 q=base-start+ivec2(x,y);
+        int index=q.x+q.y*side;
+        vec4 sampleNormal=normals[index];
+        if(abs(sampleNormal.w-roughness)>.1) continue;
+        vec2 delta=upsample?(coordinates[index]-uv)*vec2(sourceSize):vec2(x,y);
+        float plane=abs(dot(positions[index]-origin,n));
+        float surface=pow(max(0,dot(n,sampleNormal.xyz)),32)*exp(-plane/max(.01,abs(origin.z)*.002));
+        float w=exp(-dot(delta,delta)/(2*radius*radius))*surface;
+        vec4 c=colors[index];
         sum+=c.rgb*c.a*w; hits+=c.a*w; weights+=w;
     }
     imageStore(Result,id,vec4(sum/max(hits,1e-10),hits/max(weights,1e-10)));

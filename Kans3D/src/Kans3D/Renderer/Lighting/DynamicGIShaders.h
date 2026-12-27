@@ -181,8 +181,16 @@ void main() {
 layout(local_size_x=256) in;
 shared Ray cache[512];
 shared float history;
+shared vec3 previousLight[64];
 void main() {
     for(int i=lane;i<limits.x;i+=256) cache[i]=rays[firstRay+i];
+    // Fetch the previous interior in parallel, then reduce in texel order.
+    if(lane<64 && KansState(id).w>0.) {
+        int b=KansTile(id,false)+2*(11+lane%8+lane/8*10);
+        vec3 rgb=KansTexel(b,false);
+        if(KansSkyWords()!=0 && power.w>0.) rgb+=power.w*KansTexel(b+kansVolumes.header.y*200,false);
+        previousLight[lane]=rgb;
+    }
     barrier();
     if(lane==0) {
         history=0.;
@@ -194,9 +202,7 @@ void main() {
             vec3 previous=vec3(0);
             float old=0.;
             for(int i=0;i<64;++i) {
-                int b=KansTile(id,false)+2*(11+i%8+i/8*10);
-                vec3 rgb=KansTexel(b,false);
-                if(KansSkyWords()!=0) rgb+=power.w*KansTexel(b+kansVolumes.header.y*200,false);
+                vec3 rgb=previousLight[i];
                 previous+=rgb;
                 old+=length(rgb)/64.;
             }

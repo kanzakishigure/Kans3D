@@ -29,6 +29,9 @@ namespace Kans::RenderHardware::VulkanDetail
     {
         if (result == VK_ERROR_DEVICE_LOST)
             throw DeviceLost("VK_ERROR_DEVICE_LOST");
+        if (result == VK_ERROR_OUT_OF_DEVICE_MEMORY || result == VK_ERROR_OUT_OF_HOST_MEMORY ||
+            result == VK_ERROR_OUT_OF_POOL_MEMORY || result == VK_ERROR_FRAGMENTED_POOL)
+            throw AllocationFailure("Vulkan allocation failed: " + std::to_string(result));
         if (result != VK_SUCCESS)
             throw std::runtime_error("Vulkan operation failed: " + std::to_string(result));
     }

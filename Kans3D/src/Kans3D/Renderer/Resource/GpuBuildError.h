@@ -1,0 +1,29 @@
+#pragma once
+#include "Kans3D/Asset/AssetError.h"
+#include "Kans3D/RHI/DeviceLost.h"
+#include <new>
+
+namespace Kans
+{
+    inline AssetError GpuBuildError(const std::exception& error)
+    {
+        if (dynamic_cast<const RenderHardware::DeviceLost*>(&error))
+            throw;
+        const bool retry = dynamic_cast<const RenderHardware::AllocationFailure*>(&error) ||
+                           dynamic_cast<const std::bad_alloc*>(&error);
+        return {retry ? AssetErrorCode::ResourceUnavailable : AssetErrorCode::InvalidData, error.what()};
+    }
+
+    template<typename Build>
+    auto TryGpuBuild(Build build) -> decltype(build())
+    {
+        try
+        {
+            return build();
+        }
+        catch (const std::exception& error)
+        {
+            return GpuBuildError(error);
+        }
+    }
+}
