@@ -16,6 +16,12 @@ namespace Kans
     };
     inline constexpr const char* GameWindowModeNames[] = {"Windowed", "Fullscreen", "WindowedFullscreen"};
 
+    struct ExportRoot
+    {
+        // Scene and folder paths are project relative. Asset is an exact product ID.
+        std::string Kind, Value;
+    };
+
     struct ProjectFile
     {
         std::map<std::string, bool> Plugins;
@@ -36,6 +42,7 @@ namespace Kans
         std::string           Name;
         uint32_t              FormatVersion = 1;
         std::filesystem::path StartupScene;
+        std::vector<ExportRoot> AlwaysInclude;
         std::filesystem::path AssetDirectory = "assets";
         std::filesystem::path CacheDirectory = "Cache";
     };

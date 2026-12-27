@@ -21,11 +21,12 @@
 #include "Kans3D/Physics/PhysicsSerialization.h"
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Project/SourceTransaction.h"
-#include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/AuthoredPrefab.h"
-#include "Kans3D/Scene/PrefabReferences.h"
+#include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/FogFields.h"
 #include "Kans3D/Scene/LightFields.h"
+#include "Kans3D/Scene/PrefabReferences.h"
+#include "Kans3D/Scene/SceneAssetReferences.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Script/ScriptEngine.h"
@@ -880,6 +881,24 @@ namespace Kans
                         ++i;
                     Require(i < 3, "Unknown cluster mode");
                     render.ClusterCulling = ClusterMode(i);
+                }
+            }
+            if (path == "Project.Export.AlwaysInclude")
+            {
+                result = J::array();
+                for (const auto& row : file.AlwaysInclude)
+                    result.push_back({{row.Kind, row.Value}});
+                if (value)
+                {
+                    Require(value->is_array(), "Always include must be a list");
+                    std::vector<ExportRoot> rows;
+                    for (const auto& row : *value)
+                    {
+                        Require(row.is_object() && row.size() == 1 && row.begin().value().is_string(),
+                                "Expected one scene, asset or folder per row");
+                        rows.push_back({row.begin().key(), row.begin().value().get<std::string>()});
+                    }
+                    file.AlwaysInclude = std::move(rows);
                 }
             }
             if (path == "Project.Physics.Gravity")
@@ -2447,6 +2466,7 @@ namespace Kans
 {"name":"describe","description":"Show one operation","access":"read","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},
 {"name":"new","description":"Start an empty scene","access":"edit","schema":{"type":"object","properties":{"scene":{"type":"string"}},"required":["scene"],"additionalProperties":false}},
 {"name":"open","description":"Load or select a scene","access":"read","schema":{"type":"object","properties":{"scene":{"type":"string"}},"required":["scene"],"additionalProperties":false}},
+{"name":"export_plan","description":"Build reached sources and list game content, sizes, warnings and errors","access":"edit","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"list","description":"List documents and unsaved state","access":"read","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"close","description":"Close current scene","access":"read","schema":{"type":"object","properties":{"discard":{"type":"boolean"}},"required":[],"additionalProperties":false}},
 {"name":"save","description":"Persist current scene","access":"edit","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
@@ -4864,6 +4884,25 @@ namespace Kans
             BuildFailed = !ScriptEngine::IsInitialized() || !error.empty();
             return error;
         };
+        if (name == "describe" && Play.IsActive() && args.value("name", "").rfind("project.", 0) == 0)
+            throw std::invalid_argument("Stop Play before inspecting project tools");
+        if (name == "export_plan")
+        {
+            Require(!Play.IsActive(), "Stop Play before planning an export");
+            Require(AssetEdits.Imports, "Open a project first");
+            for (const auto& [key, doc] : Documents)
+                Require(!doc.Dirty(), "Save or discard changes to " + key + " first");
+            Require(!AssetEdits.HasUnsavedChanges(), "Save or discard asset changes first");
+            if (!ScriptEngine::IsInitialized() && fs::is_regular_file(assembly) && Level == OperationAccess::All)
+            {
+                auto error = loadScripts();
+                Require(!BuildFailed, error);
+            }
+            auto file = FindProjectFile(Root);
+            if (auto error = std::get_if<AssetError>(&file))
+                throw std::runtime_error(error->Message);
+            return AssetEdits.Imports->ExportPlanReport(std::get<fs::path>(file));
+        }
         if (code)
         {
             if (!ScriptEngine::IsInitialized() && name == "cs_run" && !fs::is_regular_file(assembly))

@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "FontSystem.h"
+#include "ScopedFontSystem.h"
 #include <set>
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -9,8 +10,22 @@ namespace Kans
     FontSystem::FontSystem(std::filesystem::path folder) :
         m_Folder(folder.empty() ? KansFileSystem::GetFontsFolder() : std::move(folder))
     {}
+    namespace
+    {
+        thread_local FontSystem* ActiveFonts = nullptr;
+    }
+
+    ScopedFontSystem::ScopedFontSystem(const std::filesystem::path& folder) :
+        Instance(folder.empty() ? std::filesystem::path(".") : folder), Previous(ActiveFonts)
+    {
+        ActiveFonts = &Instance;
+    }
+    ScopedFontSystem::~ScopedFontSystem() { ActiveFonts = Previous; }
+
     FontSystem& FontSystem::Default()
     {
+        if (ActiveFonts)
+            return *ActiveFonts;
         static FontSystem system;
         return system;
     }

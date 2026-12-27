@@ -1,5 +1,7 @@
 #pragma once
+#include <functional>
 #include <set>
+#include <vector>
 #include "Kans3D/Asset/Asset.h"
 
 namespace YAML
@@ -12,6 +14,30 @@ namespace Kans
     class Scene;
     // Throws on cyclic aliases or excessive traversal before a document is consumed.
     void ValidateSceneGraph(const YAML::Node& document);
+    struct SceneReference
+    {
+        AssetID     ID;
+        std::string Entity, Name, Field;
+        AssetType   Type = AssetType::None;
+    };
+    using SceneReferenceVisitor = std::function<void(const SceneReference&)>;
+    struct SceneReferenceSummary
+    {
+        bool                     HasText           = false;
+        bool                     StoredScriptsOnly = false;
+        std::vector<std::string> Errors;
+    };
+    enum class SceneReferenceMode
+    {
+        Stored,
+        ValidatePrefab,
+        Export
+    };
+    SceneReferenceSummary VisitSceneReferences(const YAML::Node&            document,
+                                               const SceneReferenceVisitor& visit,
+                                               SceneReferenceMode           mode = SceneReferenceMode::Stored);
+    // Keep the derived Assets list in existing files in field order. Loading always reads Fields.
+    void VisitStoredScriptAssets(const std::string& value, const std::function<void(const std::string&)>& visit);
     // Includes scene settings, prefab overrides and generated entities. Invalid IDs are omitted.
     // Does not load assets, expand prefabs, mutate the scene or write files.
     std::set<AssetID> CollectSceneAssetReferences(const Scene& scene);

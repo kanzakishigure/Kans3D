@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/Log/Log.h"
 
 namespace Kans::Player
@@ -148,6 +149,9 @@ namespace Kans::Player
         out << "WindowMode: " << unsigned(Mode) << "\nWidth: " << Size.x << "\nHeight: " << Size.y
             << "\nMonitor: " << Monitor << "\nVSync: " << std::boolalpha << VSync << "\n";
         out.close();
-        fs::rename(temporary, file);
+        std::error_code error;
+        RenameWithRetry(temporary, file, error);
+        if (error)
+            throw fs::filesystem_error("Save player settings", temporary, file, error);
     }
 } // namespace Kans::Player

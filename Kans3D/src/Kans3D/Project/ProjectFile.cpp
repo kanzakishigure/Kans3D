@@ -92,6 +92,16 @@ namespace Kans
                     return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid plugin override " + name);
             if (project.FormatVersion > 1)
                 return ProjectYaml::Error(AssetErrorCode::UnsupportedVersion, file, "Unsupported FormatVersion");
+            for (const auto& row : project.AlwaysInclude)
+            {
+                const bool asset = row.Kind == "Asset";
+                if (row.Value.empty() ||
+                    (asset ? !AssetID::FromString(row.Value).IsValid() :
+                             ((row.Kind != "Scene" && row.Kind != "Folder" && row.Kind != "Source") ||
+                              !RelativePath(fs::u8path(row.Value)))))
+                    return ProjectYaml::Error(
+                        AssetErrorCode::InvalidData, file, "Invalid Always include entry " + row.Value);
+            }
             if (!RelativePath(project.StartupScene) || !RelativePath(project.AssetDirectory) ||
                 !RelativePath(project.CacheDirectory))
                 return ProjectYaml::Error(
@@ -153,6 +163,18 @@ namespace Kans
             project.Name = node["Name"].as<std::string>();
             if (node["FormatVersion"])
                 project.FormatVersion = node["FormatVersion"].as<uint32_t>();
+            if (const YAML::Node rows = node["AlwaysInclude"])
+            {
+                if (!rows.IsSequence())
+                    return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Always include must be a list");
+                for (const YAML::Node row : rows)
+                {
+                    if (!row.IsMap() || row.size() != 1)
+                        return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Expected one entry per row");
+                    project.AlwaysInclude.push_back(
+                        {row.begin()->first.as<std::string>(), row.begin()->second.as<std::string>()});
+                }
+            }
             if (const YAML::Node styles = node["UIStyles"])
                 for (auto entry : styles)
                 {
@@ -282,6 +304,13 @@ namespace Kans
             << project.StartupScene.generic_u8string() << YAML::Key << "AssetDirectory" << YAML::Value
             << project.AssetDirectory.generic_u8string() << YAML::Key << "CacheDirectory" << YAML::Value
             << project.CacheDirectory.generic_u8string();
+        if (!project.AlwaysInclude.empty())
+        {
+            out << YAML::Key << "AlwaysInclude" << YAML::Value << YAML::BeginSeq;
+            for (const auto& row : project.AlwaysInclude)
+                out << YAML::BeginMap << YAML::Key << row.Kind << YAML::Value << row.Value << YAML::EndMap;
+            out << YAML::EndSeq;
+        }
         if (project.MeshLod.ClusterCulling != ClusterMode::Auto || project.MeshLod.ClusterThreshold != 4 ||
             project.MeshLod.MaxShadowedSpotLights != 8 || project.MeshLod.HalfRateSpotShadows)
             out << YAML::Key << "Rendering" << YAML::Value << YAML::BeginMap

@@ -6,7 +6,6 @@
 #include "Kans3D/Asset/Product/ModelProduct.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
-#include "../../../vendor/json/single_include/nlohmann/json.hpp"
 #include "Entity.h"
 #include "SceneAssetReferences.h"
 #include "SceneSerializer.h"
@@ -214,30 +213,14 @@ namespace Kans
                         return target;
                     },
                     original != nullptr);
-                if (object.HasComponent<ScriptComponent>())
-                    for (const auto& entry : object.GetComponent<ScriptComponent>().Entries)
-                        for (const auto& field : entry.Fields)
-                        {
-                            const auto value = nlohmann::json::parse(field.second, nullptr, false);
-                            Check(!value.is_discarded(), entry.ClassName + "." + field.first + " has invalid JSON");
-                            const auto collect = [&](auto&& self, const nlohmann::json& item, unsigned level) -> void {
-                                Check(level <= 256, "Script field is too deeply nested");
-                                if (item.is_object() && item.contains("$asset"))
-                                {
-                                    const auto asset = AssetID::FromString(item.at("$asset").get<std::string>());
-                                    if (asset.IsValid() && !IsBuiltinAsset(asset))
-                                        data.Dependencies.emplace(asset, AssetType::None);
-                                }
-                                if (item.is_structured())
-                                    for (const auto& child : item)
-                                        self(self, child, level + 1);
-                            };
-                            collect(collect, value, 0);
-                        }
             }
-            for (auto asset : CollectSceneAssetReferences(doc))
-                if (!IsBuiltinAsset(asset))
-                    data.Dependencies.emplace(asset, AssetType::None);
+            VisitSceneReferences(
+                doc,
+                [&](const SceneReference& ref) {
+                    if (!IsBuiltinAsset(ref.ID))
+                        data.Dependencies.emplace(ref.ID, ref.Type);
+                },
+                SceneReferenceMode::ValidatePrefab);
             data.Hierarchy = CreateRef<ModelAsset>(std::move(hierarchy));
             data.Defaults  = scene;
             data.Document  = std::make_shared<const YAML::Node>(doc);

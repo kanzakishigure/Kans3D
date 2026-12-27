@@ -23,6 +23,7 @@ namespace Kans::CLI
     {
         constexpr auto Usage =
             "KansCLI project info <project>\n"
+            "KansCLI export plan <project>\n"
             "KansCLI assets list <project> [--type T] [--path glob]\n"
             "KansCLI assets import <project> [paths...|--all] [--force]\n"
             "KansCLI scene validate <project> <scene>\n"
@@ -363,6 +364,14 @@ namespace Kans::CLI
                          backend.Link ? &backend.Link->Name : nullptr);
                 return nullptr;
             }
+            if (command == "export" && subcommand == "plan")
+            {
+                if (args.size() != 4)
+                    throw std::invalid_argument("Expected export plan <project>");
+                usage = false;
+                Backend backend(fs::u8path(args[3]), false, access, mode);
+                return backend.Invoke(Tool::Operation, {{"name", "export_plan"}, {"args", Json::object()}});
+            }
             Tool   tool;
             size_t index = 3;
             if (command == "project" && subcommand == "info")
@@ -473,6 +482,9 @@ int main(int argc, char** argv)
         const auto result = Run(args, output, usage);
         if (!result.is_null())
             output(result);
+        if (args.size() > 2 && args[1] == "export" && args[2] == "plan" && result.contains("errors") &&
+            !result.at("errors").empty())
+            return 1;
         return result.contains("error") ? 1 : 0;
     }
     catch (const std::exception& error)

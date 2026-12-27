@@ -47,6 +47,7 @@ namespace Kans
         m_Bound = false;
         m_ProjectFile   = projectFile;
         m_SavePending   = false;
+        m_ExportPending = false;
         m_RenderPending = false;
         m_RenderStatus.clear();
         m_GamePending = false;
@@ -60,6 +61,8 @@ namespace Kans
         if (auto* project = std::get_if<ProjectFile>(&loaded))
         {
             m_UIStyles = project->UIStyles;
+            m_AlwaysInclude  = project->AlwaysInclude;
+            m_AssetFolder    = project->AssetDirectory;
             m_GameResolution = project->GameResolution;
             m_WindowMode     = int(project->WindowMode);
         }
@@ -76,6 +79,7 @@ namespace Kans
 
     void ProjectSettingsPanel::SetAssetChoices(const std::vector<EditorAssetChoice>& choices)
     {
+        m_ExportAssets = choices;
         m_HRTFs.clear();
         m_Styles.clear();
         for (const auto& choice : choices)
@@ -106,6 +110,8 @@ namespace Kans
                 m_Page = Page::Rendering;
             if (ImGui::Selectable(ICON_FA_GAMEPAD "  Game", m_Page == Page::Game))
                 m_Page = Page::Game;
+            if (ImGui::Selectable("Export", m_Page == Page::Export))
+                m_Page = Page::Export;
         }
         ImGui::EndChild();
         ImGui::SameLine();
@@ -160,6 +166,8 @@ namespace Kans
                     PropertyGrid::EndGroup();
                 }
             }
+            else if (m_Page == Page::Export)
+                DrawExport();
             else if (m_Page == Page::Game)
                 DrawGame();
             else if (m_Page == Page::Rendering)
@@ -232,14 +240,15 @@ namespace Kans
 
     bool ProjectSettingsPanel::IsDirty() const
     {
-        return m_Bound && (m_RenderPending || m_GamePending || m_Physics.IsDirty() || m_Audio.IsDirty());
+        return m_Bound &&
+               (m_RenderPending || m_ExportPending || m_GamePending || m_Physics.IsDirty() || m_Audio.IsDirty());
     }
 
     const std::string& ProjectSettingsPanel::GetStatus() const
     {
         if (m_RenderPending)
             return m_RenderStatus;
-        if (m_GamePending)
+        if (m_GamePending || m_ExportPending)
             return m_GameStatus;
         return m_Physics.IsDirty() ? m_Status : m_AudioStatus;
     }
@@ -288,6 +297,7 @@ namespace Kans
         project.DefaultAudioOcclusion = audio.DefaultOcclusion;
         project.MaxOcclusionRaysPerFrame = audio.MaxOcclusionRaysPerFrame;
         project.OcclusionStaleFrames = audio.OcclusionStaleFrames;
+        project.AlwaysInclude            = m_AlwaysInclude;
         project.UIStyles = m_UIStyles;
         project.MeshLod = KansFileSystem::GetProjectMeshLodSettings();
         project.TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
@@ -302,7 +312,7 @@ namespace Kans
         m_SavePending = false;
         if (!IsDirty())
             return true;
-        if (m_RenderPending || m_GamePending)
+        if (m_RenderPending || m_ExportPending || m_GamePending)
         {
             bool create = false;
             if (m_RecoveredDisk)
@@ -326,6 +336,8 @@ namespace Kans
                     project->MeshLod = KansFileSystem::GetProjectMeshLodSettings();
                     project->TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
                 }
+                if (m_ExportPending)
+                    project->AlwaysInclude = m_AlwaysInclude;
                 if (m_GamePending)
                 {
                     project->GameResolution = m_GameResolution;
@@ -340,10 +352,10 @@ namespace Kans
                 error = std::get<AssetError>(loaded);
             if (m_RenderPending)
                 m_RenderStatus = error ? error->Message : std::string();
-            if (m_GamePending)
+            if (m_GamePending || m_ExportPending)
                 m_GameStatus = error ? error->Message : std::string();
             if (!error)
-                m_RenderPending = m_GamePending = false;
+                m_RenderPending = m_GamePending = m_ExportPending = false;
         }
         if (m_Physics.IsDirty())
         {
@@ -360,6 +372,103 @@ namespace Kans
                 m_AudioStatus.clear();
         }
         return !IsDirty();
+    }
+
+    void ProjectSettingsPanel::DrawExport()
+    {
+        namespace fs    = std::filesystem;
+        const auto root = m_ProjectFile.parent_path();
+        ImGui::TextWrapped("The game includes the start scene and its references. Add scenes and assets loaded only by "
+                           "code here. Folders include future files.");
+        auto add = [&](const std::string& kind, const std::string& value) {
+            for (const auto& row : m_AlwaysInclude)
+                if (row.Kind == kind && row.Value == value)
+                    return;
+            m_AlwaysInclude.push_back({kind, value});
+            m_ExportPending = m_SavePending = true;
+        };
+        if (ImGui::Button("Add scene or folder"))
+            ImGui::OpenPopup("Paths");
+        if (ImGui::BeginPopup("Paths"))
+        {
+            std::error_code             error;
+            std::map<std::string, bool> paths;
+            paths[m_AssetFolder.generic_u8string()] = true;
+            for (fs::recursive_directory_iterator it(root / m_AssetFolder, error), end; !error && it != end;
+                 it.increment(error))
+            {
+                const bool folder = it->is_directory(error);
+                if (error)
+                    break;
+                if (folder || it->path().extension() == ".kans")
+                    paths[it->path().lexically_relative(root).generic_u8string()] = folder;
+            }
+            if (error)
+                ImGui::TextWrapped("%s", error.message().c_str());
+            for (const auto& [path, folder] : paths)
+                if (ImGui::Selectable((path + (folder ? "/" : "")).c_str()))
+                    add(folder ? "Folder" : "Scene", path);
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Add asset"))
+            ImGui::OpenPopup("Assets");
+        if (ImGui::BeginPopup("Assets"))
+        {
+            for (const auto& choice : m_ExportAssets)
+            {
+                auto path = choice.SourcePath.lexically_relative(root).generic_u8string();
+                ImGui::PushID(&choice);
+                if (ImGui::Selectable((path + " / " + choice.Name).c_str()))
+                {
+                    if (choice.ID.IsValid())
+                        add("Asset", choice.ID.ToString());
+                    else
+                        add("Source", path);
+                }
+                ImGui::PopID();
+            }
+            ImGui::EndPopup();
+        }
+        if (!PropertyGrid::BeginGroup("Always include"))
+            return;
+        for (size_t i = 0; i < m_AlwaysInclude.size(); ++i)
+        {
+            const auto& row  = m_AlwaysInclude[i];
+            std::string name = row.Value;
+            auto        path = root / fs::u8path(row.Value);
+            if (row.Kind == "Asset")
+            {
+                path.clear();
+                for (const auto& choice : m_ExportAssets)
+                    if (choice.ID == AssetID::FromString(row.Value))
+                    {
+                        name = choice.Name;
+                        path = choice.SourcePath;
+                        break;
+                    }
+            }
+            std::error_code error;
+            const bool exists = row.Kind == "Folder" ? fs::is_directory(path, error) : fs::is_regular_file(path, error);
+            ImGui::PushID(int(i));
+            bool remove = false;
+            if (PropertyGrid::Row(name.c_str(), row.Value.c_str(), false))
+            {
+                ImGui::TextUnformatted(exists ? row.Kind.c_str() : "Missing");
+                ImGui::SameLine();
+                remove = ImGui::SmallButton("Remove");
+            }
+            ImGui::PopID();
+            if (remove)
+            {
+                m_AlwaysInclude.erase(m_AlwaysInclude.begin() + i);
+                m_ExportPending = m_SavePending = true;
+                break;
+            }
+        }
+        if (!m_GameStatus.empty())
+            PropertyGrid::Text("Save", m_GameStatus, true);
+        PropertyGrid::EndGroup();
     }
 
     void ProjectSettingsPanel::DrawGame()

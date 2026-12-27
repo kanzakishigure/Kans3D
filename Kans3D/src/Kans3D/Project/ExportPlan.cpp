@@ -1,0 +1,395 @@
+#include "kspch.h"
+#include "ExportPlan.h"
+#include <algorithm>
+#include <deque>
+#include <yaml-cpp/yaml.h>
+#include "Kans3D/Asset/Importer/TextureSource.h"
+#include "Kans3D/Asset/Product/ModelProduct.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Asset/SourceAssetMetaSerializer.h"
+#include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Scene/Scene.h"
+#include "Kans3D/Scene/SceneAssetReferences.h"
+#include "Kans3D/Scene/SceneSerializer.h"
+#include "Kans3D/Text/ScopedFontSystem.h"
+
+namespace Kans
+{
+    namespace
+    {
+        namespace fs = std::filesystem;
+        using Path   = fs::path;
+
+        template<class T>
+        T Checked(std::variant<T, AssetError> value)
+        {
+            if (auto error = std::get_if<AssetError>(&value))
+                throw std::runtime_error(error->Message);
+            return std::get<T>(std::move(value));
+        }
+
+        bool Inside(const Path& path, const Path& root)
+        {
+            const auto relative = path.lexically_relative(root);
+            return !relative.empty() && *relative.begin() != "..";
+        }
+
+        struct Collector
+        {
+            Project&                                             Game;
+            Path                                                 Root, Resources, Fonts;
+            ExportPlan                                           Plan;
+            std::map<Path, PublishedDigest>                      Inputs;
+            std::map<Path, SourceAssetID>                        Sources;
+            std::map<SourceAssetID, std::string>                 Build, Whole;
+            std::map<AssetID, std::string>                       Reasons;
+            std::map<std::pair<AssetID, AssetType>, std::string> Expected;
+            std::deque<AssetID>                                  Pending;
+            std::set<Path>                                       Files;
+            std::set<SourceAssetID>                              Built;
+            std::string                                          Text;
+
+            void Track(const Path& file)
+            {
+                if (Inputs.count(file))
+                    return;
+                FileDigestCache cache;
+                Checked(cache.Digest(file));
+                Inputs.emplace(file, cache.Describe(file));
+            }
+
+            void Verify()
+            {
+                FileDigestCache cache;
+                for (const auto& [file, before] : Inputs)
+                {
+                    if (auto source = Sources.find(file); source != Sources.end() && Built.count(source->second))
+                        Attempt(file.u8string(), [&] {
+                            const auto current = Game.GetSourceAssetDatabase().FindByID(source->second);
+                            auto       sidecar = file;
+                            sidecar += ".kmeta";
+                            const auto disk = Checked(SourceAssetMetaSerializer::Load(sidecar, current.Path));
+                            if (disk.sourceAssetID != current.sourceAssetID ||
+                                disk.Import.Importer != current.Import.Importer ||
+                                disk.Import.Settings != current.Import.Settings ||
+                                (!Game.IsReadOnly(current.Path) && disk.LocalIDs != current.LocalIDs))
+                                throw std::runtime_error("Settings changed during export");
+                        });
+                    const auto digest = cache.Digest(file);
+                    if (const auto error = std::get_if<AssetError>(&digest))
+                        Plan.Errors.push_back(file.u8string() + " changed during export: " + error->Message);
+                    else if (std::get<std::string>(digest) != before.Digest ||
+                             !cache.Describe(file).SameVersion(before))
+                        Plan.Errors.push_back(file.u8string() + " changed during export");
+                }
+            }
+
+            template<class F>
+            void Attempt(const std::string& reason, F action)
+            {
+                try
+                {
+                    action();
+                }
+                catch (const std::exception& error)
+                {
+                    Plan.Errors.push_back(reason + ": " + error.what());
+                }
+            }
+
+            void Include(AssetID id, const std::string& reason, AssetType type = AssetType::None)
+            {
+                if (type != AssetType::None && id.IsValid())
+                    Expected.emplace(std::make_pair(id, type), reason);
+                if (!id.IsValid() || !Reasons.emplace(id, reason).second)
+                    return;
+                if (IsBuiltinAsset(id))
+                {
+                    Plan.Entries.push_back({"Builtin", id.ToString(), reason, 0, id});
+                    return;
+                }
+                Build.emplace(id.GetSourceID(), reason);
+                Pending.push_back(id);
+            }
+
+            void File(const Path& file, const std::string& kind, const std::string& path, const std::string& reason)
+            {
+                Track(file);
+                if (!Inputs.at(file).Size)
+                    throw std::runtime_error(path + " is empty");
+                Plan.Entries.push_back({kind, path, reason, Inputs.at(file).Size, {}});
+            }
+
+            void Sky(const Path& file, const std::string& path, const std::string& reason)
+            {
+                if (!Files.insert(file).second)
+                    return;
+                File(file, "Environment", path, reason);
+                TextureImportSettings settings;
+                settings.FlipY        = true;
+                settings.GenerateMips = false;
+                if (Checked(ParseTextureSource(file, settings)).Format != TexturePixelFormat::RGBA32Float)
+                    throw std::runtime_error(path + " must be a floating-point HDR image");
+            }
+
+            void References(const YAML::Node& document, const std::string& reason)
+            {
+                const auto summary = VisitSceneReferences(
+                    document,
+                    [&](const SceneReference& ref) {
+                        Include(ref.ID, reason + " > " + ref.Name + " " + ref.Entity + " " + ref.Field, ref.Type);
+                    },
+                    SceneReferenceMode::Export);
+                for (const auto& error : summary.Errors)
+                    Plan.Errors.push_back(reason + " > " + error);
+                if (Text.empty() && summary.HasText)
+                    Text = reason + " > TextComponent";
+                if (summary.StoredScriptsOnly)
+                    Plan.Warnings.push_back(
+                        "Only saved script fields were checked. Load the project scripts to check defaults.");
+            }
+
+            void SceneFile(const Path& file, const std::string& from)
+            {
+                if (!Files.insert(file).second)
+                    return;
+                const auto path   = file.lexically_relative(Root).generic_u8string();
+                const auto reason = from + " > " + path;
+                Attempt(reason, [&] {
+                    File(file, "Scene", path, from);
+                    auto document = Checked(SceneSerializer::ReadChecked(file));
+                    References(*document, reason);
+                    Checked(SceneSerializer::DeserializeNodeChecked(*document));
+                    const YAML::Node environment = (*document)["Environment"];
+                    if (!environment)
+                    {
+                        const Path sky = "Environment/sea_of_clouds_2k.hdr";
+                        Sky(Resources / sky, "Engine/" + sky.generic_string(), reason + " > Default sky");
+                    }
+                    else if (environment["Map"])
+                    {
+                        const auto map = fs::u8path(environment["Map"].as<std::string>());
+                        if (map.empty())
+                            return;
+                        if (map.has_root_path() || !Inside(fs::weakly_canonical(Root / map), fs::canonical(Root)))
+                            throw std::runtime_error("Environment.Map is outside the project");
+                        Sky((Root / map).lexically_normal(), map.generic_u8string(), reason + " > Environment.Map");
+                    }
+                });
+            }
+
+            void Source(const Path& path, const std::string& reason)
+            {
+                auto found = Sources.find(path);
+                if (found == Sources.end())
+                    throw std::runtime_error("Missing source " + path.u8string());
+                Build.emplace(found->second, reason);
+                Whole.emplace(found->second, reason);
+            }
+
+            void Roots(const ProjectFile& settings, const ImporterRegistry& importers)
+            {
+                for (const auto& source : Game.GetSourceAssetDatabase().GetAllSources())
+                    if (source.Exists)
+                        Sources.emplace(Game.ResolveSourcePath(source.Path).lexically_normal(), source.sourceAssetID);
+                if (settings.StartupScene.empty())
+                    Plan.Errors.push_back("Choose a start scene");
+                else
+                {
+                    const auto start = (Root / settings.StartupScene).lexically_normal();
+                    if (!Inside(fs::weakly_canonical(start), fs::canonical(Root)))
+                        Plan.Errors.push_back("Start scene outside the project: " +
+                                              settings.StartupScene.generic_u8string());
+                    else
+                        SceneFile(start, "Start scene");
+                }
+                Include(settings.AudioBusLayout, "Project > Audio bus layout", AssetType::AudioBusLayout);
+                Include(settings.AudioHRTF, "Project > HRTF", AssetType::AudioHRTF);
+                for (const auto& [name, id] : settings.UIStyles)
+                    Include(id, "Project > Default style > " + name, AssetType::UIStyle);
+                for (const auto& row : settings.AlwaysInclude)
+                {
+                    const auto reason = "Always include > " + row.Value;
+                    Attempt(reason, [&] {
+                        if (row.Kind == "Asset")
+                            return Include(AssetID::FromString(row.Value), reason);
+                        const auto path = (Root / fs::u8path(row.Value)).lexically_normal();
+                        if (!Inside(fs::weakly_canonical(path), fs::canonical(Root)))
+                            throw std::runtime_error("Outside the project");
+                        if (row.Kind == "Scene")
+                            return SceneFile(path, "Always include");
+                        if (row.Kind == "Source")
+                            return Source(path, reason);
+                        if (!fs::is_directory(path))
+                            throw std::runtime_error("Missing folder");
+                        std::set<Path> scenes;
+                        for (const auto& item : fs::recursive_directory_iterator(path))
+                            if (item.is_regular_file() && !item.is_symlink() && item.path().extension() == ".kans")
+                                scenes.insert(item.path());
+                        for (const auto& scene : scenes)
+                            SceneFile(scene, reason);
+                        for (const auto& [file, id] : Sources)
+                            if (Inside(file, path) && file.extension() != ".kans" &&
+                                std::holds_alternative<RegisteredImporter>(importers.Resolve(
+                                    file, Game.GetSourceAssetDatabase().FindByID(id).Import.Importer)))
+                                Source(file, reason + " > " + file.lexically_relative(Root).generic_u8string());
+                        for (const auto& [name, error] : Game.GetScanFailures())
+                            if (Inside(Game.GetConfig().AssetDirectory / fs::u8path(name), path))
+                                Plan.Errors.push_back(reason + " > " + name + ": " + error.Message);
+                    });
+                }
+            }
+
+            // Runtime mesh views use the old part ID, but storage belongs to the grouped mesh.
+            bool MeshView(AssetID id, const std::string& reason, const std::string& target)
+            {
+                if (!Expected.count({id, AssetType::StaticMesh}) || !Built.count(id.GetSourceID()))
+                    return false;
+                const auto build = Game.GetProductStore().FindBuild(id.GetSourceID(), target);
+                if (!build)
+                    return false;
+                for (const auto& product : build->Products)
+                {
+                    if (product.Metadata.Type != AssetType::Model)
+                        continue;
+                    const auto bytes = Checked(ReadRegisteredProduct(Game.GetProductDirectory(), product));
+                    const auto model = Checked(DecodeModelProduct(bytes.data(), bytes.size()));
+                    for (const auto& section : model.SectionIdentities)
+                        if (section.OldMesh == id && section.Mesh != id)
+                        {
+                            Include(product.Metadata.assetID, reason + " > Model for mesh part");
+                            Include(section.Mesh, reason + " > Mesh for part", AssetType::StaticMesh);
+                            return true;
+                        }
+                }
+                return false;
+            }
+
+            void Products(const ImporterRegistry& importers, AssetBuildOptions options)
+            {
+                options.TrackInput = [&](const Path& file) {
+                    if (Inputs.count(file))
+                        return;
+                    Track(file);
+                    if (file.extension() == ".prefab")
+                    {
+                        const auto source = Sources.at(file);
+                        const auto name   = Game.GetSourceAssetDatabase().FindByID(source).Path.ToString();
+                        const auto from   = Build.find(source);
+                        References(*Checked(SceneSerializer::ReadChecked(file)),
+                                   from == Build.end() ? name : from->second + " > " + name);
+                    }
+                };
+                std::set<SourceAssetID> done;
+                auto                    buildReached = [&] {
+                    for (;;)
+                    {
+                        std::vector<SourceAssetID> selected;
+                        for (const auto& [source, reason] : Build)
+                            if (done.insert(source).second)
+                                selected.push_back(source);
+                        if (selected.empty())
+                            break;
+                        Project::BuildReport report;
+                        auto                 results = Game.BuildAssets(selected, options, importers, &report);
+                        for (size_t i = 0; i < results.size(); ++i)
+                            if (auto error = std::get_if<AssetError>(&results[i]))
+                                Plan.Errors.push_back(Build.at(selected[i]) + ": " + error->Message);
+                        for (const auto& result : report.Built)
+                        {
+                            done.insert(result.Source);
+                            Built.insert(result.Source);
+                            Plan.Warnings.insert(Plan.Warnings.end(), result.Warnings.begin(), result.Warnings.end());
+                        }
+                    }
+                    Plan.Registry = Game.GetRuntimeAssetRegistry();
+                };
+                buildReached();
+                for (const auto& [source, reason] : Whole)
+                    if (Built.count(source))
+                        if (const auto build = Game.GetProductStore().FindBuild(source, options.Target))
+                            for (const auto& product : build->Products)
+                                Include(product.Metadata.assetID, reason);
+                while (!Pending.empty())
+                {
+                    const auto id = Pending.front();
+                    Pending.pop_front();
+                    const auto& reason = Reasons.at(id);
+                    // A plugin can publish a runtime edge that was not a build input.
+                    if (!done.count(id.GetSourceID()))
+                        buildReached();
+                    const auto record = Plan.Registry->Find(id, options.Target);
+                    if (!record || !Built.count(id.GetSourceID()))
+                    {
+                        Attempt(reason, [&] {
+                            if (!MeshView(id, reason, options.Target))
+                                Plan.Errors.push_back(reason + ": Missing asset " + id.ToString());
+                        });
+                        continue;
+                    }
+                    auto       source = Game.GetSourceAssetDatabase().FindByID(id.GetSourceID());
+                    auto       path   = source.Path.ToString();
+                    const auto type   = record->Metadata.Type;
+                    Plan.Entries.push_back({AssetTypeName(type), path, reason, record->Location.ByteSize, id});
+                    if (Text.empty() && (type == AssetType::UI || type == AssetType::Font))
+                        Text = reason + " > " + path;
+                    for (auto dependency : record->Metadata.Dependencies)
+                        Include(dependency, reason + " > " + path);
+                    Attempt(reason + " > " + path,
+                            [&] { Checked(ReadRegisteredProduct(Game.GetProductDirectory(), *record)); });
+                }
+                for (const auto& [key, reason] : Expected)
+                {
+                    const auto record = Plan.Registry->Find(key.first, options.Target);
+                    if (!record && !IsBuiltinAsset(key.first))
+                        continue;
+                    const auto actual = record                               ? record->Metadata.Type :
+                                        key.first == SixWaySmokeMaterialID() ? AssetType::Material :
+                                                                               AssetType::Shader;
+                    if (actual == key.second || (key.second == AssetType::Model && actual == AssetType::Prefab))
+                        continue;
+                    Plan.Errors.push_back(reason + ": Expected " + AssetTypeName(key.second) + ", found " +
+                                          AssetTypeName(actual) + " " + key.first.ToString());
+                }
+            }
+        };
+    } // namespace
+
+    ExportPlan PlanExport(Project&                                               project,
+                          const std::filesystem::path&                           projectFile,
+                          const std::filesystem::path&                           resources,
+                          const std::filesystem::path&                           fonts,
+                          const std::function<void(const AssetSourceProgress&)>& progress)
+    {
+        ScopedFontSystem sceneFonts(fonts);
+        Collector        collector {project, project.GetConfig().RootDirectory, resources, fonts};
+        collector.Attempt("Export", [&] {
+            collector.Track(projectFile);
+            auto settings = Checked(LoadProjectFile(projectFile));
+            Checked(project.RefreshAssets());
+            auto importers = Checked(project.GetPluginHost().CreateImporters());
+            collector.Roots(settings, importers);
+            AssetBuildOptions options;
+            options.Target         = "vulkan12";
+            options.SourceProgress = progress;
+            collector.Products(importers, options);
+            if (!collector.Text.empty())
+                for (const auto* name : {"Roboto/Roboto-Regular.ttf", "NotoSansCJK/NotoSansCJK-Regular.ttc"})
+                    collector.Attempt(collector.Text, [&] {
+                        collector.File(
+                            fonts / name, "Fallback font", std::string("Engine/Fonts/") + name, collector.Text);
+                    });
+        });
+        collector.Verify();
+        auto& plan = collector.Plan;
+        std::sort(plan.Entries.begin(), plan.Entries.end(), [](const ExportEntry& left, const ExportEntry& right) {
+            return std::tie(left.Kind, left.Path, left.ID) < std::tie(right.Kind, right.Path, right.ID);
+        });
+        for (auto* messages : {&plan.Errors, &plan.Warnings})
+        {
+            std::sort(messages->begin(), messages->end());
+            messages->erase(std::unique(messages->begin(), messages->end()), messages->end());
+        }
+        return std::move(plan);
+    }
+} // namespace Kans

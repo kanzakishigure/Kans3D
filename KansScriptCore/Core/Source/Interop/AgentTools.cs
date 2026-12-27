@@ -27,15 +27,33 @@ namespace Kans.Editor
         {
             lock (Messages)
             {
+                if (pending.Length != 0)
+                {
+                    Messages.Add((JsonNode)pending.ToString());
+                    pending.Clear();
+                }
                 handle = 0;
                 Dispatch = null;
             }
         }
+        private readonly StringBuilder pending = new();
         private int logged;
         internal void ConsoleText(string? text)
         {
             lock (Messages)
-                if (handle != 0 && text != null) Log(text);
+            {
+                if (handle == 0 || text == null) return;
+                if ((logged += text.Length) > 1048576) throw new InvalidOperationException("Log exceeds the editor reply limit");
+                foreach (char ch in text)
+                {
+                    if (ch != '\n') pending.Append(ch);
+                    else
+                    {
+                        Messages.Add((JsonNode)pending.ToString().TrimEnd('\r'));
+                        pending.Clear();
+                    }
+                }
+            }
         }
         internal JsonArray Messages { get; } = new();
         public void Log(string message)

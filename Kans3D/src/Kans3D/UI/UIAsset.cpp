@@ -964,23 +964,6 @@ namespace Kans
                         visit(w.Children);
                         continue;
                     }
-                // Conservative inventory when the referenced source is unavailable.
-                if (w.Type == UIWidgetType::UIInstance && w.Properties["Overrides"])
-                    for (auto p : w.Properties["Overrides"])
-                    {
-                        if (p.second.IsMap())
-                        {
-                            CollectStates(out, p.second);
-                            for (const auto& icon : p.second)
-                                if (icon.second.IsScalar())
-                                    AddReference(out, AssetID::FromString(icon.second.Scalar()), AssetType::Texture);
-                        }
-                        else if (p.second.IsScalar())
-                        {
-                            auto id = AssetID::FromString(p.second.Scalar());
-                            AddReference(out, id, AssetType::None);
-                        }
-                    }
                 visit(w.Children);
             }
         };

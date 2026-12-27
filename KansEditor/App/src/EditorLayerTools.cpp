@@ -569,7 +569,10 @@ namespace Kans
                 const bool code  = op.rfind("project.", 0) == 0 || op == "cs_run";
                 if (code && !user.FullAccess)
                     throw std::runtime_error("Running code requires --access all");
-                if (code && m_Play.IsActive())
+                if (op == "cs_run" && args.contains("timeoutMs") && args.at("timeoutMs") > 60000)
+                    throw std::invalid_argument("timeoutMs is limited to 60000 (60 seconds) in the editor");
+                if ((code || (op == "describe" && args.value("name", "").rfind("project.", 0) == 0)) &&
+                    m_Play.IsActive())
                     throw std::runtime_error("Stop Play before running editor code");
                 if (op == "cs_run" && (!args.contains("code") || !args.at("code").is_string() ||
                                        args.at("code").get_ref<const std::string&>().find('\0') != std::string::npos))
@@ -602,8 +605,9 @@ namespace Kans
                 row.Read   = read;
                 m_WorkTime = ImGui::GetTime();
                 EditorLink::Authorize(user.Access, !read, false, false, 0, elapsed);
-                if (!read && (!m_Recovery.empty() || m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs() ||
-                              m_SceneFileDialog.IsOpen()))
+                if (!read && !(op == "export_plan" && user.Pending->contains("asked")) &&
+                    (!m_Recovery.empty() || m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs() ||
+                     m_SceneFileDialog.IsOpen()))
                     throw std::runtime_error("Finish the open dialog first.");
                 if (!read && (m_SceneOpen.IsOpening() || m_OpeningScene || m_TimelinePanel.IsPreviewing()))
                     throw std::runtime_error("Scene busy");
@@ -615,7 +619,8 @@ namespace Kans
                                           return step.is_object() && step.value("op", "") == "place";
                                       }));
                 const bool assetEdit = code || AssetDocuments::Handles(op, args) || SceneOperations::IsUIFile(op);
-                if (m_AssetImports && (placesModel || assetEdit || op == "assets_import" || op == "assets_list"))
+                if (m_AssetImports &&
+                    (placesModel || assetEdit || op == "export_plan" || op == "assets_import" || op == "assets_list"))
                 {
                     auto snapshot = m_AssetImports->GetSnapshot();
                     if (auto* error = std::get_if<AssetError>(&snapshot))
@@ -765,7 +770,36 @@ namespace Kans
                     m_Question = 0;
                 auto before = m_History.UndoStamp();
                 J    result = J::object();
-                if (assetEdit)
+                if (op == "export_plan")
+                {
+                    if (!m_AssetImports || m_Play.IsActive())
+                        throw std::runtime_error("Stop Play and open a project first");
+                    if (!args.empty())
+                        throw std::invalid_argument("export_plan takes no arguments");
+                    auto& pending = *user.Pending;
+                    if (!pending.contains("asked"))
+                    {
+                        if (!m_Recovery.empty() || m_Question || m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs())
+                            throw std::runtime_error("Finish the open dialog first");
+                        pending["asked"] = true;
+                        CommitSceneEdits();
+                        auto documents = DirtyDocuments();
+                        // Declining a save cancels the plan and leaves the working copy open.
+                        for (auto& document : documents)
+                            document.Discard = [] { return false; };
+                        ConfirmListed(
+                            std::move(documents), "planning an export", [request = std::weak_ptr<J>(user.Pending)] {
+                                if (auto reply = request.lock())
+                                    (*reply)["ready"] = true;
+                            });
+                    }
+                    if (m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs())
+                        return J(J::value_t::discarded);
+                    if (!pending.contains("ready") || !DirtyDocuments().empty())
+                        throw std::runtime_error("Export plan cancelled");
+                    result = m_AssetImports->ExportPlanReport(m_ProjectFile);
+                }
+                else if (assetEdit)
                 {
                     if (!m_AssetImports)
                         throw std::runtime_error("Asset service unavailable");

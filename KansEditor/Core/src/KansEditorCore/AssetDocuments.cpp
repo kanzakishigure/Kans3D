@@ -10,6 +10,7 @@
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/PathResolution.h"
+#include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Core/Utilities/YamlFields.h"
 #include "Kans3D/Project/ModelMaterialOperations.h"
 #include "Kans3D/Project/SourceTransaction.h"
@@ -1259,7 +1260,7 @@ namespace Kans
             struct Delta
             {
                 Path        File;
-                std::string Expected, Replacement;
+                std::string Expected, Replacement, Disk;
             };
             std::vector<Delta> deltas;
             for (auto& [file, entry] : drafts.Entries)
@@ -1268,21 +1269,37 @@ namespace Kans
                 Require(target && target->Revision() == entry.Revision,
                         "Asset changed. Read " + entry.PathName + " again");
                 if (target->Current != entry.Draft.Current)
-                    deltas.push_back({file, target->Current, std::move(entry.Draft.Current)});
+                    deltas.push_back({file, target->Current, std::move(entry.Draft.Current), target->Disk});
             }
             std::function<void()> swapAssets;
             if (!deltas.empty())
             {
-                swapAssets = [this, deltas = std::move(deltas)]() mutable {
+                swapAssets = [this, deltas = std::move(deltas), initial = true]() mutable {
                     std::vector<AssetDocument*> targets;
-                    for (auto& delta : deltas)
+                    std::string                 skipped;
+                    for (auto it = deltas.begin(); it != deltas.end();)
                     {
-                        auto* doc = Panel ? Panel(delta.File, false) : WorkingCopy(delta.File, false);
-                        Require(doc && !doc->UserEdited && !doc->Timeline && doc->Current == delta.Expected &&
-                                    doc->Disk == ReadSource(delta.File),
-                                "Asset changed. Read " + delta.File.u8string() + " again");
-                        targets.push_back(doc);
+                        auto& delta = *it;
+                        try
+                        {
+                            auto* doc = Panel ? Panel(delta.File, false) : WorkingCopy(delta.File, false);
+                            Require(doc && !doc->UserEdited && !doc->Timeline && doc->Current == delta.Expected &&
+                                        doc->Disk == delta.Disk && delta.Disk == ReadSource(delta.File),
+                                    "Asset changed or closed");
+                            targets.push_back(doc);
+                            ++it;
+                        }
+                        catch (const std::exception& error)
+                        {
+                            if (initial)
+                                throw std::runtime_error(delta.File.u8string() + ": " + error.what());
+                            skipped += " " + delta.File.u8string() + " (" + error.what() + ")";
+                            it = deltas.erase(it);
+                        }
                     }
+                    initial = false;
+                    if (!skipped.empty() && Log::GetCoreLogger())
+                        CORE_WARN("Left these assets unchanged: {}", skipped);
                     for (size_t i = 0; i < targets.size(); ++i)
                     {
                         targets[i]->Current = deltas[i].Replacement;

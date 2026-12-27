@@ -418,7 +418,8 @@ namespace Kans
                     deferred = p.Order;
                     continue;
                 }
-                p.Out = EncodeResult(result);
+                // A project inventory can exceed the interactive tools' reply budget.
+                p.Out = r["op"] == "export_plan" ? Json {{"result", std::move(result)}}.dump() : EncodeResult(result);
             }
             catch (const std::exception& e)
             {
@@ -482,9 +483,9 @@ namespace Kans
         if (request.size() > Limit)
             throw std::runtime_error("Editor request exceeds 1 MiB");
         // Asset requests can wait for imports to publish. Create and save also start an import.
-        const int  seconds  = op == "test_run"             ? 3600 :
-                              op == "cs_run"               ? 180 + args.value("timeoutMs", 10000) / 1000 :
-                              op.rfind("project.", 0) == 0 ? 180 :
+        const int  seconds  = (op == "test_run" || op == "export_plan")                             ? 3600 :
+                              op == "cs_run"                                                        ? 240 :
+                              op.rfind("project.", 0) == 0                                          ? 180 :
                               (args.contains("asset") || (op == "create" && args.contains("path"))) ? 180 :
                               op == "assets_import" || op == "assets_list" || op == "place" || op == "render_frame" ||
                                     op == "script_build" ?
@@ -555,7 +556,7 @@ namespace Kans
         {
             char buf[16384];
             response.append(buf, transfer(buf, sizeof(buf), false));
-            if (response.size() > Limit)
+            if (op != "export_plan" && response.size() > Limit)
                 throw std::runtime_error("Editor response too large");
         }
         auto row = Json::parse(response);

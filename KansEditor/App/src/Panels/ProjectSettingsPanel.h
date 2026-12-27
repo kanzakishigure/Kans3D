@@ -2,10 +2,11 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <filesystem>
-#include <map>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
+#include "Kans3D/Project/ProjectFile.h"
 #include "KansEditorCore/Audio/AudioSpatialEditing.h"
 #include "KansEditorCore/EditorAssetChoice.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
@@ -30,7 +31,8 @@ namespace Kans
             Audio,
             Rendering,
             Game,
-            UI
+            UI,
+            Export
         };
 
         // Reads the settings of `projectFile`; empty unbinds.
@@ -72,6 +74,12 @@ namespace Kans
         void DrawAudio();
         void DrawCollisionMatrix(PhysicsSettings& settings, bool& changed);
         void DrawGame();
+        void DrawExport();
+
+        std::vector<ExportRoot>        m_AlwaysInclude;
+        std::vector<EditorAssetChoice> m_ExportAssets;
+        std::filesystem::path          m_AssetFolder;
+        bool                           m_ExportPending = false;
 
         PhysicsEditing::ProjectPhysicsSettings                              m_Physics;
         AudioSpatialEditing::ProjectAudioSettings                           m_Audio;

@@ -142,7 +142,14 @@ public static unsafe partial class Host
             binary = File.ReadAllBytes(Path.Combine(directory, "run.dll"));
             symbols = File.ReadAllBytes(Path.Combine(directory, "run.pdb"));
         }
-        finally { Directory.Delete(directory, true); }
+        finally
+        {
+            try { Directory.Delete(directory, true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning($"Cannot remove {directory}: {ex.Message}");
+            }
+        }
 
         var loader = new SnippetContext(s_Assembly, s_Context);
         snippetContexts.RemoveAll(item => !item.IsAlive);

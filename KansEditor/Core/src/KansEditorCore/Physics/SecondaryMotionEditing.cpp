@@ -1,6 +1,4 @@
 #include "KansEditorCore/Physics/SecondaryMotionEditing.h"
-#include "KansEditorCore/AssetDocuments.h"
-#include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -10,10 +8,13 @@
 #include <set>
 #include <sstream>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
 #include "Kans3D/Renderer/DebugDraw.h"
 #include "Kans3D/Scene/Scene.h"
+#include "KansEditorCore/AssetDocuments.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 
 namespace Kans::SecondaryMotionEditing
 {
@@ -1146,7 +1147,7 @@ namespace Kans::SecondaryMotionEditing
         // A case-only rename on a case-insensitive file system is the same file.
         if (std::filesystem::exists(target, ec) && !std::filesystem::equivalent(target, preset.File, ec))
             return Error(AssetErrorCode::DuplicatePath, target.filename().u8string() + " already exists");
-        std::filesystem::rename(preset.File, target, ec);
+        RenameWithRetry(preset.File, target, ec);
         if (ec)
             return Error(AssetErrorCode::IoError, "Cannot rename " + preset.File.filename().u8string());
         return std::nullopt;

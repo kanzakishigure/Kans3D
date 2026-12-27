@@ -1,5 +1,6 @@
 #include "SceneQueries.h"
 #include "Kans3D/Renderer/UIPreviewRenderer.h"
+#include "Kans3D/Scene/SceneAssetReferences.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
 #include "Kans3D/UI/StringTable.h"
 #include "Kans3D/UI/UIInstance.h"
@@ -244,6 +245,7 @@ namespace Kans::SceneQueries
             };
             check(check, id, field);
         };
+        VisitSceneReferences(document, [&](const SceneReference& ref) { assetIssue(ref.ID, ref.Entity, ref.Field); });
         const auto visit = [&](const auto&        self,
                                const YAML::Node&  node,
                                const std::string& entity,
@@ -272,9 +274,6 @@ namespace Kans::SceneQueries
                     self(self, node[index], entity, component, field + "[" + std::to_string(index) + "]", key, binding);
             else if (node.IsScalar())
             {
-                const auto asset = AssetID::FromString(node.Scalar());
-                if (asset.IsValid())
-                    assetIssue(asset, entity, field);
                 if (binding || SceneOperations::EntityReference(field))
                 {
                     const auto id = node.as<uint64_t>(0);

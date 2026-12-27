@@ -161,6 +161,8 @@ namespace Kans
         };
         std::string             CreateMenu;
         std::vector<CreateItem> CreateItems;
+        // Dot-separated YAML keys. A sequence at any key repeats the remaining path.
+        std::vector<std::string> AssetFields;
     };
 
     class ComponentRegistry

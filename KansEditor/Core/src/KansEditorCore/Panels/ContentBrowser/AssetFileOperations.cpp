@@ -101,9 +101,9 @@ namespace Kans::Browser
             }
         // Folders keep the sidecars next to their files; a rescan then finds every
         // source at its new path with the same identity.
-        fs::rename(from, to, error);
+        RenameWithRetry(from, to, error);
         if (!error && !fs::is_directory(to) && fs::exists(Sidecar(from)))
-            fs::rename(Sidecar(from), Sidecar(to), error);
+            RenameWithRetry(Sidecar(from), Sidecar(to), error);
         if (error)
             return Failure(AssetErrorCode::IoError, "Cannot move " + from.filename().u8string() + ": " + error.message());
         if (Moved)

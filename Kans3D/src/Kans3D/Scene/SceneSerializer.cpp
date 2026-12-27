@@ -215,23 +215,7 @@ namespace Kans
                     item["Fields"][key] = value;
                     if (value.find("$asset") == std::string::npos)
                         continue;
-                    // Materialize typed script asset envelopes for the project scanner.
-                    const auto collect = [&](auto&& self, const YAML::Node& node) -> void {
-                        if (node.IsMap())
-                        {
-                            if (auto asset = node["$asset"]; asset && asset.IsScalar() &&
-                                AssetID::FromString(asset.Scalar()).IsValid())
-                                item["Assets"].push_back(asset.Scalar());
-                            for (const auto& pair : node)
-                                self(self, pair.second);
-                        }
-                        else if (node.IsSequence())
-                            for (const auto& child : node)
-                                self(self, child);
-                    };
-                    const YAML::Node field = YAML::Load(value);
-                    ValidateSceneGraph(field);
-                    collect(collect, field);
+                    VisitStoredScriptAssets(value, [&](const std::string& text) { item["Assets"].push_back(text); });
                 }
                 list.push_back(item);
             }

@@ -281,7 +281,7 @@ namespace Kans
                 for (const auto& [file, id] : inputs.SourceInputs)
                     visit(id, file);
             };
-            if (previous)
+            if (previous && !options.TrackInput)
                 visitFiles([&](SourceAssetID id, const fs::path& file) {
                     const auto found = previous->Files.find(id);
                     if (found != previous->Files.end())
@@ -392,7 +392,8 @@ namespace Kans
                 }
 
             // Publishing Products of a half-edited source would mix versions.
-            auto after = DigestSources(inputs, digests);
+            FileDigestCache verification;
+            auto            after = DigestSources(inputs, options.TrackInput ? verification : digests);
             if (auto* error = std::get_if<AssetError>(&after))
                 return std::move(*error);
             const auto& afterDigests = std::get<std::vector<SourceFingerprintInput>>(after);

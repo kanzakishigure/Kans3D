@@ -3,6 +3,7 @@
 #include <set>
 #include <vector>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Scene/Entity.h"
 #ifdef _WIN32
@@ -178,18 +179,9 @@ namespace Kans
             output.flush();
             const bool written = output.good();
             output.close();
-            if (written && !output.fail())
-            {
-#ifdef _WIN32
-                if (MoveFileExW(temporary.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-                    return true;
-#else
-                std::error_code ec;
-                std::filesystem::rename(temporary, file, ec);
-                if (!ec)
-                    return true;
-#endif
-            }
+            if (written && !output.fail() &&
+                std::holds_alternative<std::monostate>(ReplaceProductCatalog(temporary, file)))
+                return true;
         }
         catch (const std::exception&)
         {}

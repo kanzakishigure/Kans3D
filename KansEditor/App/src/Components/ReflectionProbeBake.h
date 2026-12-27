@@ -53,7 +53,7 @@ namespace Kans::ProbeBake
         if (auto error = std::get_if<AssetError>(&result))
             throw std::runtime_error(error->Message);
         std::error_code error;
-        fs::rename(staging, path, error);
+        RenameWithRetry(staging, path, error);
         if (error)
         {
             fs::remove(staging);

@@ -136,7 +136,7 @@ namespace Kans
                     if (!std::filesystem::exists(std::filesystem::symlink_status(path, status)) && !status)
                     {
                         std::error_code moved;
-                        std::filesystem::rename(staged.Path, path, moved);
+                        RenameWithRetry(staged.Path, path, moved);
                         if (moved)
                             return AssetError {AssetErrorCode::IoError, moved.message()};
                         staged.Written = false;

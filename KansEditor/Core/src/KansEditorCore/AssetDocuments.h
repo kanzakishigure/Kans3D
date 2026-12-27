@@ -94,6 +94,13 @@ namespace Kans
                                      const Json&        args,
                                      bool               fullAccess,
                                      bool               playing);
+        bool                 HasUnsavedChanges() const
+        {
+            for (const auto& document : Documents)
+                if (document.second.Dirty())
+                    return true;
+            return false;
+        }
         const AssetDocument* Find(const Path& file) const;
         AssetDocument*       WorkingCopy(const Path& file, bool editing)
         {

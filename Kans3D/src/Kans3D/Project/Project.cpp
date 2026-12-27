@@ -6,6 +6,7 @@
 #include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/SourceAssetDatabaseSerializer.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
+#include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/PathResolution.h"
 #include "Kans3D/UI/Import/UIImporter.h"
 #include "ProjectFile.h"
@@ -149,6 +150,8 @@ namespace Kans
                                    "Source " + (metadata.IsValid() ? metadata.Path.ToString() + " " : std::string()) +
                                        id.ToString() + " is unknown or Missing"};
             const auto file     = project.SourceFile(metadata);
+            if (Options.TrackInput)
+                Options.TrackInput(file);
             auto       selected = Importers.Resolve(file, metadata.Import.Importer);
             if (auto* error = std::get_if<AssetError>(&selected))
                 return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
@@ -162,7 +165,7 @@ namespace Kans
                 if (metadata.Path.ToString().rfind(prefix + "/", 0) == 0)
                     inputs.AssetRoot = directory;
             inputs.Importer = std::get<RegisteredImporter>(std::move(selected));
-            if (inputs.Importer.Name == "ModelImporter" && !Options.Force)
+            if (inputs.Importer.Name == "ModelImporter" && !Options.Force && !Options.TrackInput)
                 if (auto cached = CachedModel(project, inputs))
                     return Prepared {std::move(inputs), std::move(*cached)};
             ImportContext discovery;
@@ -176,9 +179,12 @@ namespace Kans
             auto        discovered       = ui ? ui->DiscoverInputs(discovery,
                                                                    [&](SourceAssetID source) {
                                                           auto child = project.m_SourceAssetDatabase.FindByID(source);
-                                                          return child.IsValid() && child.Exists ?
-                                                                     project.SourceFile(child) :
-                                                                     fs::path();
+                                                          if (!child.IsValid() || !child.Exists)
+                                                              return fs::path();
+                                                          auto path = project.SourceFile(child);
+                                                          if (Options.TrackInput)
+                                                              Options.TrackInput(path);
+                                                          return path;
                                                                    }) :
                                                 inputs.Importer.Importer->DiscoverInputs(discovery);
             if (auto* error = std::get_if<AssetError>(&discovered))
@@ -1054,7 +1060,10 @@ namespace Kans
                 {id, metadata.Path.ToString(), session.Completed.size(), session.Tracked.size(), false, {}});
         auto options           = session.Options;
         options.Force          = options.Force && session.Selected.count(id);
-        options.VerifyProducts = options.VerifyProducts && session.Selected.count(id);
+        options.VerifyProducts = options.TrackInput || (options.VerifyProducts && session.Selected.count(id));
+        if (options.TrackInput)
+            for (const auto& [file, source] : inputs.SourceInputs)
+                options.TrackInput(file);
         if (inputs.Importer.Name == "ModelImporter")
         {
             auto& bindings    = inputs.Bindings.emplace();
@@ -1063,8 +1072,13 @@ namespace Kans
                 bindings.TextureSettings.emplace(
                     file.lexically_relative(inputs.SourceFile.parent_path()).generic_u8string(), settings);
         }
-        auto built             = AssetBuildService::Build(
-            inputs, options, *m_ProductStore, m_Digests, m_Config.CacheDirectory / "ImportWork", &session.UpdatedFiles);
+        FileDigestCache fresh;
+        auto            built = AssetBuildService::Build(inputs,
+                                              options,
+                                              *m_ProductStore,
+                                              options.TrackInput ? fresh : m_Digests,
+                                              m_Config.CacheDirectory / "ImportWork",
+                                              &session.UpdatedFiles);
         if (auto* error = std::get_if<AssetError>(&built))
             return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
         auto& result = std::get<AssetBuildResult>(built);
@@ -1223,14 +1237,14 @@ namespace Kans
             if (auto* failure = std::get_if<AssetError>(&written))
                 return std::move(*failure);
         }
-        fs::rename(from, to, error);
+        RenameWithRetry(from, to, error);
         if (!error)
         {
-            fs::rename(Sidecar(from), Sidecar(to), error);
+            RenameWithRetry(Sidecar(from), Sidecar(to), error);
             if (error)
             {
                 std::error_code rollback;
-                fs::rename(to, from, rollback);
+                RenameWithRetry(to, from, rollback);
                 if (rollback)
                     return AssetError {AssetErrorCode::IoError,
                                        "Cannot restore " + from.u8string() + ": " + rollback.message() +
@@ -1293,7 +1307,12 @@ namespace Kans
             if (expected.IsValid() && expected != std::get<SourceAssetMetadata>(loaded).sourceAssetID)
                 throw std::runtime_error("The source ID changed for " + fromPath.ToString());
             if (moved && !atDestination)
-                fs::rename(Sidecar(from), Sidecar(to));
+            {
+                std::error_code error;
+                RenameWithRetry(Sidecar(from), Sidecar(to), error);
+                if (error)
+                    throw fs::filesystem_error("Recover source settings", Sidecar(from), Sidecar(to), error);
+            }
             excluded.clear();
             fs::remove(journal);
             return std::monostate {};

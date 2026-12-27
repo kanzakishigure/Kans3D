@@ -159,16 +159,39 @@ namespace Kans
         return std::monostate {};
     }
 
+    void RenameWithRetry(const std::filesystem::path& from,
+                         const std::filesystem::path& to,
+                         std::error_code&             error,
+                         bool                         durable)
+    {
+#ifdef _WIN32
+        const auto deadline = GetTickCount64() + 2000;
+        while (
+            !MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | (durable ? MOVEFILE_WRITE_THROUGH : 0)))
+        {
+            const auto code = GetLastError();
+            error           = std::error_code(code, std::system_category());
+            if ((code != ERROR_ACCESS_DENIED && code != ERROR_SHARING_VIOLATION) || GetTickCount64() >= deadline)
+                return;
+            const auto attributes = GetFileAttributesW(to.c_str());
+            if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_READONLY))
+                return;
+            Sleep(25);
+        }
+        error.clear();
+#else
+        (void)durable;
+        std::filesystem::rename(from, to, error);
+#endif
+    }
+
     std::variant<std::monostate, AssetError> ReplaceProductCatalog(const std::filesystem::path& temporary,
                                                                    const std::filesystem::path& destination)
     {
-#ifdef _WIN32
-        if (!MoveFileExW(temporary.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-            return FileError(destination, "replace catalog", GetLastError());
-#else
-        if (rename(temporary.c_str(), destination.c_str()) != 0)
-            return FileError(destination, "replace catalog", errno);
-#endif
+        std::error_code error;
+        RenameWithRetry(temporary, destination, error, true);
+        if (error)
+            return FileError(destination, "replace catalog", error.value());
         return std::monostate {};
     }
 

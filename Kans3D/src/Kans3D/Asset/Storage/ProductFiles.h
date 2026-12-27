@@ -5,6 +5,11 @@
 
 namespace Kans
 {
+    void RenameWithRetry(const std::filesystem::path& from,
+                         const std::filesystem::path& to,
+                         std::error_code&             error,
+                         bool                         durable = false);
+
     class ProductStoreLock
     {
     public:

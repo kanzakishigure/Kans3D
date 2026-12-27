@@ -1,12 +1,7 @@
 #include "kspch.h"
 #include "KansEditorCore/EditorAssetImportService.h"
-#include "KansEditorCore/AssetChoiceNames.h"
 #include <charconv>
 #include <chrono>
-#include "KansEditorCore/Panels/Import/ImportSettingsDraft.h"
-#include "Kans3D/Core/Utilities/YamlFields.h"
-#include "Kans3D/Scene/SceneAssetReferences.h"
-#include "Kans3D/Scene/SceneSerializer.h"
 #include <regex>
 #include <nlohmann/json.hpp>
 #include "Kans3D/Asset/Importer/EmbeddedImage.h"
@@ -15,6 +10,13 @@
 #include "Kans3D/Asset/Product/MeshProduct.h"
 #include "Kans3D/Asset/Product/ModelProduct.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/Core/Utilities/YamlFields.h"
+#include "Kans3D/Project/ExportPlan.h"
+#include "Kans3D/Scene/SceneAssetReferences.h"
+#include "Kans3D/Scene/SceneSerializer.h"
+#include "KansEditorCore/AssetChoiceNames.h"
+#include "KansEditorCore/Panels/Import/ImportSettingsDraft.h"
 
 namespace Kans
 {
@@ -901,6 +903,28 @@ namespace Kans
         if (m_Closed)
             return AssetError {AssetErrorCode::Cancelled, "Import service is closed"};
         return {};
+    }
+
+    nlohmann::json EditorAssetImportService::ExportPlanReport(const std::filesystem::path& projectFile)
+    {
+        if (auto error = CheckIdle())
+            throw std::runtime_error(error->Message);
+        auto plan =
+            PlanExport(*m_Project, projectFile, KansFileSystem::GetResoucesFolder(), KansFileSystem::GetFontsFolder());
+        m_RegistryChange = m_Project->GetRuntimeAssetRegistry();
+        auto     entries = nlohmann::json::array();
+        uint64_t total   = 0;
+        for (const auto& entry : plan.Entries)
+        {
+            total += entry.Bytes;
+            entries.push_back({{"kind", entry.Kind},
+                               {"path", entry.Path},
+                               {"bytes", entry.Bytes},
+                               {"reason", entry.Reason},
+                               {"id", entry.ID.IsValid() ? entry.ID.ToString() : ""}});
+        }
+        return {
+            {"entries", std::move(entries)}, {"bytes", total}, {"errors", plan.Errors}, {"warnings", plan.Warnings}};
     }
 
     std::optional<AssetError> EditorAssetImportService::CheckIdle() const

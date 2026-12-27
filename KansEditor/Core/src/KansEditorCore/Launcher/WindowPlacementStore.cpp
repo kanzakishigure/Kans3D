@@ -1,6 +1,7 @@
 #include "WindowPlacementStore.h"
 #include <fstream>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Project/RecentProjects.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -85,19 +86,9 @@ namespace Kans::Launcher
             output.flush();
             const bool written = output.good();
             output.close();
-            if (written && !output.fail())
-            {
-#ifdef _WIN32
-                // std::filesystem::rename does not replace existing files on Windows.
-                if (MoveFileExW(temporary.c_str(), m_File.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-                    return true;
-#else
-                std::error_code ec;
-                fs::rename(temporary, m_File, ec);
-                if (!ec)
-                    return true;
-#endif
-            }
+            if (written && !output.fail() &&
+                std::holds_alternative<std::monostate>(ReplaceProductCatalog(temporary, m_File)))
+                return true;
         }
         catch (const std::exception&)
         {}

@@ -37,6 +37,8 @@ namespace Kans
         std::function<void(const AssetSourceProgress&)> SourceProgress;
         // Explicit imports verify only their selected roots, even when reached as dependencies.
         bool VerifyProducts = false;
+        // Export observes files before discovery and verifies the entire reached graph.
+        std::function<void(const std::filesystem::path&)> TrackInput;
     };
 
     enum class AssetBuildDisposition

@@ -136,7 +136,7 @@ namespace Kans
             auto archive = journal;
             archive += "." + SourceAssetID::Generate().ToString();
             std::error_code ec;
-            fs::rename(journal, archive, ec);
+            RenameWithRetry(journal, archive, ec);
             message += ". Journal: " +
                        (ec ? journal.u8string() + " (cannot move: " + ec.message() + ")" : archive.u8string()) + ". " +
                        problems;
