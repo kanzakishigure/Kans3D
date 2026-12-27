@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "TextureProduct.h"
+#include <future>
+#include "Kans3D/Asset/Storage/AssetProvider.h"
 
 namespace Kans
 {
@@ -109,6 +111,20 @@ namespace Kans
                                                                                               TextureColorSpace::Linear;
             return out;
         }
+        auto parsed = ReadTextureLayout(bytes, size);
+        if (auto error = std::get_if<AssetError>(&parsed))
+            return *error;
+        auto& layout = std::get<TextureLayout>(parsed);
+        auto  out    = std::move(layout.Metadata);
+        for (size_t i = 1; i < layout.Offsets.size(); ++i)
+            out.Mips.push_back({std::vector<std::byte>(bytes + layout.Offsets[i - 1], bytes + layout.Offsets[i])});
+        auto valid = ValidateTextureData(out);
+        if (auto error = std::get_if<AssetError>(&valid))
+            return *error;
+        return out;
+    }
+    std::variant<TextureLayout, AssetError> ReadTextureLayout(const std::byte* bytes, size_t size)
+    {
         if (!bytes || size < kHeader || size > kMaximumBytes)
             return AssetError {AssetErrorCode::InvalidData, "Invalid Texture Product byte length"};
         auto cursor = bytes;
@@ -145,7 +161,8 @@ namespace Kans
         if (!levels || levels > 15 || payload != size - kHeader)
             return AssetError {AssetErrorCode::InvalidData, "Invalid Texture Product payload/mip count"};
         uint64_t            expected = 0;
-        std::vector<size_t> sizes;
+        TextureLayout       layout;
+        layout.Offsets.push_back(kHeader);
         for (uint32_t level = 0; level < levels; ++level)
         {
             auto count = TextureMipByteSize(out, level);
@@ -155,19 +172,69 @@ namespace Kans
             if (value > payload - expected)
                 return AssetError {AssetErrorCode::InvalidData, "Truncated Texture Product mip payload"};
             expected += value;
-            sizes.push_back(static_cast<size_t>(value));
+            layout.Offsets.push_back(kHeader + expected);
+            if (level + 1 < levels && ((std::max)(out.Width, out.Height) >> level) > 64)
+                ++layout.Tail;
         }
         if (expected != payload)
             return AssetError {AssetErrorCode::InvalidData, "Texture Product has trailing payload bytes"};
-        // All layout/length checks precede pixel allocation.
-        for (auto count : sizes)
+        layout.Metadata = std::move(out);
+        return layout;
+    }
+    const TextureData& TextureAsset::GetData() const
+    {
+        if (!m_Ranges)
+            return m_Data;
+        std::call_once(m_Once, [this] { m_Full = std::async(std::launch::async, m_Ranges->ReadAll).get(); });
+        return *m_Full;
+    }
+    namespace
+    {
+        template<class T>
+        T CheckedTexture(std::variant<T, AssetError> result)
         {
-            out.Mips.push_back({std::vector<std::byte>(cursor, cursor + count)});
-            cursor += count;
+            if (auto error = std::get_if<AssetError>(&result))
+                throw std::runtime_error(error->Message);
+            return std::get<T>(std::move(result));
         }
-        auto valid = ValidateTextureData(out);
-        if (const auto* error = std::get_if<AssetError>(&valid))
-            return *error;
-        return out;
+    } // namespace
+    Ref<TextureAsset> ReadTextureTail(const Ref<IAssetProvider>& provider, const ProductRecord& record)
+    {
+        if (record.Location.ByteSize < kHeader)
+            return {};
+        auto header = CheckedTexture(provider->ReadRange(record, 0, kHeader));
+        if (header.size() != kHeader || memcmp(header.data(), "KTEX\3\0", 6))
+            return {};
+        auto  range  = CreateRef<TextureRangeSource>();
+        auto& layout = range->Layout;
+        layout       = CheckedTexture(ReadTextureLayout(header.data(), record.Location.ByteSize));
+        if (layout.Metadata.Kind != TextureKind::Texture2D || !layout.Tail)
+            return {};
+        range->ReadAll = [provider, record] {
+            auto bytes = CheckedTexture(provider->Read(record));
+            return CheckedTexture(DecodeTextureProduct(bytes.data(), bytes.size()));
+        };
+        range->ReadLevels = [provider, record, layout](uint32_t first, uint32_t end) {
+            const auto start = layout.Offsets.at(first);
+            const auto count = layout.Offsets.at(end) - start;
+            auto       bytes = CheckedTexture(provider->ReadRange(record, start, count));
+            if (bytes.size() != count)
+                throw std::runtime_error("Truncated texture levels");
+            auto data   = layout.Metadata;
+            data.Width  = (std::max)(1u, data.Width >> first);
+            data.Height = (std::max)(1u, data.Height >> first);
+            if (end == first + 1)
+                data.Mips.push_back({std::move(bytes)});
+            else
+                for (auto i = first; i < end; ++i)
+                    data.Mips.push_back({std::vector<std::byte>(bytes.begin() + (layout.Offsets[i] - start),
+                                                                bytes.begin() + (layout.Offsets[i + 1] - start))});
+            CheckedTexture(ValidateTextureData(data));
+            return data;
+        };
+        auto tail      = range->ReadLevels(layout.Tail, uint32_t(layout.Offsets.size() - 1));
+        auto asset     = CreateRef<TextureAsset>(std::move(tail), range);
+        asset->assetID = record.Metadata.assetID;
+        return asset;
     }
 } // namespace Kans

@@ -75,7 +75,7 @@ namespace Kans.Interop
                 ReloadAssembly = &ReloadAssembly, ClassCount = &ClassCount, ClassName = &ClassName,
                 ClassExists = &ClassExists, Create = &Create, Destroy = &Destroy, Update = &Update,
                 SetPlaying = &SetPlaying, AllocatedBytes = &AllocatedBytes, LastUnloadCollected = &LastUnloadCollected, FixedUpdate = &FixedUpdate, PhysicsEvent = &PhysicsEvent, ControllerHit = &ControllerHit, JointBreak = &JointBreak, Sync = &HierarchyChanged, Fields = &Fields, SceneEvent = &SceneEvent, CollectionCount = &CollectionCount, ProjectCommand = &ProjectCommand,
-                CinematicField = &CinematicField
+                CinematicField = &CinematicField, LoadAssemblyBytes = &LoadAssemblyBytes
             };
             if (!RuntimeFeature.IsDynamicCodeSupported) s_Registry = ScriptRegistry.Pending;
             return 0;
@@ -473,6 +473,22 @@ namespace Kans.Interop
             catch (Exception e) { Error(e); return -1; }
         }
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static int LoadAssemblyBytes(byte** names, byte** data, int* lengths, int count)
+        {
+            try
+            {
+                if (s_Playing || !RuntimeFeature.IsDynamicCodeSupported || count <= 0 || names == null || data == null || lengths == null) return -1;
+                var images = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < count; ++i)
+                {
+                    if (names[i] == null || data[i] == null || lengths[i] <= 0) return -1;
+                    images.Add(Read(names[i]), new ReadOnlySpan<byte>(data[i], lengths[i]).ToArray());
+                }
+                return LoadHosted("GameScripts", images);
+            }
+            catch (Exception e) { Error(e); return -1; }
+        }
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static int ReloadAssembly()
         {
             try
@@ -487,16 +503,16 @@ namespace Kans.Interop
         [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Only called when dynamic code is supported; JIT assemblies are not trimmed.")]
         [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Only called when RuntimeFeature.IsDynamicCodeSupported.")]
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static int LoadHosted(string path)
+        private static int LoadHosted(string path, Dictionary<string, byte[]>? images = null)
         {
-            path = Path.GetFullPath(path);
-            var candidate = new ScriptContext(path);
+            if (images == null) path = Path.GetFullPath(path);
+            var candidate = new ScriptContext(path, images);
             try
             {
                 ScriptRegistry.Pending = null;
-                using var bytes = new MemoryStream(File.ReadAllBytes(path));
+                using var bytes = new MemoryStream(images == null ? File.ReadAllBytes(path) : images[path]);
                 string symbols = Path.ChangeExtension(path, ".pdb");
-                using var pdb = File.Exists(symbols) ? new MemoryStream(File.ReadAllBytes(symbols)) : null;
+                using var pdb = images == null && File.Exists(symbols) ? new MemoryStream(File.ReadAllBytes(symbols)) : null;
                 Assembly assembly = pdb == null ? candidate.LoadFromStream(bytes) : candidate.LoadFromStream(bytes, pdb);
                 // Forces the generated module initializer, without scanning types or methods.
                 RuntimeHelpers.RunModuleConstructor(assembly.ManifestModule.ModuleHandle);
@@ -511,7 +527,7 @@ namespace Kans.Interop
                 s_Assembly = assembly;
                 ++agentGeneration;
                 s_Registry = registry;
-                s_Path = path;
+                s_Path = images == null ? path : null;
                 if (s_Playing) ResumeInstances(saved);
             }
             catch
@@ -526,14 +542,25 @@ namespace Kans.Interop
 
         private sealed class ScriptContext : AssemblyLoadContext
         {
-            private readonly AssemblyDependencyResolver m_Resolver;
-            internal ScriptContext(string path) : base(isCollectible: true) { m_Resolver = new(path); }
+            private readonly AssemblyDependencyResolver? m_Resolver;
+            private readonly Dictionary<string, byte[]>? m_Images;
+            internal ScriptContext(string path, Dictionary<string, byte[]>? images) : base(isCollectible: true)
+            {
+                m_Images = images;
+                if (images == null) m_Resolver = new(path);
+            }
             [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Only used by the JIT-only collectible loader.")]
             [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Only used by the JIT-only collectible loader.")]
             protected override Assembly? Load(AssemblyName name)
             {
                 if (name.Name == typeof(Entity).Assembly.GetName().Name) return typeof(Entity).Assembly;
-                string? path = m_Resolver.ResolveAssemblyToPath(name);
+                if (m_Images != null)
+                {
+                    if (name.Name == null || !m_Images.TryGetValue(name.Name, out var image)) return null;
+                    using var stream = new MemoryStream(image);
+                    return LoadFromStream(stream);
+                }
+                string? path = m_Resolver!.ResolveAssemblyToPath(name);
                 // Stream loading avoids locks on Windows and allows the next build to replace DLLs.
                 if (path == null) return null;
                 using var bytes = new MemoryStream(File.ReadAllBytes(path));
@@ -541,7 +568,7 @@ namespace Kans.Interop
             }
             protected override nint LoadUnmanagedDll(string name)
             {
-                string? path = m_Resolver.ResolveUnmanagedDllToPath(name);
+                string? path = m_Resolver?.ResolveUnmanagedDllToPath(name);
                 return path == null ? 0 : LoadUnmanagedDllFromPath(path);
             }
         }

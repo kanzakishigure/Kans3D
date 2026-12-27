@@ -86,7 +86,8 @@ namespace Kans
         m_ImGuiLayer = new ImGuiLayer();
         PushOverlay(m_ImGuiLayer);
         //-------------Init the ScriptEengine-----------------------//
-        ScriptEngine::Init(scripts);
+        if (scripts.Backend != ScriptBackend::Disabled)
+            ScriptEngine::Init(scripts);
     }
     Application::~Application()
     {

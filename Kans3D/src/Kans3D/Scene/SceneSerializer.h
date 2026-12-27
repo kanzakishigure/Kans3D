@@ -38,6 +38,8 @@ namespace Kans
         std::variant<std::monostate, AssetError> SerializeChecked(const std::filesystem::path& path);
         static std::variant<std::shared_ptr<const YAML::Node>, AssetError>
                                                     ReadChecked(const std::filesystem::path& path);
+        static std::variant<std::shared_ptr<const YAML::Node>, AssetError>
+        ReadBytesChecked(const std::filesystem::path& path, const std::vector<std::byte>& bytes);
         static std::variant<Ref<Scene>, AssetError> DeserializeChecked(const std::filesystem::path& path);
         // Shared checked entity/component decoder. Clipboard candidates retain generated
         // prefab entities and animator bindings, which scene files normally regenerate.

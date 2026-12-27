@@ -72,6 +72,8 @@ namespace Kans
             double Remove = 0, Install = 0, Physics = 0, Scripts = 0, Total = 0;
         };
         SwitchTimes                  GetSwitchTimes() const { return m_Times; }
+        using SceneSource = std::function<std::vector<std::byte>(const std::filesystem::path&)>;
+        void                         SetSceneSource(SceneSource source) { m_SceneSource = std::move(source); }
         void SetProjectRoot(std::filesystem::path root) { m_ProjectRoot = std::move(root); }
         const std::filesystem::path& GetProjectRoot() const { return m_ProjectRoot; }
         // Imports what a requested scene needs and the project has not imported yet. Called every frame with the assets
@@ -150,6 +152,7 @@ namespace Kans
         double                       m_PlayTime      = 0;
         uint64_t                    m_FrameCount = 0;
         std::filesystem::path       m_ProjectRoot;
+        SceneSource                  m_SceneSource;
         std::string                 m_LoadedScene, m_LoadError;
         std::string                  m_UpdateError;
         uint64_t                    m_SceneLoads = 0;

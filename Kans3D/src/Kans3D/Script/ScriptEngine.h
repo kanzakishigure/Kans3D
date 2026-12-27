@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 #include "Kans3D/Core/TimeStep.h"
@@ -29,6 +30,7 @@ namespace Kans
         void(KANS_SCRIPT_CALL* Logger)(int32_t, const char*) = nullptr;
         int32_t(KANS_SCRIPT_CALL* KeyPressed)(int32_t)       = nullptr;
         bool                     EditorCommands              = false;
+        std::vector<std::byte>   CoreBytes;
         static ScriptInitOptions Editor()
         {
             ScriptInitOptions options;
@@ -49,6 +51,7 @@ namespace Kans
         static void                     ShutDown();
         static bool                     IsInitialized();
         static bool                     LoadAppAssembly(const std::filesystem::path& path);
+        static bool LoadAppAssemblyBytes(const std::map<std::string, std::vector<std::byte>>& assemblies);
         static bool                     ReloadAppAssembly();
         static std::string ProjectCommand(const std::string& key);
         using AgentOperation = std::function<std::string(const std::string&)>;

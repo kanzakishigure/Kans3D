@@ -1407,9 +1407,9 @@ namespace Kans
             KANS_PROFILE_SCOPE("Complete and upload texture asset");
             const auto&                              asset = *source;
             std::variant<Ref<Texture2D>, AssetError> uploaded;
-            if (asset.GetData().RenderTexture)
+            if (asset.Resident().RenderTexture)
             {
-                const auto& spec = *asset.GetData().RenderTexture;
+                const auto& spec = *asset.Resident().RenderTexture;
                 using namespace RenderHardware;
                 TextureDesc desc;
                 desc.Width  = spec.Width;
@@ -1440,7 +1440,7 @@ namespace Kans
                 m_VideoTextures.erase(id);
                 uploaded = texture;
             }
-            else if (m_TextureStreaming.Active() && asset.GetData().Kind == TextureKind::Texture2D)
+            else if (m_TextureStreaming.Active() && asset.Resident().Kind == TextureKind::Texture2D)
             {
                 m_TextureStreaming.Load(source, GetDevice());
                 uploaded = Ref<Texture2D>();
@@ -1468,7 +1468,7 @@ namespace Kans
             return uploaded;
         });
         if (texture)
-            if (const auto& spec = m_Textures.at(id).Source->GetData().RenderTexture;
+            if (const auto& spec = m_Textures.at(id).Source->Resident().RenderTexture;
                 spec && spec->Update != RenderTextureUpdate::Video)
                 m_PendingRenderTextures.insert(id);
         if (texture && *texture)
@@ -1665,11 +1665,11 @@ namespace Kans
                 {
                     const auto status = m_Assets.Request<TextureAsset>(id);
                     if (status.IsReady() && unit == ShaderTextureFallback::Normal &&
-                        status.Asset->GetData().Usage != TextureUsage::Normal && Log::GetCoreLogger() &&
+                        status.Asset->Resident().Usage != TextureUsage::Normal && Log::GetCoreLogger() &&
                         m_WarnedNormalMaps.insert(id).second)
                         CORE_WARN("Texture {} is used as a normal map. Set import usage to normal and reimport it.",
                                   id.ToString());
-                    stable &= status.IsReady() && !status.Asset->GetData().RenderTexture;
+                    stable &= status.IsReady() && !status.Asset->Resident().RenderTexture;
                     texture = GetTexture(id, shader.Domain == ShaderDomain::Surface);
                     if (texture)
                     {

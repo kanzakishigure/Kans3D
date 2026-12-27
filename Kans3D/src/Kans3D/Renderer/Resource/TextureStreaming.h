@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <deque>
+#include <future>
 #include <map>
 #include "Kans3D/Renderer/TextureStreamingSettings.h"
 #include "Texture.h"
@@ -34,8 +35,11 @@ namespace Kans
         struct Entry
         {
             Ref<const TextureAsset>  Source;
+            std::shared_ptr<int>     Ticket;
+            bool                     Failed = false;
+            uint64_t LevelBytes(uint32_t level) const { return std::get<uint64_t>(TextureMipByteSize(Data(), level)); }
             std::optional<TextureData> Decoded;
-            const TextureData&         Data() const { return Decoded ? *Decoded : Source->GetData(); }
+            const TextureData&         Data() const { return Decoded ? *Decoded : Source->Resident(); }
             Ref<Texture2D>             Texture, Previous;
             Image                    Upload;
             uint32_t                 Tail = 0, First = 0, UploadFirst = 0, UploadMip = 0, FinestWanted = 0;
@@ -44,6 +48,17 @@ namespace Kans
             std::array<uint64_t, 32> WantedAt {};
         };
 
+        struct ReadJob
+        {
+            AssetID                  ID;
+            std::weak_ptr<int>       Ticket;
+            uint32_t                 Level;
+            uint64_t                 Bytes;
+            std::future<TextureData> Result;
+        };
+        std::deque<ReadJob> m_Reads;
+        void                PollReads();
+        void                RequestLevel(Entry& entry, uint32_t level);
         uint32_t Wanted(const Entry& entry) const;
         void     Advance(Entry& entry, RenderHardware::Device& device, uint32_t first);
         void     Publish(Entry& entry, Image image, uint32_t first);

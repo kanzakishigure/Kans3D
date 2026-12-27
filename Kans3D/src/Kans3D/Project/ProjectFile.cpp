@@ -163,6 +163,13 @@ namespace Kans
             project.Name = node["Name"].as<std::string>();
             if (node["FormatVersion"])
                 project.FormatVersion = node["FormatVersion"].as<uint32_t>();
+            if (node["ExportKeyId"])
+            {
+                project.ExportKeyId = node["ExportKeyId"].as<std::string>();
+                if (project.ExportKeyId.size() != 32 ||
+                    project.ExportKeyId.find_first_not_of("0123456789abcdef") != std::string::npos)
+                    return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid export key ID");
+            }
             if (const YAML::Node rows = node["AlwaysInclude"])
             {
                 if (!rows.IsSequence())
@@ -304,6 +311,8 @@ namespace Kans
             << project.StartupScene.generic_u8string() << YAML::Key << "AssetDirectory" << YAML::Value
             << project.AssetDirectory.generic_u8string() << YAML::Key << "CacheDirectory" << YAML::Value
             << project.CacheDirectory.generic_u8string();
+        if (!project.ExportKeyId.empty())
+            out << YAML::Key << "ExportKeyId" << YAML::Value << project.ExportKeyId;
         if (!project.AlwaysInclude.empty())
         {
             out << YAML::Key << "AlwaysInclude" << YAML::Value << YAML::BeginSeq;
@@ -519,6 +528,7 @@ namespace Kans
             if (copied != renamed)
                 fs::rename(copied, renamed);
             project.Name = name;
+            project.ExportKeyId.clear();
             auto error   = EnsureProjectIgnoreRules(target);
             if (!error)
                 error = SaveProjectFile(renamed, project);

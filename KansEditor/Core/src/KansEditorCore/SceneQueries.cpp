@@ -245,7 +245,7 @@ namespace Kans::SceneQueries
             };
             check(check, id, field);
         };
-        VisitSceneReferences(document, [&](const SceneReference& ref) { assetIssue(ref.ID, ref.Entity, ref.Field); });
+        VisitSceneReferences(document, [&](const SceneReference& ref) { assetIssue(ref.ID, ref.Owner(), ref.Field); });
         const auto visit = [&](const auto&        self,
                                const YAML::Node&  node,
                                const std::string& entity,

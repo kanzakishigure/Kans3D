@@ -78,6 +78,13 @@ namespace Kans
 
         std::vector<ExportRoot>        m_AlwaysInclude;
         std::vector<EditorAssetChoice> m_ExportAssets;
+        struct ExportChoice
+        {
+            std::string Label, Kind, Value;
+        };
+        std::vector<ExportChoice>      m_Choices;
+        std::vector<int>               m_Matches;
+        std::string                    m_PickerError, m_ExportKeyId;
         std::filesystem::path          m_AssetFolder;
         bool                           m_ExportPending = false;
 

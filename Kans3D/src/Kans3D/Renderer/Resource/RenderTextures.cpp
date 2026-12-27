@@ -26,7 +26,7 @@ namespace Kans
             const auto texture = GetTexture(id);
             const auto found   = m_Textures.find(id);
             if (!texture || found == m_Textures.end() || !found->second.Source ||
-                !found->second.Source->GetData().RenderTexture)
+                !found->second.Source->Resident().RenderTexture)
             {
                 visiting.erase(id);
                 return bool(texture);
@@ -79,7 +79,7 @@ namespace Kans
                 {
                     GetTexture(dependency);
                     const auto dep = m_Textures.find(dependency);
-                    if (dep != m_Textures.end() && dep->second.Source && dep->second.Source->GetData().RenderTexture &&
+                    if (dep != m_Textures.end() && dep->second.Source && dep->second.Source->Resident().RenderTexture &&
                         !self(self, dependency))
                         return false;
                     if (spec.Update == RenderTextureUpdate::OnLoad || spec.Update == RenderTextureUpdate::OnDemand)
@@ -88,7 +88,9 @@ namespace Kans
                             image && dep != m_Textures.end() && dep->second.Source)
                         {
                             const auto& desc = image->GetDesc();
-                            const auto& data = dep->second.Source->GetData();
+                            const auto& data = dep->second.Source->Ranges() ?
+                                                   dep->second.Source->Ranges()->Layout.Metadata :
+                                                   dep->second.Source->Resident();
                             if (desc.Width < data.Width || desc.Height < data.Height)
                                 extents[dependency] = std::max(desc.Width, desc.Height);
                         }

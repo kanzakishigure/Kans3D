@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <GLFW/glfw3.h>
+#include "Kans3D/Asset/Storage/ExportKeys.h"
 #include "Kans3D/Audio/AudioEngine.h"
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/Application.h"
@@ -13,6 +14,7 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
+#include "Kans3D/Project/GamePackage.h"
 #include "Kans3D/Project/PlayerAssets.h"
 #include "Kans3D/Project/PlayerSettings.h"
 #include "Kans3D/RHI/LoadCounters.h"
@@ -54,6 +56,25 @@ namespace Kans::Player
 
         void Prepare()
         {
+#ifdef _WIN32
+            if (auto game = GamePackage::Active())
+            {
+                if (auto error = Plugins.Start(game->Plugins, CompiledRuntimePluginModules(), false))
+                    throw std::runtime_error(error->Message);
+                auto source = [game, root = Config.RootDirectory](const fs::path& path) {
+                    return game->Reader.Read(path.lexically_normal().lexically_relative(root).generic_u8string(),
+                                             PackageKind::Scene);
+                };
+                Document = Require(SceneSerializer::ReadBytesChecked(Path, source(Path)), Path);
+                Session.SetSceneSource(source);
+                AssetManagerSpecification spec;
+                spec.Target = "vulkan12";
+                Assets      = CreateScope<AssetManager>(
+                    CreateRef<PackageAssetProvider>(game->Reader), game->Reader.Registry(), spec);
+                Assets->IndexModels(game->Models);
+                return;
+            }
+#endif
             auto resolution =
                 DiscoverPlugins(EnginePluginDirectory(), Config.RootDirectory / "Plugins", Config.Plugins);
             if (auto error = Plugins.Start(resolution, CompiledRuntimePluginModules(), false))
@@ -252,6 +273,11 @@ namespace Kans::Player
             if (!Document)
                 Prepare();
             AudioSystem::LoadProjectBusLayout(Config, *Assets);
+#ifdef _WIN32
+            if (auto game = GamePackage::Active();
+                game && !game->Assemblies.empty() && !ScriptEngine::LoadAppAssemblyBytes(game->Assemblies))
+                throw std::runtime_error(ScriptEngine::GetLastError());
+#endif
             if (!Assembly.empty() && (!ScriptEngine::IsInitialized() || !ScriptEngine::LoadAppAssembly(Assembly)))
                 throw std::runtime_error(Assembly.u8string() + ": " + ScriptEngine::GetLastError());
             World = Require(SceneSerializer::DeserializeNodeChecked(*Document), Path);
@@ -360,7 +386,16 @@ namespace Kans::Player
                     Progress = .25f + .45f * Observe(load);
                     return;
                 }
-                Lighting = Graphics->PrepareEnvironment(world.EnvironmentPath);
+                auto sky = world.EnvironmentPath;
+#ifdef _WIN32
+                if (GamePackage::Active() && World->HasEnvironmentSettings())
+                {
+                    auto map = World->GetEnvironmentSettings().Map;
+                    sky      = map.empty() ? fs::path {} : Config.RootDirectory / map;
+                }
+#endif
+                Lighting     = sky.empty() ? CreateRef<EnvironmentLighting>() : Graphics->PrepareEnvironment(sky);
+                LightingPath = sky;
                 if (!Lighting)
                     throw std::runtime_error("Cannot prepare " + world.EnvironmentPath.u8string());
                 Watch    = {};
@@ -383,8 +418,7 @@ namespace Kans::Player
                 if (!Session.IsActive())
                     throw std::runtime_error(Session.GetLastUpdateError());
             }
-            auto view =
-                PlayerView(*World, size, Session.GetPlayTime(), Cache, Features, *Lighting, world.EnvironmentPath);
+            auto view = PlayerView(*World, size, Session.GetPlayTime(), Cache, Features, *Lighting, LightingPath);
             if (!view)
             {
                 if (!Ready)
@@ -432,7 +466,7 @@ namespace Kans::Player
         }
 
         ProjectConfig            Config;
-        fs::path                 Path, Assembly;
+        fs::path                 Path, Assembly, LightingPath;
         WindowState              Window;
         LoadingProgress          Watch;
         bool                     Background;
@@ -477,8 +511,37 @@ namespace Kans::Player
             if (!options.LogFile.empty())
                 log = fs::absolute(options.LogFile);
             const auto executable = KansFileSystem::GetExecutableDirectory();
-            const auto file       = FindProject(options, executable);
-            auto       project    = Require(LoadProjectFile(file), file);
+            ScriptInitOptions scripts;
+            fs::path          file;
+            ProjectFile       project;
+#ifdef _WIN32
+            struct ReleasePackage
+            {
+                ~ReleasePackage() { GamePackage::Activate({}); }
+            } releasePackage;
+            file = executable / "Game.kpak";
+            if (fs::exists(file))
+            {
+                bool development = false;
+                auto key         = ReadPlayerKey(development);
+                auto game        = GamePackage::Open(file, key, development);
+                project          = game->Settings;
+                if (game->Assemblies.empty())
+                    scripts.Backend = ScriptBackend::Disabled;
+                else
+                {
+                    scripts.CoreBytes = std::move(game->Assemblies.at("ScriptCore"));
+                    game->Assemblies.erase("ScriptCore");
+                    scripts.CoreAssembly = executable / "Resources/Scripts/ScriptCore.dll";
+                }
+                GamePackage::Activate(game);
+            }
+            else
+#endif
+            {
+                file    = FindProject(options, executable);
+                project = Require(LoadProjectFile(file), file);
+            }
             const auto data       = UserDirectory(project.Name);
             if (!log.empty())
             {
@@ -534,7 +597,7 @@ namespace Kans::Player
                                                   start);
             if (testing)
                 pending->Prepare();
-            Application app(spec);
+            Application app(spec, scripts);
             auto*       game = pending.release();
             app.PushLayer(game);
             capture.Run = [game](OffscreenSession::Pump pump) {

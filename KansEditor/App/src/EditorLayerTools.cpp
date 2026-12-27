@@ -797,7 +797,16 @@ namespace Kans
                         return J(J::value_t::discarded);
                     if (!pending.contains("ready") || !DirtyDocuments().empty())
                         throw std::runtime_error("Export plan cancelled");
-                    result = m_AssetImports->ExportPlanReport(m_ProjectFile);
+                    if (!pending.contains("report"))
+                    {
+                        pending["report"] = nullptr;
+                        m_AssetImports->StartExportPlan(m_ProjectFile,
+                                                        std::shared_ptr<J>(user.Pending, &pending.at("report")));
+                        return J(J::value_t::discarded);
+                    }
+                    result = std::move(pending.at("report"));
+                    if (result.contains("error"))
+                        throw std::runtime_error(result.at("error").at("message").get<std::string>());
                 }
                 else if (assetEdit)
                 {

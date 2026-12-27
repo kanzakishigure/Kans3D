@@ -419,14 +419,17 @@ namespace Kans
                 Wake.notify_one();
                 Worker.join();
             }
-            std::future<Prepared> Submit(const std::filesystem::path& file, std::weak_ptr<std::atomic<unsigned>> owner)
+            std::future<Prepared> Submit(const std::filesystem::path&         file,
+                                         std::weak_ptr<std::atomic<unsigned>> owner,
+                                         ScenePlaySession::SceneSource        source)
             {
                 std::lock_guard lock(Mutex);
-                Queued = std::packaged_task<Prepared()>([file, owner] {
+                Queued = std::packaged_task<Prepared()>([file, owner, source] {
                     Prepared result;
                     if (owner.expired())
                         return result;
-                    auto document = SceneSerializer::ReadChecked(file);
+                    auto document = source ? SceneSerializer::ReadBytesChecked(file, source(file)) :
+                                             SceneSerializer::ReadChecked(file);
                     if (auto* error = std::get_if<AssetError>(&document))
                     {
                         result.Error = error->Message;
@@ -681,10 +684,18 @@ namespace Kans
                 {
                     if (!SceneReader)
                         SceneReader = std::make_unique<Reader>();
-                    m_Load->Read = SceneReader->Submit(file, m_Load->Stage);
+                    m_Load->Read = SceneReader->Submit(file, m_Load->Stage, m_SceneSource);
                     return;
                 }
-                auto decoded = SceneSerializer::DeserializeChecked(file);
+                auto decoded = [&]() -> std::variant<Ref<Scene>, AssetError> {
+                    if (!m_SceneSource)
+                        return SceneSerializer::DeserializeChecked(file);
+                    auto document = SceneSerializer::ReadBytesChecked(file, m_SceneSource(file));
+                    if (auto error = std::get_if<AssetError>(&document))
+                        return *error;
+                    return SceneSerializer::DeserializeNodeChecked(
+                        *std::get<std::shared_ptr<const YAML::Node>>(document));
+                }();
                 if (auto* error = std::get_if<AssetError>(&decoded))
                     return fail(error->Message);
                 m_Load->Next  = std::get<Ref<Scene>>(std::move(decoded));
@@ -758,6 +769,11 @@ namespace Kans
                     auto& running                        = scene.GetRenderWorld();
                     auto& incoming                       = job.Next->GetRenderWorld();
                     incoming.Settings.RayTracing.Enabled = running.Settings.RayTracing.Enabled;
+                    if (m_SceneSource)
+                    {
+                        incoming.EnvironmentRoot = running.EnvironmentRoot;
+                        incoming.EnvironmentPath = running.EnvironmentPath;
+                    }
                     auto device = running.RayMaterials ? running.RayMaterials->Device.lock() : nullptr;
                     job.Next->BeginLoad(device, true, &job.Roots);
                     job.Loading = true;

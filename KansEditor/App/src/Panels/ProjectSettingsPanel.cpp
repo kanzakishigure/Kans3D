@@ -62,6 +62,7 @@ namespace Kans
         {
             m_UIStyles = project->UIStyles;
             m_AlwaysInclude  = project->AlwaysInclude;
+            m_ExportKeyId    = project->ExportKeyId;
             m_AssetFolder    = project->AssetDirectory;
             m_GameResolution = project->GameResolution;
             m_WindowMode     = int(project->WindowMode);
@@ -96,25 +97,47 @@ namespace Kans
             ImGui::TextDisabled("%s", m_Status.empty() ? "No project." : m_Status.c_str());
             return;
         }
-        // Pages on the left (one so far), the page on the right.
-        const float list = EditorTheme::Px(140.0f);
-        if (ImGui::BeginChild("##Pages", {list, 0}, ImGuiChildFlags_Borders))
+        // Stack the navigation above the settings when there is no room beside them.
+        const bool  compact = ImGui::GetContentRegionAvail().x < EditorTheme::Px(440);
+        const float list    = compact ? -FLT_MIN : EditorTheme::Px(140.0f);
+        if (ImGui::BeginChild(
+                "##Pages",
+                {list, compact ? ImGui::GetTextLineHeightWithSpacing() * 3 + ImGui::GetStyle().WindowPadding.y * 2 : 0},
+                ImGuiChildFlags_Borders))
         {
+            if (compact)
+            {
+                ImGui::Columns(2, "Pages", false);
+                ImGui::SetColumnOffset(1, ImGui::GetWindowWidth() * .45f);
+            }
             if (ImGui::Selectable(ICON_FA_ATOM "  Physics", m_Page == Page::Physics))
                 m_Page = Page::Physics;
+            if (compact)
+                ImGui::NextColumn();
             if (ImGui::Selectable(ICON_FA_VOLUME_HIGH "  Audio", m_Page == Page::Audio))
                 m_Page = Page::Audio;
+            if (compact)
+                ImGui::NextColumn();
             if (ImGui::Selectable(ICON_FA_DESKTOP "  UI", m_Page == Page::UI))
                 m_Page = Page::UI;
-            if (ImGui::Selectable("Rendering", m_Page == Page::Rendering))
+            if (compact)
+                ImGui::NextColumn();
+            if (ImGui::Selectable(ICON_FA_IMAGE "  Rendering", m_Page == Page::Rendering))
                 m_Page = Page::Rendering;
+            if (compact)
+                ImGui::NextColumn();
             if (ImGui::Selectable(ICON_FA_GAMEPAD "  Game", m_Page == Page::Game))
                 m_Page = Page::Game;
-            if (ImGui::Selectable("Export", m_Page == Page::Export))
+            if (compact)
+                ImGui::NextColumn();
+            if (ImGui::Selectable(ICON_FA_FILE_EXPORT "  Export", m_Page == Page::Export))
                 m_Page = Page::Export;
+            if (compact)
+                ImGui::Columns();
         }
         ImGui::EndChild();
-        ImGui::SameLine();
+        if (!compact)
+            ImGui::SameLine();
         if (ImGui::BeginChild("##Page", {0, 0}))
         {
             if (m_Page == Page::Audio)
@@ -297,7 +320,8 @@ namespace Kans
         project.DefaultAudioOcclusion = audio.DefaultOcclusion;
         project.MaxOcclusionRaysPerFrame = audio.MaxOcclusionRaysPerFrame;
         project.OcclusionStaleFrames = audio.OcclusionStaleFrames;
-        project.AlwaysInclude            = m_AlwaysInclude;
+        project.AlwaysInclude = m_AlwaysInclude;
+        project.ExportKeyId   = m_ExportKeyId;
         project.UIStyles = m_UIStyles;
         project.MeshLod = KansFileSystem::GetProjectMeshLodSettings();
         project.TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
@@ -378,8 +402,7 @@ namespace Kans
     {
         namespace fs    = std::filesystem;
         const auto root = m_ProjectFile.parent_path();
-        ImGui::TextWrapped("The game includes the start scene and its references. Add scenes and assets loaded only by "
-                           "code here. Folders include future files.");
+        ImGui::TextWrapped("Add scenes and assets used only by scripts. Folders include future files.");
         auto add = [&](const std::string& kind, const std::string& value) {
             for (const auto& row : m_AlwaysInclude)
                 if (row.Kind == kind && row.Value == value)
@@ -387,49 +410,88 @@ namespace Kans
             m_AlwaysInclude.push_back({kind, value});
             m_ExportPending = m_SavePending = true;
         };
-        if (ImGui::Button("Add scene or folder"))
-            ImGui::OpenPopup("Paths");
-        if (ImGui::BeginPopup("Paths"))
-        {
-            std::error_code             error;
-            std::map<std::string, bool> paths;
-            paths[m_AssetFolder.generic_u8string()] = true;
-            for (fs::recursive_directory_iterator it(root / m_AssetFolder, error), end; !error && it != end;
-                 it.increment(error))
+        ImGui::TextWrapped("Encryption blocks ordinary unpacking tools. The game holds the key, so a determined person can still read the files.");
+        const auto picker = [&](bool assets) {
+            const char* popup = assets ? "Assets" : "Paths";
+            if (ImGui::Button(assets ? "Add asset" : "Add scene or folder"))
             {
-                const bool folder = it->is_directory(error);
-                if (error)
-                    break;
-                if (folder || it->path().extension() == ".kans")
-                    paths[it->path().lexically_relative(root).generic_u8string()] = folder;
-            }
-            if (error)
-                ImGui::TextWrapped("%s", error.message().c_str());
-            for (const auto& [path, folder] : paths)
-                if (ImGui::Selectable((path + (folder ? "/" : "")).c_str()))
-                    add(folder ? "Folder" : "Scene", path);
-            ImGui::EndPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Add asset"))
-            ImGui::OpenPopup("Assets");
-        if (ImGui::BeginPopup("Assets"))
-        {
-            for (const auto& choice : m_ExportAssets)
-            {
-                auto path = choice.SourcePath.lexically_relative(root).generic_u8string();
-                ImGui::PushID(&choice);
-                if (ImGui::Selectable((path + " / " + choice.Name).c_str()))
+                m_Choices.clear();
+                m_PickerError.clear();
+                if (assets)
                 {
-                    if (choice.ID.IsValid())
-                        add("Asset", choice.ID.ToString());
-                    else
-                        add("Source", path);
+                    for (const auto& choice : m_ExportAssets)
+                    {
+                        auto path = choice.SourcePath.lexically_relative(root).generic_u8string();
+                        m_Choices.push_back({path + " / " + choice.Name,
+                                             choice.ID.IsValid() ? "Asset" : "Source",
+                                             choice.ID.IsValid() ? choice.ID.ToString() : path});
+                    }
                 }
-                ImGui::PopID();
+                else
+                {
+                    std::error_code error;
+                    const auto      folderName = m_AssetFolder.generic_u8string();
+                    m_Choices.push_back({folderName + "/", "Folder", folderName});
+                    for (fs::recursive_directory_iterator it(root / m_AssetFolder, error), end; !error && it != end;
+                         it.increment(error))
+                    {
+                        const bool folder = it->is_directory(error);
+                        if (error)
+                            break;
+                        if (folder || it->path().extension() == ".kans")
+                        {
+                            const auto path = it->path().lexically_relative(root).generic_u8string();
+                            m_Choices.push_back({path + (folder ? "/" : ""), folder ? "Folder" : "Scene", path});
+                        }
+                    }
+                    if (error)
+                        m_PickerError = error.message();
+                    std::sort(m_Choices.begin(), m_Choices.end(), [](const ExportChoice& a, const ExportChoice& b) {
+                        return a.Label < b.Label;
+                    });
+                }
+                ImGui::OpenPopup(popup);
             }
+            ImGui::SetNextWindowSize({(std::min)(EditorTheme::Px(480), ImGui::GetIO().DisplaySize.x - 16), 0});
+            if (!ImGui::BeginPopup(popup))
+                return;
+            const bool refresh = Picker::Filter() || ImGui::IsWindowAppearing();
+            if (refresh)
+            {
+                m_Matches.clear();
+                for (int i = 0; i < int(m_Choices.size()); ++i)
+                    if (Picker::Matches(m_Choices[i].Label))
+                        m_Matches.push_back(i);
+            }
+            if (!m_PickerError.empty())
+                ImGui::TextWrapped("%s", m_PickerError.c_str());
+            if (ImGui::BeginChild("Results", {0, ImGui::GetTextLineHeightWithSpacing() * 10}))
+            {
+                if (refresh)
+                    ImGui::SetScrollY(0);
+                ImGuiListClipper rows;
+                rows.Begin(int(m_Matches.size()));
+                if (!m_Matches.empty() && !Picker::Empty())
+                    rows.IncludeItemByIndex(0);
+                while (rows.Step())
+                    for (int i = rows.DisplayStart; i < rows.DisplayEnd; ++i)
+                    {
+                        const auto& choice = m_Choices[m_Matches[i]];
+                        ImGui::PushID(i);
+                        if (Picker::Row(choice.Label.c_str(), false))
+                            add(choice.Kind, choice.Value);
+                        ImGui::PopID();
+                    }
+            }
+            ImGui::EndChild();
             ImGui::EndPopup();
-        }
+        };
+        picker(false);
+        if (ImGui::GetContentRegionAvail().x > ImGui::GetItemRectSize().x + ImGui::CalcTextSize("Add asset").x +
+                                                   ImGui::GetStyle().ItemSpacing.x +
+                                                   2 * ImGui::GetStyle().FramePadding.x)
+            ImGui::SameLine();
+        picker(true);
         if (!PropertyGrid::BeginGroup("Always include"))
             return;
         for (size_t i = 0; i < m_AlwaysInclude.size(); ++i)
@@ -454,9 +516,13 @@ namespace Kans
             bool remove = false;
             if (PropertyGrid::Row(name.c_str(), row.Value.c_str(), false))
             {
-                ImGui::TextUnformatted(exists ? row.Kind.c_str() : "Missing");
-                ImGui::SameLine();
-                remove = ImGui::SmallButton("Remove");
+                const float side  = ImGui::GetFrameHeight();
+                const float right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(!exists ? "Missing" : row.Kind == "Source" ? "File" : row.Kind.c_str());
+                ImGui::SameLine(right - side);
+                remove = ImGui::Button(ICON_FA_XMARK, {side, side});
+                ImGui::SetItemTooltip("Remove");
             }
             ImGui::PopID();
             if (remove)

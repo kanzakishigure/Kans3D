@@ -51,6 +51,8 @@ namespace Kans
 
             void Track(const Path& file)
             {
+                if (Cancel && Cancel())
+                    throw std::runtime_error("Export plan cancelled");
                 if (Inputs.count(file))
                     return;
                 FileDigestCache cache;
@@ -63,6 +65,11 @@ namespace Kans
                 FileDigestCache cache;
                 for (const auto& [file, before] : Inputs)
                 {
+                    if (Cancel && Cancel())
+                    {
+                        Plan.Errors.push_back("Export plan cancelled");
+                        return;
+                    }
                     if (auto source = Sources.find(file); source != Sources.end() && Built.count(source->second))
                         Attempt(file.u8string(), [&] {
                             const auto current = Game.GetSourceAssetDatabase().FindByID(source->second);
@@ -117,7 +124,7 @@ namespace Kans
                 Track(file);
                 if (!Inputs.at(file).Size)
                     throw std::runtime_error(path + " is empty");
-                Plan.Entries.push_back({kind, path, reason, Inputs.at(file).Size, {}});
+                Plan.Entries.push_back({kind, path, reason, Inputs.at(file).Size, {}, file, Inputs.at(file).Digest});
             }
 
             void Sky(const Path& file, const std::string& path, const std::string& reason)
@@ -132,14 +139,30 @@ namespace Kans
                     throw std::runtime_error(path + " must be a floating-point HDR image");
             }
 
-            void References(const YAML::Node& document, const std::string& reason)
+            ExportDispatch        Dispatch;
+            std::function<bool()> Cancel;
+            void                  References(const YAML::Node& document, const std::string& reason, bool decode = false)
+            {
+                auto inspect = [&] {
+                    Visit(document, reason);
+                    if (decode)
+                        Checked(SceneSerializer::DeserializeNodeChecked(document));
+                };
+                if (Dispatch)
+                    Dispatch(inspect);
+                else
+                    inspect();
+            }
+
+            void Visit(const YAML::Node& document, const std::string& reason)
             {
                 const auto summary = VisitSceneReferences(
                     document,
                     [&](const SceneReference& ref) {
-                        Include(ref.ID, reason + " > " + ref.Name + " " + ref.Entity + " " + ref.Field, ref.Type);
+                        Include(ref.ID, reason + " > " + ref.Name + " " + ref.Owner() + " " + ref.Field, ref.Type);
                     },
                     SceneReferenceMode::Export);
+                Plan.Warnings.insert(Plan.Warnings.end(), summary.Warnings.begin(), summary.Warnings.end());
                 for (const auto& error : summary.Errors)
                     Plan.Errors.push_back(reason + " > " + error);
                 if (Text.empty() && summary.HasText)
@@ -158,8 +181,7 @@ namespace Kans
                 Attempt(reason, [&] {
                     File(file, "Scene", path, from);
                     auto document = Checked(SceneSerializer::ReadChecked(file));
-                    References(*document, reason);
-                    Checked(SceneSerializer::DeserializeNodeChecked(*document));
+                    References(*document, reason, true);
                     const YAML::Node environment = (*document)["Environment"];
                     if (!environment)
                     {
@@ -284,6 +306,8 @@ namespace Kans
                 auto                    buildReached = [&] {
                     for (;;)
                     {
+                        if (options.CancelRequested && options.CancelRequested())
+                            throw std::runtime_error("Export plan cancelled");
                         std::vector<SourceAssetID> selected;
                         for (const auto& [source, reason] : Build)
                             if (done.insert(source).second)
@@ -312,6 +336,8 @@ namespace Kans
                                 Include(product.Metadata.assetID, reason);
                 while (!Pending.empty())
                 {
+                    if (options.CancelRequested && options.CancelRequested())
+                        throw std::runtime_error("Export plan cancelled");
                     const auto id = Pending.front();
                     Pending.pop_front();
                     const auto& reason = Reasons.at(id);
@@ -359,10 +385,14 @@ namespace Kans
                           const std::filesystem::path&                           projectFile,
                           const std::filesystem::path&                           resources,
                           const std::filesystem::path&                           fonts,
-                          const std::function<void(const AssetSourceProgress&)>& progress)
+                          const std::function<void(const AssetSourceProgress&)>& progress,
+                          const std::function<bool()>&                           cancel,
+                          const ExportDispatch&                                  dispatch)
     {
         ScopedFontSystem sceneFonts(fonts);
         Collector        collector {project, project.GetConfig().RootDirectory, resources, fonts};
+        collector.Dispatch = dispatch;
+        collector.Cancel   = cancel;
         collector.Attempt("Export", [&] {
             collector.Track(projectFile);
             auto settings = Checked(LoadProjectFile(projectFile));
@@ -372,6 +402,7 @@ namespace Kans
             AssetBuildOptions options;
             options.Target         = "vulkan12";
             options.SourceProgress = progress;
+            options.CancelRequested = cancel;
             collector.Products(importers, options);
             if (!collector.Text.empty())
                 for (const auto* name : {"Roboto/Roboto-Regular.ttf", "NotoSansCJK/NotoSansCJK-Regular.ttc"})
@@ -380,7 +411,10 @@ namespace Kans
                             fonts / name, "Fallback font", std::string("Engine/Fonts/") + name, collector.Text);
                     });
         });
-        collector.Verify();
+        if (!cancel || !cancel())
+            collector.Verify();
+        else
+            collector.Plan.Errors.push_back("Export plan cancelled");
         auto& plan = collector.Plan;
         std::sort(plan.Entries.begin(), plan.Entries.end(), [](const ExportEntry& left, const ExportEntry& right) {
             return std::tie(left.Kind, left.Path, left.ID) < std::tie(right.Kind, right.Path, right.ID);

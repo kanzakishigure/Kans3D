@@ -1475,70 +1475,16 @@ namespace Kans
             {
                 auto id    = a.at("asset").get<std::string>();
                 J    paths = J::array();
-                auto scan  = [&](auto&& self, const Node& node, std::string location) -> void {
-                    if (node.IsMap())
-                    {
-                        for (auto pair : node)
-                            self(self, pair.second, location + "." + pair.first.Scalar());
-                    }
-                    else if (node.IsSequence())
-                    {
-                        for (size_t i = 0; i < node.size(); i++)
-                            self(self, node[i], location + "." + std::to_string(i));
-                    }
-                    else if (node.IsScalar() && node.Scalar() == id &&
-                             Kind(Pattern(location.substr(location.find('.') + 1))).find("asset:") == 0)
-                        paths.push_back(location);
-                    else if (node.IsScalar() && node.Scalar().find("$asset") != std::string::npos &&
-                             Pattern(location.substr(location.find('.') + 1)) == "ScriptComponent.Entries.*.Fields.*")
-                    {
-                        const auto data     = J::parse(node.Scalar(), nullptr, false);
-                        auto       contains = [&](auto&& visit, const J& value) -> bool {
-                            if (!value.is_structured())
-                                return false;
-                            if (value.contains("$asset") && value.at("$asset") == id)
-                                return true;
-                            return std::any_of(
-                                value.begin(), value.end(), [&](const J& child) { return visit(visit, child); });
-                        };
-                        if (contains(contains, data))
-                            paths.push_back(location);
-                    }
-                };
                 scene.CapturePrefabOverrides();
-                auto root = SceneSerializer::SerializeNode(scene);
-                for (const Node item : root["Entities"])
-                {
-                    const auto object = item["Entity"].Scalar();
-                    scan(scan, item, object);
-                    if (const Node link = item["PrefabInstanceComponent"])
-                    {
-                        auto overrides = [&](auto&& self, const Node& rows, UUID owner) -> void {
-                            for (const Node row : rows)
-                            {
-                                const auto key    = row["Node"].Scalar();
-                                const auto part   = key == "@" ? owner : Scene::PrefabEntityUUID(owner, key);
-                                const auto prefix = std::to_string(uint64_t(part));
-                                for (const Node field : row["Fields"])
-                                {
-                                    auto path = prefix;
-                                    for (const Node name : field["Path"])
-                                        path += "." + name.Scalar();
-                                    if (field["Value"])
-                                        scan(scan, field["Value"], path);
-                                }
-                                for (const Node slot : row["Materials"])
-                                    if (slot["Material"].Scalar() == id)
-                                        paths.push_back(prefix + ".Materials." + slot["Slot"].Scalar());
-                                if (row["Nested"])
-                                    self(self, row["Nested"], part);
-                            }
-                        };
-                        overrides(overrides, link["Overrides"], UUID(std::stoull(object)));
-                    }
-                }
-                root.remove("Entities");
-                scan(scan, root, "scene");
+                std::set<std::string> seen;
+                VisitSceneReferences(SceneSerializer::SerializeNode(scene), [&](const SceneReference& ref) {
+                    if (ref.ID.ToString() != id)
+                        return;
+                    const auto path = (ref.Owner().empty() ? "scene" : ref.Owner()) + "." +
+                                      (ref.StoredPath.empty() ? ref.Field : ref.StoredPath);
+                    if (seen.insert(path).second)
+                        paths.push_back(path);
+                });
                 return {{"references", paths}};
             }
             auto e = optional("entity");

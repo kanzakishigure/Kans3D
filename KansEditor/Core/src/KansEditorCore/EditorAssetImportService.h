@@ -138,6 +138,7 @@ namespace Kans
         Ref<const AssetRegistry> GetRuntimeAssetRegistry() const { return m_Project->GetRuntimeAssetRegistry(); }
         [[nodiscard]] std::variant<std::vector<AssetError>, AssetError> GetProjectWarnings() const;
 
+        void StartExportPlan(const std::filesystem::path& file, std::shared_ptr<nlohmann::json> reply);
         nlohmann::json                                      ExportPlanReport(const std::filesystem::path& projectFile);
         PluginHost&                                         GetPluginHost() { return m_Project->GetPluginHost(); }
         const std::map<std::string, std::filesystem::path>& GetContentMounts() const { return m_ContentMounts; }
@@ -155,7 +156,7 @@ namespace Kans
         std::variant<std::monostate, AssetError> StartJob(SourceAssetID                   source,
                                                           AssetBuildOptions               options,
                                                           std::shared_ptr<nlohmann::json> request = {},
-                                                          std::shared_ptr<nlohmann::json> reply   = {});
+                                                          std::shared_ptr<nlohmann::json> reply   = {}, std::filesystem::path exportFile = {});
         struct Extraction
         {
             std::map<std::string, std::string> Overrides;
@@ -175,6 +176,7 @@ namespace Kans
             AssetSourceProgress             Progress;
             std::optional<PublicationPhase> Phase;
             std::optional<AssetError>       FirstError;
+            std::packaged_task<void()> Inspect;
             std::shared_ptr<nlohmann::json> Report, Reply;
         };
         Scope<Project>                                               m_Project;

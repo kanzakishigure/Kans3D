@@ -1,5 +1,7 @@
 #pragma once
 #include <atomic>
+#include <functional>
+#include <mutex>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -104,18 +106,38 @@ namespace Kans
     // Area filter in linear color space, with alpha association and normal renormalization.
     [[nodiscard]] std::variant<TextureData, AssetError> ResizeTexture(const TextureData&, uint32_t maxSize);
 
+    struct TextureLayout
+    {
+        TextureData           Metadata;
+        std::vector<uint64_t> Offsets;
+        uint32_t              Tail = 0;
+    };
+    struct TextureRangeSource
+    {
+        TextureLayout                                  Layout;
+        std::function<TextureData(uint32_t, uint32_t)> ReadLevels;
+        std::function<TextureData()>                   ReadAll;
+    };
     class TextureAsset final : public Asset
     {
     public:
         explicit TextureAsset(TextureData data) : m_Data(std::move(data)) {}
         static AssetType   GetStaticType() { return AssetType::Texture; }
         AssetType          GetAssetType() const override { return GetStaticType(); }
-        const TextureData& GetData() const { return m_Data; }
+        TextureAsset(TextureData tail, Ref<const TextureRangeSource> ranges) :
+            m_Data(std::move(tail)), m_Ranges(std::move(ranges))
+        {}
+        const TextureData&                   GetData() const;
+        const TextureData&                   Resident() const { return m_Data; }
+        const Ref<const TextureRangeSource>& Ranges() const { return m_Ranges; }
         void               RequestUpdate() const { m_Requests.fetch_add(1, std::memory_order_relaxed); }
         uint64_t           UpdateRequests() const { return m_Requests.load(std::memory_order_relaxed); }
 
     private:
         TextureData m_Data;
+        Ref<const TextureRangeSource>      m_Ranges;
+        mutable std::once_flag             m_Once;
+        mutable std::optional<TextureData> m_Full;
         mutable std::atomic<uint64_t> m_Requests {0};
     };
 } // namespace Kans

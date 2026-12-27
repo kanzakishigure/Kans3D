@@ -17,7 +17,8 @@ namespace Kans
     struct SceneReference
     {
         AssetID     ID;
-        std::string Entity, Name, Field;
+        std::string        Entity, Name, Field, Part, StoredPath;
+        const std::string& Owner() const { return Part.empty() ? Entity : Part; }
         AssetType   Type = AssetType::None;
     };
     using SceneReferenceVisitor = std::function<void(const SceneReference&)>;
@@ -25,7 +26,7 @@ namespace Kans
     {
         bool                     HasText           = false;
         bool                     StoredScriptsOnly = false;
-        std::vector<std::string> Errors;
+        std::vector<std::string> Errors, Warnings;
     };
     enum class SceneReferenceMode
     {

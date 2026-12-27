@@ -476,6 +476,7 @@ namespace Kans
             if (auto error = panel.m_Audio.Apply(audio, panel.m_Engine, panel.m_Assets))
                 throw std::runtime_error(*error);
             panel.m_AlwaysInclude = data.AlwaysInclude;
+            panel.m_ExportKeyId   = data.ExportKeyId;
             panel.m_ExportPending = true;
             panel.m_UIStyles = data.UIStyles;
             SetProjectUIStyles(data.UIStyles);

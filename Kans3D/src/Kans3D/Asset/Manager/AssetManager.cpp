@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "AssetManager.h"
 #include "Kans3D/Asset/Product/MeshProduct.h"
+#include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
@@ -304,6 +305,13 @@ namespace Kans
             return AssetError {AssetErrorCode::NotImplemented, "No runtime loader for asset type"};
         try
         {
+            if (type == AssetType::Texture && m_Provider->SupportsRanges())
+            {
+                const auto setting = std::getenv("KANS_STREAMING");
+                if (!setting || std::string_view(setting) != "0")
+                    if (auto texture = ReadTextureTail(m_Provider, *record))
+                        return Ref<const Asset>(std::move(texture));
+            }
             auto bytes = [&] {
                 KANS_PROFILE_SCOPE("Read and verify asset product");
                 return m_Provider->Read(*record);
@@ -484,6 +492,16 @@ namespace Kans
                     return *entry.Error;
             }
             attempted = BeginLoad(id, type);
+            if (type == AssetType::Texture && m_Provider->SupportsRanges() &&
+                std::none_of(m_Workers.begin(), m_Workers.end(), [](const std::thread& worker) {
+                    return worker.get_id() == std::this_thread::get_id();
+                }))
+            {
+                // A blocking CPU caller may need the result immediately. Keep the IO on a loader.
+                m_Queue.emplace_back(id, attempted);
+                m_Changed.notify_all();
+                continue;
+            }
             lock.unlock();
             RunLoad(id, attempted);
             lock.lock();

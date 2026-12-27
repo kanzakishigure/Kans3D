@@ -85,7 +85,7 @@ namespace Kans
     }
     void PluginHost::RegisterComponent(ComponentEntry entry)
     {
-        Current();
+        entry.PluginModule = Current().Name;
         if (!entry.Icon)
             entry.Icon = "+";
         const auto name = entry.Name;

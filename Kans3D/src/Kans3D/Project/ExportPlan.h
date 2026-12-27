@@ -8,6 +8,9 @@ namespace Kans
         std::string Kind, Path, Reason;
         uint64_t    Bytes = 0;
         AssetID     ID;
+        // Source files without a product lease must still match the bytes the plan validated.
+        std::filesystem::path Input;
+        std::string           Digest;
     };
 
     struct ExportPlan
@@ -17,10 +20,14 @@ namespace Kans
         Ref<const AssetRegistry> Registry;
     };
 
+    // Dispatch runs one scene's script and plugin callbacks on the editor thread and waits for them.
+    using ExportDispatch = std::function<void(std::function<void()>)>;
     // Call with exclusive use of the project, after resolving any dirty documents.
     ExportPlan PlanExport(Project&                                               project,
                           const std::filesystem::path&                           projectFile,
                           const std::filesystem::path&                           resources,
                           const std::filesystem::path&                           fonts,
-                          const std::function<void(const AssetSourceProgress&)>& progress = {});
+                          const std::function<void(const AssetSourceProgress&)>& progress = {},
+                          const std::function<bool()>&                           cancel   = {},
+                          const ExportDispatch&                                  dispatch = {});
 } // namespace Kans

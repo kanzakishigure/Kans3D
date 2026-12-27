@@ -3143,9 +3143,14 @@ namespace Kans
         auto input = ReadProductFile(path, SceneBytes);
         if (auto error = std::get_if<AssetError>(&input))
             return *error;
+        return ReadBytesChecked(path, std::get<std::vector<std::byte>>(input));
+    }
+    std::variant<std::shared_ptr<const YAML::Node>, AssetError>
+    SceneSerializer::ReadBytesChecked(const std::filesystem::path& path, const std::vector<std::byte>& bytes)
+    {
         try
         {
-            auto& bytes = std::get<std::vector<std::byte>>(input);
+            Require(bytes.size() <= SceneBytes, "Scene file is too large");
             Require(!bytes.empty(), "Empty Scene file");
             const std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
             Require(text.find('\0') == std::string::npos, "NUL in Scene file");

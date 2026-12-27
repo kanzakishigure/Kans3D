@@ -43,6 +43,7 @@ namespace Kans
         uint32_t              FormatVersion = 1;
         std::filesystem::path StartupScene;
         std::vector<ExportRoot> AlwaysInclude;
+        std::string             ExportKeyId;
         std::filesystem::path AssetDirectory = "assets";
         std::filesystem::path CacheDirectory = "Cache";
     };

@@ -1325,7 +1325,7 @@ void main() {
                             {
                                 const auto asset =
                                     frame.Assets()->GetAssetManager().Request<TextureAsset>(texture.second);
-                                if (!asset.IsReady() || asset.Asset->GetData().RenderTexture)
+                                if (!asset.IsReady() || asset.Asset->Resident().RenderTexture)
                                     stable = false;
                             }
                         const auto alphaMode = bindings->Render.AlphaMode;

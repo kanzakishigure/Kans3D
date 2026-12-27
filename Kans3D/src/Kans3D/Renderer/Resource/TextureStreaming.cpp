@@ -50,9 +50,18 @@ namespace Kans
                                 const std::shared_ptr<RenderHardware::Device>& device)
     {
         std::optional<TextureData> decoded;
-        if (Texture2D::ProductNeedsDecoding(source->GetData(), *device))
+        TextureData                description;
+        if (const auto& ranges = source->Ranges())
         {
-            auto result = DecodeTextureBlocks(source->GetData());
+            description = ranges->Layout.Metadata;
+            description.Mips.resize(ranges->Layout.Offsets.size() - 1);
+        }
+        if (Texture2D::ProductNeedsDecoding(source->Ranges() ? description : source->Resident(), *device))
+        {
+            auto result =
+                source->Ranges() ?
+                    std::async(std::launch::async, [source] { return DecodeTextureBlocks(source->Resident()); }).get() :
+                    DecodeTextureBlocks(source->Resident());
             if (const auto* error = std::get_if<AssetError>(&result))
                 throw std::runtime_error(error->Message);
             decoded = std::get<TextureData>(std::move(result));
@@ -60,6 +69,14 @@ namespace Kans
         m_Device = device;
         Entry entry;
         entry.Source       = source;
+        if (const auto& ranges = source->Ranges())
+        {
+            if (!decoded)
+                decoded = source->Resident();
+            decoded->Width  = ranges->Layout.Metadata.Width;
+            decoded->Height = ranges->Layout.Metadata.Height;
+            decoded->Mips.insert(decoded->Mips.begin(), ranges->Layout.Tail, TextureMipData {});
+        }
         entry.Decoded      = std::move(decoded);
         entry.FinestWanted = entry.First = entry.Tail = TailMip(entry.Data());
         Advance(entry, *device, entry.Tail);
@@ -133,6 +150,62 @@ namespace Kans
         return entry.Tail;
     }
 
+    void TextureStreaming::PollReads()
+    {
+        for (auto it = m_Reads.begin(); it != m_Reads.end();)
+        {
+            if (it->Result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            {
+                ++it;
+                continue;
+            }
+            auto found = m_Entries.find(it->ID);
+            if (auto ticket = it->Ticket.lock(); ticket && found != m_Entries.end() && ticket == found->second.Ticket)
+            {
+                auto& entry = found->second;
+                entry.Ticket.reset();
+                try
+                {
+                    auto result = it->Result.get();
+                    if (entry.First == it->Level + 1 && Wanted(entry) <= it->Level)
+                        entry.Decoded->Mips[it->Level] = std::move(result.Mips.front());
+                }
+                catch (const std::exception& error)
+                {
+                    entry.Failed = true;
+                    if (Log::GetCoreLogger())
+                        CORE_ERROR("Cannot load finer texture level for {}: {}", it->ID.ToString(), error.what());
+                }
+            }
+            it = m_Reads.erase(it);
+        }
+    }
+    void TextureStreaming::RequestLevel(Entry& entry, uint32_t level)
+    {
+        if (entry.Ticket || entry.Failed || m_Reads.size() >= 4)
+            return;
+        uint64_t bytes  = entry.LevelBytes(level);
+        uint64_t queued = bytes;
+        for (const auto& job : m_Reads)
+            queued += job.Bytes;
+        // A single large level can exceed the usual budget. Admit it alone.
+        if (!m_Reads.empty() && queued > 64ull * 1024 * 1024)
+            return;
+        auto       ranges = entry.Source->Ranges();
+        const bool decode = entry.Data().Format != ranges->Layout.Metadata.Format;
+        auto       ticket = std::make_shared<int>(0);
+        m_Reads.push_back(
+            {entry.Source->assetID, ticket, level, bytes, std::async(std::launch::async, [ranges, level, decode] {
+                 auto data = ranges->ReadLevels(level, level + 1);
+                 if (!decode)
+                     return data;
+                 auto result = DecodeTextureBlocks(data);
+                 if (auto error = std::get_if<AssetError>(&result))
+                     throw std::runtime_error(error->Message);
+                 return std::get<TextureData>(std::move(result));
+             })});
+        entry.Ticket = std::move(ticket);
+    }
     bool TextureStreaming::BeginFrame(RenderHardware::Device& device,
                                       uint64_t                budget,
                                       uint64_t                uploadBudget,
@@ -144,6 +217,7 @@ namespace Kans
         if (m_Frame == serial)
             return false;
         m_Frame              = serial;
+        PollReads();
         m_Budget             = budget;
         m_UploadBudget       = uploadBudget;
         m_AsyncUpload        = asyncUpload;
@@ -180,14 +254,20 @@ namespace Kans
             const uint32_t wanted = Wanted(entry);
             if (wanted >= entry.First || m_UploadBudget - m_Uploaded < TexturePixelBlockBytes(entry.Data().Format))
                 continue;
-            const auto& mips = entry.Data().Mips;
-            while (m_ResidentBytes + mips[entry.First - 1].Pixels.size() > m_Budget && Evict(device, true, &entry))
+            if (entry.Source->Ranges() && entry.Data().Mips[entry.First - 1].Pixels.empty())
+            {
+                if (entry.LevelBytes(entry.First - 1) <= m_Budget)
+                    RequestLevel(entry, entry.First - 1);
+                continue;
+            }
+            while (m_ResidentBytes + entry.LevelBytes(entry.First - 1) > m_Budget && Evict(device, true, &entry))
             {
             }
             uint64_t bytes = m_ResidentBytes;
             uint32_t first = entry.First;
-            while (first > wanted && bytes + mips[first - 1].Pixels.size() <= m_Budget)
-                bytes += mips[--first].Pixels.size();
+            while (first > wanted && !entry.Data().Mips[first - 1].Pixels.empty() &&
+                   bytes + entry.LevelBytes(first - 1) <= m_Budget)
+                bytes += entry.LevelBytes(--first);
             // Allocate the final image directly. If allocation padding exceeds the
             // estimate, retry with fewer levels while preserving the resident image.
             for (; first < entry.First; ++first)
@@ -332,6 +412,12 @@ namespace Kans
                 m_Changed = true;
             }
         }
+        if (entry.Source->Ranges())
+        {
+            entry.Ticket.reset();
+            for (uint32_t level = 0; level < entry.Tail; ++level)
+                entry.Decoded->Mips[level] = TextureMipData {};
+        }
         entry.First        = first;
         entry.UpgradeBytes = 0;
     }
@@ -380,7 +466,7 @@ namespace Kans
             stats.PendingBytes += ImageBytes(entry.Upload);
             stats.ResidentBytes -= entry.UpgradeBytes;
             ++stats.TextureCount;
-            const auto levels = uint32_t(entry.Source->GetData().Mips.size());
+            const auto levels = uint32_t(entry.Data().Mips.size());
             stats.TotalMips += levels;
             stats.EstimatedSampledMips += levels - entry.FinestWanted;
         }

@@ -1,10 +1,11 @@
 #include "kspch.h"
 #include "FontSystem.h"
-#include "ScopedFontSystem.h"
 #include <set>
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/Project/GamePackage.h"
 #include "GlyphAtlas.h"
+#include "ScopedFontSystem.h"
 namespace Kans
 {
     FontSystem::FontSystem(std::filesystem::path folder) :
@@ -45,9 +46,28 @@ namespace Kans
             return "SC";
         return "TC";
     }
+    static std::variant<std::vector<std::byte>, AssetError> ReadFontFile(const std::filesystem::path& file)
+    {
+#ifdef _WIN32
+        if (auto game = GamePackage::Active())
+        {
+            try
+            {
+                return game->Reader.Read(
+                    "Engine/Fonts/" + file.lexically_relative(KansFileSystem::GetFontsFolder()).generic_u8string(),
+                    PackageKind::Font);
+            }
+            catch (const std::exception& error)
+            {
+                return AssetError {AssetErrorCode::InvalidData, error.what()};
+            }
+        }
+#endif
+        return ReadProductFile(file, 128 * 1024 * 1024);
+    }
     Ref<const FontAsset> FontSystem::Load(const std::filesystem::path& file, uint32_t face)
     {
-        auto bytes = ReadProductFile(file, 128 * 1024 * 1024);
+        auto bytes = ReadFontFile(file);
         if (auto* e = std::get_if<AssetError>(&bytes))
         {
             if (Log::GetCoreLogger())
@@ -80,7 +100,7 @@ namespace Kans
             return found->second;
         if (!m_CJKBytes)
         {
-            auto read = ReadProductFile(m_Folder / "NotoSansCJK/NotoSansCJK-Regular.ttc", 128 * 1024 * 1024);
+            auto read = ReadFontFile(m_Folder / "NotoSansCJK/NotoSansCJK-Regular.ttc");
             if (!std::holds_alternative<std::vector<std::byte>>(read))
                 return {};
             m_CJKBytes =

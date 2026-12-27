@@ -76,7 +76,8 @@ namespace Kans
             return false;
         }
 #if KANS_HAS_DOTNET
-        Scripting::InitializeFn HostedInitialize(const std::filesystem::path& assembly)
+        Scripting::InitializeFn HostedInitialize(const std::filesystem::path&  assembly,
+                                                 const std::vector<std::byte>& bytes)
         {
             // Keep hostfxr and runtime delegates alive across engine shutdown/re-init.
             static Scripting::InitializeFn cached = nullptr;
@@ -117,13 +118,17 @@ namespace Kans
                 return nullptr;
             load_assembly_fn        load = nullptr;
             get_function_pointer_fn get  = nullptr;
-            status                       = getDelegate(context, hdt_load_assembly, reinterpret_cast<void**>(&load));
+            load_assembly_bytes_fn  memory = nullptr;
+            status = bytes.empty() ? getDelegate(context, hdt_load_assembly, reinterpret_cast<void**>(&load)) :
+                                     getDelegate(context, hdt_load_assembly_bytes, reinterpret_cast<void**>(&memory));
             if (status == 0)
                 status = getDelegate(context, hdt_get_function_pointer, reinterpret_cast<void**>(&get));
             close(context);
             // .NET 8+ load_assembly loads into the default ALC. The older combined
             // load_assembly_and_get_function_pointer would create an isolated component ALC.
-            if (status != 0 || !load || !get || load(assembly.c_str(), nullptr, nullptr) != 0)
+            if (status != 0 || !get ||
+                (bytes.empty() ? (!load || load(assembly.c_str(), nullptr, nullptr) != 0) :
+                                 (!memory || memory(bytes.data(), bytes.size(), nullptr, 0, nullptr, nullptr) != 0)))
                 return nullptr;
 #if defined(_WIN32)
             const char_t* type   = L"Kans.Interop.Host, ScriptCore";
@@ -183,9 +188,9 @@ namespace Kans
 #if KANS_HAS_DOTNET
                 auto assembly =
                     options.CoreAssembly.empty() ? KansFileSystem::GetScriptAssemblyPath() : options.CoreAssembly;
-                if (assembly.empty() || !std::filesystem::exists(assembly))
+                if (assembly.empty() || (options.CoreBytes.empty() && !std::filesystem::exists(assembly)))
                     return Fail("core assembly missing: " + assembly.u8string());
-                s_Initialize = HostedInitialize(std::filesystem::absolute(assembly));
+                s_Initialize = HostedInitialize(std::filesystem::absolute(assembly), options.CoreBytes);
 #else
                 return Fail("dotnet was not available at configure time");
 #endif
@@ -212,7 +217,8 @@ namespace Kans
                 s_Native.IsKeyPressed = options.KeyPressed;
             s_Api = {};
             if (s_Initialize(&s_Native, sizeof(s_Native), &s_Api, sizeof(s_Api)) != 0 ||
-                s_Api.Version != Scripting::ApiVersion || s_Api.Size != sizeof(s_Api) || !s_Api.CinematicField)
+                s_Api.Version != Scripting::ApiVersion || s_Api.Size != sizeof(s_Api) || !s_Api.CinematicField ||
+                !s_Api.LoadAssemblyBytes)
                 return Fail("function table ABI mismatch");
             s_EditorCommands = options.EditorCommands && s_Backend == ScriptBackend::CoreCLR;
             s_Initialized = true;
@@ -246,6 +252,26 @@ namespace Kans
             return Fail("assembly loading is forbidden during Play");
         return s_Api.LoadAssembly(std::filesystem::absolute(path).u8string().c_str()) == 0 ||
                Fail("user assembly load failed; previous registry retained");
+    }
+    bool ScriptEngine::LoadAppAssemblyBytes(const std::map<std::string, std::vector<std::byte>>& assemblies)
+    {
+        if (!s_Initialized || s_Backend != ScriptBackend::CoreCLR || s_Scene)
+            return Fail("Assembly loading requires an idle CoreCLR host");
+        if (assemblies.empty() || assemblies.size() > INT32_MAX)
+            return Fail("Invalid assembly count");
+        std::vector<const char*> names;
+        std::vector<const void*> data;
+        std::vector<int32_t>     lengths;
+        for (const auto& [name, bytes] : assemblies)
+        {
+            if (name.empty() || name.find('\0') != std::string::npos || bytes.empty() || bytes.size() > INT32_MAX)
+                return Fail("Invalid assembly");
+            names.push_back(name.c_str());
+            data.push_back(bytes.data());
+            lengths.push_back(int32_t(bytes.size()));
+        }
+        return s_Api.LoadAssemblyBytes(names.data(), data.data(), lengths.data(), int32_t(names.size())) == 0 ||
+               Fail("Cannot load game scripts");
     }
     bool ScriptEngine::ReloadAppAssembly()
     {

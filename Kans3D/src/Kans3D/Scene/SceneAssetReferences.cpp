@@ -4,6 +4,7 @@
 #include "Kans3D/Script/ScriptEngine.h"
 #include "../../../vendor/json/single_include/nlohmann/json.hpp"
 #include "ComponentRegistry.h"
+#include "Scene.h"
 #include "SceneAssetFields.h"
 #include "SceneSerializer.h"
 
@@ -88,7 +89,7 @@ namespace Kans
             if (ref.ID.IsValid())
                 visit(ref);
             else if (exporting && !text.empty() && text != AssetID {}.ToString())
-                summary.Errors.push_back(ref.Name + " " + ref.Entity + " " + location + ": Invalid asset ID " + text);
+                summary.Errors.push_back(ref.Name + " " + ref.Owner() + " " + location + ": Invalid asset ID " + text);
         };
         const auto field = [&](auto&&            self,
                                const YAML::Node& node,
@@ -132,7 +133,7 @@ namespace Kans
             const auto value = Json::parse(text, nullptr, false);
             if (value.is_discarded())
             {
-                const auto error = ref.Name + " " + ref.Entity + " " + location + " has invalid JSON";
+                const auto error = ref.Name + " " + ref.Owner() + " " + location + " has invalid JSON";
                 if (mode == SceneReferenceMode::ValidatePrefab)
                     throw std::runtime_error(error);
                 if (exporting)
@@ -161,6 +162,14 @@ namespace Kans
         const auto row = [&](auto&& self, const YAML::Node& node) -> void {
             if (!node || !node.IsMap())
                 return;
+            const auto parentPart = ref.Part;
+            if (node["Node"] && !ref.Owner().empty())
+            {
+                const auto key = node["Node"].Scalar();
+                ref.Part       = key == "@" ?
+                                     ref.Owner() :
+                                     std::to_string(uint64_t(Scene::PrefabEntityUUID(UUID(std::stoull(ref.Owner())), key)));
+            }
             if (node["TextComponent"])
                 summary.HasText = true;
             // Each plugin serializes its own YAML or JSON document into a string.
@@ -175,12 +184,29 @@ namespace Kans
                     if (component == components.end() || !component->Deserialize)
                     {
                         if (exporting)
-                            throw std::runtime_error(ref.Name + " " + ref.Entity + " unavailable plugin component " +
+                            throw std::runtime_error(ref.Name + " " + ref.Owner() + " unavailable plugin component " +
                                                      entry.first.Scalar());
                         continue;
                     }
                     if (component->AssetFields.empty())
+                    {
+                        if (exporting)
+                        {
+                            const auto text =
+                                entry.second.IsScalar() ? entry.second.Scalar() : YAML::Dump(entry.second);
+                            for (size_t i = text.find(':'); i != std::string::npos; i = text.find(':', i + 1))
+                                if (i >= 16 && text.size() - i >= 17 &&
+                                    AssetID::FromString(text.substr(i - 16, 33)).IsValid())
+                                {
+                                    summary.Warnings.push_back(component->PluginModule + " component " +
+                                                               component->Name +
+                                                               " saves an asset ID but declares no asset fields. The "
+                                                               "asset may be missing from the game.");
+                                    break;
+                                }
+                        }
                         continue;
+                    }
                     const YAML::Node payload =
                         entry.second.IsScalar() ? YAML::Load(entry.second.Scalar()) : entry.second;
                     ValidateSceneGraph(payload);
@@ -196,8 +222,9 @@ namespace Kans
                     entries.push_back(scripts);
                 }
                 if (entries && entries.IsSequence())
-                    for (const YAML::Node entry : entries)
+                    for (size_t index = 0; index < entries.size(); ++index)
                     {
+                        const YAML::Node                   entry  = entries[index];
                         const auto                         name   = entry["ClassName"].as<std::string>("");
                         const auto                         prefix = "ScriptComponent." + name + ".";
                         std::map<std::string, std::string> fields;
@@ -220,7 +247,13 @@ namespace Kans
                         }
                         summary.StoredScriptsOnly = true;
                         for (const auto& [key, text] : fields)
+                        {
+                            ref.StoredPath = scripts["ClassName"] ?
+                                                 "ScriptComponent.Fields." + key :
+                                                 "ScriptComponent.Entries." + std::to_string(index) + ".Fields." + key;
                             stored(text, prefix + key);
+                            ref.StoredPath.clear();
+                        }
                     }
             }
             for (const auto& item : SceneFields::Assets)
@@ -258,7 +291,13 @@ namespace Kans
             }
             if (node["Node"])
             {
-                field(field, node, "Materials.Material", {}, AssetType::Material);
+                if (const YAML::Node slots = node["Materials"]; slots && slots.IsSequence())
+                    for (const YAML::Node slot : slots)
+                    {
+                        ref.StoredPath = "Materials." + slot["Slot"].as<std::string>("");
+                        field(field, slot, "Material", "Materials", AssetType::Material);
+                        ref.StoredPath.clear();
+                    }
                 if (const YAML::Node edits = node["Fields"]; edits && edits.IsSequence())
                     for (const YAML::Node edit : edits)
                     {
@@ -267,22 +306,35 @@ namespace Kans
                         if (!value || !path.IsSequence() || !path.size() || path.size() > 256)
                             continue;
                         const auto component = path[0].as<std::string>();
+                        std::string saved;
+                        for (const YAML::Node key : path)
+                            saved += (saved.empty() ? "" : ".") + key.Scalar();
                         if (component == "ScriptComponent")
                         {
-                            const auto scan = [&](auto&& descend, const YAML::Node& item, bool inFields) -> void {
+                            const auto scan = [&](auto&&             descend,
+                                                  const YAML::Node&  item,
+                                                  bool               inFields,
+                                                  const std::string& address) -> void {
                                 if (item.IsScalar() && inFields)
-                                    stored(item.Scalar(), "ScriptComponent." + path[path.size() - 1].Scalar());
+                                {
+                                    ref.StoredPath = address;
+                                    stored(item.Scalar(), address);
+                                    ref.StoredPath.clear();
+                                }
                                 else if (item.IsMap())
                                     for (const auto& pair : item)
-                                        descend(descend, pair.second, inFields || pair.first.Scalar() == "Fields");
+                                        descend(descend,
+                                                pair.second,
+                                                inFields || pair.first.Scalar() == "Fields",
+                                                address + "." + pair.first.Scalar());
                                 else if (item.IsSequence())
-                                    for (const YAML::Node child : item)
-                                        descend(descend, child, inFields);
+                                    for (size_t i = 0; i < item.size(); ++i)
+                                        descend(descend, item[i], inFields, address + "." + std::to_string(i));
                             };
                             bool inFields = false;
                             for (const YAML::Node key : path)
                                 inFields |= key.Scalar() == "Fields";
-                            scan(scan, value, inFields);
+                            scan(scan, value, inFields, saved);
                         }
                         else
                         {
@@ -298,7 +350,12 @@ namespace Kans
                                 branch.reset(parent);
                             }
                             if (component != "Node" && component != "PrefabInstanceComponent")
+                            {
+                                if (value.IsScalar())
+                                    ref.StoredPath = saved;
                                 self(self, branch);
+                                ref.StoredPath.clear();
+                            }
                         }
                     }
                 deformation(node["Deformation"]);
@@ -307,6 +364,7 @@ namespace Kans
                     for (const auto& change : nested)
                         self(self, change);
             }
+            ref.Part = parentPart;
         };
         if (document.IsMap())
         {

@@ -905,13 +905,41 @@ namespace Kans
         return {};
     }
 
+    static Json
+    MakeExportReport(Project&, const std::filesystem::path&, const AssetBuildOptions&, const ExportDispatch& = {});
+
+    void EditorAssetImportService::StartExportPlan(const std::filesystem::path& file, std::shared_ptr<Json> reply)
+    {
+        if (auto error = CheckIdle())
+            throw std::runtime_error(error->Message);
+        AssetBuildOptions options;
+        options.Target = EditorAssetTarget;
+        auto started   = StartJob({}, options, {}, std::move(reply), file);
+        if (auto error = std::get_if<AssetError>(&started))
+            throw std::runtime_error(error->Message);
+    }
+
     nlohmann::json EditorAssetImportService::ExportPlanReport(const std::filesystem::path& projectFile)
     {
         if (auto error = CheckIdle())
             throw std::runtime_error(error->Message);
-        auto plan =
-            PlanExport(*m_Project, projectFile, KansFileSystem::GetResoucesFolder(), KansFileSystem::GetFontsFolder());
+        auto report      = MakeExportReport(*m_Project, projectFile, {});
         m_RegistryChange = m_Project->GetRuntimeAssetRegistry();
+        return report;
+    }
+
+    static Json MakeExportReport(Project&                     project,
+                                 const std::filesystem::path& file,
+                                 const AssetBuildOptions&     options,
+                                 const ExportDispatch&        dispatch)
+    {
+        auto     plan    = PlanExport(project,
+                               file,
+                               KansFileSystem::GetResoucesFolder(),
+                               KansFileSystem::GetFontsFolder(),
+                               options.SourceProgress,
+                               options.CancelRequested,
+                               dispatch);
         auto     entries = nlohmann::json::array();
         uint64_t total   = 0;
         for (const auto& entry : plan.Entries)
@@ -1023,7 +1051,8 @@ namespace Kans
     std::variant<std::monostate, AssetError> EditorAssetImportService::StartJob(SourceAssetID         source,
                                                                                 AssetBuildOptions     options,
                                                                                 std::shared_ptr<Json> request,
-                                                                                std::shared_ptr<Json> reply)
+                                                                                std::shared_ptr<Json> reply,
+                                                                                std::filesystem::path exportFile)
     {
         auto job         = CreateRef<Job>();
         job->Reply       = std::move(reply);
@@ -1070,26 +1099,66 @@ namespace Kans
         }
         m_Job             = job;
         m_JobSources      = m_Project->GetSourceAssetDatabase().GetAllSources();
-        m_Future = std::async(std::launch::async, [project = m_Project.get(), source, options, request, job]() {
-            try
-            {
-                if (request)
+        m_Future =
+            std::async(std::launch::async, [project = m_Project.get(), source, options, request, job, exportFile]() {
+                try
                 {
-                    AssetBuildGraphResult summary;
-                    job->Report = std::make_shared<Json>(Import(*project, *request, options, {}, &summary));
-                    if (job->Report->contains("error"))
-                        return Project::BuildOutcome(AssetError {
-                            AssetErrorCode::InvalidData, job->Report->at("error").at("message").get<std::string>()});
-                    return Project::BuildOutcome(std::move(summary));
+                    if (!exportFile.empty())
+                    {
+                        auto plan =
+                            MakeExportReport(*project, exportFile, options, [job](std::function<void()> inspect) {
+                                // Script fields and plugin deserialization access editor-owned state.
+                                std::packaged_task<void()> task(std::move(inspect));
+                                auto                       done = task.get_future();
+                                {
+                                    std::lock_guard lock(job->Mutex);
+                                    if (job->Cancel.load())
+                                        throw std::runtime_error("Export plan cancelled");
+                                    job->Inspect = std::move(task);
+                                }
+                                while (done.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
+                                {
+                                    if (job->Cancel.load())
+                                    {
+                                        std::lock_guard lock(job->Mutex);
+                                        // If Poll already took the callback, its captures must stay alive until it
+                                        // returns.
+                                        if (job->Inspect.valid())
+                                        {
+                                            job->Inspect = {};
+                                            throw std::runtime_error("Export plan cancelled");
+                                        }
+                                    }
+                                }
+                                done.get();
+                            });
+                        if (job->Cancel.load())
+                            return Project::BuildOutcome(
+                                AssetError {AssetErrorCode::Cancelled, "Export plan cancelled"});
+                        job->Report = std::make_shared<Json>(std::move(plan));
+                        AssetBuildGraphResult summary;
+                        summary.Root.Registry = project->GetRuntimeAssetRegistry();
+                        return Project::BuildOutcome(std::move(summary));
+                    }
+                    if (request)
+                    {
+                        AssetBuildGraphResult summary;
+                        job->Report = std::make_shared<Json>(Import(*project, *request, options, {}, &summary));
+                        if (job->Report->contains("error"))
+                            return Project::BuildOutcome(
+                                AssetError {AssetErrorCode::InvalidData,
+                                            job->Report->at("error").at("message").get<std::string>()});
+                        return Project::BuildOutcome(std::move(summary));
+                    }
+                    return source.IsValid() ? project->BuildAsset(source, options) :
+                                              project->BuildPublishedAssets(options);
                 }
-                return source.IsValid() ? project->BuildAsset(source, options) : project->BuildPublishedAssets(options);
-            }
-            catch (const std::exception& error)
-            {
-                return std::variant<AssetBuildGraphResult, AssetError>(
-                    AssetError {AssetErrorCode::IoError, error.what()});
-            }
-        });
+                catch (const std::exception& error)
+                {
+                    return std::variant<AssetBuildGraphResult, AssetError>(AssetError {
+                        job->Cancel.load() ? AssetErrorCode::Cancelled : AssetErrorCode::IoError, error.what()});
+                }
+            });
         return std::monostate {};
     }
 
@@ -1127,6 +1196,13 @@ namespace Kans
             }
             return false;
         }
+        std::packaged_task<void()> inspect;
+        {
+            std::lock_guard lock(m_Job->Mutex);
+            inspect = std::move(m_Job->Inspect);
+        }
+        if (inspect.valid())
+            inspect();
         if (m_Future.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
             return false;
         auto result = m_Future.get();
@@ -1134,15 +1210,18 @@ namespace Kans
         {
             if (m_Job->Report)
             {
-                for (const auto& row : m_Job->Report->at("results"))
-                    if (row.contains("source_id"))
-                    {
-                        const auto id = SourceAssetID::FromString(row.at("source_id").get<std::string>());
-                        if (row.contains("error"))
-                            m_ToolFailures[id] = row.at("error").at("message").get<std::string>();
-                        else
-                            m_ToolFailures.erase(id);
-                    }
+                if (m_Job->Report->contains("entries"))
+                    m_RegistryChange = m_Project->GetRuntimeAssetRegistry();
+                else
+                    for (const auto& row : m_Job->Report->at("results"))
+                        if (row.contains("source_id"))
+                        {
+                            const auto id = SourceAssetID::FromString(row.at("source_id").get<std::string>());
+                            if (row.contains("error"))
+                                m_ToolFailures[id] = row.at("error").at("message").get<std::string>();
+                            else
+                                m_ToolFailures.erase(id);
+                        }
                 *m_Job->Reply = std::move(*m_Job->Report);
             }
             else

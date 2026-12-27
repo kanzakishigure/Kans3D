@@ -9,6 +9,7 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/Project/GamePackage.h"
 #include "Kans3D/RHI/DeviceLost.h"
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/Renderer/2D/SpriteBatch.h"
@@ -299,7 +300,7 @@ namespace Kans
     {
         // Refresh in place so existing leases, including differently sized views,
         // observe a source edit. A failed refresh retains the last usable images.
-        const auto source = std::filesystem::absolute(path).lexically_normal().generic_string();
+        const auto source = std::filesystem::absolute(path).lexically_normal().generic_u8string();
         std::vector<EnvironmentPrecomputeSizes> variants;
         for (const auto& entry : m_Environments)
             if (std::get<0>(entry.first) == source && entry.second)
@@ -321,11 +322,11 @@ namespace Kans
         using namespace RenderHardware;
         if (!sizes.Cubemap || !sizes.Irradiance || sizes.Prefilter < 16 || !sizes.BrdfLUT)
             throw std::invalid_argument("IBL sizes must be positive; prefilter needs five mips (at least 16 texels)");
-        const auto key    = std::make_tuple(std::filesystem::absolute(path).lexically_normal().generic_string(),
-                                            sizes.Cubemap,
-                                            sizes.Irradiance,
-                                            sizes.Prefilter,
-                                            sizes.BrdfLUT);
+        const auto key    = std::make_tuple(std::filesystem::absolute(path).lexically_normal().generic_u8string(),
+                                         sizes.Cubemap,
+                                         sizes.Irradiance,
+                                         sizes.Prefilter,
+                                         sizes.BrdfLUT);
         auto&      cached = m_Environments[key];
         if (cached && !refresh)
             return cached;
@@ -334,7 +335,27 @@ namespace Kans
         TextureImportSettings settings;
         settings.FlipY        = true;
         settings.GenerateMips = false;
-        auto decoded          = ParseTextureSource(std::filesystem::absolute(path), settings);
+        auto decoded          = [&]() -> std::variant<TextureData, AssetError> {
+#ifdef _WIN32
+            if (auto game = GamePackage::Active())
+            {
+                auto name = path.lexically_normal()
+                                .lexically_relative(KansFileSystem::GetExecutableDirectory())
+                                .generic_u8string();
+                if (path == KansFileSystem::GetResoucesFolder() / "Environment/sea_of_clouds_2k.hdr")
+                    name = "Engine/Environment/sea_of_clouds_2k.hdr";
+                try
+                {
+                    return ParseTextureBytes(path, game->Reader.Read(name, PackageKind::Environment), settings);
+                }
+                catch (const std::exception& error)
+                {
+                    return AssetError {AssetErrorCode::InvalidData, error.what()};
+                }
+            }
+#endif
+            return ParseTextureSource(std::filesystem::absolute(path), settings);
+        }();
         if (auto* error = std::get_if<AssetError>(&decoded))
         {
             if (Log::GetCoreLogger())
