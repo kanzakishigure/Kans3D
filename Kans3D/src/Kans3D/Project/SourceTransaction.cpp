@@ -1,10 +1,12 @@
 #include "kspch.h"
 #include "SourceTransaction.h"
+#include <cstdio>
 #include <fstream>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/PathResolution.h"
+#include "Kans3D/Core/Log/Log.h"
 
 namespace Kans
 {
@@ -28,7 +30,8 @@ namespace Kans
         std::optional<std::string> Current(const fs::path& directory, const fs::path& file)
         {
             const auto ext = (file.extension() == ".kmeta" ? file.stem() : file).extension();
-            if ((ext != ".material" && ext != ".animcontroller" && ext != ".matparams" && ext != ".kans") ||
+            if ((ext != ".kans" && std::find(std::begin(SourceExtensions), std::end(SourceExtensions), ext) ==
+                                       std::end(SourceExtensions)) ||
                 RelativePathWithin(ResolvePath(file), directory).empty() || fs::is_symlink(file))
                 throw std::runtime_error("Choose a project asset or scene inside " + directory.u8string());
             if (!fs::exists(file))
@@ -64,11 +67,12 @@ namespace Kans
 
     void RecoverSourceTransaction(const fs::path& directory)
     {
-        const auto journal = directory / JournalName;
-        if (!fs::exists(fs::symlink_status(journal)))
-            return;
+        const auto  journal = directory / JournalName;
+        std::string restored, kept, problems;
         try
         {
+            if (!fs::exists(fs::symlink_status(journal)))
+                return;
             if (fs::is_symlink(journal) || !fs::is_regular_file(journal))
                 throw std::runtime_error("Expected a regular save journal");
             std::ifstream input(journal, std::ios::binary);
@@ -78,37 +82,65 @@ namespace Kans
                 throw std::runtime_error("Invalid save journal");
             for (const auto& entry : entries)
             {
-                const auto relative = fs::u8path(entry["file"].as<std::string>());
-                if (relative.has_root_path() || relative.lexically_normal() != relative || relative.empty() ||
-                    *relative.begin() == "..")
-                    throw std::runtime_error("Expected a project-relative path in the save journal");
-                const auto file    = directory / relative;
-                const auto current = Current(directory, file);
-                if (entry["temporary"])
-                    fs::remove(StagedFile(file, entry));
-                std::optional<std::string> before;
-                if (entry["before"])
+                fs::path relative;
+                try
                 {
-                    const auto data = entry["before"].as<YAML::Binary>();
-                    before = data.size() ? std::string(reinterpret_cast<const char*>(data.data()), data.size()) :
-                                           std::string();
+                    relative = fs::u8path(entry["file"].as<std::string>());
+                    if (relative.has_root_path() || relative.lexically_normal() != relative || relative.empty() ||
+                        *relative.begin() == "..")
+                        throw std::runtime_error("Expected a project-relative path in the save journal");
+                    const auto file    = directory / relative;
+                    const auto current = Current(directory, file);
+                    if (entry["temporary"])
+                        fs::remove(StagedFile(file, entry));
+                    std::optional<std::string> before;
+                    if (entry["before"])
+                    {
+                        const auto data = entry["before"].as<YAML::Binary>();
+                        before = data.size() ? std::string(reinterpret_cast<const char*>(data.data()), data.size()) :
+                                               std::string();
+                    }
+                    if (current == before)
+                        continue;
+                    if (!current || ComputeContentDigest(Bytes(*current)) != entry["digest"].as<std::string>())
+                    {
+                        kept += " " + relative.generic_u8string();
+                        continue;
+                    }
+                    if (before)
+                        Replace(file, *before);
+                    else
+                        fs::remove(file);
+                    restored += " " + relative.generic_u8string();
+                    Check(SyncProductDirectory(file.parent_path()));
                 }
-                if (current == before)
-                    continue;
-                if (!current || ComputeContentDigest(Bytes(*current)) != entry["digest"].as<std::string>())
-                    throw std::runtime_error("External change at " + file.u8string());
-                if (before)
-                    Replace(file, *before);
-                else
-                    fs::remove(file);
-                Check(SyncProductDirectory(file.parent_path()));
+                catch (const std::exception& error)
+                {
+                    problems += " " + relative.generic_u8string() + ": " + error.what();
+                }
             }
-            fs::remove(journal);
+            if (kept.empty() && problems.empty())
+            {
+                fs::remove(journal);
+                return;
+            }
         }
         catch (const std::exception& error)
         {
-            throw std::runtime_error("recovery_required: " + journal.u8string() + ". " + error.what());
+            problems += error.what();
         }
+        auto archive = journal;
+        archive += "." + SourceAssetID::Generate().ToString();
+        std::error_code ec;
+        fs::rename(journal, archive, ec);
+        const auto message = "Interrupted save. Restored: " + (restored.empty() ? "none" : restored) +
+                             ". Kept external changes: " + (kept.empty() ? "none" : kept) + ". Journal: " +
+                             (ec ? journal.u8string() + " (cannot move: " + ec.message() + ")" : archive.u8string()) +
+                             ". " + problems;
+        if (Log::GetCoreLogger())
+            CORE_WARN("{}", message);
+        else
+            std::fprintf(stderr, "%s\n", message.c_str());
     }
 
     void SaveSources(const fs::path& directory, const std::vector<SourceChange>& changes)

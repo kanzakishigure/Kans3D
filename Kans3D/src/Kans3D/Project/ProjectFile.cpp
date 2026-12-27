@@ -19,7 +19,7 @@ namespace Kans
             const auto      status = fs::symlink_status(file, ec);
             if (status.type() == fs::file_type::not_found)
             {
-                const std::string rule    = ".kans-project.lock\n";
+                const std::string rule    = ".kans-project.lock\n.kans-source-transaction\n";
                 const auto*       first   = reinterpret_cast<const std::byte*>(rule.data());
                 auto              written = WriteProductFile(file, {first, first + rule.size()});
                 if (auto* error = std::get_if<AssetError>(&written))
@@ -30,18 +30,25 @@ namespace Kans
                 return ProjectYaml::Error(AssetErrorCode::IoError, file, ec ? ec.message() : "Expected a regular file");
             std::ifstream input(file, std::ios::binary);
             std::string   line;
+            bool          lock = false, journal = false;
             while (std::getline(input, line))
             {
                 if (!line.empty() && line.back() == '\r')
                     line.pop_back();
-                if (line == ".kans-project.lock" || line == "/.kans-project.lock")
-                    return {};
+                lock |= line == ".kans-project.lock" || line == "/.kans-project.lock";
+                journal |= line == ".kans-source-transaction" || line == "/.kans-source-transaction";
             }
             if (!input.eof() || input.bad())
                 return ProjectYaml::Error(AssetErrorCode::IoError, file, "Cannot read ignore rules");
             input.close();
+            if (lock && journal)
+                return {};
             std::ofstream output(file, std::ios::app | std::ios::binary);
-            output << "\n.kans-project.lock\n";
+            output << '\n';
+            if (!lock)
+                output << ".kans-project.lock\n";
+            if (!journal)
+                output << ".kans-source-transaction\n";
             output.close();
             if (!output)
                 return ProjectYaml::Error(AssetErrorCode::IoError, file, "Cannot add the project lock to ignore rules");

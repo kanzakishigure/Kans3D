@@ -16,6 +16,9 @@
 #include "AssetFields.h"
 #include "Components/MaterialAssignment.h"
 #include "ControllerEditing.h"
+#include "TimelineEditing.h"
+#include "Kans3D/Timeline/Import/TimelineImporter.h"
+#include "Kans3D/Timeline/TimelineProduct.h"
 #include "Panels/ContentBrowser/AssetFileOperations.h"
 #include "UI/SourceBuild.h"
 
@@ -604,20 +607,56 @@ namespace Kans
 
         const AssetAdapter Adapters[] = {
             {"material",
-             ".material",
+             SourceExtensions[static_cast<size_t>(EditableSource::Material)],
              [](const std::string& disk) { return SerializeMaterialSource(Parse(disk)); },
              [] { return Description(Checked(DescribeMaterial(nullptr))); },
              MaterialOperation},
             {"collection",
-             ".matparams",
+             SourceExtensions[static_cast<size_t>(EditableSource::Collection)],
              [](const std::string& disk) { return CollectionText(Checked(ParseMaterialParameterCollection(disk))); },
              DescribeCollection,
              CollectionOperation},
             {"controller",
-             ".animcontroller",
+             SourceExtensions[static_cast<size_t>(EditableSource::Controller)],
              [](const std::string& disk) { return ControllerSnapshot(ParseControllerSource(disk)); },
              DescribeController,
              ControllerOperation},
+            {"timeline",
+             SourceExtensions[static_cast<size_t>(EditableSource::Timeline)],
+             TimelineSnapshot,
+             DescribeTimeline,
+             [](const AssetContext& context,
+                const std::string&  op,
+                const J&            args,
+                const std::string&  current,
+                J&                  result) {
+                 TimelineAccess access;
+                 access.Path    = context.Path;
+                 access.Resolve = [&](const std::string& key, const std::string& type) {
+                     return AssetID::FromString(Reference(context.Products(), key, type).at("id").get<std::string>());
+                 };
+                 access.Draft = [&](AssetID id) -> Ref<const TimelineAsset> {
+                     for (const auto& row : context.Products())
+                         if (row.at("id") == id.ToString())
+                         {
+                             const AssetPath path(fs::u8path(row.at("source_path").get<std::string>()));
+                             const auto      file =
+                                 context.Tools.Resolve ? context.Tools.Resolve(path) : context.Root / path.GetPath();
+                             if (const auto* doc = context.Lookup(ResolvePath(file)); doc && !doc->Current.empty())
+                                 return CreateRef<TimelineAsset>(DecodeTimelineNode(YAML::Load(doc->Current)));
+                         }
+                     return {};
+                 };
+                 return TimelineTool(access,
+                                     context.World,
+                                     context.Tools.Assets ? context.Tools.Assets() : nullptr,
+                                     context.Tools.Imports ? context.Tools.Imports->GetConfig().RootDirectory :
+                                                             context.Root,
+                                     op,
+                                     args,
+                                     current,
+                                     result);
+             }},
         };
 
         std::string Choices(const char* AssetAdapter::* member)
@@ -650,6 +689,7 @@ namespace Kans
     void AssetDocument::Reset(std::string disk, std::string snapshot)
     {
         UserEdited = false;
+        Timeline.reset();
         Undo.clear();
         Redo.clear();
         Current = std::move(snapshot);
@@ -658,16 +698,31 @@ namespace Kans
         ++Generation;
     }
 
-    void AssetDocument::Commit(std::string snapshot)
+    void AssetDocument::Materialize()
     {
-        if (snapshot == Current)
-            return;
-        Undo.push_back(std::move(Current));
-        if (Undo.size() > 100)
+        if (Timeline)
+        {
+            Current = TimelineImporter::SerializeSource(*Timeline);
+            Timeline.reset();
+            UserEdited = UserEdited && Dirty();
+        }
+    }
+
+    void AssetDocument::Record()
+    {
+        Undo.push_back(Timeline ? State(std::move(Timeline)) : State(std::move(Current)));
+        if (Undo.size() > HistoryLimit)
             Undo.erase(Undo.begin());
         Redo.clear();
-        Current = std::move(snapshot);
         ++Generation;
+    }
+
+    void AssetDocument::Commit(std::string snapshot)
+    {
+        if (snapshot == Current && !Timeline)
+            return;
+        Record();
+        Current = std::move(snapshot);
     }
 
     void AssetDocument::Step(bool redo)
@@ -675,8 +730,11 @@ namespace Kans
         auto& from = redo ? Redo : Undo;
         auto& to   = redo ? Undo : Redo;
         Require(!from.empty(), redo ? "Nothing to redo" : "Nothing to undo");
-        to.push_back(std::move(Current));
-        Current = std::move(from.back());
+        to.push_back(Timeline ? State(std::move(Timeline)) : State(std::move(Current)));
+        if (auto text = std::get_if<std::string>(&from.back()))
+            Current = std::move(*text);
+        else
+            Timeline = std::move(std::get<TimelineState>(from.back()));
         from.pop_back();
         ++Generation;
     }
@@ -818,10 +876,22 @@ namespace Kans
             }
             if (op == "add")
                 properties["value"] = J::object();
+            if (op == "simulate")
+            {
+                properties["player"] = {{"type", "string"}};
+                properties["fields"] = {{"type", "array"}, {"items", {{"type", "object"}}}};
+                entry["description"] = "Sample a controller or evaluate a timeline silently. For timelines choose "
+                                       "player, fields [{Binding,Path}] and samples [{time}] in seconds.";
+            }
             if (op == "simulate" || op == "validate")
                 properties["skeleton"] = {{"type", "string"}};
             if (op == "read")
+            {
                 properties["uses"] = {{"type", "boolean"}};
+                properties["from"]   = {{"type", "number"}};
+                properties["to"]     = {{"type", "number"}};
+                properties["stride"] = {{"type", "integer"}};
+            }
             if (op == "capture")
                 properties["shape"] = {{"type", "string"}, {"enum", {"sphere", "cube", "plane"}}};
             if (op == "move" || op == "duplicate")
@@ -866,10 +936,21 @@ namespace Kans
                                                        "revert",
                                                        "validate",
                                                        "simulate",
+                                                       "timeline_tracks",
+                                                       "timeline_fade_set",
+                                                       "timeline_script_set",
                                                        "move",
                                                        "duplicate",
                                                        "save"};
         return args.contains("asset") && operations.count(op);
+    }
+
+    const AssetDocument* AssetDocuments::Find(const Path& file) const
+    {
+        if (Panel)
+            return Panel(file, false);
+        auto it = Documents.find(file);
+        return it == Documents.end() ? nullptr : &it->second;
     }
 
     struct AssetDocuments::FileEdit
@@ -901,7 +982,7 @@ namespace Kans
     AssetDocuments::Call(const Path& root, Scene* scene, const std::string& op, const Json& args, bool playing)
     {
         if (op != "batch")
-            return Apply(root, scene, op, args, nullptr);
+            return Apply(root, scene, op, args, nullptr, playing);
         Require(!playing, "Stop Play before editing a batch of assets and scene objects");
         Batch                              batch;
         J                                  steps = J::array(), assets = J::array(), paths = J::array();
@@ -968,9 +1049,10 @@ namespace Kans
             ++index;
         }
         saveScene |= save && !steps.empty();
-        // Recheck material inheritance after later edits to any ancestor.
+        // Recheck inheritance and child sequences after later edits in the same batch.
         for (const auto& [file, entry] : batch.Entries)
-            if (file.extension() == ".material" && (entry.Create || entry.Save || save))
+            if ((file.extension() == ".material" || file.extension() == ".timeline") &&
+                (entry.Create || entry.Save || save))
                 Apply(root, scene, "save", {{"asset", entry.PathName}, {"revision", entry.Revision}}, &batch);
         auto changes = std::move(batch.Sidecars);
         for (auto& [file, entry] : batch.Entries)
@@ -1021,6 +1103,10 @@ namespace Kans
                 auto all = Rows ? Rows() : J::array();
                 for (const auto& product : batch.Products)
                     all.push_back(product);
+                for (auto& row : all)
+                    for (const auto& [file, entry] : batch.Entries)
+                        if (file.extension() == ".timeline" && row.at("source_path") == entry.PathName)
+                            row["timelineDraft"] = entry.Draft.Current;
                 return all;
             };
             result = SceneBatch(
@@ -1047,8 +1133,12 @@ namespace Kans
         return result;
     }
 
-    AssetDocuments::Json
-    AssetDocuments::Apply(const Path& root, Scene* scene, const std::string& op, const Json& args, Batch* batch)
+    AssetDocuments::Json AssetDocuments::Apply(const Path&        root,
+                                               Scene*             scene,
+                                               const std::string& op,
+                                               const Json&        args,
+                                               Batch*             batch,
+                                               bool               playing)
     {
         if (op == "describe" && !args.contains("asset"))
         {
@@ -1063,8 +1153,8 @@ namespace Kans
             (op == "undo" || op == "redo") ? FileHistory.find(args.value("revision", "")) : FileHistory.end();
         const bool transfer = op == "move" || op == "duplicate" || history != FileHistory.end();
         const bool create   = op == "create";
-        const bool read =
-            op == "read" || op == "open" || op == "describe" || op == "validate" || op == "simulate" || op == "capture";
+        const bool read = op == "read" || op == "open" || op == "describe" || op == "validate" || op == "simulate" ||
+                          op == "capture" || op == "timeline_tracks";
         Require(!args.contains("entity") && !args.contains("scene") && !args.contains("component"),
                 "Choose either an asset or a scene target");
         if (op == "write" || op == "add" || op == "remove")
@@ -1106,6 +1196,7 @@ namespace Kans
             directory = ResolvePath(Resolve(prefix));
             Require(directory != ResolvePath(root / prefix.GetPath()), "Unknown plugin " + prefix.ToString());
         }
+        Require(read || !playing || relative.extension() != ".timeline", "Stop Play before editing a timeline");
         Require(read || !ReadOnly || !ReadOnly(sourcePath), "Plugin content is read-only. Choose a project asset");
         const auto requested = Resolve ? Resolve(sourcePath) : root / relative;
         const auto file      = ResolvePath(requested);
@@ -1121,10 +1212,7 @@ namespace Kans
                               [this, batch](const Path& location) -> const AssetDocument* {
                                   if (batch && batch->Entries.count(location))
                                       return &batch->Entries.at(location).Draft;
-                                  if (Panel)
-                                      return Panel(location, false);
-                                  const auto it = Documents.find(location);
-                                  return it == Documents.end() ? nullptr : &it->second;
+                                  return Find(location);
                               },
                               batch != nullptr};
         J            result;
@@ -1328,7 +1416,13 @@ namespace Kans
         }
         const bool wasDirty = doc.Dirty();
         if (op == "undo" || op == "redo")
+        {
+            auto& historySteps = op == "redo" ? doc.Redo : doc.Undo;
+            if (!historySteps.empty())
+                if (const auto* typed = std::get_if<AssetDocument::TimelineState>(&historySteps.back()))
+                    historySteps.back() = TimelineImporter::SerializeSource(**typed);
             doc.Step(op == "redo");
+        }
         else if (op == "revert")
             doc.Reset(disk, adapter->Normalize(disk));
         else if (!create && op != "open")
@@ -1349,13 +1443,15 @@ namespace Kans
             }
             if (op == "save" && entry)
                 entry->Save = true;
-            else if (op == "save" && doc.Dirty())
+            else if ((op == "save" || op == "timeline_fade_set" || op == "timeline_script_set") && doc.Dirty())
                 if (auto error = doc.Save(file, doc.Current))
                     throw std::runtime_error(error->Message);
         }
         if (!entry && panel && !read && RefreshPanel)
             RefreshPanel(file);
-        if (!entry && (create || op == "save") && Build)
+        if (op == "timeline_script_set" || op == "timeline_fade_set")
+            result["saved"] = J::array({path});
+        if (!entry && (create || op == "save" || result.contains("saved")) && Build)
             result["build"] = Build(J::array({path}));
         result["asset"]    = path;
         result["revision"] = doc.Revision();

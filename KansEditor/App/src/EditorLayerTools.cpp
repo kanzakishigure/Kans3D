@@ -488,8 +488,14 @@ namespace Kans
                                                       const std::function<J()>&    rows,
                                                       const std::function<void()>& publish) {
                             CommitSceneEdits();
-                            auto reply = SceneOperations::Apply(
-                                *m_ActiveScene, m_History, "batch", batch, OperationAccess::Edit, rows, publish);
+                            auto reply = SceneOperations::Apply(*m_ActiveScene,
+                                                                m_History,
+                                                                "batch",
+                                                                batch,
+                                                                OperationAccess::Edit,
+                                                                rows,
+                                                                publish,
+                                                                &m_AssetTools);
                             if (batch.at("save") == true)
                             {
                                 m_SceneDiskTime = fs::last_write_time(m_ScenePath);
@@ -512,6 +518,8 @@ namespace Kans
                         documents.Rows   = [this] { return m_AssetImports->ReferenceAssets(); };
                         documents.Assets = [this] { return m_Assets.get(); };
                         documents.Panel  = [this](const fs::path& file, bool editing) {
+                            if (file.extension() == ".timeline")
+                                return m_TimelinePanel.ToolDocument(file, editing);
                             if (file.extension() == ".animcontroller")
                                 return m_Controllers.ToolDocument(file, editing);
                             if (file.extension() == ".matparams")
@@ -519,7 +527,9 @@ namespace Kans
                             return m_MaterialEditor.ToolDocument(file, editing);
                         };
                         documents.RefreshPanel = [this](const fs::path& file) {
-                            if (file.extension() == ".animcontroller")
+                            if (file.extension() == ".timeline")
+                                m_TimelinePanel.RefreshPanel(file);
+                            else if (file.extension() == ".animcontroller")
                                 m_Controllers.RefreshPanel(file);
                             else if (file.extension() == ".matparams")
                                 m_MaterialParameterCollectionPanel.RefreshPanel(file);
@@ -574,7 +584,21 @@ namespace Kans
                     if (op == "scene_inspect")
                         result = SceneQueries::Inspect(scene, args, m_ScenePath);
                     else
+                    {
                         result["snapshot"] = YAML::Dump(SceneSerializer::SerializeNode(scene));
+                        if (op == "render_frame" && requested == "@open" && m_AssetImports)
+                        {
+                            const auto sources = m_AssetImports->GetKnownSources();
+                            result["timelines"] =
+                                SceneQueries::TimelineDrafts(scene, [&](SourceAssetID id) -> const AssetDocument* {
+                                    for (const auto& source : sources)
+                                        if (source.sourceAssetID == id)
+                                            return m_TimelinePanel.ToolDocument(
+                                                m_AssetImports->ResolveSourcePath(source.Path), false);
+                                    return nullptr;
+                                });
+                        }
+                    }
                 }
                 else if (op == "uses")
                 {
@@ -725,23 +749,7 @@ namespace Kans
                     row.Label = op == "watch" ? "Recorded " + std::to_string(result.at("rows").size()) + " samples" :
                                 result.at("timeout") == true ? "Wait timed out" : "Wait condition met";
                 }
-                else if (op == "timeline_tracks" || op == "timeline_fade_set" || op == "timeline_script_set")
-                {
-                    if (!m_AssetImports || (m_Play.IsActive() && op != "timeline_tracks"))
-                        throw std::runtime_error("Open a project and stop Play before editing a timeline");
-                    const auto& config = m_AssetImports->GetConfig();
-                    result             = SceneOperations::TimelineFile(
-                        config.RootDirectory,
-                        config.AssetDirectory,
-                        op,
-                        args,
-                        m_Assets.get(),
-                        [&](const std::filesystem::path& file) {
-                            if (op != "timeline_tracks" && m_AssetImports->IsReadOnly(file))
-                                throw std::runtime_error("Plugin content is read-only.");
-                            return m_TimelinePanel.HasChanges(file);
-                        });
-                }
+
                 else if (op == "ui_new" || op == "ui_visual_get" || op == "ui_visual_set" || op == "ui_animations" ||
                          op == "ui_animation_sample" || op == "ui_animation_set")
                 {
@@ -952,16 +960,19 @@ namespace Kans
                          UndoRouting::NextRedo(m_History, ViewportVfxDocument()) == UndoRouting::Target::Asset))
                         throw std::runtime_error("Next step belongs to an asset");
                     SceneHistory transient;
-                    result = SceneOperations::Apply(scene,
-                                                    m_Play.IsActive() ? transient : m_History,
-                                                    op,
-                                                    args,
-                                                    user.Access ? OperationAccess::Edit : OperationAccess::Read,
-                                                    [this] {
-                                                        if (!m_AssetImports)
-                                                            throw std::runtime_error("Asset service unavailable");
-                                                        return m_AssetImports->ReferenceAssets();
-                                                    });
+                    result = SceneOperations::Apply(
+                        scene,
+                        m_Play.IsActive() ? transient : m_History,
+                        op,
+                        args,
+                        user.Access ? OperationAccess::Edit : OperationAccess::Read,
+                        [this] {
+                            if (!m_AssetImports)
+                                throw std::runtime_error("Asset service unavailable");
+                            return m_AssetImports->ReferenceAssets();
+                        },
+                        {},
+                        &m_AssetTools);
                     if (m_Play.IsActive() && op == "write")
                         result["saved"] = false;
                     if (before != m_History.UndoStamp() && op != "undo" && m_History.CanUndo())

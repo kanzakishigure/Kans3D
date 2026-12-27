@@ -5,7 +5,6 @@
 namespace Kans
 {
     class Scene;
-    class AssetManager;
 
     // Silent, sample-counted audio supplies the same source clocks in a headless runtime.
     class HeadlessPlayback
@@ -13,7 +12,7 @@ namespace Kans
     public:
         explicit HeadlessPlayback(Scene& scene, bool runScripts = false);
         ~HeadlessPlayback();
-        void Seek(AssetManager& assets, double seconds);
+        void Seek(double seconds);
         void MixAudio(double seconds);
 
     private:

@@ -271,7 +271,7 @@ namespace Kans::CLI
                     if (snapshot.empty())
                         throw std::runtime_error("Editor returned an empty snapshot");
                     HeadlessTools worker(Project, false, OperationAccess::Read);
-                    return worker.Scenes(tool, arguments, snapshot);
+                    return worker.Scenes(tool, arguments, snapshot, response.value("timelines", Json::object()));
                 }
                 return response;
             }

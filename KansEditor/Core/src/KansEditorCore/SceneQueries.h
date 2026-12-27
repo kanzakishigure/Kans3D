@@ -10,6 +10,8 @@ namespace Kans::SceneQueries
 {
     using Json   = nlohmann::json;
     namespace fs = std::filesystem;
+    Json TimelineDrafts(Scene& scene, const std::function<const AssetDocument*(SourceAssetID)>& lookup);
+    void ApplyTimelineDrafts(Scene& scene, const Json& drafts);
     Json Inspect(Scene&, const Json&, const fs::path&);
     Json Validate(Scene&,
                   AssetManager&,

@@ -28,12 +28,12 @@
 #include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Text/FontAsset.h"
-#include "Kans3D/Timeline/Import/TimelineImporter.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
 #include "Kans3D/UI/UIAsset.h"
 #include "Kans3D/UI/UIInstance.h"
 #include "ColliderFields.h"
 #include "ControllerEditing.h"
+#include "TimelineEditing.h"
 #include "EditorLink.h"
 #include "EntityCreation.h"
 #include "GeneratedScriptFields.h"
@@ -1179,12 +1179,27 @@ namespace Kans
                 return Kind(Pattern(path)).find("asset:") == 0;
             return false;
         }
+        template<class Visitor>
+        void WalkEntities(Scene& scene, Visitor fn)
+        {
+            auto visit = [&](auto&& self, Entity e, const std::string& prefix) -> void {
+                const auto full = prefix + "/" + e.GetComponent<TagComponent>().Tag;
+                fn(e, full);
+                for (auto child : scene.GetChildren(e))
+                    self(self, child, full);
+            };
+            for (auto root : scene.GetRootEntities())
+                visit(visit, root, "");
+        }
+
         J Execute(Scene&                                    scene,
                   const std::string&                        op,
                   const J&                                  a,
-                  Journal*                                  journal = nullptr,
-                  std::vector<UUID>*                        touched = nullptr,
-                  const std::map<std::string, std::string>* aliases = nullptr)
+                  Journal*                                  journal   = nullptr,
+                  std::vector<UUID>*                        touched   = nullptr,
+                  const std::map<std::string, std::string>* aliases   = nullptr,
+                  const std::function<J()>&                 assetRows = {},
+                  const AssetDocuments*                     documents = nullptr)
         {
             std::string path = a.value("path", ""), component = a.value("component", ""), name = a.value("name", "");
             if (op == "read" && !component.empty())
@@ -1298,38 +1313,11 @@ namespace Kans
                         row[component].remove(key);
                 return Describe(Value(Field(row, component), component), "." + component);
             }
-            auto visit = [&](auto&& self, Entity e, std::string prefix, auto& fn) -> void {
-                auto full = prefix + "/" + e.GetComponent<TagComponent>().Tag;
-                fn(e, full);
-                for (auto child : scene.GetChildren(e))
-                    self(self, child, full, fn);
-            };
-            auto walk = [&](auto fn) {
-                for (auto root : scene.GetRootEntities())
-                    visit(visit, root, "", fn);
-            };
+
             auto resolve = [&](std::string ref) {
                 if (aliases && aliases->count(ref))
                     ref = aliases->at(ref);
-                uint64_t number = 0;
-                auto     parsed = std::from_chars(ref.data(), ref.data() + ref.size(), number);
-                if (parsed.ec == std::errc {} && parsed.ptr == ref.data() + ref.size() && number)
-                {
-                    auto item = scene.GetEntityByUUID(UUID(number));
-                    if (item)
-                        return item;
-                }
-                Entity match;
-                int    count = 0;
-                walk([&](Entity e, const std::string& full) {
-                    if (ref == Id(e) || ref == full || ref == e.GetComponent<TagComponent>().Tag)
-                    {
-                        match = e;
-                        ++count;
-                    }
-                });
-                Require(count == 1, (count ? "Ambiguous entity " : "Unknown entity ") + ref);
-                return match;
+                return ResolveToolEntity(scene, ref);
             };
             auto optional = [&](const char* key) {
                 return a.contains(key) ? resolve(a.at(key).get<std::string>()) : Entity {};
@@ -1357,7 +1345,7 @@ namespace Kans
                 };
                 auto filter = component.empty() ? nullptr : &Lookup(component);
                 name        = lower(name);
-                walk([&](Entity e, const std::string& full) {
+                WalkEntities(scene, [&](Entity e, const std::string& full) {
                     auto tag = e.GetComponent<TagComponent>().Tag;
                     if (tag.find(a.value("tag", "")) == std::string::npos ||
                         (!path.empty() && full != path))
@@ -1810,6 +1798,27 @@ namespace Kans
                 };
                 if (next.is_structured() && top != "ScriptComponent")
                     references(references, next, pattern);
+                if (aliases && (path == "TimelinePlayerComponent.Bindings" ||
+                                path.rfind("TimelinePlayerComponent.Bindings.", 0) == 0))
+                {
+                    auto checkTarget = [&](const std::string& key, const J& value) {
+                        if (value != "0")
+                            CheckTimelineBinding(scene,
+                                                 e.GetComponent<TimelinePlayerComponent>().Timeline,
+                                                 key,
+                                                 resolve(value.get<std::string>()),
+                                                 assetRows,
+                                                 documents);
+                    };
+                    if (next.is_object())
+                    {
+                        for (const auto& [key, value] : next.items())
+                            if (!old.contains(key) || old.at(key) != value)
+                                checkTarget(key, value);
+                    }
+                    else if (old != next)
+                        checkTarget(path.substr(path.rfind('.') + 1), next);
+                }
                 if (!cleanup && old == next)
                     return {{"old", old}, {"new", old}};
                 if (auto envelope = ScriptEnvelope(node, pattern); !envelope.is_null())
@@ -2273,6 +2282,38 @@ namespace Kans
         }();
         return catalog;
     }
+    Entity ResolveToolEntity(Scene& scene, const std::string& ref)
+    {
+        uint64_t number = 0;
+        auto     parsed = std::from_chars(ref.data(), ref.data() + ref.size(), number);
+        if (parsed.ec == std::errc {} && parsed.ptr == ref.data() + ref.size() && number)
+        {
+            auto item = scene.GetEntityByUUID(UUID(number));
+            if (item)
+                return item;
+        }
+        Entity match;
+        int    count = 0;
+        WalkEntities(scene, [&](Entity e, const std::string& full) {
+            if (ref == Id(e) || ref == full || ref == e.GetComponent<TagComponent>().Tag)
+            {
+                match = e;
+                ++count;
+            }
+        });
+        Require(count <= 1, "Ambiguous entity " + ref + ". Use its ID or full hierarchy path");
+        if (!count)
+        {
+            J names = J::array();
+            WalkEntities(scene, [&](Entity entity, const std::string& full) {
+                names.push_back(!ref.empty() && ref.front() == '/' ? full : entity.GetComponent<TagComponent>().Tag);
+            });
+            throw std::invalid_argument("Unknown entity " + ref + ". Use an ID, name or hierarchy path" +
+                                        (names.empty() ? "" : Suggest(ref, names)));
+        }
+        return match;
+    }
+
     void AssetDocuments::CheckArguments(const std::string& op, const Json& args)
     {
         Check(op, args, OperationAccess::Edit);
@@ -2803,178 +2844,6 @@ namespace Kans
             return result;
         }
     } // namespace
-
-    J SceneOperations::TimelineFile(const fs::path&                             project,
-                                    const fs::path&                             directory,
-                                    const std::string&                          op,
-                                    const J&                                    args,
-                                    AssetManager*                               assets,
-                                    const std::function<bool(const fs::path&)>& dirty)
-    {
-        Check(op, args, OperationAccess::Edit);
-        const auto path     = args.at("asset").get<std::string>();
-        const auto relative = fs::u8path(path);
-        Require(!directory.empty() && !relative.has_root_path() && relative.extension() == ".timeline" &&
-                    path.find('\0') == path.npos && path.find(':') == path.npos &&
-                    std::find(relative.begin(), relative.end(), "..") == relative.end(),
-                "Choose a .timeline file relative to the asset folder");
-        const auto root  = fs::canonical(directory);
-        const auto file  = fs::canonical(root / relative);
-        const auto local = file.lexically_relative(root);
-        Require(!local.empty() && *local.begin() != ".." && file.extension() == ".timeline" &&
-                    fs::is_regular_file(file),
-                "Choose a timeline inside the asset folder");
-        Require(!dirty || !dirty(file), "Save or revert unsaved changes to " + path + " first");
-        auto read     = [&] { return CheckedUI(ReadProductFile(file, TimelineImporter::SourceBytes)); };
-        auto bytes    = read();
-        auto revision = ComputeContentDigest(bytes);
-        auto source   = YAML::Load(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
-        auto data     = DecodeTimelineNode(source);
-        bool changed  = false;
-        if (op != "timeline_tracks")
-        {
-            Require(args.at("revision") == revision, "Timeline changed. Read the tracks again.");
-            const bool remove = args.contains("remove");
-            Require(remove != args.contains("track"), "Supply either track or remove");
-            const auto& input = args.at(remove ? "remove" : "track");
-            const bool  fade  = op == "timeline_fade_set";
-            if (!remove)
-            {
-                Require(input.contains("Keys") && input.at("Keys").is_array(), "Supply a Keys array");
-                for (const auto& [key, value] : input.items())
-                    Require(key == "Keys" ||
-                                (fade ? key == "Color" :
-                                        key == "Binding" || key == "Path" || key == "FieldType" || key == "InstanceID"),
-                            "Unknown timeline field " + key);
-                for (const auto& key : input.at("Keys"))
-                {
-                    Require(key.is_object() && key.contains("Time") && key.contains("Value"), "Invalid timeline key");
-                    for (const auto& [name, value] : key.items())
-                        Require(name == "Time" || name == "Value" || name == "Interpolation" || name == "InTangent" ||
-                                    name == "OutTangent",
-                                "Unknown key field " + name);
-                }
-            }
-            if (fade)
-            {
-                if (remove)
-                    Require(input == true && source.remove("Fade"), "No fade track to remove");
-                else
-                    source["Fade"] = YAML::Load(input.dump());
-            }
-            else
-            {
-                const auto binding   = input.at("Binding").get<std::string>();
-                const auto fieldPath = input.at("Path").get<std::string>();
-                const auto slot      = input.value("InstanceID", "");
-                Require(fieldPath.rfind("Script/", 0) == 0, "Choose a script field");
-                auto   properties = source["Properties"];
-                size_t index      = 0;
-                for (; index < data.Properties.size(); ++index)
-                {
-                    const auto& row = data.Properties[index];
-                    if (row.Binding == binding && row.Path == fieldPath &&
-                        (row.InstanceID ? std::to_string(row.InstanceID) : "") == slot)
-                        break;
-                }
-                if (remove)
-                    Require(index < data.Properties.size() && properties.remove(index), "No matching script track");
-                else
-                {
-                    const auto split = fieldPath.rfind('/');
-                    Require(split > 7, "Expected Script/class/field");
-                    const auto fields =
-                        ReadGeneratedScriptFields(GeneratedScriptFieldsPath(project), fieldPath.substr(7, split - 7));
-                    const auto name    = fieldPath.substr(split + 1);
-                    unsigned   matches = 0;
-                    for (const auto& field : fields)
-                    {
-                        const bool compatible =
-                            field.value("cinematic", false) && field.at("type") == input.at("FieldType");
-                        if (field.at("name") == name)
-                        {
-                            matches = compatible ? 1 : 0;
-                            break;
-                        }
-                        if (compatible)
-                            for (const auto& alias : field.at("aliases"))
-                                if (alias == name)
-                                    ++matches;
-                    }
-                    Require(matches == 1, "Check field exposure and type for " + fieldPath);
-                    if (index == data.Properties.size())
-                        properties.push_back(YAML::Load(input.dump()));
-                    else
-                        properties[index] = YAML::Load(input.dump());
-                }
-            }
-            auto       next = DecodeTimelineNode(source);
-            const auto text = TimelineImporter::SerializeSource(next);
-            changed         = text != TimelineImporter::SerializeSource(data);
-            if (changed)
-            {
-                const auto inputs = TimelineImporter::Inputs(next);
-                for (const auto& [asset, type] : inputs.ProductsWithDependencies)
-                {
-                    Require(assets != nullptr, "Open the asset registry to verify " + asset.ToString());
-                    auto record = assets->GetRegistry()->Find(asset, assets->GetTarget());
-                    Require(record && record->Metadata.Type == type, "Missing timeline asset " + asset.ToString());
-                    if (type == AssetType::AnimationClip)
-                    {
-                        auto clip = CheckedUI(assets->Load<AnimationClipAsset>(asset));
-                        if (auto issue = TimelineImporter::CheckTrim(next, asset, clip->GetData().Duration))
-                            throw std::invalid_argument(issue->Message);
-                    }
-                }
-                auto valid = ValidateTimelineTree(
-                    next, {}, [&](AssetID child) { return CheckedUI(assets->Load<TimelineAsset>(child)); });
-                if (auto error = std::get_if<AssetError>(&valid))
-                    throw std::invalid_argument(error->Message);
-                Require(bytes == read(), "Timeline changed while editing. Read the tracks again.");
-                StoreSource(file, text);
-                const auto* start = reinterpret_cast<const std::byte*>(text.data());
-                revision          = ComputeContentDigest({start, start + text.size()});
-                data              = std::move(next);
-            }
-        }
-        J result       = {{"revision", revision}, {"changed", changed}, {"Properties", J::array()}, {"Fade", nullptr}};
-        const double t = TimelineMap(data.Warp, std::clamp(args.value("seconds", 0.), 0., data.Length));
-        auto         keys = [](const TimelineCurve& curve) {
-            J list = J::array();
-            for (const YAML::Node key : EncodeTimelineCurve(curve))
-            {
-                J item;
-                for (const auto& field : key)
-                    item[field.first.Scalar()] = LookValue(field.second);
-                list.push_back(std::move(item));
-            }
-            return list;
-        };
-        for (const auto& track : data.Properties)
-            if (!track.FieldType.empty())
-            {
-                J item = {{"Binding", track.Binding},
-                          {"Path", track.Path},
-                          {"FieldType", track.FieldType},
-                          {"Keys", keys(track.Curve)}};
-                if (track.InstanceID)
-                    item["InstanceID"] = std::to_string(track.InstanceID);
-                if (args.contains("seconds") && !track.Curve.Keys.empty())
-                {
-                    auto value     = track.Curve.Sample(t);
-                    item["sample"] = {value.x, value.y, value.z, value.w};
-                }
-                result["Properties"].push_back(std::move(item));
-            }
-        if (data.Fade)
-        {
-            auto color     = data.Fade->Color;
-            result["Fade"] = {{"Color", {color.r, color.g, color.b}}, {"Keys", keys(data.Fade->Curve)}};
-            if (args.contains("seconds"))
-                result["Fade"]["sample"] = std::clamp(data.Fade->Curve.Sample(t).x, 0.f, 1.f);
-        }
-        return result;
-    }
 
     J SceneOperations::UIFile(const fs::path&                             directory,
                               const std::string&                          op,
@@ -3866,7 +3735,8 @@ namespace Kans
                      OperationAccess              level,
                      bool                         editorReply = false,
                      const std::function<J()>&    assetRows   = {},
-                     const std::function<void()>& publish     = {})
+                     const std::function<void()>& publish     = {},
+                     const AssetDocuments*        documents   = nullptr)
     {
         auto             definition = Check(name, inputArgs, level);
         Require(publish || !AssetDocuments::Handles(name, inputArgs), "Use the asset document for asset edits");
@@ -3954,7 +3824,7 @@ namespace Kans
                 row = project->Edit(op, input);
             }
             else
-                row = Execute(scene, op, input, journal, granular ? &ids : nullptr, &refs);
+                row = Execute(scene, op, input, journal, granular ? &ids : nullptr, &refs, assetRows, documents);
             structural |= op == "create" || op == "delete" || op == "move" || op == "place" || op == "duplicate";
             if (fields.size() < 16)
                 fields.push_back(
@@ -4043,9 +3913,11 @@ namespace Kans
                              const J&                     args,
                              OperationAccess              level,
                              const std::function<J()>&    assetRows,
-                             const std::function<void()>& publish)
+                             const std::function<void()>& publish,
+                             const AssetDocuments*        documents)
     {
-        return ApplyAt(KansFileSystem::GetProjectRoot(), scene, history, name, args, level, true, assetRows, publish);
+        return ApplyAt(
+            KansFileSystem::GetProjectRoot(), scene, history, name, args, level, true, assetRows, publish, documents);
     }
 
     J SceneOperations::RunTests(Scene& source, const fs::path& root, const fs::path& file, const J& args)
@@ -4263,7 +4135,8 @@ namespace Kans
             AssetEdits.SceneBatch =
                 [this](const J& batch, const std::function<J()>& rows, const std::function<void()>& publish) {
                     auto& doc   = Documents.at(Selected);
-                    auto result = ApplyAt(Root, *doc.Current, doc.History, "batch", batch, Level, false, rows, publish);
+                    auto  result = ApplyAt(
+                        Root, *doc.Current, doc.History, "batch", batch, Level, false, rows, publish, &AssetEdits);
                     if (batch.at("save") == true)
                     {
                         doc.Baseline = Contents(doc.File);
@@ -4318,11 +4191,7 @@ namespace Kans
             return Stats(Play, args);
         if (name == "log_read")
             return LogRead(args);
-        if (name == "timeline_tracks" || name == "timeline_script_set" || name == "timeline_fade_set")
-        {
-            Require(!Play.IsActive() || name == "timeline_tracks", "Stop Play before editing a timeline");
-            return TimelineFile(Root, AssetDirectory, name, args, GameAssets ? GameAssets() : nullptr);
-        }
+
         if (name == "ui_new" || name == "ui_visual_get" || name == "ui_visual_set" || name == "ui_animations" ||
             name == "ui_animation_sample" || name == "ui_animation_set")
         {
@@ -4694,7 +4563,10 @@ namespace Kans
             return status();
         }
         if (name == "write" || name == "insert" || name == "batch")
-            return ApplyAt(Root, *d.Current, d.History, name, args, Level, false, AssetRows);
+        {
+            AssetEdits.Assets = GameAssets;
+            return ApplyAt(Root, *d.Current, d.History, name, args, Level, false, AssetRows, {}, &AssetEdits);
+        }
         return Apply(d, name, args, Level);
     }
 } // namespace Kans

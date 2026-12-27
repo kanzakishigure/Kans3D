@@ -14,7 +14,7 @@ namespace Kans::CLI
     using SceneQueries::Inspect;
     using SceneQueries::Render;
     using SceneQueries::Validate;
-    Json HeadlessTools::Scenes(Tool tool, const Json& arguments, const std::string& snapshot)
+    Json HeadlessTools::Scenes(Tool tool, const Json& arguments, const std::string& snapshot, Json drafts)
     {
         auto queryStart = Clock::now();
         const auto file = m_Session.ResolveScene(fs::u8path(arguments.at("scene").get<std::string>()));
@@ -121,8 +121,16 @@ namespace Kans::CLI
         auto sourcePath = [&](SourceAssetID id) {
             return project.GetSourceAssetDatabase().FindByID(id).Path.ToString();
         };
+        if (!running && arguments.at("scene") == "@open" && snapshot.empty())
+            drafts = SceneQueries::TimelineDrafts(*scene, [&](SourceAssetID id) -> const AssetDocument* {
+                auto path = project.GetSourceAssetDatabase().FindByID(id).Path;
+                if (!path.IsValid())
+                    return nullptr;
+                return m_Operations.AssetEdits.Find(m_Session.Imports().ResolveSourcePath(path));
+            });
         if (!arguments.contains("views"))
         {
+            SceneQueries::ApplyTimelineDrafts(*scene, drafts);
             auto result = Render(*scene, assets, arguments, device, false, sourcePath);
             if (arguments.value("snapshotOnly", false))
             {
@@ -140,6 +148,7 @@ namespace Kans::CLI
         {
             if (!answer.is_null())
                 scene->Restore(initial);
+            SceneQueries::ApplyTimelineDrafts(*scene, drafts);
             auto result = Render(*scene, assets, request, device, false, sourcePath);
             if (result.contains("error"))
                 return result;

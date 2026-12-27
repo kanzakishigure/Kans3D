@@ -59,6 +59,8 @@ namespace Kans
         // Edits the timeline of `owner`, an entity with a Timeline Player.
         void Open(Entity owner);
         void                                             OpenFile(const std::filesystem::path& file);
+        AssetDocument*                                   ToolDocument(const std::filesystem::path& file, bool editing);
+        void                                             RefreshPanel(const std::filesystem::path& file);
         bool                                             HasChanges() const;
         bool                                             HasChanges(const std::filesystem::path& file) const;
         bool                                             IsLoaded() const { return m_Loaded; }
@@ -547,6 +549,7 @@ namespace Kans
         char                               m_PropertyPath[96] = "Light.Intensity";
 
         TimelineAudioEditing::History        m_History;
+        std::map<std::filesystem::path, AssetDocument> m_ToolDocuments;
         bool                                 m_Focused = false;
         TimelineAudioClip                    m_DragAudio;  // The dragged audio clip when its drag began.
         TimelineParticleSection              m_DragParticle; // The dragged particle section when its drag began.

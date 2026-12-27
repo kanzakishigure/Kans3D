@@ -7,6 +7,7 @@
 #include <variant>
 #include <vector>
 #include "Kans3D/Timeline/Timeline.h"
+#include "KansEditorCore/AssetDocuments.h"
 
 // Editing the audio tracks of a timeline in the Timeline window, and its undo history. No UI.
 namespace Kans::TimelineAudioEditing
@@ -81,23 +82,24 @@ namespace Kans::TimelineAudioEditing
         static constexpr size_t MaxSteps = 200;
 
         // Starts over from `data` (a timeline loaded or replaced).
-        void Reset(const TimelineData& data);
+        AssetDocument Document;
+        void          Reset(const TimelineData& data, std::string disk = {});
         void MarkChanged() { m_Pending = true; }
         // Subsequent taps refine the last settled tempo edit.
-        void AmendTempo(const TempoMap& tempo) { m_Base.Tempo = tempo; }
+        void AmendTempo(const TempoMap& tempo);
         bool HasPending() const { return m_Pending; }
         // True when a step was recorded.
         bool Settle(const TimelineData& current, bool gestureActive);
         // Restore the state before the last step (after) into `current`; false when there is none.
         bool   Undo(TimelineData& current);
         bool   Redo(TimelineData& current);
-        bool   CanUndo() const { return !m_Undo.empty() || m_Pending; }
-        bool   CanRedo() const { return !m_Redo.empty(); }
-        size_t UndoSteps() const { return m_Undo.size(); }
+        bool               CanUndo() const { return !Document.Undo.empty() || m_Pending; }
+        bool               CanRedo() const { return !Document.Redo.empty(); }
+        size_t             UndoSteps() const { return Document.Undo.size(); }
+        const std::string& Problem() const { return m_Problem; }
 
     private:
-        TimelineData              m_Base;
-        std::vector<TimelineData> m_Undo, m_Redo;
-        bool                      m_Pending = false;
+        std::string m_Problem;
+        bool        m_Pending = false;
     };
 } // namespace Kans::TimelineAudioEditing

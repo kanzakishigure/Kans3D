@@ -54,7 +54,7 @@ namespace Kans::CLI
     public:
         explicit HeadlessTools(const fs::path& project, bool live, OperationAccess access = OperationAccess::Edit);
         Json Invoke(Tool tool, const Json& arguments);
-        Json Scenes(Tool tool, const Json& arguments, const std::string& snapshot = {});
+        Json Scenes(Tool tool, const Json& arguments, const std::string& snapshot = {}, Json drafts = {});
 
     private:
         Json ProjectInfo();

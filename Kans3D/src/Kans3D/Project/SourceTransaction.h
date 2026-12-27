@@ -6,6 +6,15 @@
 
 namespace Kans
 {
+    enum class EditableSource
+    {
+        Material,
+        Collection,
+        Controller,
+        Timeline
+    };
+    inline constexpr const char* SourceExtensions[] = {".material", ".matparams", ".animcontroller", ".timeline"};
+
     struct SourceChange
     {
         std::filesystem::path      File;

@@ -1,4 +1,6 @@
 #include "TimelineAudioEditing.h"
+#include "Kans3D/Timeline/Import/TimelineImporter.h"
+#include "Kans3D/Timeline/TimelineProduct.h"
 #include <algorithm>
 #include <cmath>
 #include <numeric>
@@ -262,48 +264,68 @@ namespace Kans::TimelineAudioEditing
         return total;
     }
 
-    void History::Reset(const TimelineData& data)
+    void History::Reset(const TimelineData& data, std::string disk)
     {
-        m_Base = data;
-        m_Undo.clear();
-        m_Redo.clear();
+        Document              = {};
+        Document.HistoryLimit = MaxSteps;
         m_Pending = false;
+        m_Problem.clear();
+        try
+        {
+            auto snapshot = TimelineImporter::SerializeSource(data);
+            Document.Reset(std::move(disk), std::move(snapshot));
+        }
+        catch (const std::exception& error)
+        {
+            // A compact legacy source can exceed the writer's size limit after normalization.
+            // Keep it editable so the user can shorten it and undo the edit.
+            Document.Disk     = std::move(disk);
+            Document.Timeline = std::make_shared<TimelineData>(data);
+            m_Problem         = error.what();
+        }
+    }
+
+    void History::AmendTempo(const TempoMap& tempo)
+    {
+        auto data           = Document.Timeline ? *Document.Timeline : DecodeTimelineNode(YAML::Load(Document.Current));
+        data.Tempo          = tempo;
+        Document.Timeline   = std::make_shared<TimelineData>(std::move(data));
+        Document.UserEdited = true;
+        ++Document.Generation;
     }
 
     bool History::Settle(const TimelineData& current, bool gestureActive)
     {
         if (!m_Pending || gestureActive)
             return false;
-        m_Undo.push_back(std::move(m_Base));
-        if (m_Undo.size() > MaxSteps)
-            m_Undo.erase(m_Undo.begin());
-        m_Redo.clear();
-        m_Base    = current;
+        auto snapshot = std::make_shared<TimelineData>(current);
+        Document.Record();
+        Document.Timeline   = std::move(snapshot);
+        Document.UserEdited = true;
         m_Pending = false;
+        m_Problem.clear();
         return true;
     }
 
     bool History::Undo(TimelineData& current)
     {
         Settle(current, false);
-        if (m_Undo.empty())
+        if (!CanUndo())
             return false;
-        m_Redo.push_back(current);
-        current = std::move(m_Undo.back());
-        m_Undo.pop_back();
-        m_Base = current;
+        Document.Step(false);
+        current             = Document.Timeline ? *Document.Timeline : DecodeTimelineNode(YAML::Load(Document.Current));
+        Document.UserEdited = Document.Dirty();
         return true;
     }
 
     bool History::Redo(TimelineData& current)
     {
         Settle(current, false);
-        if (m_Redo.empty())
+        if (!CanRedo())
             return false;
-        m_Undo.push_back(current);
-        current = std::move(m_Redo.back());
-        m_Redo.pop_back();
-        m_Base = current;
+        Document.Step(true);
+        current             = Document.Timeline ? *Document.Timeline : DecodeTimelineNode(YAML::Load(Document.Current));
+        Document.UserEdited = Document.Dirty();
         return true;
     }
 } // namespace Kans::TimelineAudioEditing

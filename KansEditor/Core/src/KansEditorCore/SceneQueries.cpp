@@ -1,4 +1,6 @@
 #include "SceneQueries.h"
+#include "Kans3D/Timeline/TimelineProduct.h"
+#include "TimelineEditing.h"
 
 #include <stb_image.h>
 #include <cmath>
@@ -48,6 +50,44 @@ namespace Kans::SceneQueries
             entities.insert(entities.end(), children.begin(), children.end());
         }
         return entities;
+    }
+
+    Json TimelineDrafts(Scene& scene, const std::function<const AssetDocument*(SourceAssetID)>& lookup)
+    {
+        std::vector<AssetID> roots;
+        for (auto entity : Entities(scene))
+            if (entity.HasComponent<TimelinePlayerComponent>())
+                roots.push_back(entity.GetComponent<TimelinePlayerComponent>().Timeline);
+        Json drafts = Json::object();
+        TimelineDraftTree(scene.GetAssetManager(), std::move(roots), [&](AssetID id) -> Ref<const TimelineAsset> {
+            if (auto* doc = lookup(id.GetSourceID()); doc && doc->Dirty())
+            {
+                drafts[id.ToString()] = doc->Current;
+                return CreateRef<TimelineAsset>(DecodeTimelineNode(YAML::Load(doc->Current)));
+            }
+            return {};
+        });
+        return drafts;
+    }
+
+    void ApplyTimelineDrafts(Scene& scene, const Json& drafts)
+    {
+        if (drafts.empty())
+            return;
+        std::map<AssetID, Ref<const TimelineAsset>> sources;
+        for (const auto& [key, text] : drafts.items())
+            sources[AssetID::FromString(key)] =
+                CreateRef<TimelineAsset>(DecodeTimelineNode(YAML::Load(text.get<std::string>())));
+        for (auto entity : Entities(scene))
+            if (entity.HasComponent<TimelinePlayerComponent>())
+            {
+                auto& player = entity.GetComponent<TimelinePlayerComponent>();
+                if (auto it = sources.find(player.Timeline); it != sources.end())
+                    player.Source = it->second;
+                if (player.PlayOnStart && scene.PrepareTimeline(entity))
+                    for (const auto& [id, source] : sources)
+                        player.Player->Timelines[id] = source;
+            }
     }
 
     std::string EntityID(Entity entity) { return std::to_string(static_cast<uint64_t>(entity.GetUUID())); }
@@ -419,7 +459,7 @@ namespace Kans::SceneQueries
             for (uint64_t step = 0; playback && step < steps; ++step)
                 scene.UpdateAnimations(Step);
             scene.UpdateAnimations(start - double(steps) * Step);
-            playback->Seek(assets, start);
+            playback->Seek(start);
         }
         const auto steps = static_cast<uint64_t>((time - start) / Step);
         for (uint64_t step = 0; playback && step < steps; ++step)

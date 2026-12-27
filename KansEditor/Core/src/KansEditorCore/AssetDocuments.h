@@ -16,17 +16,25 @@ namespace Kans
     void SetVectorParameter(MaterialParameterDefinition& parameter, bool vector);
     class Scene;
     struct SourceChange;
+    struct TimelineData;
 
     // The codec's canonical snapshot drives undo. The original bytes guard saves,
     // including legacy sources whose canonical representation has changed.
     struct AssetDocument
     {
         std::string              Disk, Saved, Current;
-        std::vector<std::string> Undo, Redo;
+        // Keep interactive gestures in memory. Encode only when a tool reads the document or it is saved.
+        using TimelineState = std::shared_ptr<const TimelineData>;
+        using State         = std::variant<std::string, TimelineState>;
+        std::vector<State>       Undo, Redo;
+        TimelineState            Timeline;
         uint64_t                 Generation = 0;
+        size_t                   HistoryLimit = 100;
         bool                     UserEdited = false;
 
-        bool                      Dirty() const { return Current != Saved; }
+        bool                      Dirty() const { return Timeline || Current != Saved; }
+        void                      Materialize();
+        void                      Record();
         void                      Reset(std::string disk, std::string snapshot);
         void                      Commit(std::string snapshot);
         void                      Step(bool redo);
@@ -63,12 +71,18 @@ namespace Kans
         std::function<void(const Path&)>                                         RefreshPanel;
 
         Json Call(const Path& root, Scene* scene, const std::string& op, const Json& args, bool playing);
+        const AssetDocument* Find(const Path& file) const;
 
     private:
         struct Batch;
         struct FileEdit;
         std::map<std::string, std::shared_ptr<FileEdit>> FileHistory;
-        Json Apply(const Path& root, Scene* scene, const std::string& op, const Json& args, Batch* batch);
+        Json                                             Apply(const Path&        root,
+                                                               Scene*             scene,
+                                                               const std::string& op,
+                                                               const Json&        args,
+                                                               Batch*             batch,
+                                                               bool               playing = false);
         std::map<Path, AssetDocument> Documents;
     };
 } // namespace Kans

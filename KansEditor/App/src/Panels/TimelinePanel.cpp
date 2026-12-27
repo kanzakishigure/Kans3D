@@ -1,4 +1,6 @@
 #include "TimelinePanel.h"
+#include "KansEditorCore/TimelineTiming.h"
+#include "KansEditorCore/TimelineEditing.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
@@ -25,7 +27,7 @@
 #include "Kans3D/Timeline/TimelinePatternPhase.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
 #include "Kans3D/Timeline/TimelineProperty.h"
-#include "KansEditorCore/GeneratedScriptFields.h"
+#include "KansEditorCore/TimelineScriptFields.h"
 #include "../CaptureControls.h"
 #include "../UI/CurveEditor.h"
 #include "Components/ComponentEditors.h"
@@ -72,12 +74,9 @@ namespace Kans
             return text;
         }
 
+        using TimelineFields::FieldChoice;
+        using TimelineFields::FieldWidth;
         using TimelineKeys::SetKey;
-        struct FieldChoice
-        {
-            std::string              Class, Name, Type;
-            std::vector<std::string> Aliases;
-        };
 
         const std::vector<FieldChoice>& ScriptChoices(EditorAssetImportService* service)
         {
@@ -97,12 +96,7 @@ namespace Kans
                 return choices;
             try
             {
-                for (const auto& row : ReadGeneratedScriptFields(file))
-                    if (row.value("cinematic", false))
-                        choices.push_back({row.at("class").get<std::string>(),
-                                           row.at("name").get<std::string>(),
-                                           row.at("type").get<std::string>(),
-                                           row.at("aliases").get<std::vector<std::string>>()});
+                choices = TimelineFields::Choices(file);
             }
             catch (const std::exception& failure)
             {
@@ -113,54 +107,10 @@ namespace Kans
             return choices;
         }
 
-        int FieldWidth(const std::string& type)
+        TimelineFields::FieldTarget
+        FindField(Entity entity, const TimelinePropertyTrack& track, EditorAssetImportService* service)
         {
-            return type == "Kans.Vector2"                         ? 2 :
-                   type == "Kans.Vector3"                         ? 3 :
-                   type == "Kans.Vector4" || type == "Kans.Color" ? 4 :
-                                                                    1;
-        }
-
-        struct FieldTarget
-        {
-            uint64_t    Slot   = 0;
-            size_t      Number = 0;
-            std::string Name;
-        };
-
-        FieldTarget FindField(Entity entity, const TimelinePropertyTrack& track, EditorAssetImportService* service)
-        {
-            if (!entity || !entity.HasComponent<ScriptComponent>())
-                return {};
-            const auto  split  = track.Path.rfind('/');
-            const auto  script = track.Path.substr(7, split - 7), name = track.Path.substr(split + 1);
-            FieldTarget result;
-            const auto& entries = entity.GetComponent<ScriptComponent>().Entries;
-            for (size_t i = 0; i < entries.size(); ++i)
-                if (entries[i].ClassName == script && (!track.InstanceID || entries[i].InstanceID == track.InstanceID))
-                {
-                    if (result.Slot)
-                        return {};
-                    result.Slot   = entries[i].InstanceID;
-                    result.Number = i + 1;
-                }
-            bool ambiguous = false;
-            for (const auto& field : ScriptChoices(service))
-                if (field.Class == script)
-                {
-                    if (field.Name == name)
-                    {
-                        result.Name = name;
-                        return field.Type == track.FieldType ? result : FieldTarget {};
-                    }
-                    if (field.Type == track.FieldType &&
-                        std::find(field.Aliases.begin(), field.Aliases.end(), name) != field.Aliases.end())
-                    {
-                        ambiguous |= !result.Name.empty();
-                        result.Name = field.Name;
-                    }
-                }
-            return ambiguous || result.Name.empty() ? FieldTarget {} : result;
+            return TimelineFields::FindField(entity, track, ScriptChoices(service));
         }
 
         std::string PreviewValue(const TimelinePropertyTrack& track, glm::vec4 value)
@@ -271,7 +221,7 @@ namespace Kans
         m_Taps.clear();
         Single({});
         m_Drag        = DragKind::None;
-        m_Dirty       = true;
+        m_Dirty       = m_History.Document.Dirty();
         m_PlayerDirty = m_NeedsEvaluate = m_AudioDirty = true;
         m_AudioError.clear();
         return true;
@@ -285,7 +235,7 @@ namespace Kans
         m_Taps.clear();
         Single({});
         m_Drag        = DragKind::None;
-        m_Dirty       = true;
+        m_Dirty       = m_History.Document.Dirty();
         m_PlayerDirty = m_NeedsEvaluate = m_AudioDirty = true;
         m_AudioError.clear();
         return true;
@@ -597,15 +547,73 @@ namespace Kans
 
     bool TimelinePanel::IsReadOnly() const { return m_Follow.ReadOnly() || m_Source.ReadOnly; }
 
+    AssetDocument* TimelinePanel::ToolDocument(const std::filesystem::path& file, bool editing)
+    {
+        auto document = [&](TimelineAudioEditing::History& history, const TimelineData& data, bool dirty) {
+            if (history.HasPending() || !history.Problem().empty())
+                throw std::runtime_error(history.Problem().empty() ? "Finish editing the timeline first" :
+                                                                     history.Problem());
+            history.Document.Materialize();
+            if ((editing || dirty) && history.Document.Current != TimelineImporter::SerializeSource(data))
+                throw std::runtime_error("Save or discard the open timeline edits first");
+            return &history.Document;
+        };
+        if (m_Loaded && Canonical(m_File) == Canonical(file))
+            return document(m_History, m_Data, m_Dirty);
+        for (auto& parent : m_Parents)
+            if (Canonical(parent.File) == Canonical(file))
+                return document(parent.History, parent.Data, parent.Dirty);
+        const auto key = Canonical(file);
+        if (!editing && !m_ToolDocuments.count(key))
+            return nullptr;
+        auto& doc        = m_ToolDocuments[key];
+        doc.HistoryLimit = TimelineAudioEditing::History::MaxSteps;
+        return &doc;
+    }
+
+    void TimelinePanel::RefreshPanel(const std::filesystem::path& file)
+    {
+        auto refresh = [&](const AssetDocument& doc, TimelineData& data, Source& source, bool& dirty) {
+            data  = DecodeTimelineNode(YAML::Load(doc.Current));
+            dirty = doc.Dirty();
+            if (source.Text != doc.Disk)
+            {
+                source.Text     = doc.Disk;
+                source.Modified = std::filesystem::last_write_time(file);
+            }
+        };
+        if (m_Loaded && Canonical(m_File) == Canonical(file))
+        {
+            StopPreview();
+            refresh(m_History.Document, m_Data, m_Source, m_Dirty);
+            Single({});
+            m_Taps.clear();
+            m_AutoBindings.clear();
+            m_Watched.clear();
+            m_Time        = std::clamp(m_Time, 0., m_Data.Length);
+            m_PlayerDirty = m_NeedsEvaluate = m_AudioDirty = true;
+            m_AudioError.clear();
+            m_CheckedChange.reset();
+        }
+        for (auto& parent : m_Parents)
+            if (Canonical(parent.File) == Canonical(file))
+                refresh(parent.History.Document, parent.Data, parent.Original, parent.Dirty);
+    }
+
     bool TimelinePanel::HasChanges() const
     {
         return m_Dirty ||
+               std::any_of(m_ToolDocuments.begin(),
+                           m_ToolDocuments.end(),
+                           [](const auto& item) { return item.second.Dirty(); }) ||
                std::any_of(m_Parents.begin(), m_Parents.end(), [](const Parent& parent) { return parent.Dirty; });
     }
 
     bool TimelinePanel::HasChanges(const std::filesystem::path& file) const
     {
-        return (m_Dirty && Canonical(m_File) == Canonical(file)) ||
+        auto it = m_ToolDocuments.find(Canonical(file));
+        return (it != m_ToolDocuments.end() && it->second.Dirty()) ||
+               (m_Dirty && Canonical(m_File) == Canonical(file)) ||
                std::any_of(m_Parents.begin(), m_Parents.end(), [&](const Parent& parent) {
                    return parent.Dirty && Canonical(parent.File) == Canonical(file);
                });
@@ -614,7 +622,10 @@ namespace Kans
     void TimelinePanel::Switch(bool all, std::function<void()> action)
     {
         CaptureEdits();
-        if (!(all ? HasChanges() : m_Dirty))
+        // Background drafts follow their file into the panel and survive navigation.
+        if (!m_Dirty && (!all || std::none_of(m_Parents.begin(), m_Parents.end(), [](const Parent& parent) {
+                return parent.Dirty;
+            })))
             return action();
         if (!ConfirmSwitch)
         {
@@ -825,6 +836,14 @@ namespace Kans
             if (const auto moved = Browser::FollowMove(file, from, to))
                 file = *moved;
         };
+        std::map<std::filesystem::path, AssetDocument> moved;
+        for (auto& [key, doc] : m_ToolDocuments)
+        {
+            auto path = key;
+            follow(path);
+            moved.emplace(path, std::move(doc));
+        }
+        m_ToolDocuments = std::move(moved);
         auto previous = m_File;
         follow(m_File);
         if (previous != m_File)
@@ -1135,7 +1154,22 @@ namespace Kans
         m_AudioError.clear();
         m_Waveforms.clear();
         m_Taps.clear();
-        m_History.Reset(m_Data);
+        m_History.Reset(m_Data, m_Source.Text);
+        if (m_Loaded)
+        {
+            auto node = m_ToolDocuments.extract(Canonical(m_File));
+            if (node && (node.mapped().Dirty() || node.mapped().Disk == m_Source.Text))
+            {
+                m_History.Document = std::move(node.mapped());
+                m_Data             = DecodeTimelineNode(YAML::Load(m_History.Document.Current));
+                m_Dirty            = m_History.Document.Dirty();
+                if (m_History.Document.Disk != m_Source.Text)
+                {
+                    m_Source.Text = m_History.Document.Disk;
+                    m_FileNotice  = "Timeline changed on disk. Restore the original or discard edits.";
+                }
+            }
+        }
         if (m_Loaded)
             if (auto check = CheckTree(); check.index())
                 m_Status = std::get<AssetError>(check).Message;
@@ -1151,24 +1185,7 @@ namespace Kans
                 throw std::runtime_error("A different timeline now uses this path. Open it again.");
             if (m_Service && m_Service->IsReadOnly(path))
                 throw std::runtime_error("Plugin content is read-only.");
-            // Older sources allowed names to overlap IDs. Preserve existing pairs on unrelated edits.
-            std::set<std::string> ids;
-            for (const auto& binding : data.Bindings)
-                ids.insert(binding.ID);
-            std::optional<TimelineData> original;
-            for (const auto& binding : data.Bindings)
-                if (binding.Name != binding.ID && ids.count(binding.Name))
-                {
-                    if (!original)
-                        original = DecodeTimelineNode(YAML::Load(source.Text));
-                    const auto& previous = original->Bindings;
-                    if (std::none_of(previous.begin(),
-                                     previous.end(),
-                                     [&](const auto& b) { return b.ID == binding.ID && b.Name == binding.Name; }) ||
-                        std::none_of(
-                            previous.begin(), previous.end(), [&](const auto& b) { return b.ID == binding.Name; }))
-                        throw std::runtime_error("The name " + binding.Name + " matches another binding's ID.");
-                }
+            CheckBindingNames(data, source.Text);
             auto text = TimelineImporter::SerializeSource(data);
             if (m_Assets)
             {
@@ -1233,7 +1250,13 @@ namespace Kans
                     throw std::runtime_error("File changed, moved or deleted outside the editor. Restore the original "
                                              "or discard your edits.");
             }
-            if (auto error = WriteEditorSource(path, text, true))
+            auto* history = &m_History;
+            for (auto& parent : m_Parents)
+                if (parent.File == path)
+                    history = &parent.History;
+            history->Settle(data, false);
+            history->Document.Materialize();
+            if (auto error = history->Document.Save(path, text))
                 throw std::runtime_error(error->Message);
             source.Text     = std::move(text);
             source.Modified = std::filesystem::last_write_time(path);
@@ -1261,6 +1284,17 @@ namespace Kans
                         return false;
                     it->Dirty = false;
                 }
+        if (includeParents)
+            for (auto& [file, doc] : m_ToolDocuments)
+                if (doc.Dirty())
+                {
+                    if (auto error = doc.Save(file, doc.Current))
+                    {
+                        m_Status = error->Message;
+                        return false;
+                    }
+                    m_Status = BuildSavedSource(m_Service, file);
+                }
         return true;
     }
 
@@ -1286,6 +1320,7 @@ namespace Kans
 
     void TimelinePanel::DiscardChanges()
     {
+        m_ToolDocuments.clear();
         StopPreview();
         std::error_code error;
         if (m_Scene == GetScene() && !m_File.empty() && std::filesystem::is_regular_file(m_File, error))
@@ -1803,17 +1838,9 @@ namespace Kans
             m_Data.Transforms.push_back({binding, false});
             track = std::prev(m_Data.Transforms.end());
         }
-        const auto& now      = entity.GetComponent<TransformComponent>();
-        glm::vec3   position = now.Position, rotation = now.Rotation, scale = now.Scale;
-        if (track->Relative)
-        {
-            // The offset from where preview started, in that transform's space.
-            const auto base  = m_Bases.count(entity.GetUUID()) ? m_Bases.at(entity.GetUUID()) : now;
-            const auto delta = JointTransform::FromMatrix(glm::inverse(base.GetTransform()) * now.GetTransform());
-            position         = delta.Translation;
-            rotation         = glm::eulerAngles(delta.Rotation);
-            scale            = delta.Scale;
-        }
+        const auto& now                        = entity.GetComponent<TransformComponent>();
+        const auto& base                       = m_Bases.count(entity.GetUUID()) ? m_Bases.at(entity.GetUUID()) : now;
+        const auto [position, rotation, scale] = TimelineTransformValues(now, track->Relative ? &base : nullptr);
         const double t = Snap(m_Time);
         if (channels & 1)
             SetKey(track->Position, t, glm::vec4(position, 0), automatic);
@@ -1883,53 +1910,9 @@ namespace Kans
 
     namespace
     {
-        template<class T>
-        double& ItemTime(T& item)
-        {
-            if constexpr (std::is_same_v<T, TimelineKey> || std::is_same_v<T, SpaceSwitchKey> ||
-                          std::is_same_v<T, TimelineEvent>)
-                return item.Time;
-            else
-                return item.Start;
-        }
-        template<class T>
-        double ItemEnd(T& item)
-        {
-            if constexpr (std::is_same_v<T, TimelineKey> || std::is_same_v<T, SpaceSwitchKey> ||
-                          std::is_same_v<T, TimelineEvent>)
-                return item.Time;
-            else
-                return item.End;
-        }
-        template<class T>
-        void Retime(T& item, double start, double factor)
-        {
-            if constexpr (std::is_same_v<T, TimelineKey> || std::is_same_v<T, SpaceSwitchKey> ||
-                          std::is_same_v<T, TimelineEvent>)
-                item.Time = start;
-            else
-            {
-                item.End   = start + (item.End - item.Start) * factor;
-                item.Start = start;
-                if constexpr (std::is_same_v<T, TimelineAnimationSection>)
-                {
-                    item.Speed /= factor;
-                    item.BlendIn *= factor;
-                    item.BlendOut *= factor;
-                }
-                if constexpr (std::is_same_v<T, TimelinePatternClip>)
-                {
-                    item.PeriodScale *= factor;
-                    item.BlendIn *= factor;
-                    item.BlendOut *= factor;
-                }
-                if constexpr (std::is_same_v<T, TimelineAudioClip>)
-                {
-                    item.FadeIn.Length *= factor;
-                    item.FadeOut.Length *= factor;
-                }
-            }
-        }
+        using TimelineTiming::ItemEnd;
+        using TimelineTiming::ItemTime;
+        using TimelineTiming::Retime;
         bool SameItem(TimelinePanel::Selection a, TimelinePanel::Selection b)
         {
             return a.Kind == b.Kind && a.Track == b.Track &&

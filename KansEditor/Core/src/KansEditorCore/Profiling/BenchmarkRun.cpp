@@ -427,7 +427,7 @@ namespace Kans::Benchmark
                             scene.RuntimePath = options.Scene;
                         playback.emplace(scene, options.SceneCamera);
                         if (options.StartSeconds > 0)
-                            playback->Seek(assets, options.StartSeconds);
+                            playback->Seek(options.StartSeconds);
                         updatePlayback(TimeStep(0));
                     }
                     else

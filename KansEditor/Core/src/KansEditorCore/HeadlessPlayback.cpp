@@ -1,7 +1,6 @@
 #include "HeadlessPlayback.h"
 
 #include <cmath>
-#include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
 
@@ -32,7 +31,7 @@ namespace Kans
         m_Scene.SetAudioEngine(nullptr);
     }
 
-    void HeadlessPlayback::Seek(AssetManager& assets, double seconds)
+    void HeadlessPlayback::Seek(double seconds)
     {
         auto entities = m_Scene.GetRootEntities();
         for (size_t i = 0; i < entities.size(); ++i)
@@ -48,16 +47,8 @@ namespace Kans
                 if (timeline.Player && timeline.PlayOnStart)
                 {
                     auto cursor = seconds * timeline.Speed;
-                    if (timeline.Loop)
-                    {
-                        const auto loaded = assets.Load<TimelineAsset>(timeline.Timeline);
-                        if (const auto* asset = std::get_if<Ref<const TimelineAsset>>(&loaded))
-                        {
-                            const auto length = (*asset)->GetData().Length;
-                            if (length > 0)
-                                cursor = std::fmod(cursor, length);
-                        }
-                    }
+                    if (timeline.Loop && timeline.Source && timeline.Source->GetData().Length > 0)
+                        cursor = std::fmod(cursor, timeline.Source->GetData().Length);
                     if (!timeline.Player->Seek(cursor))
                         throw std::runtime_error("Cannot seek timeline " + timeline.Timeline.ToString());
                 }
