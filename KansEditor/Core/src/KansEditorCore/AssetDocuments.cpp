@@ -9,6 +9,7 @@
 #include "Kans3D/Core/FileSystem/PathResolution.h"
 #include "Kans3D/Core/Utilities/YamlFields.h"
 #include "Components/MaterialAssignment.h"
+#include "ControllerEditing.h"
 #include "UI/SourceBuild.h"
 
 namespace Kans
@@ -32,7 +33,7 @@ namespace Kans
             return std::get<T>(std::move(result));
         }
 
-        constexpr auto Conflict = "File changed on disk. Save under another name or revert.";
+        constexpr auto Conflict = "File changed on disk. Revert to load the changes.";
 
         std::string StringField(const J& args, const char* key)
         {
@@ -171,8 +172,22 @@ namespace Kans
                 Require(match.is_null(), "Ambiguous " + type + " " + key + ". Use a product ID");
                 match = row;
             }
-            Require(!match.is_null() && !match.at("id").get<std::string>().empty(),
-                    "Expected a built " + type + " at " + key + ". Check its type or import it first");
+            if (match.is_null() || match.at("id").get<std::string>().empty())
+            {
+                size_t      score = SIZE_MAX;
+                std::string closest;
+                for (const auto& row : rows)
+                    if (row.at("type") == type)
+                    {
+                        const auto path     = row.at("source_path").get<std::string>();
+                        const auto distance = YamlFields::Distance(key, path);
+                        if (distance < score)
+                            score = distance, closest = path;
+                    }
+                throw std::invalid_argument("Expected a built " + type + " at " + key +
+                                            ". Check its type or import it first" +
+                                            (closest.empty() ? "" : ". Did you mean " + closest + "?"));
+            }
             return match;
         }
 
@@ -301,6 +316,7 @@ namespace Kans
                 return {};
             }
 
+            Require(op != "simulate" && op != "reorder", "Choose an .animcontroller for " + op);
             auto         source  = Parse(current);
             auto*        manager = tools.Assets ? tools.Assets() : nullptr;
             MaterialView view(source, manager);
@@ -365,6 +381,30 @@ namespace Kans
             return {};
         }
 
+        std::optional<std::string> ControllerOperation(const AssetContext& context,
+                                                       const std::string&  op,
+                                                       const J&            args,
+                                                       const std::string&  current,
+                                                       J&                  result)
+        {
+            if (op == "create")
+            {
+                Require(!args.contains("source"), "Create a controller without a material source");
+                if (auto error = WriteEditorSource(context.File, ControllerSourceText(NewController()), false))
+                    throw std::runtime_error(error->Message);
+                return {};
+            }
+            return ControllerTool(op,
+                                  args,
+                                  current,
+                                  result,
+                                  context.Tools.Assets ? context.Tools.Assets() : nullptr,
+                                  [&](const std::string& key, const std::string& type) {
+                                      return AssetID::FromString(
+                                          Reference(context.Products(), key, type).at("id").get<std::string>());
+                                  });
+        }
+
         struct AssetAdapter
         {
             const char* Kind;
@@ -381,6 +421,11 @@ namespace Kans
              [](const std::string& disk) { return SerializeMaterialSource(Parse(disk)); },
              [] { return Description(Checked(DescribeMaterial(nullptr))); },
              MaterialOperation},
+            {"controller",
+             ".animcontroller",
+             [](const std::string& disk) { return ControllerSnapshot(ParseControllerSource(disk)); },
+             DescribeController,
+             ControllerOperation},
         };
 
         std::string Choices(const char* AssetAdapter::* member)
@@ -403,6 +448,12 @@ namespace Kans
             return nullptr;
         }
     } // namespace
+
+    void OpenControllerDocument(AssetDocument& doc, const fs::path& file)
+    {
+        const auto disk = ReadSource(file);
+        doc.Reset(disk, ControllerSnapshot(ParseControllerSource(disk)));
+    }
 
     void AssetDocument::Reset(std::string disk, std::string snapshot)
     {
@@ -514,6 +565,24 @@ namespace Kans
                              {"properties", J::object()},
                              {"required", {"asset"}},
                              {"additionalProperties", false}}}});
+        catalog.push_back(
+            {{"name", "simulate"},
+             {"description",
+              "Advance an animator controller once per sample. Set parameters before advancing to absolute time in "
+              "seconds."},
+             {"access", "read"},
+             {"schema",
+              {{"type", "object"},
+               {"properties",
+                {{"samples",
+                  {{"type", "array"},
+                   {"items",
+                    {{"type", "object"},
+                     {"properties", {{"time", {{"type", "number"}}}, {"parameters", {{"type", "object"}}}}},
+                     {"required", {"time"}},
+                     {"additionalProperties", false}}}}}}},
+               {"required", {"asset", "samples"}},
+               {"additionalProperties", false}}}});
         for (auto& entry : catalog)
         {
             const auto op = entry.at("name").get<std::string>();
@@ -542,6 +611,8 @@ namespace Kans
             }
             if (op == "add")
                 properties["value"] = J::object();
+            if (op == "simulate" || op == "validate")
+                properties["skeleton"] = {{"type", "string"}};
             if (op == "read")
                 properties["uses"] = {{"type", "boolean"}};
             if (op == "capture")
@@ -549,7 +620,7 @@ namespace Kans
             if (op == "describe")
                 entry["description"] = "Show an operation by name, an asset by path or defaults by kind. Choose " +
                                        Choices(&AssetAdapter::Kind);
-            else if (op != "validate")
+            else if (op != "validate" && op != "simulate")
                 entry["description"] = entry["description"].get<std::string>() +
                                        " For assets use asset (path or ID). Edits require revision from read.";
         }
@@ -576,10 +647,12 @@ namespace Kans
                                                        "write",
                                                        "add",
                                                        "remove",
+                                                       "reorder",
                                                        "undo",
                                                        "redo",
                                                        "revert",
                                                        "validate",
+                                                       "simulate",
                                                        "save"};
         return args.contains("asset") && operations.count(op);
     }
@@ -632,9 +705,10 @@ namespace Kans
             for (auto step : args.at("steps"))
             {
                 const auto action = StringField(step, "op");
-                Require((action == "write" || action == "add" || action == "remove") && step.contains("asset") &&
-                            step.at("asset") == asset && step.contains("revision") && step.at("revision") == revision,
-                        "Batch edits must use write, add or remove on one asset at the same revision");
+                Require((action == "write" || action == "add" || action == "remove" || action == "reorder") &&
+                            step.contains("asset") && step.at("asset") == asset && step.contains("revision") &&
+                            step.at("revision") == revision,
+                        "Batch edits must use write, add, reorder or remove on one asset at the same revision");
                 if (target)
                     step["revision"] = staged.Revision();
                 batch.Call(root, scene, action, step, false);
@@ -660,7 +734,8 @@ namespace Kans
         }
         Require(!root.empty(), "Open a project before editing assets");
         const bool create = op == "create";
-        const bool read   = op == "read" || op == "open" || op == "describe" || op == "validate" || op == "capture";
+        const bool read =
+            op == "read" || op == "open" || op == "describe" || op == "validate" || op == "simulate" || op == "capture";
         Require(!args.contains("entity") && !args.contains("scene") && !args.contains("component"),
                 "Choose either an asset or a scene target");
         if (op == "write" || op == "add" || op == "remove")

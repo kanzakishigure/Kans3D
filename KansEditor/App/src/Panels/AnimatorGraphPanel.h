@@ -1,9 +1,10 @@
 #pragma once
-#include <deque>
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <deque>
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Scene/Entity.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/EditorAssetChoice.h"
 #include "UI/AssetEditorWindow.h"
 
@@ -23,10 +24,10 @@ namespace Kans
 
         const std::filesystem::path& GetFile() const override { return m_File; }
         void SetFile(const std::filesystem::path& file) override { m_File = file; }
-        bool IsLoaded() const { return !m_History.empty(); }
-        bool IsDirty() const override { return m_Holder || m_Index != m_Saved; }
-        bool CanUndo() const override { return m_Holder || m_Index > 0; }
-        bool CanRedo() const override { return !m_Holder && m_Index + 1 < m_History.size(); }
+        bool                         IsLoaded() const { return !m_Document.Current.empty(); }
+        bool                         IsDirty() const override { return m_Holder || m_Document.Dirty(); }
+        bool                         CanUndo() const override { return m_Holder || !m_Document.Undo.empty(); }
+        bool                         CanRedo() const override { return !m_Holder && !m_Document.Redo.empty(); }
         bool Save() override;
         void Revert() override;
         void Undo() override;
@@ -61,8 +62,9 @@ namespace Kans
         Controls m_Boxes;
         void DeleteSelection(AnimationLayer& layer);
         void Finish();
-        void Commit();
         void Restore();
+        void     Commit();
+
         void DrawLayers(AnimationControllerData& controller);
         bool DrawParameters(AnimationControllerData& controller);
         bool DrawGraph(AnimationControllerData& controller, size_t layer);
@@ -78,8 +80,7 @@ namespace Kans
         std::filesystem::path m_File;
         AnimationControllerData m_Data;
         // Committed snapshots include the original file. While a field is active, only m_Data changes.
-        std::vector<AnimationControllerData> m_History;
-        size_t m_Index = 0, m_Saved = 0;
+        AssetDocument       m_Document;
         ImGuiID m_Holder = 0;
         bool m_SelectLayer = false;
         std::optional<UUID> m_Debug;
@@ -95,6 +96,8 @@ namespace Kans
     {
     public:
         AnimationControllerEditorWindow();
+        AssetDocument*               ToolDocument(const std::filesystem::path& file, bool editing);
+        void                         RefreshPanel(const std::filesystem::path& file);
         AssetEditorWindow& Window() { return m_Window; }
         AnimationControllerDocument* Open(const std::filesystem::path& file, bool focus = true);
         AnimationControllerDocument* OpenInBackground(const std::filesystem::path& file) { return Open(file, false); }

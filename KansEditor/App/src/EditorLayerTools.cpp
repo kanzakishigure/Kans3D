@@ -478,10 +478,14 @@ namespace Kans
                         documents.Rows   = [this] { return m_AssetImports->ReferenceAssets(); };
                         documents.Assets = [this] { return m_Assets.get(); };
                         documents.Panel  = [this](const fs::path& file, bool editing) {
+                            if (file.extension() == ".animcontroller")
+                                return m_Controllers.ToolDocument(file, editing);
                             return m_MaterialEditor.ToolDocument(file, editing);
                         };
                         documents.RefreshPanel = [this](const fs::path& file) {
-                            if (auto* panel = m_MaterialEditor.Find(file))
+                            if (file.extension() == ".animcontroller")
+                                m_Controllers.RefreshPanel(file);
+                            else if (auto* panel = m_MaterialEditor.Find(file))
                                 panel->ApplySnapshot();
                         };
                         result = documents.Call(

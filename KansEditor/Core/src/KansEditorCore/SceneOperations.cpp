@@ -32,6 +32,7 @@
 #include "Kans3D/UI/UIAsset.h"
 #include "Kans3D/UI/UIInstance.h"
 #include "ColliderFields.h"
+#include "ControllerEditing.h"
 #include "EditorLink.h"
 #include "EntityCreation.h"
 #include "GeneratedScriptFields.h"
@@ -131,8 +132,7 @@ namespace Kans
                                            NativeScriptComponent,
                                            PrefabOwnedComponent,
                                            PrefabAttachmentComponent,
-                                           BoundsComponent,
-                                           AnimatorComponent>;
+                                           BoundsComponent>;
             if constexpr (!Special::Contains<T>)
             {
                 auto qualified = entt::type_name<T>::value();
@@ -230,7 +230,7 @@ namespace Kans
             for (std::string part; std::getline(parts, part, '.');)
             {
                 if (result == "ShapeKeysComponent.Weights" || result == "TimelinePlayerComponent.Bindings" ||
-                    result == "MusicSetPlayerComponent.Parameters" ||
+                    result == "MusicSetPlayerComponent.Parameters" || result == "AnimatorComponent.Parameters" ||
                     result == "ParticleSystemComponent.UserParameters" ||
                     result == "ScriptComponent.Entries.*.Fields" ||
                     part.find_first_not_of("0123456789") == std::string::npos)
@@ -394,6 +394,9 @@ namespace Kans
                     row[component][key] = value;
             };
             fill("TransformComponent", "Mobility", "Movable");
+            fill("AnimatorComponent", "RetargetProfile", AssetID {}.ToString());
+            fill("AnimatorComponent", "ClockSource", "Game");
+            fill("AnimatorComponent", "ClockEntity", 0);
             fill("UIScreenComponent", "Mode", 0);
             fill("UIScreenComponent", "InitialFocus", "");
             fill("UIScreenComponent", "CloseOnBack", true);
@@ -505,7 +508,17 @@ namespace Kans
         }
         Node Row(Entity e)
         {
-            auto row = ExpandedRow(SceneSerializer::SerializeRow(e));
+            auto row = SceneSerializer::SerializeRow(e);
+            // Prefabs omit a generated animator until its first override. Expose the same fields
+            // as a standalone animator without changing the prefab or its serialized defaults.
+            if (e.HasComponent<AnimatorComponent>() && !row["AnimatorComponent"])
+            {
+                Scene scratch;
+                auto  actor = scratch.CreateEntity();
+                actor.AddComponent<AnimatorComponent>(e.GetComponent<AnimatorComponent>());
+                row["AnimatorComponent"] = SceneSerializer::SerializeRow(actor)["AnimatorComponent"];
+            }
+            row.reset(ExpandedRow(row));
             if (e.HasComponent<EditableMeshComponent>())
             {
                 auto        mesh = row["EditableMeshComponent"];
@@ -1197,6 +1210,9 @@ namespace Kans
                     presets.push_back(preset.Name);
                 static const J descriptions = {
                     {"ActiveComponent", "Enable or disable an entity."},
+                    {"AnimatorComponent",
+                     "Assign a skeleton and controller. In Play wait for AnimatorComponent.Ready, then read "
+                     "AnimatorComponent.Playback or AnimatorComponent.Events for the last frame."},
                     {"AimConstraintComponent", "Rotate toward weighted targets."},
                     {"AreaLightComponent", "Emit light from a rectangle or disc."},
                     {"AudioListenerComponent", "Receive spatial sound."},
@@ -1474,6 +1490,27 @@ namespace Kans
                     fields[key]     = Execute(scene, op, request, nullptr, nullptr, aliases).at("value");
                 }
                 return {{"value", fields}};
+            }
+            if (op == "read" && (path == "AnimatorComponent.Playback" || path == "AnimatorComponent.Ready" ||
+                                 path == "AnimatorComponent.Events"))
+            {
+                Require(e && e.HasComponent<AnimatorComponent>(), "Choose an entity with an AnimatorComponent");
+                const auto& animator = e.GetComponent<AnimatorComponent>();
+                if (path == "AnimatorComponent.Ready" && !animator.LastError)
+                    return {{"value", bool(animator.Player && animator.ControllerSource)}};
+                Require(animator.Player && animator.ControllerSource,
+                        animator.LastError ?
+                            animator.LastError->Message :
+                            "Animator is not ready. Assign a skeleton and controller and advance Play");
+                if (path == "AnimatorComponent.Events")
+                {
+                    J events = J::array();
+                    for (const auto& event : animator.Events)
+                        if (event.Event)
+                            events.push_back(ControllerEvent(event));
+                    return {{"value", std::move(events)}};
+                }
+                return {{"value", ControllerLayers(*animator.Player, animator.ControllerSource->GetData())}};
             }
             const std::string prefix = "ScriptComponent.Entries.";
             auto scriptStorage       = [&](const std::string& script, const std::string& key, J envelope, J& value) {
@@ -1849,6 +1886,13 @@ namespace Kans
                         if (shapeEdit)
                             RegenerateShape(mesh);
                     }
+                    else if (top == "AnimatorComponent")
+                    {
+                        auto& animator      = source.GetComponent<AnimatorComponent>();
+                        animator.InstanceID = e.GetComponent<AnimatorComponent>().InstanceID;
+                        if (path == "AnimatorComponent.Controller" && next != old)
+                            AssignController(animator, animator.Controller);
+                    }
                     else if (top == "MeshComponent")
                     {
                         auto&       mesh     = source.GetComponent<MeshComponent>();
@@ -1905,10 +1949,10 @@ namespace Kans
                         }
                         // A field replay cannot recover regenerated geometry, variant payloads,
                         // material slots or runtime state omitted from the authored representation.
-                        const bool whole = top == "ScriptComponent" || top == "EditableMeshComponent" ||
-                                           top == "MeshComponent" || top == "MotionColliderComponent" ||
-                                           top == "PrefabInstanceComponent" || top == "IKComponent" ||
-                                           top == "MaterialParameterDriversComponent";
+                        const bool whole = path == "AnimatorComponent.Controller" || top == "ScriptComponent" ||
+                                           top == "EditableMeshComponent" || top == "MeshComponent" ||
+                                           top == "MotionColliderComponent" || top == "PrefabInstanceComponent" ||
+                                           top == "IKComponent" || top == "MaterialParameterDriversComponent";
                         if (journal && op == "write" && !whole &&
                             ((old.is_primitive() && actual.is_primitive()) || Kind(pattern) == "vector" ||
                              Kind(pattern) == "colour"))
@@ -1935,6 +1979,12 @@ namespace Kans
                                 transform.Scale          = decoded.Scale;
                                 transform.RenderMobility = decoded.RenderMobility;
                             });
+                        }
+                        else if (path == "AnimatorComponent.Parameters" || pattern == "AnimatorComponent.Parameters.*")
+                        {
+                            const auto& values = source.GetComponent<AnimatorComponent>().Parameters;
+                            e.PatchComponent<AnimatorComponent>(
+                                [&](auto& animator) { ApplyAnimatorParameters(animator, values); });
                         }
                         else if (top == "PrefabInstanceComponent")
                         {

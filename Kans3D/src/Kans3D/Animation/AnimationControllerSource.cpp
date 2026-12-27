@@ -11,6 +11,34 @@ namespace Kans
         constexpr auto   ControllerHeader      = "Kans3DAnimationController";
     } // namespace
 
+    AnimationControllerData ParseControllerSource(const std::string& text)
+    {
+        const auto node = YAML::Load(text);
+        if (!node.IsMap() || node[ControllerHeader].as<int>(0) != 1)
+            throw std::invalid_argument("Missing or unsupported Kans3DAnimationController version");
+        return DecodeAnimationControllerNode(node);
+    }
+
+    std::string ControllerSnapshot(const AnimationControllerData& data)
+    {
+        YAML::Emitter out;
+        out << EncodeControllerDraft(data);
+        if (!out.good())
+            throw std::invalid_argument(out.GetLastError());
+        return std::string(ControllerHeader) + ": 1\n" + out.c_str() + "\n";
+    }
+
+    std::string ControllerSourceText(const AnimationControllerData& data)
+    {
+        const auto validation = ValidateAnimationController(data);
+        if (const auto* error = std::get_if<AssetError>(&validation))
+            throw std::invalid_argument(error->Message);
+        auto source = ControllerSnapshot(data);
+        if (source.size() > ControllerSourceLimit)
+            throw std::invalid_argument("Animation controller source exceeds 1 MiB");
+        return source;
+    }
+
     std::variant<AnimationControllerData, AssetError> ReadAnimationControllerSource(const std::filesystem::path& path)
     {
         try
@@ -19,12 +47,8 @@ namespace Kans
             if (auto error = std::get_if<AssetError>(&result))
                 return *error;
             const auto& bytes = std::get<std::vector<std::byte>>(result);
-            const auto  node  = YAML::Load(
+            return ParseControllerSource(
                 bytes.empty() ? std::string() : std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
-            if (!node.IsMap() || node[ControllerHeader].as<int>(0) != 1)
-                return AssetError {AssetErrorCode::InvalidData,
-                                   "Missing or unsupported Kans3DAnimationController version"};
-            return DecodeAnimationControllerNode(node);
         }
         catch (const std::exception& e)
         {
@@ -48,13 +72,7 @@ namespace Kans
 
             std::optional<AssetError> Stage(const AnimationControllerData& data)
             {
-                YAML::Emitter out;
-                out << EncodeAnimationControllerNode(data);
-                if (!out.good())
-                    return AssetError {AssetErrorCode::InvalidData, out.GetLastError()};
-                std::string source = std::string(ControllerHeader) + ": 1\n" + out.c_str() + "\n";
-                if (source.size() > ControllerSourceLimit)
-                    return AssetError {AssetErrorCode::InvalidData, "Animation controller source exceeds 1 MiB"};
+                const auto  source  = ControllerSourceText(data);
                 const auto* begin   = reinterpret_cast<const std::byte*>(source.data());
                 auto        written = WriteProductFile(Path, {begin, begin + source.size()});
                 if (auto error = std::get_if<AssetError>(&written))
@@ -129,6 +147,10 @@ namespace Kans
                 }
                 path = directory / std::filesystem::u8path(stem + std::to_string(suffix) + ".animcontroller");
             }
+        }
+        catch (const std::invalid_argument& e)
+        {
+            return AssetError {AssetErrorCode::InvalidData, e.what()};
         }
         catch (const std::exception& e)
         {

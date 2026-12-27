@@ -1,21 +1,22 @@
-#include "../CaptureControls.h"
-#include "KansEditorCore/EntityNames.h"
-#include "UI/AssetChoiceRow.h"
 #include "AnimatorGraphPanel.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
+#include "Kans3D/Animation/AnimationProduct.h"
 #include "Kans3D/Animation/AnimatorComponent.h"
+#include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
+#include "../CaptureControls.h"
 #include "Components/ComponentEditors.h"
+#include "KansEditorCore/ControllerEditing.h"
+#include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/EntityNames.h"
+#include "KansEditorCore/SceneHistory.h"
+#include "KansEditorCore/UI/SourceBuild.h"
+#include "UI/AssetChoiceRow.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
-#include "Kans3D/ImGui/EditorTheme.h"
-#include "Kans3D/Animation/AnimationProduct.h"
-#include "KansEditorCore/SceneHistory.h"
-#include "KansEditorCore/EditorAssetImportService.h"
-#include "KansEditorCore/UI/SourceBuild.h"
 
 namespace Kans
 {
@@ -67,7 +68,7 @@ namespace Kans
 
     bool AnimationControllerDocument::ClipCombo(const char* id, const char* label, AnimationMotion& motion)
     {
-        AssetID& clip = motion.Clip;
+        AssetID     clip    = motion.Clip;
         std::string current = motion.InlineClip ? "(inline)" : "(none)";
         for (const auto& choice : m_Editor.Choices)
             if (!motion.InlineClip && choice.ID == clip)
@@ -92,7 +93,7 @@ namespace Kans
         }
         m_Boxes.Clip = ImGui::GetCurrentContext()->LastItemData.Rect;
         if (changed)
-            motion.InlineClip.reset();
+            SetMotionClip(motion, clip);
         std::string profile = "Animator profile";
         for (auto& choice : m_Editor.Choices)
             if (choice.ID == motion.RetargetProfile)
@@ -168,10 +169,7 @@ namespace Kans
 
         // Use the exporter's exclusive file creation for new assets too. A resting state makes Base valid.
         AnimatorComponent fresh;
-        fresh.InlineController.emplace();
-        fresh.InlineController->Motions.emplace_back();
-        fresh.InlineController->Layers.push_back({"Base"});
-        fresh.InlineController->Layers.front().States.push_back({"Rest", 0});
+        fresh.InlineController = NewController();
         const auto& source = entity ? entity.GetComponent<AnimatorComponent>() : fresh;
         std::string name = stem;
         for (size_t i = 2;; ++i)
@@ -299,10 +297,8 @@ namespace Kans
                 entity.GetComponent<AnimatorComponent>() == it->Original)
             {
                 history.Record(*scene);
-                entity.PatchComponent<AnimatorComponent>([&](AnimatorComponent& animator) {
-                    animator.Controller = id;
-                    animator.InlineController.reset();
-                });
+                entity.PatchComponent<AnimatorComponent>(
+                    [&](AnimatorComponent& animator) { AssignController(animator, id); });
                 scene->ResetAnimator(entity);
                 history.Record(*scene);
             }
@@ -318,19 +314,21 @@ namespace Kans
 
     void AnimationControllerDocument::Commit()
     {
-        if (m_Index < m_Saved)
-            m_Saved = size_t(-1);
-        m_History.resize(m_Index + 1);
-        m_History.push_back(m_Data);
-        ++m_Index;
-        if (m_Index > SceneHistory::Limit)
-        {
-            m_History.erase(m_History.begin());
-            --m_Index;
-            if (m_Saved != size_t(-1))
-                --m_Saved;
-        }
         m_Holder = 0;
+        try
+        {
+            auto snapshot = ControllerSnapshot(m_Data);
+            // Incomplete graphs are editable, but an entry beyond a codec limit cannot be restored.
+            DecodeControllerDraft(YAML::Load(snapshot));
+            m_Document.Commit(std::move(snapshot));
+            m_Document.UserEdited = m_Document.Dirty();
+        }
+        catch (const std::exception& error)
+        {
+            Restore();
+            m_Status      = error.what();
+            m_StatusError = true;
+        }
         m_Status.clear();
     }
 
@@ -374,13 +372,23 @@ namespace Kans
             m_Status = "Plugin content is read-only", m_StatusError = true;
             return false;
         }
-        auto result = WriteAnimationControllerSource(m_File, m_Data);
-        if (auto error = std::get_if<AssetError>(&result))
+        if (!IsDirty())
         {
-            m_Status = error->Message, m_StatusError = true;
+            m_Status      = "Saved.";
+            m_StatusError = false;
+            return true;
+        }
+        try
+        {
+            if (auto error = m_Document.Save(m_File, ControllerSourceText(m_Data)))
+                throw std::runtime_error(error->Message);
+        }
+        catch (const std::exception& error)
+        {
+            m_Status      = error.what();
+            m_StatusError = true;
             return false;
         }
-        m_Saved = m_Index;
         m_Status = m_Editor.QueueBuild(m_File), m_StatusError = false;
         return true;
     }
@@ -388,21 +396,38 @@ namespace Kans
     void AnimationControllerDocument::Revert()
     {
         Finish();
-        auto result = ReadAnimationControllerSource(m_File);
-        if (auto error = std::get_if<AssetError>(&result))
+        try
         {
-            m_Status = error->Message, m_StatusError = true;
+            OpenControllerDocument(m_Document, m_File);
+        }
+        catch (const std::exception& error)
+        {
+            m_Status      = error.what();
+            m_StatusError = true;
             return;
         }
-        m_History.clear();
-        m_History.push_back(std::move(std::get<AnimationControllerData>(result)));
-        m_Index = m_Saved = 0;
         Restore();
+    }
+
+    AssetDocument* AnimationControllerEditorWindow::ToolDocument(const std::filesystem::path& file, bool editing)
+    {
+        auto* doc = editing ? OpenInBackground(file) : static_cast<AnimationControllerDocument*>(m_Window.Find(file));
+        if (!doc || !doc->IsLoaded())
+            return nullptr;
+        if (doc->m_Holder)
+            throw std::runtime_error("Finish the active controller edit first");
+        return &doc->m_Document;
+    }
+
+    void AnimationControllerEditorWindow::RefreshPanel(const std::filesystem::path& file)
+    {
+        if (auto* doc = static_cast<AnimationControllerDocument*>(m_Window.Find(file)))
+            doc->Restore();
     }
 
     void AnimationControllerDocument::Restore()
     {
-        m_Data = m_History[m_Index];
+        m_Data = DecodeControllerDraft(YAML::Load(m_Document.Current));
         m_Status.clear();
         m_SelectedState = m_SelectedTransition = -1;
         m_LinkFrom = -2;
@@ -415,7 +440,8 @@ namespace Kans
         Finish();
         if (CanUndo())
         {
-            --m_Index;
+            m_Document.Step(false);
+            m_Document.UserEdited = IsDirty();
             Restore();
         }
     }
@@ -425,7 +451,8 @@ namespace Kans
         Finish();
         if (CanRedo())
         {
-            ++m_Index;
+            m_Document.Step(true);
+            m_Document.UserEdited = IsDirty();
             Restore();
         }
     }
@@ -585,7 +612,7 @@ namespace Kans
         ImGui::PopItemFlag();
         if (m_Holder && focused && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
         {
-            m_Data = m_History[m_Index];
+            m_Data   = DecodeControllerDraft(YAML::Load(m_Document.Current));
             m_Holder = 0;
             ImGui::ClearActiveID();
             ImGui::GetCurrentContext()->InputTextDeactivatedState.ID = 0;
@@ -804,49 +831,6 @@ namespace Kans
         return changed;
     }
 
-    // The codec validates even unreachable trees. Remove the deleted roots and their children,
-    // preserving references from other states, other trees and unrelated unused motions.
-    static void RemoveOrphanMotions(AnimationControllerData& data, std::vector<uint32_t> roots)
-    {
-        std::vector<size_t> references(data.Motions.size());
-        for (const auto& layer : data.Layers)
-            for (const auto& state : layer.States)
-                ++references[state.Motion];
-        for (const auto& motion : data.Motions)
-            for (const auto& child : motion.Children)
-                if (child.Motion < references.size())
-                    ++references[child.Motion];
-        std::vector<bool> removed(references.size());
-        while (!roots.empty())
-        {
-            const auto index = roots.back();
-            roots.pop_back();
-            if (index >= references.size() || removed[index] || references[index])
-                continue;
-            removed[index] = true;
-            for (const auto& child : data.Motions[index].Children)
-                if (child.Motion < references.size() && !--references[child.Motion])
-                    roots.push_back(child.Motion);
-        }
-        std::vector<uint32_t> remap(references.size());
-        uint32_t count = 0;
-        for (size_t i = 0; i < data.Motions.size(); ++i)
-            if (!removed[i])
-            {
-                if (count != i)
-                    data.Motions[count] = std::move(data.Motions[i]);
-                remap[i] = count++;
-            }
-        data.Motions.resize(count);
-        for (auto& layer : data.Layers)
-            for (auto& state : layer.States)
-                state.Motion = remap[state.Motion];
-        for (auto& motion : data.Motions)
-            for (auto& child : motion.Children)
-                if (child.Motion < remap.size())
-                    child.Motion = remap[child.Motion];
-    }
-
     bool AnimationControllerDocument::DrawSelection(AnimationControllerData& controller, size_t layerIndex)
     {
         auto& layer   = controller.Layers[layerIndex];
@@ -955,13 +939,7 @@ namespace Kans
                     const bool selected = type == int(motion.Type);
                     if (ImGui::Selectable(types[type], selected) && !selected)
                     {
-                        motion.Type = AnimationMotionType(type);
-                        if (motion.Type == AnimationMotionType::Clip)
-                        {
-                            for (const auto& child : motion.Children)
-                                removedChildren.push_back(child.Motion);
-                            motion.Children.clear();
-                        }
+                        SetControllerMotionType(motion, AnimationMotionType(type), removedChildren);
                         changed = true;
                     }
                     if (type == 0)
@@ -1009,8 +987,8 @@ namespace Kans
                     ImGui::SameLine();
                     if (ImGui::Button(ICON_FA_TRASH, {remove, remove}))
                     {
-                        removedChildren.push_back(child.Motion);
-                        motion.Children.erase(motion.Children.begin() + long(c)), --c, changed = true;
+                        RemoveBlendChild(motion, c, removedChildren);
+                        --c, changed = true;
                     }
                     m_Boxes.RemoveMotion = ImGui::GetCurrentContext()->LastItemData.Rect;
                     ImGui::PopID();
@@ -1051,22 +1029,7 @@ namespace Kans
         else if (m_SelectedState >= 0)
         {
             const auto removed = int32_t(m_SelectedState);
-            const auto motion = layer.States[removed].Motion;
-            layer.States.erase(layer.States.begin() + removed);
-            RemoveOrphanMotions(m_Data, {motion});
-            for (auto it = layer.Transitions.begin(); it != layer.Transitions.end();)
-                it = (it->Source == removed || int32_t(it->Target) == removed) ? layer.Transitions.erase(it) : std::next(it);
-            for (auto& t : layer.Transitions)
-            {
-                if (t.Source > removed)
-                    --t.Source;
-                if (int32_t(t.Target) > removed)
-                    --t.Target;
-            }
-            if (layer.EntryState > uint32_t(removed))
-                --layer.EntryState;
-            else if (layer.EntryState >= layer.States.size())
-                layer.EntryState = layer.States.empty() ? 0 : uint32_t(layer.States.size() - 1);
+            RemoveControllerState(m_Data, layer, removed);
             m_SelectedState = -1;
         }
     }
@@ -1100,11 +1063,7 @@ namespace Kans
                 PropertyGrid::BeginFree();
                 if (ImGui::Button(ICON_FA_TRASH "  Remove layer", {-FLT_MIN, 0}))
                 {
-                    std::vector<uint32_t> roots;
-                    for (const auto& state : layer.States)
-                        roots.push_back(state.Motion);
-                    controller.Layers.erase(controller.Layers.begin() + long(layerIndex));
-                    RemoveOrphanMotions(controller, std::move(roots));
+                    RemoveControllerLayer(controller, layerIndex);
                     m_Layer = layerIndex - 1;
                     m_SelectLayer = true;
                     PropertyGrid::EndFree();
@@ -1168,18 +1127,25 @@ namespace Kans
                 const float spacing = ImGui::GetStyle().ItemSpacing.x, remove = ImGui::GetFrameHeight();
                 const float avail = ImGui::GetContentRegionAvail().x - remove - 3 * spacing;
                 ImGui::SetNextItemWidth(avail * 0.45f);
-                changed |= InputName("##name", p.Name);
+                auto name = p.Name;
+                if (InputName("##name", name))
+                {
+                    // Start each keystroke from the committed references. A temporary blank or duplicate
+                    // while replacing a name must not lose a condition or rename another parameter's tree.
+                    auto original = DecodeControllerDraft(YAML::Load(m_Document.Current));
+                    RenameControllerParameter(original, i, name);
+                    controller.Layers  = std::move(original.Layers);
+                    controller.Motions = std::move(original.Motions);
+                    p.Name             = name;
+                    changed            = true;
+                }
                 ImGui::SameLine();
                 int type = int(p.Type);
                 ImGui::SetNextItemWidth(avail * 0.3f);
                 if (ImGui::Combo("##type", &type, types, 4))
                 {
-                    p.Type = AnimationParameterType(type), changed = true;
-                    // The value stays one the new type can hold.
-                    p.Default = p.Type == AnimationParameterType::Int     ? std::round(p.Default) :
-                                p.Type == AnimationParameterType::Bool    ? double(p.Default != 0) :
-                                p.Type == AnimationParameterType::Trigger ? 0.0 :
-                                                                            p.Default;
+                    SetControllerParameterType(p, AnimationParameterType(type));
+                    changed = true;
                 }
                 ImGui::SameLine();
                 const float column = ImGui::GetCursorPosX();

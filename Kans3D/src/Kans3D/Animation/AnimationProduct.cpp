@@ -804,6 +804,10 @@ namespace Kans
     YAML::Node EncodeAnimationControllerNode(const AnimationControllerData& c)
     {
         Valid(ValidateAnimationController(c));
+        return EncodeControllerDraft(c);
+    }
+    YAML::Node EncodeControllerDraft(const AnimationControllerData& c)
+    {
         YAML::Node n;
         n["root_motion_joint"]               = c.RootMotionJoint;
         n["root_motion_planar"]              = c.RootMotionPlanar;
@@ -953,7 +957,7 @@ namespace Kans
         }
         return n;
     }
-    AnimationControllerData DecodeAnimationControllerNode(const YAML::Node& n)
+    AnimationControllerData DecodeControllerDraft(const YAML::Node& n)
     {
         AnimationControllerData c;
         c.RootMotionJoint  = n["root_motion_joint"].as<std::string>();
@@ -1075,6 +1079,11 @@ namespace Kans
             }
             c.Layers.push_back(std::move(l));
         }
+        return c;
+    }
+    AnimationControllerData DecodeAnimationControllerNode(const YAML::Node& n)
+    {
+        auto c = DecodeControllerDraft(n);
         Valid(ValidateAnimationController(c));
         if (!c.Expressions.empty() && Log::GetCoreLogger())
             CORE_WARN("Controller Expressions are legacy; move presets to an Expression asset");

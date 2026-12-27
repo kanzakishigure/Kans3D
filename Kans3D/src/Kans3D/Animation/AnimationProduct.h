@@ -5,6 +5,12 @@
 namespace Kans
 {
     struct AnimatorComponent;
+    // Only for in-memory undo while a graph is incomplete. Source and product loads always validate.
+    YAML::Node                                        EncodeControllerDraft(const AnimationControllerData&);
+    AnimationControllerData                           DecodeControllerDraft(const YAML::Node&);
+    std::string                                       ControllerSnapshot(const AnimationControllerData&);
+    std::string                                       ControllerSourceText(const AnimationControllerData&);
+    AnimationControllerData                           ParseControllerSource(const std::string&);
     std::variant<AnimationControllerData, AssetError> ReadAnimationControllerSource(const std::filesystem::path&);
     std::variant<std::monostate, AssetError>
     WriteAnimationControllerSource(const std::filesystem::path&, const AnimationControllerData&);

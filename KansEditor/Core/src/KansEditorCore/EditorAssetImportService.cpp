@@ -600,6 +600,7 @@ namespace Kans
                     selected.erase(std::remove(selected.begin(), selected.end(), id), selected.end());
                     missing.push_back({{"source_path", path},
                                        {"state", "failed"},
+                                       {"settingsSaved", false},
                                        {"error", {{"code", "invalid_settings"}, {"message", error.what()}}}});
                 }
             }
@@ -658,6 +659,11 @@ namespace Kans
             if (settings.count(id))
             {
                 const auto current = project.GetSourceAssetDatabase().FindByID(id);
+                result["settingsSaved"] = true;
+                if (result.contains("error"))
+                    result["error"]["message"] = result["error"]["message"].get<std::string>() +
+                                                 ". Settings saved in .kmeta. Previous products remain in use. "
+                                                 "Use the returned revision to restore the previous settings.";
                 result["settings"] = settings.at(id);
                 result["revision"] = SettingsRevision(current);
                 result["objects"] = ObjectChanges(previous.at(id), ImportedObjects(project, current));

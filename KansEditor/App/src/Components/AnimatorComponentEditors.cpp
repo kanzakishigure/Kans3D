@@ -11,6 +11,7 @@
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/VFX/VfxWorld.h"
 #include "ComponentEditors.h"
+#include "KansEditorCore/ControllerEditing.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 
@@ -332,19 +333,6 @@ namespace Kans::ComponentEditors
             return changed;
         }
 
-        bool SetParameter(Animator& player, const AnimationParameter& p, double value)
-        {
-            switch (p.Type)
-            {
-                case AnimationParameterType::Float: return player.SetFloat(p.Name, float(value));
-                case AnimationParameterType::Int: return player.SetInt(p.Name, int(std::lround(value)));
-                case AnimationParameterType::Bool: return player.SetBool(p.Name, value != 0);
-                case AnimationParameterType::Trigger:
-                    return value != 0 ? player.SetTrigger(p.Name) : player.ResetTrigger(p.Name);
-            }
-            return false;
-        }
-
         // The row of a parameter by its type; `reset` is the value the row goes back to.
         bool ParameterRow(const AnimationParameter& p, double& value, const double* reset)
         {
@@ -387,7 +375,7 @@ namespace Kans::ComponentEditors
                     player.SetTrigger(p.Name);
             }
             else if (ParameterRow(p, value, nullptr))
-                SetParameter(player, p, value);
+                SetAnimatorParameter(player, p, value);
         }
 
         void StartParameter(AnimatorComponent& a, const AnimationParameter& p)
@@ -402,7 +390,7 @@ namespace Kans::ComponentEditors
             else
                 a.Parameters[p.Name] = value;
             if (a.Player && a.Player->IsPrepared())
-                SetParameter(*a.Player, p, value); // The preview shows it at once.
+                SetAnimatorParameter(*a.Player, p, value); // The preview shows it at once.
         }
     } // namespace
 
@@ -426,7 +414,7 @@ namespace Kans::ComponentEditors
             {
                 AssetID asset = a.Controller;
                 if (ui.AssetPicker("Controller", AssetType::AnimationController, asset))
-                    a.Controller = asset, changed = true;
+                    AssignController(a, asset), changed = true;
             }
             changed |= ui.AssetPicker("Retarget profile", AssetType::RetargetProfile, a.RetargetProfile);
             PropertyGrid::Text("Skeleton",
