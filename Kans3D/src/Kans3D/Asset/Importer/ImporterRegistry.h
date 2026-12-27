@@ -28,6 +28,7 @@ namespace Kans
         std::variant<ImportSettingsSchema, AssetError> GetSettingsSchema(const std::string& importerName) const;
         std::variant<ImportSettingsSchema, AssetError>
         GetSettingsSchemaForSource(const std::filesystem::path& sourceFile, const std::string& importerName = {}) const;
+        const auto& Entries() const { return m_Named; }
         bool Supports(const std::filesystem::path& sourceFile) const;
 
     private:

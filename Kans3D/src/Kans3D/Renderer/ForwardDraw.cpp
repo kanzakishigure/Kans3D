@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/2D/UIRenderer.h"
@@ -6,9 +7,11 @@
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
 #include "Kans3D/Renderer/Shading/SceneShaders.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "MeshLod.h"
 #include "RenderFrame.h"
 #include "RenderPipeline.h"
+#include "Shading/ShaderFault.h"
 namespace Kans
 {
     namespace
@@ -277,17 +280,22 @@ namespace Kans
                 if (!state.Surface && Assets())
                     Assets()->WarnMaterialDomain(draw.Material, false);
                 if (state.Surface && state.Bindings && Assets())
-                {
-                    const auto* shader = state.Shader = GetShader(draw.Material, state.Bindings->Shader);
-                    state.Instances =
-                        shader && shader->Domain == ShaderDomain::Surface &&
-                        std::none_of(shader->Passes.begin(),
-                                     shader->Passes.end(),
-                                     [&](const auto& pass) {
-                                         return pass.Tag == "AfterMain" && state.Bindings->PassEnabled(pass.Name);
-                                     }) &&
-                        Assets()->GetInstancedProgram(shader->Program);
-                }
+                    try
+                    {
+                        const auto* shader = state.Shader = GetShader(draw.Material, state.Bindings->Shader);
+                        state.Instances =
+                            shader && shader->Domain == ShaderDomain::Surface &&
+                            std::none_of(shader->Passes.begin(),
+                                         shader->Passes.end(),
+                                         [&](const auto& pass) {
+                                             return pass.Tag == "AfterMain" && state.Bindings->PassEnabled(pass.Name);
+                                         }) &&
+                            Assets()->GetInstancedProgram(shader->Program);
+                    }
+                    catch (const MissingShader&)
+                    {
+                        state.Surface = false;
+                    }
             }
             const auto* geometry = mesh->second.Mesh;
             draw.Ready = state.Surface && geometry && draw.Section < geometry->Sections.size() && state.Bindings;
@@ -1379,6 +1387,8 @@ namespace Kans
             pass.Wireframe    = draw.ViewMode == SceneViewMode::Wireframe;
             pass.WriteStencil = draw.Stencil == ModelStencilMode::WriteReference;
             pass.Render       = render;
+            if (draw.Material.IsValid() && GetShaderLibrary())
+                pass.DebugName = draw.Material.ToString();
             // Normal opaque passes mask alpha. Capture needs the back-face flag there.
             pass.WriteCoverage = View.CapturingIrradiance && !IsTransparentMaterial(render.AlphaMode);
             pass.Parameters   = draw.Parameters;
@@ -1575,36 +1585,16 @@ namespace Kans
         instance.Section     = draw.Section.value_or(0);
         instance.AllSections = !draw.Section;
         const bool  normals  = draw.ShaderName == "DebugNormalShader";
-        const char* vertex   = normals                            ? SceneShaders::NormalVertex :
-                               draw.ShaderName == "OutLineShader" ? SceneShaders::OutlineVertex :
-                               draw.ShaderName == "StencilShader" ? SceneShaders::StencilVertex :
-                                                                    nullptr;
-        const char* fragment = normals                            ? SceneShaders::NormalFragment :
-                               draw.ShaderName == "OutLineShader" ? SceneShaders::OutlineFragment :
-                                                                    SceneShaders::StencilFragment;
-        if (!vertex)
+        if (!normals && draw.ShaderName != "OutLineShader" && draw.ShaderName != "StencilShader")
             return;
         const bool  reconstruct    = HasSubsurface || ReconstructsHDR();
         const bool  hdrGeometry    = (Samples > 1 && !MSAAResolved && PostProcessHDR) || (Samples == 1 && reconstruct);
-        std::string fragmentSource = fragment;
-        if (hdrGeometry)
-        {
-            const auto at = fragmentSource.find("void main");
-            fragmentSource.replace(at, 9, "void displayMain");
-            const std::string output = draw.ShaderName == "OutLineShader" ? "O_Color" : "color";
-            fragmentSource += R"(
-layout(set=0,binding=0,std140) uniform SceneDraw { mat4 VP; mat4 Transform; mat4 Clip; vec4 Position; vec4 Settings; } p;
-void main() {
-    displayMain();
-    vec3 c = OUTPUT.rgb;
-    vec3 y = mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),greaterThan(c,vec3(0.04045)));
-    vec3 b=0.59*y-0.03, a=2.43*y-2.51;
-    OUTPUT.rgb=(p.Settings.z==1 ? y : 2*0.14*y/max(sqrt(b*b-4*a*0.14*y)-b,vec3(1e-8)))/p.Settings.w;
-})";
-            size_t atOutput;
-            while ((atOutput = fragmentSource.find("OUTPUT")) != std::string::npos)
-                fragmentSource.replace(atOutput, 6, output);
-        }
+        const auto   geometry       = Shaders::Geometry((normals                            ? 0 :
+                                                         draw.ShaderName == "OutLineShader" ? 1 :
+                                                                                              2) +
+                                                        3 * hdrGeometry);
+        const auto*  vertex         = geometry.Vertex.c_str();
+        const auto&  fragmentSource = geometry.Fragment;
         PipelineDesc desc = Services.ScenePipeline(draw.ShaderName.c_str(), vertex, fragmentSource.c_str(), false);
         if (Samples > 1 || hdrGeometry)
         {
@@ -1755,7 +1745,8 @@ void main() {
                 View.GPUExposure);
             PostProcessHDR = true;
         }
-        auto desc = Services.ScenePipeline("skybox", SceneShaders::SkyboxVertex, SceneShaders::SkyboxFragment, true);
+        const auto skyProgram = Shaders::Sky();
+        auto desc = Services.ScenePipeline("skybox", skyProgram.Vertex.c_str(), skyProgram.Fragment.c_str(), true);
         if (hdrSkybox)
         {
             desc.ColorFormats.clear();
@@ -1832,4 +1823,45 @@ void main() {
                Assets()                           ? Assets()->GetShader(shader) :
                                                     nullptr;
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Geometry {
+        6,
+        [](unsigned i) -> Shaders::Source {
+            const bool        normals = i % 3 == 0, hdrGeometry = i >= 3;
+            const std::string label    = normals ? "DebugNormalShader" : i % 3 == 1 ? "OutLineShader" : "StencilShader";
+            const char*       vertex   = normals                  ? SceneShaders::NormalVertex :
+                                         i % 3 == 1 ? SceneShaders::OutlineVertex :
+                                         SceneShaders::StencilVertex;
+            const char*       fragment = normals                  ? SceneShaders::NormalFragment :
+                                         i % 3 == 1 ? SceneShaders::OutlineFragment :
+                                                                    SceneShaders::StencilFragment;
+            std::string       fragmentSource = fragment;
+            if (hdrGeometry)
+            {
+                const auto at = fragmentSource.find("void main");
+                fragmentSource.replace(at, 9, "void displayMain");
+                const std::string output = i % 3 == 1 ? "O_Color" : "color";
+                fragmentSource += R"(
+layout(set=0,binding=0,std140) uniform SceneDraw { mat4 VP; mat4 Transform; mat4 Clip; vec4 Position; vec4 Settings; } p;
+void main() {
+    displayMain();
+    vec3 c = OUTPUT.rgb;
+    vec3 y = mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),greaterThan(c,vec3(0.04045)));
+    vec3 b=0.59*y-0.03, a=2.43*y-2.51;
+    OUTPUT.rgb=(p.Settings.z==1 ? y : 2*0.14*y/max(sqrt(b*b-4*a*0.14*y)-b,vec3(1e-8)))/p.Settings.w;
+})";
+                size_t atOutput;
+                while ((atOutput = fragmentSource.find("OUTPUT")) != std::string::npos)
+                    fragmentSource.replace(atOutput, 6, output);
+            }
+
+            return {label, vertex, fragmentSource, {}, nullptr, true};
+        }};
+
+    const Shaders::Family Shaders::Sky {1, [](unsigned i) -> Shaders::Source {
+                                            return {"skybox", SceneShaders::SkyboxVertex, SceneShaders::SkyboxFragment};
+                                        }};
+#endif
+
 } // namespace Kans

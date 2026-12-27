@@ -10,6 +10,8 @@
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
+#include "Kans3D/Asset/Runtime/ShaderCompileCounter.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/Hash.h"
@@ -19,11 +21,6 @@
 
 namespace Kans
 {
-    SourceAssetID PluginShaderSourceID(const std::string& includeName)
-    {
-        return SourceAssetID::FromString(Utils::Uint64ToHex(Hash::Generate64MD5Hash("PluginShader/__plugins__/" + includeName)));
-    }
-
     namespace
     {
         namespace fs = std::filesystem;
@@ -352,6 +349,8 @@ namespace Kans
                                                            std::string_view     profileName    = {},
                                                            std::string_view     embeddedInputs = {})
         {
+            if (GetShaderLibrary())
+                return AssetError {AssetErrorCode::NotImplemented, "Shader source import is disabled with a shader library"};
             auto extension = context.SourceFile.extension().u8string();
             std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) {
                 return static_cast<char>(std::tolower(c));
@@ -536,8 +535,10 @@ namespace Kans
                             key += ";KANS_RENDER_TEXTURE=1";
                         return CompileRuntimeShader(*text, kind, sourceName, label, options, key, embeddedInputs);
                     }
-                    const auto compiled = ProfileShaderCompile(
-                        label, [&] { return compiler.CompileGlslToSpv(*text, kind, sourceName, options); });
+                    const auto compiled = ProfileShaderCompile(label, [&] {
+                        ++ShaderCompilerCalls;
+                        return compiler.CompileGlslToSpv(*text, kind, sourceName, options);
+                    });
                     if (compiled.GetCompilationStatus() != shaderc_compilation_status_success)
                         return {{}, compiled.GetErrorMessage()};
                     return {{compiled.cbegin(), compiled.cend()}, {}};

@@ -289,18 +289,37 @@ void main(){
         return base;
     }
 
-    RH::RayTracingHitGroup CompileMaterialHit(RH::Device* device, const RayTracingScene::MaterialHit& row,
-                                            const std::string& base, bool path, bool surfaceRay, bool textures)
+    using RayKind = RayTracingScene::TraceKind;
+    using HitRow  = RayTracingScene::MaterialHit;
+    using Stage   = ShaderProductStage;
+
+    std::string HitKey(const HitRow& row, RayKind kind, bool textures, Stage stage)
     {
-        using Stage = ShaderProductStage;
-        auto compile = [device](Stage stage, const std::string& source) {
-            auto data = RH::CompileRayTracingShader(stage, ExpandRayIncludes(source), "Material hit");
-            return device->CreateShader(data);
+        const bool custom = row.Program && !row.Program->RaySurfaceSource.empty();
+        const auto flags  = uint32_t(kind) | uint32_t(textures) << 4 | uint32_t(row.Standard) << 5 |
+                            uint32_t(row.NonCaster && kind == RayKind::Path) << 6 |
+                            uint32_t(kind != RayKind::Path && row.Dither != 0) << 7;
+        return ShaderSourceKey(ShaderOperation::Ray,
+                               custom ? row.Program->RaySurfaceSource : "",
+                               std::to_string(uint32_t(stage)),
+                               {},
+                               flags);
+    }
+
+#ifndef KANS_COOKED_PLAYER
+    void HitStages(const HitRow& row, RayKind kind, bool textures, const RayStageVisitor& visit)
+    {
+        const bool path       = kind == RayKind::Path;
+        const bool surfaceRay = path || kind == RayKind::Reflection || kind == RayKind::Probe;
+        const auto base       = MaterialHeader(path, kind == RayKind::Probe, textures);
+        auto       compile    = [&](Stage stage, const std::string& source) {
+            visit(stage, ExpandRayIncludes(source), HitKey(row, kind, textures, stage));
         };
         auto key = row.Program.get();
         const bool  custom = key && !key->RaySurfaceSource.empty();
         std::string header = base;
-        if (row.Dither) header += "#define DITHER_ALPHA\n";
+        if (!path && row.Dither)
+            header += "#define DITHER_ALPHA\n";
         if (textures && !path)
             header.insert(header.find("#define KANS_PIPELINE"), "#define KANS_RAY_ALPHA\n");
         std::string code = header + HitInput;
@@ -392,22 +411,157 @@ KansSurface SurfaceRayTraced(KansSurfaceInput i) {
 }
 )";
         }
-        RH::RayTracingHitGroup hit;
-        hit.ClosestHit =
-            compile(Stage::ClosestHit,
-                    surfaceRay ? code + HitMain :
-                                 std::string(RayHeader) +
-                                     "layout(location=0) rayPayloadInEXT float t; void main(){t=gl_HitTEXT;}");
+        compile(Stage::ClosestHit,
+                surfaceRay ?
+                    code + HitMain :
+                    std::string(RayHeader) + "layout(location=0) rayPayloadInEXT float t; void main(){t=gl_HitTEXT;}");
         if (path && row.NonCaster)
-            hit.AnyHit = compile(Stage::AnyHit, code + (row.Standard ? "#define STANDARD_ALPHA\n" : "") +
-                "#define ANY_HIT\n#define NON_CASTER\n" + HitMain);
+            compile(Stage::AnyHit,
+                    code + (row.Standard ? "#define STANDARD_ALPHA\n" : "") + "#define ANY_HIT\n#define NON_CASTER\n" +
+                        HitMain);
         else if (custom || textures)
-            hit.AnyHit = compile(Stage::AnyHit,
-                                 (custom ? code : header + HitInput + "#define FAST_ALPHA\n") +
-                                     "#define ANY_HIT\n" + HitMain);
-        return hit;
+            compile(Stage::AnyHit,
+                    (custom ? code : header + HitInput + "#define FAST_ALPHA\n") + "#define ANY_HIT\n" + HitMain);
     }
+
+#endif
+    RH::RayTracingHitGroup CompileMaterialHit(RH::Device* device, const HitRow& row, RayKind kind, bool textures)
+    {
+        RH::RayTracingHitGroup hit;
+        if (auto library = GetShaderLibrary())
+        {
+            const auto load = [&](Stage stage) {
+                return device->CreateShader(LookupShader(*library,
+                                                         HitKey(row, kind, textures, stage),
+                                                         row.Program  ? row.Program->DebugName :
+                                                         row.Standard ? "Standard" :
+                                                                        "proxy",
+                                                         "ray hit"));
+            };
+            hit.ClosestHit = load(Stage::ClosestHit);
+            if ((kind == RayKind::Path && row.NonCaster) || textures ||
+                (row.Program && !row.Program->RaySurfaceSource.empty()))
+                hit.AnyHit = load(Stage::AnyHit);
+            return hit;
+        }
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
+        HitStages(row, kind, textures, [&](Stage stage, const std::string& source, const std::string&) {
+            auto& target = stage == Stage::ClosestHit ? hit.ClosestHit : hit.AnyHit;
+            target       = device->CreateShader(RH::CompileRayTracingShader(stage, source, "Material hit"));
+        });
+        return hit;
+#endif
+    }
+
+#ifndef KANS_COOKED_PLAYER
+    void TraceStages(RayKind kind, bool textures, bool reorder, std::string body, const RayStageVisitor& visit)
+    {
+        const bool path = kind == RayKind::Path, probe = kind == RayKind::Probe;
+        const bool surfaceRay = path || probe || kind == RayKind::Reflection;
+        const auto base       = MaterialHeader(path, probe, textures);
+        const auto compile = [&](Stage stage, const std::string& text) { visit(stage, ExpandRayIncludes(text), {}); };
+
+        ReplaceRayText(body, "#version 460", "");
+        ReplaceRayText(body, "#include <Kans3D/RayQuery.glsl>", "");
+        ReplaceRayText(body, "layout(local_size_x=8,local_size_y=8) in;", "");
+        ReplaceRayText(body, "gl_GlobalInvocationID", "gl_LaunchIDEXT");
+        auto header = base;
+        if ((path && body.find("#define PATH_SUBSURFACE") != std::string::npos) ||
+            body.find("#define WALL_QUERY") != std::string::npos)
+            header.insert(header.find("#extension"), "#extension GL_EXT_ray_query : require\n");
+        if ((path || probe) && reorder)
+            header.insert(header.find("#extension"),
+                          "#extension GL_NV_shader_invocation_reorder : require\n#define REORDER_RAYS\n");
+        if (surfaceRay)
+            header += "#define KANS_HIT_LIGHTING\n";
+        compile(Stage::RayGeneration, header + RayCalls + body);
+        compile(Stage::Miss,
+                std::string(RayHeader) + "layout(location=0) rayPayloadInEXT float t; void main(){t=-1.;}");
+        if (surfaceRay)
+
+            compile(Stage::Miss,
+                    base + "layout(location=1) rayPayloadInEXT HitPayload h; void main(){" +
+                        (probe ? "h.distanceFace=0.;" :
+                         path  ? "h.value.a.z=floatBitsToUint(1e30);" :
+                                 "h.t=-1.;") +
+                        "}");
+    }
+#endif
 } // namespace
+
+uint32_t RayPayloadSize(RayTracingScene::TraceKind kind)
+{
+    return kind == RayKind::Path ? 80 : kind == RayKind::Probe ? 28 : kind == RayKind::Reflection ? 72 : 4;
+}
+
+static RaySources TraceProgram(RayKind kind, bool textures, bool reorder, uint32_t flags)
+{
+    RaySources row {kind, textures, reorder && (kind == RayKind::Path || kind == RayKind::Probe), flags};
+#ifdef KANS_COOKED_PLAYER
+    static const std::map<uint32_t, std::vector<RaySources::Module>> stages {
+#include "RayIndex.inc"
+    };
+    row.Modules = stages.at(RaySelection(row));
+#else
+    std::string body;
+    switch (kind)
+    {
+        case RayKind::Shadow:
+            body = std::string(flags ? "#define WALL_QUERY\n" : "") + RayShadowShaders::Common + RayShadowShaders::Trace;
+            break;
+        case RayKind::AO:
+            body = std::string(flags ? "#define BENT\n" : "") + RayAOShaders::Common + RayAOShaders::Pass[0];
+            break;
+        case RayKind::Reflection: body = ReflectionShader(flags != 0); break;
+        case RayKind::Probe: body = ProbeShader(flags & 1, flags & 2); break;
+        case RayKind::Path: body = PathShader(flags & 1, flags & 2, textures); break;
+    }
+    TraceStages(kind, textures, row.Reorder, std::move(body), row.Append());
+    for (auto& module : row.Modules)
+        module.Key = ShaderSourceKey(ShaderOperation::Ray, module.Source, {}, {}, uint32_t(module.Stage));
+#endif
+    return row;
+}
+
+#ifndef KANS_COOKED_PLAYER
+void VisitRayHits(const std::shared_ptr<const ShaderData>& material, const RayVisitor& visit)
+{
+    for (auto kind : {RayKind::Shadow, RayKind::AO, RayKind::Reflection, RayKind::Probe, RayKind::Path})
+        for (bool textures : {false, true})
+            for (bool standard : {false, true})
+                for (bool dither : {false, true})
+                    for (bool nonCaster : {false, true})
+                    {
+                        // Standard and authored rows require a material table. Path rays use stochastic alpha.
+                        if ((!textures && (standard || (material && material->RaySurfaceSource.find(
+                                                                        "uniform sampler2D ") != std::string::npos))) ||
+                            (material && standard) || (nonCaster && kind != RayKind::Path) ||
+                            (dither && kind == RayKind::Path))
+                            continue;
+                        RaySources row {kind, textures, false};
+                        HitStages(
+                            {material, 0, standard, nonCaster, uint32_t(dither), {}}, kind, textures, row.Append());
+                        visit(row);
+                    }
+}
+
+void VisitRayPrograms(const RayVisitor& visit)
+{
+    for (auto kind : {RayKind::Shadow, RayKind::AO, RayKind::Reflection, RayKind::Probe, RayKind::Path})
+    {
+        const bool extended = kind == RayKind::Probe || kind == RayKind::Path;
+        for (bool textures : {false, true})
+            for (uint32_t flags = 0; flags < (extended ? 4u : 2u); ++flags)
+            {
+                visit(TraceProgram(kind, textures, false, flags));
+                if (extended)
+                    visit(TraceProgram(kind, textures, true, flags));
+            }
+    }
+}
+#endif
 
 // Editor and scene preparation run on the owning thread. Jobs only write
 // shader handles to their assigned slots and publish completion via Pending.
@@ -443,9 +597,7 @@ void RayTracingScene::Prewarm(RH::Device& device, const std::vector<MaterialHit>
                 const auto start = std::chrono::steady_clock::now();
                 try
                 {
-                    const bool path = kind == TraceKind::Path;
-                    auto base = MaterialHeader(path, kind == TraceKind::Probe, true);
-                    *slot = CompileMaterialHit(owner, row, base, path, kind != TraceKind::Shadow, true);
+                    *slot = CompileMaterialHit(owner, row, kind, true);
                 }
                 catch (const std::exception& error)
                 {
@@ -553,7 +705,7 @@ bool RayTracingScene::MaterialsPublished(Pending& history, TraceKind kind)
 
 RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputePipeline>& compute,
                                                    TraceKind                              kind,
-                                                   const std::function<std::string()>&    source)
+                                                   std::optional<uint32_t> flags)
 {
     auto& cache = m_TraceCache[compute];
     if (!cache)
@@ -570,7 +722,7 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
     // passes. Use exactly that publication for the subsequent dispatch.
     if (c.Prepared == m_Preparation && !m_RequireRayMaterials)
         return c.State;
-    if (!source) c.Prepared = m_Preparation;
+    if (!flags) c.Prepared = m_Preparation;
     bool published = false;
     auto poll = [&](std::chrono::milliseconds timeout) {
         if (timeout.count()) ++m_CompileWaits;
@@ -632,18 +784,13 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
     const bool path = kind == TraceKind::Path;
     const bool surfaceRay = path || kind == TraceKind::Probe || kind == TraceKind::Reflection;
     const bool textures   = compute->GetDesc().GroupLayouts.size() > 1;
-    auto compile = [device = m_Device.get(), name = compute->GetDesc().DebugName](ShaderProductStage stage, const std::string& code) {
-        return device->CreateShader(RH::CompileRayTracingShader(stage, ExpandRayIncludes(code), name));
-    };
-    const bool probe = kind == TraceKind::Probe;
-    auto base = MaterialHeader(path, probe, textures);
     using Stage = ShaderProductStage;
     if (!d.RayGeneration)
     {
         d.DebugName         = compute->GetDesc().DebugName;
         d.GroupLayouts      = compute->GetDesc().GroupLayouts;
         d.PushConstantBytes = compute->GetDesc().PushConstantBytes;
-        d.PayloadBytes      = path ? 80 : probe ? 28 : surfaceRay ? 72 : 4;
+        d.PayloadBytes      = RayPayloadSize(kind);
         // The raygen differs across views. Reuse compatible material libraries
         // including the base-colour groups when replacing a view or GI atlas.
         if (m_Device->GetRayTracingCapabilities().PipelineLibrary)
@@ -656,31 +803,28 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
                     c.Owners = other->Owners;
                     d.Libraries = other->Desc.Libraries;
                 }
-        std::string body    = source();
-        ReplaceRayText(body, "#version 460", "");
-        ReplaceRayText(body, "#include <Kans3D/RayQuery.glsl>", "");
-        ReplaceRayText(body, "layout(local_size_x=8,local_size_y=8) in;", "");
-        ReplaceRayText(body, "gl_GlobalInvocationID", "gl_LaunchIDEXT");
-        auto header = base;
-        if ((path && body.find("#define PATH_SUBSURFACE") != std::string::npos) ||
-            body.find("#define WALL_QUERY") != std::string::npos)
-            header.insert(header.find("#extension"), "#extension GL_EXT_ray_query : require\n");
-        if ((path || probe) && m_Device->GetRayTracingCapabilities().InvocationReorderNV)
-            header.insert(header.find("#extension"),
-                          "#extension GL_NV_shader_invocation_reorder : require\n#define REORDER_RAYS\n");
-        if (surfaceRay)
-            header += "#define KANS_HIT_LIGHTING\n";
-        d.RayGeneration = compile(Stage::RayGeneration, header + RayCalls + body);
-        d.Miss.push_back(compile(
-            Stage::Miss, std::string(RayHeader) + "layout(location=0) rayPayloadInEXT float t; void main(){t=-1.;}"));
-        if (surfaceRay)
-            d.Miss.push_back(
-                compile(Stage::Miss,
-                        base + "layout(location=1) rayPayloadInEXT HitPayload h; void main(){" +
-                            (probe ? "h.distanceFace=0.;" : path ? "h.value.a.z=floatBitsToUint(1e30);" : "h.t=-1.;") + "}"));
+        const auto program = TraceProgram(kind, textures, m_Device->GetRayTracingCapabilities().InvocationReorderNV, flags.value());
+        const auto library = GetShaderLibrary();
+        for (const auto& module : program.Modules)
+        {
+            const auto& label = compute->GetDesc().DebugName;
+            RH::Handle<RH::Shader> shader;
+            if (library)
+                shader = m_Device->CreateShader(LookupShader(*library, module.Key, label, "ray tracing"));
+            else
+#ifdef KANS_COOKED_PLAYER
+                throw std::logic_error("A shader library is required");
+#else
+                shader = m_Device->CreateShader(RH::CompileRayTracingShader(module.Stage, module.Source, label));
+#endif
+            if (module.Stage == Stage::RayGeneration)
+                d.RayGeneration = shader;
+            else
+                d.Miss.push_back(shader);
+        }
     }
     auto prepared = m_Prepared && !m_Prepared->Pending.load() ? m_Prepared : nullptr;
-    auto add = [device = m_Device.get(), base, path, surfaceRay, textures, prepared, kind](TraceCache& c, const MaterialHit& row) {
+    auto add      = [device = m_Device.get(), path, textures, prepared, kind](TraceCache& c, const MaterialHit& row) {
         auto& d = c.Desc;
         auto identity = TraceCache::Identity(row, path);
         if (!c.Groups.count(identity))
@@ -689,10 +833,11 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
             if (prepared && textures && (row.Standard || row.Program) && !(path && row.NonCaster))
             {
                 auto material = prepared->Groups.find(WarmKey(row, kind));
-                if (material != prepared->Groups.end()) hit = material->second;
+                if (material != prepared->Groups.end())
+                    hit = material->second;
             }
             if (!hit.ClosestHit)
-                hit = CompileMaterialHit(device, row, base, path, surfaceRay, textures);
+                hit = CompileMaterialHit(device, row, kind, textures);
             if (device->GetRayTracingCapabilities().PipelineLibrary)
             {
                 RH::RayTracingPipelineDesc lib;
@@ -726,7 +871,7 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
     {
         auto key = row.Program.get();
         auto identity = TraceCache::Identity(row, path);
-        if (m_RequireRayMaterials && !c.Groups.count(identity) &&
+        if ((m_RequireRayMaterials || GetShaderLibrary()) && !c.Groups.count(identity) &&
             (row.Standard || (key && !key->RaySurfaceSource.empty())))
         {
             // Offline renders must resolve the actual hit group before recording

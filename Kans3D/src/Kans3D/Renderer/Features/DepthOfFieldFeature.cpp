@@ -2,6 +2,7 @@
 #include "DepthOfFieldFeature.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 namespace Kans
 {
     void DepthOfFieldFeature::Prepare(RenderView& view, RenderFrame& frame)
@@ -129,11 +130,7 @@ namespace Kans
         auto& device = c.Device;
         if (!m_Shader)
         {
-            auto built = CreateInternalShader(device, "Gather depth of field", R"(#version 450
-void main(){vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2-1,0,1);}
-)",
-#include "DepthOfFieldShader.h"
-            );
+            auto built = Shaders::Dof().Create(device);
             if (auto* error = std::get_if<AssetError>(&built))
                 throw std::runtime_error(error->Message);
             m_Shader = std::get<Handle<Shader>>(std::move(built));
@@ -180,4 +177,17 @@ void main(){vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4
         c.Commands.Draw(3);
         c.Commands.EndRendering();
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Dof {1, [](unsigned) -> Shaders::Source {
+                                            return {
+                                                "Gather depth of field",
+                                                R"(#version 450
+void main(){vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2-1,0,1);}
+)",
+#include "DepthOfFieldShader.h"
+                                            };
+                                        }};
+#endif
+
 } // namespace Kans

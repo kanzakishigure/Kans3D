@@ -13,6 +13,7 @@ namespace Kans::ShaderText
 #undef KANS_SHADER_TEXT
 } // namespace Kans::ShaderText
 
+#ifndef KANS_COOKED_PLAYER
 namespace Kans
 {
     const std::map<std::string, std::string>& GetEngineShaderTexts()
@@ -91,3 +92,4 @@ namespace Kans
         return digest;
     }
 } // namespace Kans
+#endif

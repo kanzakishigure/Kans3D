@@ -53,6 +53,27 @@ namespace Kans
                     (hint.Type == ShaderParameterHint::Kind::Range && hint.Min < hint.Max));
         }
     } // namespace
+    void AppendShaderModules(std::vector<std::byte>& bytes, const ShaderProgramCode& code, uint32_t version)
+    {
+        Write(bytes, Magic);
+        Write(bytes, version);
+        Write(bytes, uint32_t(AssetType::Shader));
+        Write(bytes, TargetVulkan12);
+        Write(bytes, uint32_t(code.Modules.size()));
+        Write(bytes, 0);
+        for (const auto& module : code.Modules)
+        {
+            Write(bytes, uint32_t(module.Stage));
+            Write(bytes, uint32_t(module.EntryPoint.size()));
+            Write(bytes, uint32_t(module.Words.size()));
+            Write(bytes, 0);
+            for (auto c : module.EntryPoint)
+                bytes.push_back(static_cast<std::byte>(c));
+            for (auto word : module.Words)
+                Write(bytes, word);
+        }
+    }
+
     std::variant<std::vector<std::byte>, AssetError>
     EncodeShaderProduct(const ShaderProgramCode&                   code,
                         const ShaderParameterDefaults&             defaults,
@@ -100,27 +121,12 @@ namespace Kans
             if (!ValidDefault(name, values))
                 return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader parameter default '" + name + "'"};
         std::vector<std::byte> bytes;
-        Write(bytes, Magic);
-        Write(bytes,
-              hasSurface                      ? ShaderProductVersion :
-              !renderTexture.Modules.empty()  ? 9 :
-              domain != ShaderDomain::Surface ? 8 :
-                                                7);
-        Write(bytes, uint32_t(AssetType::Shader));
-        Write(bytes, TargetVulkan12);
-        Write(bytes, uint32_t(code.Modules.size()));
-        Write(bytes, 0);
-        for (const auto& module : code.Modules)
-        {
-            Write(bytes, uint32_t(module.Stage));
-            Write(bytes, uint32_t(module.EntryPoint.size()));
-            Write(bytes, uint32_t(module.Words.size()));
-            Write(bytes, 0);
-            for (auto c : module.EntryPoint)
-                bytes.push_back(static_cast<std::byte>(c));
-            for (auto word : module.Words)
-                Write(bytes, word);
-        }
+        AppendShaderModules(bytes,
+                            code,
+                            hasSurface                      ? ShaderProductVersion :
+                            !renderTexture.Modules.empty()  ? 9 :
+                            domain != ShaderDomain::Surface ? 8 :
+                                                              7);
         Write(bytes, uint32_t(defaults.size()));
         for (const auto& [name, values] : defaults)
         {

@@ -111,28 +111,7 @@ namespace Kans
         mutable std::map<MaterialPipelineKey, RenderHardware::Handle<RenderHardware::Pipeline>> BindlessPipelines;
         RenderHardware::Handle<RenderHardware::Shader>
         PrepareDepthOnlyPrepass(size_t pass, bool skinned, bool smoothNormalFallback = false) const;
-        RenderHardware::Handle<RenderHardware::Shader>
-        PreparePrepassInvalidation(uint32_t location, bool skinned, bool smoothNormalFallback = false) const;
-        RenderHardware::Handle<RenderHardware::Shader>
-        PrepareTemporalMasks(const MaterialPipelineKey&                    key,
-                             uint32_t                                       location,
-                             const MaterialRenderState&                     render,
-                             RenderHardware::Handle<RenderHardware::Shader> vertexSource,
-                             bool                                           skinned,
-                             bool                                           smoothFallback,
-                             bool                                           invalidateNormals,
-                             const GpuShaderPass*                           extraPass) const;
-        RenderHardware::Handle<RenderHardware::Shader>
-        PrepareFog(const MaterialPipelineKey&                    key,
-                   uint32_t                                       location,
-                   const MaterialRenderState&                     render,
-                   RenderHardware::Handle<RenderHardware::Shader> vertexSource,
-                   bool                                           skinned,
-                   bool                                           smoothFallback,
-                   bool                                           invalidateNormals,
-                   bool                                           temporal,
-                   const GpuShaderPass*                           extraPass,
-                   bool                                           deferFog) const;
+        mutable std::map<MaterialPipelineKey, RenderHardware::Handle<RenderHardware::Shader>> SurfacePrograms;
         ~GpuShader();
         GpuShader(GpuShader&& other) noexcept;
         GpuShader& operator=(GpuShader&& other) noexcept;
@@ -159,16 +138,12 @@ namespace Kans
         const std::map<uint32_t, ShaderTextureFallback>& MaterialSamplerFallbacks() const { return m_SamplerFallbacks; }
 
     private:
-        mutable std::map<MaterialPipelineKey, RenderHardware::Handle<RenderHardware::Shader>> m_FogPrograms;
         GpuShader() = default;
-        mutable std::map<MaterialPipelineKey, RenderHardware::Handle<RenderHardware::Shader>> m_TemporalMaskPrograms;
         std::shared_ptr<const ShaderData> m_Source;
         mutable std::array<std::shared_ptr<const ShaderData>, 2>              m_SkinnedSources;
         mutable std::array<RenderHardware::Handle<RenderHardware::Shader>, 4>      m_StandardDepthNormalsPrograms;
         mutable std::array<RenderHardware::Handle<RenderHardware::Shader>, 3>      m_BindlessStandardPrograms;
 
         std::map<uint32_t, ShaderTextureFallback> m_SamplerFallbacks;
-        mutable std::map<uint32_t, std::array<RenderHardware::Handle<RenderHardware::Shader>, 3>>
-            m_PrepassInvalidationPrograms;
     };
 } // namespace Kans

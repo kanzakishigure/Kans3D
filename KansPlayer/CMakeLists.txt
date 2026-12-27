@@ -11,11 +11,41 @@ endif()
 set(module_root "${KANSEDITOR_DIR}/Resources/VFX/Modules")
 file(GLOB module_files CONFIGURE_DEPENDS "${module_root}/*.vfxmodule")
 set(module_index "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>/ModuleIndex.inc")
-add_custom_command(OUTPUT "${module_index}"
+set(importer_index "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>/ImporterIndex.inc")
+set(ray_index "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>/RayIndex.inc")
+set(shader_index "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>/ShaderIndex.inc")
+add_custom_command(OUTPUT "${module_index}" "${importer_index}" "${ray_index}" "${shader_index}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>"
-    COMMAND KansModuleIndex "${module_root}" "${module_index}"
+    COMMAND KansModuleIndex "${module_root}" "${module_index}" "${importer_index}" "${ray_index}" "${shader_index}"
     DEPENDS KansModuleIndex ${module_files} VERBATIM)
-add_executable(KansPlayer Main.cpp "${module_index}")
+option(KANS_PLAYER_PROJECT "Enable shader compilation for project-folder development" ON)
+add_executable(KansPlayer Main.cpp "${module_index}" "${importer_index}" "${ray_index}" "${shader_index}")
+if(NOT KANS_PLAYER_PROJECT)
+    set_property(TARGET KansPlayer PROPERTY KANS_COOKED_PLAYER ON)
+    target_compile_definitions(KansPlayer PRIVATE KANS_COOKED_PLAYER)
+    set(families "${KANS3D_DIR}/src/Kans3D/Renderer/Shading/ShaderFamilies.inc")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${families}")
+    file(STRINGS "${families}" entries REGEX "^KANS_SHADER_FAMILY")
+    foreach(entry IN LISTS entries)
+        string(REGEX MATCH "[A-Za-z0-9_/]+[.]cpp" unit "${entry}")
+        list(APPEND family_units "${KANS3D_DIR}/src/Kans3D/${unit}")
+    endforeach()
+    list(REMOVE_DUPLICATES family_units)
+    target_sources(KansPlayer PRIVATE ${family_units})
+    # Only the translation units containing authoring calls differ from the engine archive.
+    foreach(unit Asset/Importer/ImporterRegistry Asset/Runtime/StandardShader Asset/Runtime/EngineShaderEnvironment
+                 RHI/Vulkan/VulkanDevice
+                 Renderer/Shading/ShaderVariant Renderer/Shading/Skinning Renderer/Shading/InternalShader
+                 Renderer/Shading/RenderTextureShader Renderer/Shading/DepthNormals
+                 Renderer/Particles/ParticleSprite VFX/VfxCompiler Renderer/Shading/ShaderLibrary)
+        target_sources(KansPlayer PRIVATE "${KANS3D_DIR}/src/Kans3D/${unit}.cpp")
+    endforeach()
+    if(MSVC)
+        target_link_options(KansPlayer PRIVATE "/MAP:$<TARGET_FILE_DIR:KansPlayer>/KansPlayer.map")
+    else()
+        target_link_options(KansPlayer PRIVATE "-Wl,-Map,$<TARGET_FILE_DIR:KansPlayer>/KansPlayer.map")
+    endif()
+endif()
 target_include_directories(KansPlayer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>")
 target_link_libraries(KansPlayer PRIVATE Kans3D)
 set_target_properties(KansPlayer KansModuleIndex PROPERTIES KANS_MANUAL_PROFILER ON)

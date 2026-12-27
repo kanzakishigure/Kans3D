@@ -2,6 +2,7 @@
 #include "BloomFeature.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 namespace Kans
 {
     std::vector<glm::uvec2> BloomFeature::Levels(glm::uvec2 viewport, uint32_t mipLimit)
@@ -206,14 +207,53 @@ namespace Kans
         using namespace RenderHardware;
         if (!m_Shader)
         {
-            auto built = CreateInternalShader(device,
-                                              "Jimenez bloom",
-                                              R"(#version 450
+            auto built = Shaders::Bloom().Create(device);
+            if (auto* error = std::get_if<AssetError>(&built))
+                throw std::runtime_error(error->Message);
+            m_Shader = std::get<Handle<RenderHardware::Shader>>(std::move(built));
+            m_Layout = device.CreateBindGroupLayout({0,
+                                                     {{0, BindingType::UniformBuffer},
+                                                      {1, BindingType::CombinedTextureSampler},
+                                                      {2, BindingType::CombinedTextureSampler},
+                                                      {3, BindingType::CombinedTextureSampler},
+                                                      {4, BindingType::CombinedTextureSampler}}});
+            SamplerDesc sampler;
+            sampler.U = sampler.V = sampler.W = AddressMode::ClampToEdge;
+            m_Sampler                         = device.CreateSampler(sampler);
+        }
+        auto& pipeline = m_Pipelines[kind];
+        if (!pipeline)
+        {
+            PipelineDesc desc;
+            desc.Program         = m_Shader;
+            desc.DebugName       = kind == 0 ? "Bloom/Filter" : kind == 1 ? "Bloom/Add" : "Bloom/Dirt";
+            desc.GroupLayouts    = {m_Layout};
+            desc.ColorFormats    = {Format::RGBA16Float};
+            desc.Rasterizer.Cull = CullMode::None;
+            desc.Blends.resize(1);
+            if (kind)
+            {
+                auto& blend            = desc.Blends[0];
+                blend.Enabled          = true;
+                blend.WriteMask        = 7;
+                blend.DestinationColor = kind == 1 ? BlendFactor::One : BlendFactor::OneMinusSourceAlpha;
+            }
+            pipeline = device.CreatePipeline(desc);
+        }
+        auto buffer = device.CreateBuffer({sizeof(parameters), BufferUsage::Uniform, MemoryUsage::Upload});
+        buffer->Write(0, &parameters, sizeof(parameters));
+        return {pipeline, m_Layout, m_Sampler, std::move(buffer)};
+    }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Bloom {1, [](unsigned) -> Shaders::Source {
+                                              return {"Jimenez bloom",
+                                                      R"(#version 450
 void main() {
     vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
     gl_Position = vec4(p*2-1,0,1);
 })",
-                                              R"(#version 450
+                                                      R"(#version 450
 layout(set=0,binding=0,std140) uniform Parameters { vec4 OutputSize; vec4 Curve; vec4 Options; vec4 Tint; vec4 Lens; } p;
 layout(set=0,binding=1) uniform sampler2D InputColor;
 layout(set=0,binding=2) uniform sampler2D FineColor;
@@ -347,41 +387,8 @@ void main() {
     // Each additive pass can consume one quarter of the binary16 range.
     Color=vec4(clamp(c,-65504.,stage==4 ? 16368. : 65504.),stage==5 ? p.Options.w : 1);
     if(stage==0 && p.Lens.y>0.) Color.a=highlights();
-})");
-            if (auto* error = std::get_if<AssetError>(&built))
-                throw std::runtime_error(error->Message);
-            m_Shader = std::get<Handle<RenderHardware::Shader>>(std::move(built));
-            m_Layout = device.CreateBindGroupLayout({0,
-                                                     {{0, BindingType::UniformBuffer},
-                                                      {1, BindingType::CombinedTextureSampler},
-                                                      {2, BindingType::CombinedTextureSampler},
-                                                      {3, BindingType::CombinedTextureSampler},
-                                                      {4, BindingType::CombinedTextureSampler}}});
-            SamplerDesc sampler;
-            sampler.U = sampler.V = sampler.W = AddressMode::ClampToEdge;
-            m_Sampler                         = device.CreateSampler(sampler);
-        }
-        auto&          pipeline = m_Pipelines[kind];
-        if (!pipeline)
-        {
-            PipelineDesc desc;
-            desc.Program         = m_Shader;
-            desc.DebugName       = kind == 0 ? "Bloom/Filter" : kind == 1 ? "Bloom/Add" : "Bloom/Dirt";
-            desc.GroupLayouts    = {m_Layout};
-            desc.ColorFormats    = {Format::RGBA16Float};
-            desc.Rasterizer.Cull = CullMode::None;
-            desc.Blends.resize(1);
-            if (kind)
-            {
-                auto& blend            = desc.Blends[0];
-                blend.Enabled          = true;
-                blend.WriteMask        = 7;
-                blend.DestinationColor = kind == 1 ? BlendFactor::One : BlendFactor::OneMinusSourceAlpha;
-            }
-            pipeline = device.CreatePipeline(desc);
-        }
-        auto buffer = device.CreateBuffer({sizeof(parameters), BufferUsage::Uniform, MemoryUsage::Upload});
-        buffer->Write(0, &parameters, sizeof(parameters));
-        return {pipeline, m_Layout, m_Sampler, std::move(buffer)};
-    }
+})"};
+                                          }};
+#endif
+
 } // namespace Kans

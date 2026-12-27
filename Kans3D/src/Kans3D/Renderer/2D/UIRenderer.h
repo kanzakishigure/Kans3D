@@ -17,6 +17,12 @@ namespace Kans
     class UIRenderer
     {
     public:
+        static void ConfigurePipeline(RenderHardware::PipelineDesc& pipeline,
+                                      bool                          screen,
+                                      bool                          doubleSided,
+                                      bool                          alwaysOnTop,
+                                      bool                          material);
+
         explicit UIRenderer(Renderer& renderer) : m_Renderer(renderer) {}
         struct StaticPreview
         {

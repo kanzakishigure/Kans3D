@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "CanvasPipeline.h"
 #include "Kans3D/Renderer/2D/SpriteBatch.h"
 #include <iostream>
 #include "Kans3D/RHI/Backend.h"
@@ -6,6 +7,7 @@
 #include "Kans3D/Renderer/2D/PictureSamplers.h"
 #include "Kans3D/Renderer/RenderStatistics.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 
 namespace Kans
 {
@@ -112,7 +114,7 @@ void main() { Color = V_Color * texture(Image,V_UV * V_Tiling); }
         {
             m_Data->GPU = RenderHardware::GetSharedDevice();
         }
-        auto result = CreateInternalShader(*m_Data->GPU, "Renderer2D", Vertex, Fragment);
+        auto result = Shaders::Sprite().Create(*m_Data->GPU);
         if (auto* error = std::get_if<AssetError>(&result))
         {
             if (Log::GetCoreLogger())
@@ -194,6 +196,29 @@ void main() { Color = V_Color * texture(Image,V_UV * V_Tiling); }
         *m_Data = {};
     }
     double SpriteBatch::GetLastRecordMilliseconds() const { return m_Data->LastRecordMilliseconds; }
+    void   ConfigureSpritePipeline(RenderHardware::PipelineDesc& desc, const ImmediatePassState& state)
+    {
+        using namespace RenderHardware;
+        desc.VertexBindings            = {{0, sizeof(QuadVertex), false}};
+        desc.Attributes                = {{0, 0, offsetof(QuadVertex, Position), VertexFormat::Float3},
+                                          {1, 0, offsetof(QuadVertex, Color), VertexFormat::Float4},
+                                          {2, 0, offsetof(QuadVertex, UV), VertexFormat::Float2},
+                                          {3, 0, offsetof(QuadVertex, Tiling), VertexFormat::Float}};
+        desc.Rasterizer.Cull           = CullMode::None;
+        desc.DepthStencil.DepthTest    = desc.HasDepthStencil;
+        desc.DepthStencil.DepthWrite   = desc.HasDepthStencil && state.DepthWrite;
+        desc.DepthStencil.DepthCompare = state.DepthCompare;
+        BlendState blend;
+        blend.Enabled   = state.Blend;
+        blend.WriteMask = state.WriteMask;
+        // Preserve the original straight-alpha equation, including target alpha.
+        blend.SourceAlpha      = BlendFactor::SourceAlpha;
+        blend.DestinationAlpha = BlendFactor::OneMinusSourceAlpha;
+        blend.SourceColor      = BlendFactor::SourceAlpha;
+        blend.DestinationColor = BlendFactor::OneMinusSourceAlpha;
+        desc.Blends.assign(desc.ColorFormats.size(), blend);
+    }
+
     void SpriteBatch::Flush()
     {
         if (m_Data->Vertices.empty())
@@ -220,31 +245,12 @@ void main() { Color = V_Color * texture(Image,V_UV * V_Tiling); }
         desc.Program         = m_Data->Program;
         desc.Samples         = m_Data->Target.Colors[0].Target->GetDesc().Samples;
         desc.GroupLayouts    = {m_Data->Layout};
-        desc.VertexBindings  = {{0, sizeof(QuadVertex), false}};
-        desc.Attributes      = {{0, 0, offsetof(QuadVertex, Position), VertexFormat::Float3},
-                                {1, 0, offsetof(QuadVertex, Color), VertexFormat::Float4},
-                                {2, 0, offsetof(QuadVertex, UV), VertexFormat::Float2},
-                                {3, 0, offsetof(QuadVertex, Tiling), VertexFormat::Float}};
-        desc.Rasterizer.Cull = CullMode::None;
         desc.HasDepthStencil = bool(m_Data->Target.Depth.Target);
         if (desc.HasDepthStencil)
             desc.DepthStencilFormat = m_Data->Target.Depth.Target->GetDesc().PixelFormat;
-        desc.DepthStencil.DepthTest    = desc.HasDepthStencil;
-        desc.DepthStencil.DepthWrite   = desc.HasDepthStencil && m_Data->State.DepthWrite;
-        desc.DepthStencil.DepthCompare = m_Data->State.DepthCompare;
-        BlendState blend;
-        blend.Enabled   = m_Data->State.Blend;
-        blend.WriteMask = m_Data->State.WriteMask;
-        // Preserve the original straight-alpha equation, including target alpha.
-        blend.SourceAlpha      = BlendFactor::SourceAlpha;
-        blend.DestinationAlpha = BlendFactor::OneMinusSourceAlpha;
-        blend.SourceColor      = BlendFactor::SourceAlpha;
-        blend.DestinationColor = BlendFactor::OneMinusSourceAlpha;
         for (const auto& color : m_Data->Target.Colors)
-        {
             desc.ColorFormats.push_back(color.Target->GetDesc().PixelFormat);
-            desc.Blends.push_back(blend);
-        }
+        ConfigureSpritePipeline(desc, m_Data->State);
         auto  owned    = m_Data->Recording ? Handle<CommandList> {} : device.CreateCommandList();
         auto* commands = m_Data->Recording ? m_Data->Recording : owned.get();
         commands->BeginRendering(m_Data->Target);
@@ -374,4 +380,11 @@ void main() { Color = V_Color * texture(Image,V_UV * V_Tiling); }
     void                     SpriteBatch::ResetStats() { m_Data->Stats = {}; }
     SpriteBatch::Statistics& SpriteBatch::GetStats() { return m_Data->Stats; }
     void                     SpriteBatch::FlushAndReset() { Flush(); }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Sprite {1, [](unsigned) -> Shaders::Source {
+                                               return {"Renderer2D", Vertex, Fragment};
+                                           }};
+#endif
+
 } // namespace Kans

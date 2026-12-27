@@ -1,9 +1,11 @@
 #include "kspch.h"
+#include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include <mutex>
 #include <tuple>
 #include "Kans3D/Asset/Importer/ShaderImporter.h"
 #include "Kans3D/Renderer/Shading/ComputeShaders.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 
 namespace Kans
@@ -11,6 +13,11 @@ namespace Kans
     const InternalShaderData&
     GetInternalShaderData(const std::string& name, const std::string& vertex, const std::string& fragment)
     {
+        if (auto library = GetShaderLibrary())
+            return LookupCachedShader(*library, ShaderSourceKey(ShaderOperation::Graphics, vertex, fragment), name);
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
         struct Entry
         {
             std::once_flag     Once;
@@ -45,6 +52,7 @@ namespace Kans
             }
         });
         return entry.Product;
+#endif
     }
 
     std::variant<RenderHardware::Handle<RenderHardware::Shader>, AssetError>
@@ -91,6 +99,12 @@ namespace Kans
                                                            const std::string&                        source,
                                                            const std::map<std::string, std::string>& includes)
     {
+        if (auto library = GetShaderLibrary())
+            return LookupCachedShader(*library, IsContentDigest(source) ? source :
+                                                ShaderSourceKey(ShaderOperation::Compute, source, {}, includes), name);
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
         static std::mutex                                                        mutex;
         static std::map<std::tuple<std::string, std::string, std::map<std::string, std::string>>, InternalShaderData>
                                                                                  cache;
@@ -109,6 +123,7 @@ namespace Kans
             data->DebugSources = {{ShaderProductStage::Compute, source}};
         }
         return cache.emplace(key, std::move(product)).first->second;
+#endif
     }
     const InternalShaderData& GetBuiltinComputeShaderData(const std::string& name)
     {
@@ -160,3 +175,19 @@ namespace Kans
         return coordinates.Origin == RenderHardware::FramebufferOrigin::LowerLeft ? row : height - row - 1;
     }
 } // namespace Kans
+
+#ifdef KANS_COOKED_PLAYER
+#include "Kans3D/Asset/Runtime/EngineShaderEnvironment.h"
+#include "ShaderFamily.h"
+namespace Kans::Shaders
+{
+#include "ShaderIndex.inc"
+}
+
+// Avoid linking the engine shader text registry just to fingerprint it.
+const std::string& Kans::GetEngineShaderDigest()
+{
+    static const std::string digest = Shaders::EngineDigest;
+    return digest;
+}
+#endif

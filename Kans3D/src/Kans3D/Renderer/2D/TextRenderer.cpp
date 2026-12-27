@@ -1,7 +1,9 @@
 #include "kspch.h"
+#include "CanvasPipeline.h"
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 namespace Kans
 {
     namespace RH = RenderHardware;
@@ -180,6 +182,33 @@ void main(){
         }
         return geometry;
     }
+    void ConfigureTextPipeline(RH::PipelineDesc& p, bool shadow, bool point, bool doubleSided, bool alwaysOnTop)
+    {
+        p.VertexBindings            = {{0, sizeof(VertexData), false}};
+        p.Attributes                = {{0, 0, offsetof(VertexData, Position), RH::VertexFormat::Float3},
+                                       {1, 0, offsetof(VertexData, UV), RH::VertexFormat::Float2},
+                                       {2, 0, offsetof(VertexData, Color), RH::VertexFormat::Float4},
+                                       {3, 0, offsetof(VertexData, Rect), RH::VertexFormat::Float4},
+                                       {4, 0, offsetof(VertexData, Metrics), RH::VertexFormat::Float2}};
+        p.Rasterizer.Cull           = doubleSided ? RH::CullMode::None : RH::CullMode::Back;
+        p.Rasterizer.Front          = point ? RH::FrontFace::Clockwise : RH::FrontFace::CounterClockwise;
+        p.DepthStencil.DepthTest    = shadow || !alwaysOnTop;
+        p.DepthStencil.DepthWrite   = shadow;
+        p.DepthStencil.DepthCompare = RH::CompareOp::LessEqual;
+        p.Blends.resize(p.ColorFormats.size());
+        for (auto& b : p.Blends)
+        {
+            b.Enabled          = !shadow;
+            b.SourceColor      = RH::BlendFactor::SourceAlpha;
+            b.DestinationColor = RH::BlendFactor::OneMinusSourceAlpha;
+            b.SourceAlpha      = RH::BlendFactor::One;
+            b.DestinationAlpha = RH::BlendFactor::OneMinusSourceAlpha;
+        }
+        for (size_t i = 0; i < p.ColorFormats.size(); ++i)
+            if (p.ColorFormats[i] == RH::Format::RG8Unorm)
+                p.Blends[i].WriteMask = 0;
+    }
+
     void TextRenderer::Draw(RH::CommandList&                      commands,
                             const ViewTextDraw&                   text,
                             const glm::mat4&                      projection,
@@ -199,40 +228,17 @@ void main(){
             m_Layout = device->CreateBindGroupLayout(
                 {0, {{0, RH::BindingType::UniformBuffer}, {1, RH::BindingType::CombinedTextureSampler}}});
         RH::PipelineDesc p;
-        p.Program =
-            m_Renderer.GetInternalProgram(shadow ? "TextShadow" : "Text3D", Vertex, shadow ? ShadowFragment : Fragment);
+        p.Program                      = Shaders::Text(shadow).Program(m_Renderer);
         p.GroupLayouts                 = {m_Layout};
-        p.VertexBindings               = {{0, sizeof(VertexData), false}};
-        p.Attributes                   = {{0, 0, offsetof(VertexData, Position), RH::VertexFormat::Float3},
-                                          {1, 0, offsetof(VertexData, UV), RH::VertexFormat::Float2},
-                                          {2, 0, offsetof(VertexData, Color), RH::VertexFormat::Float4},
-                                          {3, 0, offsetof(VertexData, Rect), RH::VertexFormat::Float4},
-                                          {4, 0, offsetof(VertexData, Metrics), RH::VertexFormat::Float2}};
-        p.Rasterizer.Cull              = text.Style.DoubleSided ? RH::CullMode::None : RH::CullMode::Back;
-        p.Rasterizer.Front             = point ? RH::FrontFace::Clockwise : RH::FrontFace::CounterClockwise;
         p.Rasterizer.DepthBiasConstant = constantBias;
         p.Rasterizer.DepthBiasSlope    = slopeBias;
         p.HasDepthStencil              = bool(target.Depth.Target);
         if (p.HasDepthStencil)
             p.DepthStencilFormat = target.Depth.Target->GetDesc().PixelFormat;
-        p.DepthStencil.DepthTest    = shadow || !text.Style.AlwaysOnTop;
-        p.DepthStencil.DepthWrite   = shadow;
-        p.DepthStencil.DepthCompare = RH::CompareOp::LessEqual;
         for (auto& color : target.Colors)
             p.ColorFormats.push_back(color.Target->GetDesc().PixelFormat);
         p.Samples = target.Colors.empty() ? 1 : target.Colors[0].Target->GetDesc().Samples;
-        p.Blends.resize(p.ColorFormats.size());
-        for (auto& b : p.Blends)
-        {
-            b.Enabled          = !shadow;
-            b.SourceColor      = RH::BlendFactor::SourceAlpha;
-            b.DestinationColor = RH::BlendFactor::OneMinusSourceAlpha;
-            b.SourceAlpha      = RH::BlendFactor::One;
-            b.DestinationAlpha = RH::BlendFactor::OneMinusSourceAlpha;
-        }
-        for (size_t i = 0; i < p.ColorFormats.size(); ++i)
-            if (p.ColorFormats[i] == RH::Format::RG8Unorm)
-                p.Blends[i].WriteMask = 0;
+        ConfigureTextPipeline(p, shadow, point, text.Style.DoubleSided, text.Style.AlwaysOnTop);
         commands.BindPipeline(m_Renderer.CachedPipeline(p));
         DrawData data {projection * text.Transform,
                        text.Transform,
@@ -312,4 +318,14 @@ void main(){
                          glm::scale(glm::mat4(1), glm::vec3(b.z - b.x, b.w - b.y, 1));
         return {&BoundsQuad(), transform, id, 0};
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Text {2, [](unsigned i) -> Shaders::Source {
+                                             const bool shadow = i != 0;
+                                             return {shadow ? "TextShadow" : "Text3D",
+                                                     Vertex,
+                                                     shadow ? ShadowFragment : Fragment};
+                                         }};
+#endif
+
 } // namespace Kans

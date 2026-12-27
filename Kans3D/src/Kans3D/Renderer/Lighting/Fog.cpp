@@ -1,10 +1,9 @@
 #include "kspch.h"
+#include "Kans3D/Renderer/Shading/MaterialPipeline.h"
 #include "Fog.h"
-#include "FogMedium.h"
 #include <unordered_map>
 #include <unordered_set>
 #include <shaderc/shaderc.hpp>
-#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
@@ -12,11 +11,15 @@
 #include "Kans3D/Renderer/Passes/ExposureBinding.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 #include "AreaLights.h"
 #include "BeamSelection.h"
 #include "BeamShaders.h"
 #include "ClusterLights.h"
 #include "FogInjection.h"
+#include "FogMedium.h"
 #include "FogShaders.h"
 #include "ShadowMaps.h"
 
@@ -164,9 +167,13 @@ namespace Kans
     };
     RenderHardware::Handle<RenderHardware::BindGroupLayout> CreateFogSampleLayout(RenderHardware::Device& device)
     {
+        return device.CreateBindGroupLayout(FogLayoutDescription());
+    }
+
+    RenderHardware::BindGroupLayoutDesc FogLayoutDescription()
+    {
         using namespace RenderHardware;
-        return device.CreateBindGroupLayout(
-            {3, {{0, BindingType::UniformBuffer}, {1, BindingType::CombinedTextureSampler}}});
+        return {3, {{0, BindingType::UniformBuffer}, {1, BindingType::CombinedTextureSampler}}};
     }
 
     namespace
@@ -444,26 +451,9 @@ namespace Kans
             InitializeLightingInputs(device, state);
             state.SampleLayout = CreateFogSampleLayout(device);
 
-            const char* stages[] = {
-                FogShaders::Media, FogShaders::Lighting, FogShaders::Temporal, FogShaders::Integrate};
             for (unsigned i = 0; i < 4; ++i)
             {
-                std::string source = "#version 450\n";
-                if (i == 1)
-                    source += "#define FOG_LIGHTING\n#include <Kans3D/Lighting.glsl>\n#include <Kans3D/IrradianceVolumes.glsl>\n";
-                source += FogShaders::Parameters;
-                if (i == 1 || i == 2)
-                    source += FogShaders::FroxelBounds;
-                if (i == 0)
-                    source += FogShaders::MediumSampling;
-                if (i == 1)
-                {
-                    source += FogShaders::MediumSampling;
-                    source += FogShaders::LightSampling;
-                }
-                source += stages[i];
-                const auto& data =
-                    GetInternalComputeShaderData("Froxel fog " + std::to_string(i), source, GetEngineShaderIncludes());
+                const auto& data = Shaders::Froxel(i).Product();
                 if (auto e = std::get_if<AssetError>(&data))
                     throw std::runtime_error(e->Message);
                 auto                shader = device.CreateShader(std::get<ShaderData>(data));
@@ -506,26 +496,6 @@ namespace Kans
                                                             {16, BindingType::CombinedTextureSampler}}});
             cache[&device] = layout;
             return layout;
-        }
-        Handle<Shader> BeamMarchShader(Device& device, const std::string& source)
-        {
-            const auto& product = GetInternalShaderData("Spot beam march", BeamShaders::Vertex, source);
-            if (auto error = std::get_if<AssetError>(&product))
-                throw std::runtime_error(error->Message);
-            for (const auto& module : std::get<ShaderData>(product).Code.Modules)
-                if (module.Stage == ShaderProductStage::Fragment)
-                {
-                    VulkanGlslCompiler cross(module.Words);
-                    // Retain the shared spot functions, but omit unused environment/area/point descriptors.
-                    // The full lighting set plus three beam inputs would exceed a 32-sampler stage budget.
-                    cross.set_enabled_interface_variables(cross.get_active_interface_variables());
-                    auto result = CreateInternalShader(
-                        device, "Spot beam march active bindings", BeamShaders::Vertex, cross.compile());
-                    if (auto error = std::get_if<AssetError>(&result))
-                        throw std::runtime_error(error->Message);
-                    return std::get<Handle<Shader>>(result);
-                }
-            throw std::runtime_error("Spot beam march has no fragment stage");
         }
         Handle<BindGroup> LightingGroup(RenderFrame&        frame,
                                         FogState&           state,
@@ -622,12 +592,7 @@ namespace Kans
     {
         if (!m_ParticleLightingPipeline)
         {
-            std::string source = "#version 450\n#include <Kans3D/Lighting.glsl>\n";
-            source += FogShaders::Parameters;
-            source += FogShaders::LightSampling;
-            source += FogShaders::ParticleLighting;
-            const auto& data =
-                GetInternalComputeShaderData("Particle lighting volume", source, GetEngineShaderIncludes());
+            const auto& data = Shaders::ParticleLighting().Product();
             if (auto error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
             auto layout = m_Device->CreateBindGroupLayout({1,
@@ -717,27 +682,24 @@ namespace Kans
                                                                    {2, BindingType::CombinedTextureSampler},
                                                                    {3, BindingType::CombinedTextureSampler}}});
         }
-        auto shader = [&](const char* name, const std::string& source) {
-            auto result = CreateInternalShader(*device, name, BeamShaders::Vertex, source);
-            if (auto e = std::get_if<AssetError>(&result))
-                throw std::runtime_error(e->Message);
+        const auto shader = [&](unsigned index) {
+            auto result = Shaders::Beam(index).Create(*device);
+            if (auto error = std::get_if<AssetError>(&result))
+                throw std::runtime_error(error->Message);
             return std::get<Handle<Shader>>(result);
         };
         if (!state->MarchShader[ms])
-            state->MarchShader[ms] =
-                BeamMarchShader(*device,
-                                std::string("#version 450\n") + (ms ? "#define MULTISAMPLE_DEPTH\n" : "") +
-                                    "#include <Kans3D/Lighting.glsl>\n" + FogShaders::Parameters +
-                                    FogShaders::MediumSampling + FogShaders::LightSampling + BeamShaders::March);
+        {
+            if (auto library = GetShaderLibrary())
+                state->MarchShader[ms] = device->CreateShader(LookupShader(
+                    *library, ShaderVariantKey({}, {ShaderOperation::Beam, uint32_t(ms)}), "Spot beam", "march"));
+            else
+                state->MarchShader[ms] = shader(ms);
+        }
         if (!state->TemporalShader)
-            state->TemporalShader =
-                shader("Spot beam temporal",
-                       std::string("#version 450\n") + BeamShaders::ResolveParameters + BeamShaders::Temporal);
+            state->TemporalShader = shader(2);
         if (!state->CompositeShader[ms])
-            state->CompositeShader[ms] =
-                shader("Spot beam bilateral composite",
-                       std::string("#version 450\n") + (ms ? "#define MULTISAMPLE_DEPTH\n" : "") +
-                           BeamShaders::ResolveParameters + BeamShaders::DepthAwareWeight + BeamShaders::Composite);
+            state->CompositeShader[ms] = shader(3 + ms);
         {
             PipelineDesc pipeline;
             pipeline.Program           = state->MarchShader[ms];
@@ -1304,20 +1266,11 @@ namespace Kans
             "Fog background",
             {{integrated, GraphAccess::SampledRead}, {hdr, GraphAccess::ColorReadWrite}},
             [state, &frame, hdr](auto& c) {
-                const auto source =
-                    std::string("#version 450\n") + ShaderText::FogSampling +
-                    "\nlayout(location=0) out vec4 color; void main(){ color=texture(kans_FogIntegrated,"
-                    "vec3((gl_FragCoord.xy-kans_Fog.renderSizeJitter.zw)/kans_Fog.renderSizeJitter.xy,1)); }\n";
                 static std::map<const Device*, std::weak_ptr<Shader>> cache;
                 auto                                                  program = cache[&c.Device].lock();
                 if (!program)
                 {
-                    auto shader = CreateInternalShader(
-                        c.Device,
-                        "Fog background",
-                        "#version 450\nvoid main(){vec2 "
-                        "p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2-1,0,1);}",
-                        source);
+                    auto shader = Shaders::FogBackground().Create(c.Device);
                     if (auto e = std::get_if<AssetError>(&shader))
                         throw std::runtime_error(e->Message);
                     program          = std::get<Handle<Shader>>(shader);
@@ -1480,24 +1433,10 @@ void main() {
                 auto  program = cached.lock();
                 if (!program)
                 {
-                    std::string source = "#version 450\n";
-                    if (multisampleDepth)
-                        source += "#define MS_DEPTH\n";
-                    if (temporal)
-                        source += "#define MASKS\n";
-                    if (fog)
-                        source += std::string("#define FOG\n") + ShaderText::FogSampling;
-                    source += EffectDepthSource;
-                    if (resolve)
-                        source += std::string(BeamShaders::DepthAwareWeight) + EffectResolveSource;
-                    else if (depthOnly)
-                        source +=
-                            "\nvoid main(){gl_FragDepth=ReadDepth(FullPixel(gl_FragCoord.xy/params.extents.zw));}\n";
-                    else
-                        source += "\nlayout(location=0) out vec4 color;"
-                                  "void main(){vec2 uv=gl_FragCoord.xy/params.extents.zw;"
-                                  "color=KansFogAtUV(uv,ReadDepth(FullPixel(uv)));}\n";
-                    auto built = CreateInternalShader(c.Device, name, BeamShaders::Vertex, source);
+                    auto built = Shaders::HalfEffects(depthOnly ? 0u :
+                                                      fog       ? 1u + 2 * resolve + multisampleDepth :
+                                                                  5u + temporal)
+                                     .Create(c.Device);
                     if (auto error = std::get_if<AssetError>(&built))
                         throw std::runtime_error(error->Message);
                     program = std::get<Handle<Shader>>(std::move(built));
@@ -1636,6 +1575,7 @@ void main() {
         AddEffectPass(graph, frame, EffectStage::FogResolve, depth, hdr, sample);
     }
 
+#ifndef KANS_COOKED_PLAYER
     std::variant<ShaderData, AssetError> MakeFogShader(const ShaderProgramCode& code, uint32_t alphaMode)
     {
         try
@@ -1715,4 +1655,114 @@ void main() {
             return AssetError {AssetErrorCode::InvalidData, e.what()};
         }
     }
+#endif
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Froxel {
+        4,
+        [](unsigned i) -> Shaders::Source {
+            const char* stages[] = {
+                FogShaders::Media, FogShaders::Lighting, FogShaders::Temporal, FogShaders::Integrate};
+            std::string source = "#version 450\n";
+            if (i == 1)
+                source +=
+                    "#define FOG_LIGHTING\n#include <Kans3D/Lighting.glsl>\n#include <Kans3D/IrradianceVolumes.glsl>\n";
+            source += FogShaders::Parameters;
+            if (i == 1 || i == 2)
+                source += FogShaders::FroxelBounds;
+            if (i == 0)
+                source += FogShaders::MediumSampling;
+            if (i == 1)
+            {
+                source += FogShaders::MediumSampling;
+                source += FogShaders::LightSampling;
+            }
+            source += stages[i];
+            return {"Froxel fog " + std::to_string(i), {}, {}, source, &GetEngineShaderIncludes()};
+        }};
+
+    const Shaders::Family Shaders::ParticleLighting {
+        1,
+        [](unsigned i) -> Shaders::Source {
+            std::string source = "#version 450\n#include <Kans3D/Lighting.glsl>\n";
+            source += FogShaders::Parameters;
+            source += FogShaders::LightSampling;
+            source += FogShaders::ParticleLighting;
+            return {"Particle lighting volume", {}, {}, source, &GetEngineShaderIncludes()};
+        }};
+
+    const Shaders::Family Shaders::HalfEffects {
+        7,
+        [](unsigned i) -> Shaders::Source {
+            const bool  depthOnly = i == 0, fog = i >= 1 && i <= 4, resolve = i >= 3;
+            const bool  multisampleDepth = i == 2 || i == 4, temporal = i == 6;
+            std::string source = "#version 450\n";
+            if (multisampleDepth)
+                source += "#define MS_DEPTH\n";
+            if (temporal)
+                source += "#define MASKS\n";
+            if (fog)
+                source += std::string("#define FOG\n") + ShaderText::FogSampling;
+            source += EffectDepthSource;
+            if (resolve)
+                source += std::string(BeamShaders::DepthAwareWeight) + EffectResolveSource;
+            else if (depthOnly)
+                source += "\nvoid main(){gl_FragDepth=ReadDepth(FullPixel(gl_FragCoord.xy/params.extents.zw));}\n";
+            else
+                source += "\nlayout(location=0) out vec4 color;"
+                          "void main(){vec2 uv=gl_FragCoord.xy/params.extents.zw;"
+                          "color=KansFogAtUV(uv,ReadDepth(FullPixel(uv)));}\n";
+            return {"Half resolution effects", BeamShaders::Vertex, source};
+        }};
+
+    const Shaders::Family Shaders::FogBackground {
+        1,
+        [](unsigned i) -> Shaders::Source {
+            const auto source =
+                std::string("#version 450\n") + ShaderText::FogSampling +
+                "\nlayout(location=0) out vec4 color; void main(){ color=texture(kans_FogIntegrated,"
+                "vec3((gl_FragCoord.xy-kans_Fog.renderSizeJitter.zw)/kans_Fog.renderSizeJitter.xy,1)); }\n";
+            return {"Fog background",
+                    "#version 450\nvoid main(){vec2 "
+                    "p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4(p*2-1,0,1);}",
+                    source};
+        }};
+
+    const Shaders::Family Shaders::Beam {
+        5,
+        [](unsigned i) -> Shaders::Source {
+            const bool ms = i == 1 || i == 4;
+            if (i == 2)
+                return {"Spot beam temporal",
+                        BeamShaders::Vertex,
+                        std::string("#version 450\n") + BeamShaders::ResolveParameters + BeamShaders::Temporal};
+            if (i >= 3)
+                return {"Spot beam bilateral composite",
+                        BeamShaders::Vertex,
+                        std::string("#version 450\n") + (ms ? "#define MULTISAMPLE_DEPTH\n" : "") +
+                            BeamShaders::ResolveParameters + BeamShaders::DepthAwareWeight + BeamShaders::Composite};
+#ifndef KANS_COOKED_PLAYER
+            const auto  source  = std::string("#version 450\n") + (ms ? "#define MULTISAMPLE_DEPTH\n" : "") +
+                                  "#include <Kans3D/Lighting.glsl>\n" + FogShaders::Parameters +
+                                  FogShaders::MediumSampling + FogShaders::LightSampling + BeamShaders::March;
+            const auto& product = GetInternalShaderData("Spot beam march", BeamShaders::Vertex, source);
+            if (auto error = std::get_if<AssetError>(&product))
+                throw std::runtime_error(error->Message);
+            for (const auto& module : std::get<ShaderData>(product).Code.Modules)
+                if (module.Stage == ShaderProductStage::Fragment)
+                {
+                    VulkanGlslCompiler cross(module.Words);
+                    // Retain the shared spot functions, but omit unused environment/area/point descriptors.
+                    // The full lighting set plus three beam inputs would exceed a 32-sampler stage budget.
+                    cross.set_enabled_interface_variables(cross.get_active_interface_variables());
+
+                    return {"Spot beam march active bindings", BeamShaders::Vertex, cross.compile()};
+                }
+            throw std::runtime_error("Spot beam march has no fragment stage");
+#else
+            throw std::logic_error("Missing spot beam library");
+#endif
+        }};
+#endif
+
 } // namespace Kans

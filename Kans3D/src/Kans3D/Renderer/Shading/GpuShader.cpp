@@ -1,11 +1,12 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Shading/GpuShader.h"
 #include "Kans3D/RHI/Backend.h"
-#include "Kans3D/Renderer/Lighting/Fog.h"
 #include "Kans3D/Renderer/Particles/ParticleSprite.h"
 #include "Kans3D/Renderer/Resource/GpuBuildError.h"
 #include "Kans3D/Renderer/Shading/DepthNormals.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
+#include "ShaderFault.h"
+#include "ShaderLibrary.h"
 namespace Kans
 {
     GpuUniformBuffer::GpuUniformBuffer(size_t bytes, const void* data, std::shared_ptr<RenderHardware::Device> device)
@@ -87,6 +88,35 @@ namespace Kans
         auto source              = data;
         source.Reflection        = reflection;
         MakeSurfacePositionInvariant(source);
+        if (auto library = GetShaderLibrary())
+        {
+            const auto key = ShaderVariantKey(
+                source.Code, {ShaderOperation::Original, uint32_t(source.Domain), uint32_t(source.OutputSpace)});
+            source.Code =
+                LookupShader(*library, key, source.DebugName, source.Domain == ShaderDomain::UI ? "UI" : "material")
+                    .Code;
+            auto& passes = source.Passes;
+            passes.erase(std::remove_if(passes.begin(),
+                                        passes.end(),
+                                        [&](auto& pass) {
+                                            try
+                                            {
+                                                pass.Code = LookupShader(*library,
+                                                                         ShaderVariantKey(pass.Code,
+                                                                                          {ShaderOperation::Original}),
+                                                                         source.DebugName,
+                                                                         pass.Name)
+                                                                .Code;
+                                                return false;
+                                            }
+                                            catch (const MissingShader&)
+                                            {
+                                                // A missing optional pass must leave the main material drawable.
+                                                return true;
+                                            }
+                                        }),
+                         passes.end());
+        }
         shader.m_Source          = std::make_shared<const ShaderData>(std::move(source));
         try
         {
@@ -173,6 +203,7 @@ namespace Kans
         return compiled;
     }
     bool GpuShader::PrepareParticleSprite() const
+    try
     {
         if (SpriteProgram)
             return true;
@@ -188,7 +219,12 @@ namespace Kans
         SpriteLayout  = ParticleSpriteLayout(*m_Device);
         return true;
     }
+    catch (const MissingShader&)
+    {
+        return {};
+    }
     bool GpuShader::PrepareParticleMesh() const
+    try
     {
         if (MeshProgram)
             return true;
@@ -204,7 +240,12 @@ namespace Kans
         MeshLayout  = ParticleSpriteLayout(*m_Device);
         return true;
     }
+    catch (const MissingShader&)
+    {
+        return {};
+    }
     bool GpuShader::PrepareParticleRibbon() const
+    try
     {
         if (RibbonProgram)
             return true;
@@ -220,7 +261,12 @@ namespace Kans
         RibbonLayout  = ParticleSpriteLayout(*m_Device);
         return true;
     }
+    catch (const MissingShader&)
+    {
+        return {};
+    }
     bool GpuShader::PrepareParticleVolume(bool ribbon) const
+    try
     {
         auto& program = ribbon ? RibbonVolumeProgram : SpriteVolumeProgram;
         if (program)
@@ -234,7 +280,12 @@ namespace Kans
         program              = m_Device->CreateShader(std::get<ShaderData>(converted));
         return true;
     }
+    catch (const MissingShader&)
+    {
+        return {};
+    }
     bool GpuShader::PrepareSkinning(bool smoothNormalFallback) const
+    try
     {
         auto& program = smoothNormalFallback ? SkinnedNormalFallbackProgram : SkinnedProgram;
         if (program)
@@ -264,8 +315,13 @@ namespace Kans
         m_SkinnedSources[smoothNormalFallback ? 1 : 0] = std::make_shared<const ShaderData>(std::move(data));
         return true;
     }
+    catch (const MissingShader&)
+    {
+        return {};
+    }
     RenderHardware::Handle<RenderHardware::Shader> GpuShader::PrepareStandardDepthNormals(bool skinned,
                                                                                           bool reflections) const
+    try
     {
         auto& program = m_StandardDepthNormalsPrograms[(skinned ? 1 : 0) + (reflections ? 2 : 0)];
         if (program)
@@ -278,6 +334,10 @@ namespace Kans
             throw std::runtime_error("Standard depth normals: " + error->Message);
         program = m_Device->CreateShader(std::get<ShaderData>(converted));
         return program;
+    }
+    catch (const MissingShader&)
+    {
+        return {};
     }
     RenderHardware::Handle<RenderHardware::Shader> GpuShader::PrepareBindlessStandard(bool depth,
                                                                                       bool reflections) const
@@ -294,6 +354,7 @@ namespace Kans
     }
     RenderHardware::Handle<RenderHardware::Shader>
     GpuShader::PrepareDepthOnlyPrepass(size_t pass, bool skinned, bool smoothNormalFallback) const
+    try
     {
         auto& program = Passes.at(pass).DepthOnlyPrepassPrograms[skinned ? (smoothNormalFallback ? 2 : 1) : 0];
         if (program)
@@ -309,105 +370,9 @@ namespace Kans
         program = m_Device->CreateShader(std::get<ShaderData>(converted));
         return program;
     }
-    RenderHardware::Handle<RenderHardware::Shader>
-    GpuShader::PreparePrepassInvalidation(uint32_t location, bool skinned, bool smoothNormalFallback) const
+    catch (const MissingShader&)
     {
-        auto& program = m_PrepassInvalidationPrograms[location][skinned ? (smoothNormalFallback ? 2 : 1) : 0];
-        if (program)
-            return program;
-        auto converted = MakePrepassInvalidationShader(m_Source->Code, location);
-        if (skinned && std::holds_alternative<ShaderData>(converted))
-            converted = MakeSkinnedShader(std::get<ShaderData>(converted), smoothNormalFallback);
-        if (const auto* error = std::get_if<AssetError>(&converted))
-            throw std::runtime_error("Prepass invalidation shader: " + error->Message);
-        program = m_Device->CreateShader(std::get<ShaderData>(converted));
-        return program;
-    }
-    RenderHardware::Handle<RenderHardware::Shader>
-    GpuShader::PrepareTemporalMasks(const MaterialPipelineKey&                    key,
-                                    uint32_t                                       location,
-                                    const MaterialRenderState&                     render,
-                                    RenderHardware::Handle<RenderHardware::Shader> vertexSource,
-                                    bool                                           skinned,
-                                    bool                                           smoothFallback,
-                                    bool                                           invalidateNormals,
-                                    const GpuShaderPass*                           extraPass) const
-    {
-        auto& program = m_TemporalMaskPrograms[key];
-        if (program)
-            return program;
-        auto source = *m_Source;
-        source.Passes.clear();
-        if (extraPass)
-            source.Code = m_Source->Passes.at(size_t(extraPass - Passes.data())).Code;
-        auto checked = [](std::variant<ShaderData, AssetError> result) {
-            if (const auto* error = std::get_if<AssetError>(&result))
-                throw std::runtime_error(error->Message);
-            return std::get<ShaderData>(std::move(result));
-        };
-        if (vertexSource)
-            source = checked(
-                MakeParticleSpriteShader(source,
-                                         vertexSource == MeshProgram,
-                                         vertexSource == RibbonProgram || vertexSource == RibbonVolumeProgram,
-                                         vertexSource == SpriteVolumeProgram || vertexSource == RibbonVolumeProgram));
-        else if (skinned)
-            source = checked(MakeSkinnedShader(source, smoothFallback));
-        source = checked(MakeTemporalMaskShader(source.Code, location, render));
-        if (invalidateNormals && !extraPass)
-            source = checked(MakePrepassInvalidationShader(source.Code, location - 1));
-        program = m_Device->CreateShader(source);
-        return program;
-    }
-    RenderHardware::Handle<RenderHardware::Shader>
-    GpuShader::PrepareFog(const MaterialPipelineKey&                    key,
-                          uint32_t                                       location,
-                          const MaterialRenderState&                     render,
-                          RenderHardware::Handle<RenderHardware::Shader> vertexSource,
-                          bool                                           skinned,
-                          bool                                           smoothFallback,
-                          bool                                           invalidateNormals,
-                          bool                                           temporal,
-                          const GpuShaderPass*                           extraPass,
-                          bool                                           deferFog) const
-    {
-        auto& program = m_FogPrograms[key];
-        if (program)
-            return program;
-        auto source = *m_Source;
-        source.Passes.clear();
-        if (extraPass)
-            source.Code = m_Source->Passes.at(size_t(extraPass - Passes.data())).Code;
-        auto checked = [](std::variant<ShaderData, AssetError> result) {
-            if (auto e = std::get_if<AssetError>(&result))
-                throw std::runtime_error(e->Message);
-            return std::get<ShaderData>(std::move(result));
-        };
-        if (vertexSource)
-            source = checked(
-                MakeParticleSpriteShader(source,
-                                         vertexSource == MeshProgram,
-                                         vertexSource == RibbonProgram || vertexSource == RibbonVolumeProgram,
-                                         vertexSource == SpriteVolumeProgram || vertexSource == RibbonVolumeProgram));
-        else if (skinned)
-            source = checked(MakeSkinnedShader(source, smoothFallback));
-        if (temporal)
-            source = checked(MakeTemporalMaskShader(source.Code, location, render));
-        if (invalidateNormals && !extraPass)
-            source = checked(MakePrepassInvalidationShader(source.Code, location - (temporal ? 1 : 0)));
-        auto fogAlpha = render.AlphaMode;
-        if (extraPass && extraPass->State.Blend)
-        {
-            if (extraPass->State.DestinationColor == ShaderBlendFactor::One)
-                fogAlpha = MaterialAlphaMode::Additive;
-            else if (extraPass->State.SourceColor == ShaderBlendFactor::One)
-                fogAlpha = MaterialAlphaMode::Premultiplied;
-        }
-        source  = checked(MakeFogShader(source.Code,
-                                        uint32_t(fogAlpha) | (OutputSpace == ShaderOutputSpace::Display ? 256u : 0u) |
-                                            (deferFog ? 512u : 0u)));
-        program = m_Device->CreateShader(source);
-        return program;
+        return {};
     }
     GpuShader::~GpuShader()                               = default;
     GpuShader::GpuShader(GpuShader&&) noexcept            = default;
@@ -449,9 +414,7 @@ namespace Kans
         copy.Domain                       = Domain;
         copy.PostStage                    = PostStage;
         copy.m_SamplerFallbacks           = m_SamplerFallbacks;
-        copy.m_PrepassInvalidationPrograms  = m_PrepassInvalidationPrograms;
-        copy.m_TemporalMaskPrograms         = m_TemporalMaskPrograms;
-        copy.m_FogPrograms                  = m_FogPrograms;
+        copy.SurfacePrograms                = SurfacePrograms;
         return copy;
     }
 } // namespace Kans

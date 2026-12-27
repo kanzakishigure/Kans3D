@@ -1,5 +1,8 @@
 #include "kspch.h"
 #include "RayTracingScene.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "RayVariants.h"
+
 #include <regex>
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
@@ -10,6 +13,9 @@
 #include "Kans3D/Renderer/Shading/FrameDeformation.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/ViewTarget.h"
+#include "../Shading/ShaderLibrary.h"
+#include "RayAO.h"
+#include "RayShadowShaders.h"
 
 namespace Kans
 {
@@ -1052,10 +1058,7 @@ void main() {
         auto& selected = m_Materials ? m_AlphaPipeline : m_Pipeline;
         if (!selected)
         {
-            std::string source = DebugShader;
-            if (m_Materials)
-                source.insert(source.find('#', 1), "#define KANS_RAY_ALPHA\n");
-            const auto& data = GetInternalComputeShaderData("Ray traced instances", source);
+            const auto& data = Shaders::RayInstances(bool(m_Materials)).Product();
             if (auto error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
             auto layout = m_Device->CreateBindGroupLayout({0,
@@ -1114,6 +1117,16 @@ void main() {
             },
             true);
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::RayInstances {2, [](unsigned i) -> Shaders::Source {
+                                                     std::string source = DebugShader;
+                                                     if (i)
+                                                         source.insert(source.find('#', 1), "#define KANS_RAY_ALPHA\n");
+                                                     return {"Ray traced instances", {}, {}, std::move(source)};
+                                                 }};
+#endif
+
 } // namespace Kans
 
 #include "RayShadows.inl"

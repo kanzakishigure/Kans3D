@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "AutoExposurePass.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 namespace Kans
 {
     void AutoExposurePass::Prepare(RenderHardware::Device& device,
@@ -73,15 +74,7 @@ namespace Kans
             throw std::invalid_argument("Invalid exposure uniform range");
         if (!m_PatchPipeline)
         {
-            const auto& built = GetInternalComputeShaderData("Exposure frame constants", R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std140) uniform Parameters { uvec4 Address; } p;
-layout(set=0,binding=1) uniform sampler2D Exposure;
-layout(set=0,binding=2,std430) buffer Destination { uint words[]; } d;
-void main() {
-    uint index=gl_GlobalInvocationID.x;
-    if(index<p.Address.z) d.words[p.Address.x+index*p.Address.y]=floatBitsToUint(texelFetch(Exposure,ivec2(0),0).r);
-})");
+            const auto& built = Shaders::ExposureFrame().Product();
             if (auto* error = std::get_if<AssetError>(&built))
                 throw std::runtime_error(error->Message);
             auto program    = device.CreateShader(std::get<ShaderData>(built));
@@ -121,47 +114,9 @@ void main() {
                                                        {3, BindingType::CombinedTextureSampler},
                                                        {4, BindingType::StorageTexture}}});
             m_Sampler = device.CreateSampler({});
-            const std::string                common = R"(#version 450
-layout(set=0,binding=0,std140) uniform Parameters { vec4 Range; vec4 Limits; vec4 Adaptation; } p;
-layout(set=0,binding=1,std430) buffer Histogram { uint bins[256]; } h;
-layout(set=0,binding=2) uniform sampler2D SceneHDR;
-layout(set=0,binding=3) uniform sampler2D Previous;
-layout(set=0,binding=4,rgba32f) uniform writeonly image2D Next;
-)";
-            const std::array<std::string, 2> bodies {R"(
-layout(local_size_x=8,local_size_y=8) in;
-void main() {
-    ivec2 id=ivec2(gl_GlobalInvocationID.xy),size=textureSize(SceneHDR,0);
-    if(any(greaterThanEqual(id,size))) return;
-    float luminance=max(dot(max(texelFetch(SceneHDR,id,0).rgb,vec3(0)),vec3(.2126,.7152,.0722)),1e-10);
-    // Reflected-light calibration K=12.5: EV100=log2(100*L/K).
-    // https://google.github.io/filament/main/filament.html (Exposure value and luminance).
-    float ev=log2(8.*luminance);
-    uint bin=uint(clamp((ev-p.Range.x)/(p.Range.y-p.Range.x),0,.999999)*256.);
-    vec2 xy=(vec2(id)+.5)/vec2(size)*2.-1.;
-    uint weight=1u+uint(round(3.*p.Limits.z*exp(-dot(xy,xy)*4.)));
-    atomicAdd(h.bins[bin],weight);
-})",
-                                                     R"(
-layout(local_size_x=1) in;
-void main() {
-    float total=0.;for(int i=0;i<256;++i) total+=float(h.bins[i]);
-    float low=total*p.Range.z,high=total*p.Range.w,position=0.,sum=0.,weight=0.;
-    for(int i=0;i<256;++i) {
-        float count=float(h.bins[i]);
-        float selected=max(0.,min(position+count,high)-max(position,low));
-        sum+=selected*mix(p.Range.x,p.Range.y,(float(i)+.5)/256.);weight+=selected;position+=count;
-    }
-    float target=clamp(sum/max(weight,1e-6),p.Limits.x,p.Limits.y);
-    float previous=clamp(texelFetch(Previous,ivec2(0),0).g,p.Limits.x,p.Limits.y);
-    float speed=target>previous?p.Adaptation.x:p.Adaptation.y;
-    float ev=p.Limits.w!=0.?target:mix(previous,target,1.-exp(-speed*p.Adaptation.z));
-    imageStore(Next,ivec2(0),vec4(clamp(exp2(p.Adaptation.w-ev)/1.2,1e-10,1e8),ev,0,0));
-})"};
             for (int i = 0; i < 2; ++i)
             {
-                const auto& built = GetInternalComputeShaderData(i ? "Histogram exposure reduce" : "Exposure histogram",
-                                                                 common + bodies[i]);
+                const auto& built = Shaders::Exposure(i).Product();
                 if (auto* e = std::get_if<AssetError>(&built))
                     throw std::runtime_error(e->Message);
                 auto shader    = device.CreateShader(std::get<ShaderData>(built));
@@ -206,4 +161,66 @@ void main() {
         m_Current = next;
         m_Reset   = false;
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Exposure {
+        2,
+        [](unsigned i) -> Shaders::Source {
+            const std::string                common = R"(#version 450
+layout(set=0,binding=0,std140) uniform Parameters { vec4 Range; vec4 Limits; vec4 Adaptation; } p;
+layout(set=0,binding=1,std430) buffer Histogram { uint bins[256]; } h;
+layout(set=0,binding=2) uniform sampler2D SceneHDR;
+layout(set=0,binding=3) uniform sampler2D Previous;
+layout(set=0,binding=4,rgba32f) uniform writeonly image2D Next;
+)";
+            const std::array<std::string, 2> bodies {R"(
+layout(local_size_x=8,local_size_y=8) in;
+void main() {
+    ivec2 id=ivec2(gl_GlobalInvocationID.xy),size=textureSize(SceneHDR,0);
+    if(any(greaterThanEqual(id,size))) return;
+    float luminance=max(dot(max(texelFetch(SceneHDR,id,0).rgb,vec3(0)),vec3(.2126,.7152,.0722)),1e-10);
+    // Reflected-light calibration K=12.5: EV100=log2(100*L/K).
+    // https://google.github.io/filament/main/filament.html (Exposure value and luminance).
+    float ev=log2(8.*luminance);
+    uint bin=uint(clamp((ev-p.Range.x)/(p.Range.y-p.Range.x),0,.999999)*256.);
+    vec2 xy=(vec2(id)+.5)/vec2(size)*2.-1.;
+    uint weight=1u+uint(round(3.*p.Limits.z*exp(-dot(xy,xy)*4.)));
+    atomicAdd(h.bins[bin],weight);
+})",
+                                                     R"(
+layout(local_size_x=1) in;
+void main() {
+    float total=0.;for(int i=0;i<256;++i) total+=float(h.bins[i]);
+    float low=total*p.Range.z,high=total*p.Range.w,position=0.,sum=0.,weight=0.;
+    for(int i=0;i<256;++i) {
+        float count=float(h.bins[i]);
+        float selected=max(0.,min(position+count,high)-max(position,low));
+        sum+=selected*mix(p.Range.x,p.Range.y,(float(i)+.5)/256.);weight+=selected;position+=count;
+    }
+    float target=clamp(sum/max(weight,1e-6),p.Limits.x,p.Limits.y);
+    float previous=clamp(texelFetch(Previous,ivec2(0),0).g,p.Limits.x,p.Limits.y);
+    float speed=target>previous?p.Adaptation.x:p.Adaptation.y;
+    float ev=p.Limits.w!=0.?target:mix(previous,target,1.-exp(-speed*p.Adaptation.z));
+    imageStore(Next,ivec2(0),vec4(clamp(exp2(p.Adaptation.w-ev)/1.2,1e-10,1e8),ev,0,0));
+})"};
+
+            return {i ? "Histogram exposure reduce" : "Exposure histogram", {}, {}, common + bodies[i]};
+        }};
+
+    const Shaders::Family Shaders::ExposureFrame {1, [](unsigned) -> Shaders::Source {
+                                                      return {"Exposure frame constants",
+                                                              {},
+                                                              {},
+                                                              R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std140) uniform Parameters { uvec4 Address; } p;
+layout(set=0,binding=1) uniform sampler2D Exposure;
+layout(set=0,binding=2,std430) buffer Destination { uint words[]; } d;
+void main() {
+    uint index=gl_GlobalInvocationID.x;
+    if(index<p.Address.z) d.words[p.Address.x+index*p.Address.y]=floatBitsToUint(texelFetch(Exposure,ivec2(0),0).r);
+})"};
+                                                  }};
+#endif
+
 } // namespace Kans

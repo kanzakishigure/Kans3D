@@ -118,6 +118,30 @@ namespace Kans
     std::variant<ImporterRegistry, AssetError> CreateDefaultImporterRegistry()
     {
         ImporterRegistry registry;
+#ifdef KANS_COOKED_PLAYER
+        // The loose player checks published fingerprints, but never imports.
+        class ProductIdentity final : public AssetImporterBase
+        {
+        public:
+            ProductIdentity(uint32_t version, std::string environment) :
+                m_Version(version), m_Environment(std::move(environment))
+            {}
+            uint32_t                               GetVersion() const override { return m_Version; }
+            std::string                            GetEnvironmentFingerprint() const override { return m_Environment; }
+            std::variant<ImportResult, AssetError> Import(const ImportContext&) const override
+            {
+                return AssetError {AssetErrorCode::NotImplemented, "Source import is unavailable in this player"};
+            }
+
+        private:
+            uint32_t    m_Version;
+            std::string m_Environment;
+        };
+        const std::pair<const char*, std::pair<std::vector<std::string>, std::shared_ptr<AssetImporterBase>>>
+            importers[] = {
+#include "ImporterIndex.inc"
+            };
+#else
         const std::pair<const char*, std::pair<std::vector<std::string>, std::shared_ptr<AssetImporterBase>>>
             importers[] = {
                 {"ModelImporter",
@@ -156,6 +180,7 @@ namespace Kans
                 {"VideoImporter", {{".mp4", ".mov", ".mkv", ".webm"}, std::make_shared<VideoImporter>()}},
                 {"AudioImporter", {{".wav", ".ogg", ".mp3", ".flac"}, std::make_shared<AudioImporter>()}},
             };
+#endif
         for (const auto& [name, entry] : importers)
         {
             auto registered = registry.Register(name, entry.first, entry.second);

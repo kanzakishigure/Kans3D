@@ -1,7 +1,10 @@
 #include "kspch.h"
+#include "Kans3D/Renderer/Shading/ShaderArchive.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "VfxGpu.h"
 #include <cstring>
 #include "Kans3D/Renderer/ComputeUtils.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 namespace Kans::Vfx
 {
     using namespace RenderHardware;
@@ -64,6 +67,93 @@ namespace Kans::Vfx
             std::memcpy(&v.Data, &x, 16);
         return v;
     }
+    BoundsVariant BoundsShader(const CompiledEmitter& compiled)
+    {
+        ShaderArchive::Writer inputs;
+        inputs.Text(ShaderVariantKey({}, {ShaderOperation::Compute, 1}));
+#ifndef KANS_COOKED_PLAYER
+        auto source = std::string(R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Counters{uint c[];};
+layout(set=0,binding=1,std430) readonly buffer Attributes{uvec4 a[];};
+layout(set=0,binding=2,std430) readonly buffer Alive{uint alive[];};
+layout(set=0,binding=3,std430) buffer Partials{vec4 partials[];};
+layout(push_constant) uniform P{uint capacity;}p;
+shared vec4 lower[64],upper[64];
+void main(){uint i=gl_GlobalInvocationID.x,lane=gl_LocalInvocationID.x;vec3 lo=vec3(3.402823e38),hi=-lo;float radius=0.0;
+)");
+#else
+        std::string source;
+#endif
+        // Resolve source names and GUIDs to the offsets and constants consumed by the kernel.
+        auto emit = [&](uint32_t kind, uint32_t offset, float first = 0, float second = 0) {
+            inputs.Word(kind);
+            inputs.Word(offset);
+            inputs.Text(std::to_string(first));
+            inputs.Text(std::to_string(second));
+#ifndef KANS_COOKED_PLAYER
+            switch (kind)
+            {
+                case 0:
+                    source += "if(i<c[1]){vec3 pos=uintBitsToFloat(a[" + std::to_string(offset) +
+                          "u*p.capacity+alive[i]]).xyz;lo=min(lo,pos);hi=max(hi,pos);}";
+                    break;
+                case 1:
+                    source += "if(i<c[1]){vec2 size=uintBitsToFloat(a[" + std::to_string(offset) +
+                          "u*p.capacity+alive[i]]).xy;radius=max(radius,length(size*vec2(" + std::to_string(first) +
+                          "," + std::to_string(second) + ")));}";
+                    break;
+                case 2:
+                    source += "if(i<c[1]){vec3 scale=abs(uintBitsToFloat(a[" + std::to_string(offset) +
+                                  "u*p.capacity+alive[i]]).xyz);radius=max(radius," + std::to_string(first) +
+                                  "*max(scale.x,max(scale.y,scale.z)));}";
+                    break;
+                case 3:
+                    source += "if(i<c[1])radius=max(radius,abs(uintBitsToFloat(a[" + std::to_string(offset) +
+                                  "u*p.capacity+alive[i]]).x)*0.5);";
+                    break;
+            }
+#endif
+        };
+        for (const auto& attribute : compiled.Attributes)
+            if (attribute.Kind == Type::Position)
+                emit(0, attribute.Offset);
+        for (const auto& renderer : compiled.Settings.Renderers)
+            if (renderer.Kind == RendererKind::Sprite)
+            {
+                auto at =
+                    std::find_if(compiled.Attributes.begin(), compiled.Attributes.end(), [&](const auto& attribute) {
+                        return attribute.Name == renderer.Bindings.at("SpriteSize");
+                    });
+                if (at == compiled.Attributes.end())
+                    continue;
+                auto pivot = glm::max(glm::abs(renderer.Pivot), glm::abs(glm::vec2(1) - renderer.Pivot));
+                emit(1, at->Offset, pivot.x, pivot.y);
+            }
+        for (const auto& renderer : compiled.Settings.Renderers)
+            if (renderer.Kind == RendererKind::Mesh)
+            {
+                auto radius = compiled.MeshRadii.find(renderer.Guid);
+                if (radius == compiled.MeshRadii.end())
+                    continue;
+                for (const auto& a : compiled.Attributes)
+                    if (a.Name == renderer.Bindings.at("Scale"))
+                        emit(2, a.Offset, radius->second);
+            }
+        for (const auto& renderer : compiled.Settings.Renderers)
+            if (renderer.Kind == RendererKind::Ribbon)
+                for (const auto& a : compiled.Attributes)
+                    if (a.Name == renderer.Bindings.at("RibbonWidth"))
+                        emit(3, a.Offset);
+#ifndef KANS_COOKED_PLAYER
+        source += R"(
+lower[lane]=vec4(lo,radius);upper[lane]=vec4(hi,0);barrier();
+for(uint stride=32;stride>0;stride/=2){if(lane<stride){lower[lane].xyz=min(lower[lane].xyz,lower[lane+stride].xyz);lower[lane].w=max(lower[lane].w,lower[lane+stride].w);upper[lane].xyz=max(upper[lane].xyz,upper[lane+stride].xyz);}barrier();}
+if(lane==0){partials[gl_WorkGroupID.x*2]=lower[0];partials[gl_WorkGroupID.x*2+1]=upper[0];}})";
+#endif
+        return {ComputeContentDigest(inputs.Data), std::move(source)};
+    }
+
     GpuEmitter::Kernel GpuEmitter::Make(const std::string&                       name,
                                         const std::string&                       source,
                                         const std::vector<BindGroupLayoutEntry>& bindings,
@@ -80,7 +170,11 @@ namespace Kans::Vfx
             ShaderData data;
             data.Code.Modules.push_back({ShaderProductStage::Compute, "main", *spirv});
             data.DebugName    = namePath;
-            data.DebugSources = {{ShaderProductStage::Compute, source}};
+            if (auto library = GetShaderLibrary())
+                data.Code = LookupShader(*library, ShaderVariantKey(data.Code, {ShaderOperation::Original}), namePath,
+                                         "particle simulation").Code;
+            else
+                data.DebugSources = {{ShaderProductStage::Compute, source}};
             shader = Device.CreateShader(data);
         }
         else
@@ -165,14 +259,7 @@ namespace Kans::Vfx
         }
         if (!Grids.empty())
             GridResolve = Make("GridResolve",
-                               R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) readonly buffer Previous {vec4 previous[];};
-layout(set=0,binding=1,std430) buffer Next {vec4 nextValues[];};
-layout(set=0,binding=2,std430) readonly buffer Accumulation {ivec4 sums[];};
-layout(push_constant) uniform P {uint words;} p;
-void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.words)return;nextValues[i]=previous[i]+vec4(sums[i])/65536.0;}
-)",
+                               Shaders::VfxAuxiliary(14).Compute,
                                {{0, BindingType::ReadOnlyStorageBuffer},
                                 {1, BindingType::StorageBuffer},
                                 {2, BindingType::ReadOnlyStorageBuffer}},
@@ -249,28 +336,11 @@ void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.words)return;nextValues[i]=pr
         }
         Spawn        = StageKernels.at(Stage::ParticleSpawn);
         Update       = StageKernels.at(Stage::ParticleUpdate);
-        Prepare      = Make("Prepare",
-                            R"(#version 450
-layout(local_size_x=1) in;
-layout(set=0,binding=0,std430) buffer Counters{uint c[];};
-layout(push_constant) uniform P{uint requested;uint allowRate;}p;
-void main(){uint rate=p.allowRate!=0u?c[15]:0u;uint requested=p.requested>0xffffffffu-rate?0xffffffffu:p.requested+rate;uint n=min(requested,c[0]);uint freeBefore=atomicAdd(c[0],0u-n);c[2]=n;c[4]=freeBefore-n;c[5]=c[3];c[3]+=n;c[6]+=requested-n;c[7]+=n;}
-)",
-                            {{0, BindingType::StorageBuffer}},
-                            8);
+        Prepare      = Make("Prepare", Shaders::VfxAuxiliary(13).Compute, {{0, BindingType::StorageBuffer}}, 8);
         // NV1: NVIDIA NVVM fails on division-based overflow checks; use exact multiply halves.
         PrepareEvent = Make(
             "PrepareEvent",
-            R"(#version 450
-layout(local_size_x=1) in;
-layout(set=0,binding=0,std430) buffer Counters{uint c[];};
-layout(set=0,binding=1,std430) readonly buffer Events{uvec4 events[];};
-layout(set=0,binding=2,std430) buffer Arguments{uint args[];};
-layout(push_constant) uniform P{uint number;uint limit;uint every;}p;
-void main(){uint count=min(events[0].x,p.limit);uint n=0u;
-if(p.every!=0u)n=c[1];else{uint hi,lo;umulExtended(count,p.number,hi,lo);uint requested=hi!=0u?0xffffffffu:lo;n=min(requested,c[0]);uint before=atomicAdd(c[0],0u-n);c[2]=n;c[4]=before-n;c[5]=c[3];c[3]+=n;c[6]+=requested-n;c[7]+=n;}
-args[0]=(n+63u)/64u;args[1]=1u;args[2]=1u;}
-)",
+            Shaders::VfxAuxiliary(12).Compute,
             {{0, BindingType::StorageBuffer}, {1, BindingType::ReadOnlyStorageBuffer}, {2, BindingType::StorageBuffer}},
             12);
         const auto compact = CachedPrograms ? CachedPrograms->find("CompactAlive") : Programs::const_iterator {};
@@ -289,78 +359,19 @@ args[0]=(n+63u)/64u;args[1]=1u;args[2]=1u;}
             if (BuildingPrograms)
                 BuildingPrograms->emplace("CompactAlive", Compact);
         }
-        auto source  = std::string(R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) readonly buffer Counters{uint c[];};
-layout(set=0,binding=1,std430) readonly buffer Attributes{uvec4 a[];};
-layout(set=0,binding=2,std430) readonly buffer Alive{uint alive[];};
-layout(set=0,binding=3,std430) buffer Partials{vec4 partials[];};
-layout(push_constant) uniform P{uint capacity;}p;
-shared vec4 lower[64],upper[64];
-void main(){uint i=gl_GlobalInvocationID.x,lane=gl_LocalInvocationID.x;vec3 lo=vec3(3.402823e38),hi=-lo;float radius=0.0;
-)");
-        for (const auto& attribute : compiled.Attributes)
-            if (attribute.Kind == Type::Position)
-                source += "if(i<c[1]){vec3 pos=uintBitsToFloat(a[" + std::to_string(attribute.Offset) +
-                          "u*p.capacity+alive[i]]).xyz;lo=min(lo,pos);hi=max(hi,pos);}";
-        for (const auto& renderer : compiled.Settings.Renderers)
-            if (renderer.Kind == RendererKind::Sprite)
-            {
-                auto at =
-                    std::find_if(compiled.Attributes.begin(), compiled.Attributes.end(), [&](const auto& attribute) {
-                        return attribute.Name == renderer.Bindings.at("SpriteSize");
-                    });
-                if (at == compiled.Attributes.end())
-                    continue;
-                auto pivot = glm::max(glm::abs(renderer.Pivot), glm::abs(glm::vec2(1) - renderer.Pivot));
-                source += "if(i<c[1]){vec2 size=uintBitsToFloat(a[" + std::to_string(at->Offset) +
-                          "u*p.capacity+alive[i]]).xy;radius=max(radius,length(size*vec2(" + std::to_string(pivot.x) +
-                          "," + std::to_string(pivot.y) + ")));}";
-            }
-        for (const auto& renderer : compiled.Settings.Renderers)
-            if (renderer.Kind == RendererKind::Mesh)
-            {
-                auto radius = compiled.MeshRadii.find(renderer.Guid);
-                if (radius == compiled.MeshRadii.end())
-                    continue;
-                for (const auto& a : compiled.Attributes)
-                    if (a.Name == renderer.Bindings.at("Scale"))
-                        source += "if(i<c[1]){vec3 scale=abs(uintBitsToFloat(a[" + std::to_string(a.Offset) +
-                                  "u*p.capacity+alive[i]]).xyz);radius=max(radius," + std::to_string(radius->second) +
-                                  "*max(scale.x,max(scale.y,scale.z)));}";
-            }
-        for (const auto& renderer : compiled.Settings.Renderers)
-            if (renderer.Kind == RendererKind::Ribbon)
-                for (const auto& a : compiled.Attributes)
-                    if (a.Name == renderer.Bindings.at("RibbonWidth"))
-                        source += "if(i<c[1])radius=max(radius,abs(uintBitsToFloat(a[" + std::to_string(a.Offset) +
-                                  "u*p.capacity+alive[i]]).x)*0.5);";
-        source += R"(
-lower[lane]=vec4(lo,radius);upper[lane]=vec4(hi,0);barrier();
-for(uint stride=32;stride>0;stride/=2){if(lane<stride){lower[lane].xyz=min(lower[lane].xyz,lower[lane+stride].xyz);lower[lane].w=max(lower[lane].w,lower[lane+stride].w);upper[lane].xyz=max(upper[lane].xyz,upper[lane+stride].xyz);}barrier();}
-if(lane==0){partials[gl_WorkGroupID.x*2]=lower[0];partials[gl_WorkGroupID.x*2+1]=upper[0];}})";
+        const auto source = BoundsShader(compiled);
         BoundsPartials = buffer(size_t((cap + 63) / 64) * 32);
         BoundsKernel   = Make("BoundsKernel",
-                              source,
+                              GetShaderLibrary() ? source.Key : source.Source,
                               {{0, BindingType::ReadOnlyStorageBuffer},
                                {1, BindingType::ReadOnlyStorageBuffer},
                                {2, BindingType::ReadOnlyStorageBuffer},
                                {3, BindingType::StorageBuffer}},
                               4);
-        BoundsFinish   = Make("BoundsFinish",
-                              R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) buffer Counters{uint c[];};
-layout(set=0,binding=1,std430) readonly buffer Partials{vec4 partials[];};
-layout(push_constant) uniform P{uint groups;}p;
-shared vec4 lower[64],upper[64];
-void main(){uint lane=gl_LocalInvocationID.x;vec4 lo=vec4(vec3(3.402823e38),0),hi=vec4(vec3(-3.402823e38),0);
-for(uint i=lane;i<p.groups;i+=64){lo.xyz=min(lo.xyz,partials[i*2].xyz);lo.w=max(lo.w,partials[i*2].w);hi.xyz=max(hi.xyz,partials[i*2+1].xyz);}
-lower[lane]=lo;upper[lane]=hi;barrier();
-for(uint stride=32;stride>0;stride/=2){if(lane<stride){lower[lane].xyz=min(lower[lane].xyz,lower[lane+stride].xyz);lower[lane].w=max(lower[lane].w,lower[lane+stride].w);upper[lane].xyz=max(upper[lane].xyz,upper[lane+stride].xyz);}barrier();}
-if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=floatBitsToUint(upper[0][k]);}c[14]=floatBitsToUint(lower[0].w);}})",
-                              {{0, BindingType::StorageBuffer}, {1, BindingType::ReadOnlyStorageBuffer}},
-                              4);
+        BoundsFinish      = Make("BoundsFinish",
+                                 Shaders::VfxAuxiliary(11).Compute,
+                                 {{0, BindingType::StorageBuffer}, {1, BindingType::ReadOnlyStorageBuffer}},
+                                 4);
         if (!BuildingPrograms)
             for (auto& r : Readbacks)
                 r = device.CreateBuffer({68 + 4 * EventBuffers.size(), BufferUsage::CopyDestination, MemoryUsage::Readback});
@@ -1208,33 +1219,11 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
         if (SortPrepare.Pipeline)
             return;
         SortPrepare = Make("SortPrepare",
-                           R"(#version 450
-layout(local_size_x=1) in;
-layout(set=0,binding=0,std430) readonly buffer Count{uint count[];};
-layout(set=0,binding=1,std430) buffer Dispatch{uint args[];};
-void main(){uint n=count[1],padded=1;while(padded<n)padded*=2;args[0]=n==0?0:(padded+63)/64;args[1]=1;args[2]=1;args[3]=padded;}
-)",
+                           Shaders::VfxAuxiliary(10).Compute,
                            {{0, BindingType::ReadOnlyStorageBuffer}, {1, BindingType::StorageBuffer}},
                            0);
         SortKeys    = Make("SortKeys",
-                           R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
-layout(set=0,binding=1,std430) readonly buffer Alive{uint alive[];};
-layout(set=0,binding=2,std430) readonly buffer Count{uint count[];};
-layout(set=0,binding=3,std430) buffer Pairs{uvec4 pairs[];};
-layout(set=0,binding=4,std140) uniform Params{mat4 owner;mat4 view;vec4 camera;uvec4 data;uvec4 options;}p;
-void main(){uint padded=1;while(padded<count[1])padded*=2;uint i=gl_GlobalInvocationID.x;if(i>=padded)return;
-if(i>=count[1]){pairs[i]=p.options.w!=0?uvec4(0,0,0xffffffffu,0):uvec4(0,0xffffffffu,0,1);return;}
-uint slot=alive[i];float key;
-if(p.options.w!=0){key=uintBitsToFloat(a[p.data.z*p.data.x+slot]).x;if(isnan(key))key=0;
-pairs[i]=uvec4(floatBitsToUint(key),a[p.data.w*p.data.x+slot].x,slot,a[p.data.y*p.data.x+slot].x);return;}
-if(p.options.x==4)key=uintBitsToFloat(a[p.data.z*p.data.x+slot]).x;
-else{vec4 pos=vec4(uintBitsToFloat(a[p.data.y*p.data.x+slot]).xyz,1);if(p.options.z!=0)pos=p.owner*pos;
-key=p.options.x==3?dot(pos.xyz-p.camera.xyz,pos.xyz-p.camera.xyz):-(p.view*pos).z;}
-if(isnan(key))key=0; if(p.options.y==0)key=-key;
-pairs[i]=uvec4(floatBitsToUint(key),i,slot,0);}
-)",
+                           Shaders::VfxAuxiliary(9).Compute,
                            {{0, BindingType::ReadOnlyStorageBuffer},
                             {1, BindingType::ReadOnlyStorageBuffer},
                             {2, BindingType::ReadOnlyStorageBuffer},
@@ -1242,28 +1231,11 @@ pairs[i]=uvec4(floatBitsToUint(key),i,slot,0);}
                             {4, BindingType::UniformBuffer}},
                            0);
         SortStep    = Make("SortStep",
-                           R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) buffer Pairs{uvec4 pairs[];};
-layout(set=0,binding=1,std430) readonly buffer Count{uint count[];};
-layout(push_constant) uniform P{uint width;uint stride;uint ribbon;}p;
-bool before(uvec4 a,uvec4 b){if(p.ribbon!=0){if(a.z==0xffffffffu||b.z==0xffffffffu)return a.z!=0xffffffffu;
-if(a.w!=b.w)return int(a.w)<int(b.w);float x=uintBitsToFloat(a.x),y=uintBitsToFloat(b.x);
-return x<y||(x==y&&(a.y>b.y||(a.y==b.y&&a.z<b.z)));}
-if(a.w!=b.w)return a.w<b.w;float x=uintBitsToFloat(a.x),y=uintBitsToFloat(b.x);return x<y||(x==y&&a.y<b.y);}
-void main(){uint padded=1;while(padded<count[1])padded*=2;uint i=gl_GlobalInvocationID.x,j=i^p.stride;if(i>=padded||j<=i||j>=padded)return;
-uvec4 a=pairs[i],b=pairs[j];if(before(b,a)==((i&p.width)==0)){pairs[i]=b;pairs[j]=a;}}
-)",
+                           Shaders::VfxAuxiliary(8).Compute,
                            {{0, BindingType::StorageBuffer}, {1, BindingType::ReadOnlyStorageBuffer}},
                            12);
         SortOutput  = Make("SortOutput",
-                           R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) readonly buffer Pairs{uvec4 pairs[];};
-layout(set=0,binding=1,std430) readonly buffer Count{uint count[];};
-layout(set=0,binding=2,std430) buffer Output{uint indices[];};
-void main(){uint i=gl_GlobalInvocationID.x;if(i<count[1])indices[i]=pairs[i].z;}
-)",
+                           Shaders::VfxAuxiliary(7).Compute,
                            {{0, BindingType::ReadOnlyStorageBuffer},
                             {1, BindingType::ReadOnlyStorageBuffer},
                             {2, BindingType::StorageBuffer}},
@@ -1423,48 +1395,18 @@ void main(){uint i=gl_GlobalInvocationID.x;if(i<count[1])indices[i]=pairs[i].z;}
         if (BinCount.Pipeline)
             return;
         BinCount     = Make("BinCount",
-                            R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
-layout(set=0,binding=1,std430) readonly buffer Alive{uint alive[];};
-layout(set=0,binding=2,std430) readonly buffer Count{uint count[];};
-layout(set=0,binding=3,std430) buffer Counts{uint counts[];};
-layout(push_constant) uniform P{uint capacity;uint attributeOffset;uint entries;uint groups;}p;
-shared uint selected[64];
-void main(){uint lane=gl_LocalInvocationID.x,i=gl_GlobalInvocationID.x;
-selected[lane]=i<count[1]?uint(clamp(int(a[p.attributeOffset*p.capacity+alive[i]].x),0,int(p.entries)-1)):0xffffffffu;
-barrier();for(uint e=lane;e<p.entries;e+=64){uint n=0;for(uint j=0;j<64;++j)n+=uint(selected[j]==e);counts[e*p.groups+gl_WorkGroupID.x]=n;}}
-)",
+                            Shaders::VfxAuxiliary(6).Compute,
                             {{0, BindingType::ReadOnlyStorageBuffer},
                              {1, BindingType::ReadOnlyStorageBuffer},
                              {2, BindingType::ReadOnlyStorageBuffer},
                              {3, BindingType::StorageBuffer}},
                             16);
         BinScan      = Make("BinScan",
-                            R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) readonly buffer Input{uint inputCounts[];};
-layout(set=0,binding=1,std430) buffer Output{uint outputCounts[];};
-layout(push_constant) uniform P{uint groups;uint entries;uint stride;}p;
-void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.groups*p.entries)return;outputCounts[i]=inputCounts[i]+(i%p.groups>=p.stride?inputCounts[i-p.stride]:0);}
-)",
+                            Shaders::VfxAuxiliary(5).Compute,
                             {{0, BindingType::ReadOnlyStorageBuffer}, {1, BindingType::StorageBuffer}},
                             12);
         BinScatter   = Make("BinScatter",
-                            R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
-layout(set=0,binding=1,std430) readonly buffer Alive{uint alive[];};
-layout(set=0,binding=2,std430) readonly buffer Count{uint count[];};
-layout(set=0,binding=3,std430) readonly buffer Counts{uint counts[];};
-layout(set=0,binding=4,std430) buffer Output{uint outputSlots[];};
-layout(push_constant) uniform P{uint capacity;uint attributeOffset;uint entries;uint groups;}p;
-shared uint selected[64];
-void main(){uint lane=gl_LocalInvocationID.x,i=gl_GlobalInvocationID.x,slot=0,e=0xffffffffu;
-if(i<count[1]){slot=alive[i];e=uint(clamp(int(a[p.attributeOffset*p.capacity+slot].x),0,int(p.entries)-1));}
-selected[lane]=e;barrier();if(i>=count[1])return;uint rank=0;for(uint j=0;j<lane;++j)rank+=uint(selected[j]==e);
-uint group=gl_WorkGroupID.x;uint base=group==0?0:counts[e*p.groups+group-1];outputSlots[e*p.capacity+base+rank]=slot;}
-)",
+                            Shaders::VfxAuxiliary(4).Compute,
                             {{0, BindingType::ReadOnlyStorageBuffer},
                              {1, BindingType::ReadOnlyStorageBuffer},
                              {2, BindingType::ReadOnlyStorageBuffer},
@@ -1472,13 +1414,7 @@ uint group=gl_WorkGroupID.x;uint base=group==0?0:counts[e*p.groups+group-1];outp
                              {4, BindingType::StorageBuffer}},
                             16);
         BinArguments = Make("BinArguments",
-                            R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) readonly buffer Counts{uint counts[];};
-layout(set=0,binding=1,std430) buffer Args{uint args[];};
-layout(push_constant) uniform P{uint groups;uint entry;uint sections;}p;
-void main(){uint s=gl_GlobalInvocationID.x;if(s<p.sections)args[s*5+1]=counts[(p.entry+1)*p.groups-1];}
-)",
+                            Shaders::VfxAuxiliary(3).Compute,
                             {{0, BindingType::ReadOnlyStorageBuffer}, {1, BindingType::StorageBuffer}},
                             12);
     }
@@ -1652,100 +1588,17 @@ void main(){uint s=gl_GlobalInvocationID.x;if(s<p.sections)args[s*5+1]=counts[(p
     {
         if (RibbonDetect.Pipeline)
             return;
-        const std::string common = R"(
-layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
-layout(set=0,binding=1,std430) readonly buffer Indices{uint indices[];};
-layout(set=0,binding=2,std430) readonly buffer Count{uint count[];};
-layout(set=0,binding=3,std140) uniform Params{mat4 owner;mat4 inverseView;uvec4 offsets0;uvec4 offsets1;uvec4 config;vec4 curve;vec4 uv[6];}p;
-vec4 particle(uint attr,uint i){return uintBitsToFloat(a[attr*p.offsets1.w+indices[i]]);}
-uint id(uint i){return a[p.config.x*p.offsets1.w+indices[i]].x;}
-vec3 position(uint i){return particle(p.offsets0.x,i).xyz;}
-struct Scan{uint start;uint end;uint segments;float distance;};
-)";
             std::vector<BindGroupLayoutEntry> base {{0, BindingType::ReadOnlyStorageBuffer},
                                                     {1, BindingType::ReadOnlyStorageBuffer},
                                                     {2, BindingType::ReadOnlyStorageBuffer},
                                                     {3, BindingType::UniformBuffer},
                                                     {4, BindingType::StorageBuffer}};
-            RibbonDetect = Make("RibbonDetect",
-                                "#version 450\nlayout(local_size_x=64) in;\n" + common + R"(
-layout(set=0,binding=4,std430) buffer Output{Scan outScan[];};
-void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.offsets1.w)return;
-bool segment=i<count[1]&&i>0&&id(i)==id(i-1);
-outScan[i]=Scan(i,i,uint(segment),segment?distance(position(i),position(i-1)):0);}
-)",
-                                base,
-                                0);
+            RibbonDetect = Make("RibbonDetect", Shaders::VfxAuxiliary(2).Compute, base, 0);
             base[4].Type = BindingType::ReadOnlyStorageBuffer;
             base.push_back({5, BindingType::StorageBuffer});
-            RibbonScan = Make("RibbonScan",
-                              "#version 450\nlayout(local_size_x=64) in;\n" + common + R"(
-layout(set=0,binding=4,std430) readonly buffer Input{Scan inputScan[];};
-layout(set=0,binding=5,std430) buffer Output{Scan outScan[];};
-layout(push_constant) uniform Step{uint stride;}step;
-void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.offsets1.w)return;Scan v=inputScan[i];
-if(i>=step.stride){Scan left=inputScan[i-step.stride];v.segments+=left.segments;
-if(i<count[1]&&id(i)==id(i-step.stride)){v.start=left.start;v.distance+=left.distance;}}
-if(i+step.stride<count[1]&&id(i)==id(i+step.stride))v.end=inputScan[i+step.stride].end;
-outScan[i]=v;}
-)",
-                              base,
-                              4);
+            RibbonScan = Make("RibbonScan", Shaders::VfxAuxiliary(1).Compute, base, 4);
             base.push_back({6, BindingType::StorageBuffer});
-            RibbonVertices = Make("RibbonVertices",
-                                  "#version 450\nlayout(local_size_x=64) in;\n" + common + R"(
-layout(set=0,binding=4,std430) readonly buffer Input{Scan scan[];};
-layout(set=0,binding=5,std430) buffer Vertices{vec4 vertices[];};
-layout(set=0,binding=6,std430) buffer Args{uint args[];};
-vec3 safe(vec3 v,vec3 fallback){return dot(v,v)>1e-12?normalize(v):fallback;}
-vec3 curve(vec3 a,vec3 b,vec3 c,vec3 d,float t){float t2=t*t,t3=t2*t;float k=(1-p.curve.x)*0.5;
-return (2*t3-3*t2+1)*b+(t3-2*t2+t)*k*(c-a)+(-2*t3+3*t2)*c+(t3-t2)*k*(d-b);}
-vec3 derivative(vec3 a,vec3 b,vec3 c,vec3 d,float t){float t2=t*t;float k=(1-p.curve.x)*0.5;
-return (6*t2-6*t)*b+(3*t2-4*t+1)*k*(c-a)+(-6*t2+6*t)*c+(3*t2-2*t)*k*(d-b);}
-float coordinate(uint channel,uint i,float t){uint j=i-1,start=scan[i].start,end=scan[i].end;
-vec4 settings=p.uv[channel*3];int mode=int(settings.x);float total=scan[end].distance;
-float dist=mix(scan[j].distance,scan[i].distance,t);
-float u=(float(j-start)+t)/max(1.0,float(end-start));
-if(mode==1)u=dist/settings.y;
-if(mode==2)u=(p.curve.y>0.5?mix(particle(p.offsets1.z,j).x,particle(p.offsets1.z,i).x,t):dist)/settings.y;
-if(mode==3)u=dist/max(total,1e-8);
-return mix(settings.z,1-settings.w,u);}
-void main(){uint n=count[1],v=gl_GlobalInvocationID.x,i=v/p.config.y,k=v%p.config.y;
-if(v==0){uint segments=n>0?scan[n-1].segments:0;args[0]=segments*p.config.y*6;args[1]=1;args[2]=0;args[3]=0;args[4]=segments;}
-if(i>=n||i==0||id(i)!=id(i-1))return;
-uint j=i-1,start=scan[i].start,end=scan[i].end;
-vec3 a=position(j>start?j-1:j),b=position(j),c=position(i),d=position(i<end?i+1:i);
-uint corners[6]=uint[](0,2,3,0,3,1);
-for(uint q=0;q<6;++q){uint corner=corners[q];float t=float(k+(corner>>1))/float(p.config.y);
-vec3 pos=p.config.y==1?mix(b,c,t):curve(a,b,c,d,t);
-vec3 tangent=safe(derivative(a,b,c,d,t),vec3(1,0,0));
-vec3 facing=p.config.z==0?p.inverseView[3].xyz-pos:mix(particle(p.offsets0.w,j).xyz,particle(p.offsets0.w,i).xyz,t);
-// Build the camera-facing frame in world space, then return the displacement to simulation space.
-vec3 worldPos=pos,worldTangent=tangent;
-if(p.config.w!=0){worldPos=(p.owner*vec4(pos,1)).xyz;worldTangent=safe(mat3(p.owner)*tangent,vec3(1,0,0));}
-vec3 side;
-if(p.config.z==0){vec3 normal=p.inverseView[3].xyz-worldPos;
-side=safe(cross(normal,worldTangent),safe(cross(worldTangent,p.inverseView[1].xyz),p.inverseView[0].xyz));
-if(p.config.w!=0)side=safe(inverse(mat3(p.owner))*side,vec3(0,1,0));}
-else {vec3 perpendicular=safe(cross(vec3(0,0,1),tangent),vec3(1,0,0));
-if(p.config.z==2)side=safe(facing-tangent*dot(facing,tangent),perpendicular);
-else side=safe(cross(facing,tangent),perpendicular);}
-float twist=mix(particle(p.offsets0.z,j).x,particle(p.offsets0.z,i).x,t);
-side=side*cos(twist)+cross(tangent,side)*sin(twist);
-float width=mix(particle(p.offsets0.y,j).x,particle(p.offsets0.y,i).x,t);
-pos+=side*(float(corner&1u)-0.5)*abs(width);
-vec3 normal=safe(cross(tangent,side),vec3(0,0,1));
-if(p.config.w!=0){pos=(p.owner*vec4(pos,1)).xyz;normal=safe(transpose(inverse(mat3(p.owner)))*normal,vec3(0,0,1));tangent=worldTangent;}
-float across=float(corner&1u);vec2 uv0=vec2(coordinate(0,i,t),across)*p.uv[1].zw+p.uv[1].xy;
-vec2 uv1=vec2(coordinate(1,i,t),across)*p.uv[4].zw+p.uv[4].xy;
-uint at=((scan[i].segments-1)*p.config.y*6+k*6+q)*6;
-vertices[at]=vec4(pos,1);vertices[at+1]=vec4(normal,0);vertices[at+2]=vec4(uv0,uv1);
-vertices[at+3]=mix(particle(p.offsets1.x,j),particle(p.offsets1.x,i),t);
-vertices[at+4]=mix(particle(p.offsets1.y,j),particle(p.offsets1.y,i),t);
-vertices[at+5]=vec4(tangent,1);}}
-)",
-                                  base,
-                                  0);
+            RibbonVertices = Make("RibbonVertices", Shaders::VfxAuxiliary(0).Compute, base, 0);
     }
     GpuEmitter::RibbonData GpuEmitter::BuildRibbon(RenderGraph&           graph,
                                                    const EmitterInstance& emitter,
@@ -1915,3 +1768,229 @@ vertices[at+5]=vec4(tangent,1);}}
         }
     }
 } // namespace Kans::Vfx
+
+namespace Kans
+{
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::VfxAuxiliary {
+        15,
+        [](unsigned i) -> Shaders::Source {
+            const std::string common = R"(
+layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
+layout(set=0,binding=1,std430) readonly buffer Indices{uint indices[];};
+layout(set=0,binding=2,std430) readonly buffer Count{uint count[];};
+layout(set=0,binding=3,std140) uniform Params{mat4 owner;mat4 inverseView;uvec4 offsets0;uvec4 offsets1;uvec4 config;vec4 curve;vec4 uv[6];}p;
+vec4 particle(uint attr,uint i){return uintBitsToFloat(a[attr*p.offsets1.w+indices[i]]);}
+uint id(uint i){return a[p.config.x*p.offsets1.w+indices[i]].x;}
+vec3 position(uint i){return particle(p.offsets0.x,i).xyz;}
+struct Scan{uint start;uint end;uint segments;float distance;};
+)";
+
+            switch (i)
+            {
+                case 0:
+                    return {"RibbonVertices", {}, {}, "#version 450\nlayout(local_size_x=64) in;\n" + common + R"(
+layout(set=0,binding=4,std430) readonly buffer Input{Scan scan[];};
+layout(set=0,binding=5,std430) buffer Vertices{vec4 vertices[];};
+layout(set=0,binding=6,std430) buffer Args{uint args[];};
+vec3 safe(vec3 v,vec3 fallback){return dot(v,v)>1e-12?normalize(v):fallback;}
+vec3 curve(vec3 a,vec3 b,vec3 c,vec3 d,float t){float t2=t*t,t3=t2*t;float k=(1-p.curve.x)*0.5;
+return (2*t3-3*t2+1)*b+(t3-2*t2+t)*k*(c-a)+(-2*t3+3*t2)*c+(t3-t2)*k*(d-b);}
+vec3 derivative(vec3 a,vec3 b,vec3 c,vec3 d,float t){float t2=t*t;float k=(1-p.curve.x)*0.5;
+return (6*t2-6*t)*b+(3*t2-4*t+1)*k*(c-a)+(-6*t2+6*t)*c+(3*t2-2*t)*k*(d-b);}
+float coordinate(uint channel,uint i,float t){uint j=i-1,start=scan[i].start,end=scan[i].end;
+vec4 settings=p.uv[channel*3];int mode=int(settings.x);float total=scan[end].distance;
+float dist=mix(scan[j].distance,scan[i].distance,t);
+float u=(float(j-start)+t)/max(1.0,float(end-start));
+if(mode==1)u=dist/settings.y;
+if(mode==2)u=(p.curve.y>0.5?mix(particle(p.offsets1.z,j).x,particle(p.offsets1.z,i).x,t):dist)/settings.y;
+if(mode==3)u=dist/max(total,1e-8);
+return mix(settings.z,1-settings.w,u);}
+void main(){uint n=count[1],v=gl_GlobalInvocationID.x,i=v/p.config.y,k=v%p.config.y;
+if(v==0){uint segments=n>0?scan[n-1].segments:0;args[0]=segments*p.config.y*6;args[1]=1;args[2]=0;args[3]=0;args[4]=segments;}
+if(i>=n||i==0||id(i)!=id(i-1))return;
+uint j=i-1,start=scan[i].start,end=scan[i].end;
+vec3 a=position(j>start?j-1:j),b=position(j),c=position(i),d=position(i<end?i+1:i);
+uint corners[6]=uint[](0,2,3,0,3,1);
+for(uint q=0;q<6;++q){uint corner=corners[q];float t=float(k+(corner>>1))/float(p.config.y);
+vec3 pos=p.config.y==1?mix(b,c,t):curve(a,b,c,d,t);
+vec3 tangent=safe(derivative(a,b,c,d,t),vec3(1,0,0));
+vec3 facing=p.config.z==0?p.inverseView[3].xyz-pos:mix(particle(p.offsets0.w,j).xyz,particle(p.offsets0.w,i).xyz,t);
+// Build the camera-facing frame in world space, then return the displacement to simulation space.
+vec3 worldPos=pos,worldTangent=tangent;
+if(p.config.w!=0){worldPos=(p.owner*vec4(pos,1)).xyz;worldTangent=safe(mat3(p.owner)*tangent,vec3(1,0,0));}
+vec3 side;
+if(p.config.z==0){vec3 normal=p.inverseView[3].xyz-worldPos;
+side=safe(cross(normal,worldTangent),safe(cross(worldTangent,p.inverseView[1].xyz),p.inverseView[0].xyz));
+if(p.config.w!=0)side=safe(inverse(mat3(p.owner))*side,vec3(0,1,0));}
+else {vec3 perpendicular=safe(cross(vec3(0,0,1),tangent),vec3(1,0,0));
+if(p.config.z==2)side=safe(facing-tangent*dot(facing,tangent),perpendicular);
+else side=safe(cross(facing,tangent),perpendicular);}
+float twist=mix(particle(p.offsets0.z,j).x,particle(p.offsets0.z,i).x,t);
+side=side*cos(twist)+cross(tangent,side)*sin(twist);
+float width=mix(particle(p.offsets0.y,j).x,particle(p.offsets0.y,i).x,t);
+pos+=side*(float(corner&1u)-0.5)*abs(width);
+vec3 normal=safe(cross(tangent,side),vec3(0,0,1));
+if(p.config.w!=0){pos=(p.owner*vec4(pos,1)).xyz;normal=safe(transpose(inverse(mat3(p.owner)))*normal,vec3(0,0,1));tangent=worldTangent;}
+float across=float(corner&1u);vec2 uv0=vec2(coordinate(0,i,t),across)*p.uv[1].zw+p.uv[1].xy;
+vec2 uv1=vec2(coordinate(1,i,t),across)*p.uv[4].zw+p.uv[4].xy;
+uint at=((scan[i].segments-1)*p.config.y*6+k*6+q)*6;
+vertices[at]=vec4(pos,1);vertices[at+1]=vec4(normal,0);vertices[at+2]=vec4(uv0,uv1);
+vertices[at+3]=mix(particle(p.offsets1.x,j),particle(p.offsets1.x,i),t);
+vertices[at+4]=mix(particle(p.offsets1.y,j),particle(p.offsets1.y,i),t);
+vertices[at+5]=vec4(tangent,1);}}
+)"};
+                case 1:
+                    return {"RibbonScan", {}, {}, "#version 450\nlayout(local_size_x=64) in;\n" + common + R"(
+layout(set=0,binding=4,std430) readonly buffer Input{Scan inputScan[];};
+layout(set=0,binding=5,std430) buffer Output{Scan outScan[];};
+layout(push_constant) uniform Step{uint stride;}step;
+void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.offsets1.w)return;Scan v=inputScan[i];
+if(i>=step.stride){Scan left=inputScan[i-step.stride];v.segments+=left.segments;
+if(i<count[1]&&id(i)==id(i-step.stride)){v.start=left.start;v.distance+=left.distance;}}
+if(i+step.stride<count[1]&&id(i)==id(i+step.stride))v.end=inputScan[i+step.stride].end;
+outScan[i]=v;}
+)"};
+                case 2:
+                    return {"RibbonDetect", {}, {}, "#version 450\nlayout(local_size_x=64) in;\n" + common + R"(
+layout(set=0,binding=4,std430) buffer Output{Scan outScan[];};
+void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.offsets1.w)return;
+bool segment=i<count[1]&&i>0&&id(i)==id(i-1);
+outScan[i]=Scan(i,i,uint(segment),segment?distance(position(i),position(i-1)):0);}
+)"};
+                case 3:
+                    return {"BinArguments", {}, {}, R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Counts{uint counts[];};
+layout(set=0,binding=1,std430) buffer Args{uint args[];};
+layout(push_constant) uniform P{uint groups;uint entry;uint sections;}p;
+void main(){uint s=gl_GlobalInvocationID.x;if(s<p.sections)args[s*5+1]=counts[(p.entry+1)*p.groups-1];}
+)"};
+                case 4:
+                    return {"BinScatter", {}, {}, R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
+layout(set=0,binding=1,std430) readonly buffer Alive{uint alive[];};
+layout(set=0,binding=2,std430) readonly buffer Count{uint count[];};
+layout(set=0,binding=3,std430) readonly buffer Counts{uint counts[];};
+layout(set=0,binding=4,std430) buffer Output{uint outputSlots[];};
+layout(push_constant) uniform P{uint capacity;uint attributeOffset;uint entries;uint groups;}p;
+shared uint selected[64];
+void main(){uint lane=gl_LocalInvocationID.x,i=gl_GlobalInvocationID.x,slot=0,e=0xffffffffu;
+if(i<count[1]){slot=alive[i];e=uint(clamp(int(a[p.attributeOffset*p.capacity+slot].x),0,int(p.entries)-1));}
+selected[lane]=e;barrier();if(i>=count[1])return;uint rank=0;for(uint j=0;j<lane;++j)rank+=uint(selected[j]==e);
+uint group=gl_WorkGroupID.x;uint base=group==0?0:counts[e*p.groups+group-1];outputSlots[e*p.capacity+base+rank]=slot;}
+)"};
+                case 5:
+                    return {"BinScan", {}, {}, R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Input{uint inputCounts[];};
+layout(set=0,binding=1,std430) buffer Output{uint outputCounts[];};
+layout(push_constant) uniform P{uint groups;uint entries;uint stride;}p;
+void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.groups*p.entries)return;outputCounts[i]=inputCounts[i]+(i%p.groups>=p.stride?inputCounts[i-p.stride]:0);}
+)"};
+                case 6:
+                    return {"BinCount", {}, {}, R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
+layout(set=0,binding=1,std430) readonly buffer Alive{uint alive[];};
+layout(set=0,binding=2,std430) readonly buffer Count{uint count[];};
+layout(set=0,binding=3,std430) buffer Counts{uint counts[];};
+layout(push_constant) uniform P{uint capacity;uint attributeOffset;uint entries;uint groups;}p;
+shared uint selected[64];
+void main(){uint lane=gl_LocalInvocationID.x,i=gl_GlobalInvocationID.x;
+selected[lane]=i<count[1]?uint(clamp(int(a[p.attributeOffset*p.capacity+alive[i]].x),0,int(p.entries)-1)):0xffffffffu;
+barrier();for(uint e=lane;e<p.entries;e+=64){uint n=0;for(uint j=0;j<64;++j)n+=uint(selected[j]==e);counts[e*p.groups+gl_WorkGroupID.x]=n;}}
+)"};
+                case 7:
+                    return {"SortOutput", {}, {}, R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Pairs{uvec4 pairs[];};
+layout(set=0,binding=1,std430) readonly buffer Count{uint count[];};
+layout(set=0,binding=2,std430) buffer Output{uint indices[];};
+void main(){uint i=gl_GlobalInvocationID.x;if(i<count[1])indices[i]=pairs[i].z;}
+)"};
+                case 8:
+                    return {"SortStep", {}, {}, R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) buffer Pairs{uvec4 pairs[];};
+layout(set=0,binding=1,std430) readonly buffer Count{uint count[];};
+layout(push_constant) uniform P{uint width;uint stride;uint ribbon;}p;
+bool before(uvec4 a,uvec4 b){if(p.ribbon!=0){if(a.z==0xffffffffu||b.z==0xffffffffu)return a.z!=0xffffffffu;
+if(a.w!=b.w)return int(a.w)<int(b.w);float x=uintBitsToFloat(a.x),y=uintBitsToFloat(b.x);
+return x<y||(x==y&&(a.y>b.y||(a.y==b.y&&a.z<b.z)));}
+if(a.w!=b.w)return a.w<b.w;float x=uintBitsToFloat(a.x),y=uintBitsToFloat(b.x);return x<y||(x==y&&a.y<b.y);}
+void main(){uint padded=1;while(padded<count[1])padded*=2;uint i=gl_GlobalInvocationID.x,j=i^p.stride;if(i>=padded||j<=i||j>=padded)return;
+uvec4 a=pairs[i],b=pairs[j];if(before(b,a)==((i&p.width)==0)){pairs[i]=b;pairs[j]=a;}}
+)"};
+                case 9:
+                    return {"SortKeys", {}, {}, R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
+layout(set=0,binding=1,std430) readonly buffer Alive{uint alive[];};
+layout(set=0,binding=2,std430) readonly buffer Count{uint count[];};
+layout(set=0,binding=3,std430) buffer Pairs{uvec4 pairs[];};
+layout(set=0,binding=4,std140) uniform Params{mat4 owner;mat4 view;vec4 camera;uvec4 data;uvec4 options;}p;
+void main(){uint padded=1;while(padded<count[1])padded*=2;uint i=gl_GlobalInvocationID.x;if(i>=padded)return;
+if(i>=count[1]){pairs[i]=p.options.w!=0?uvec4(0,0,0xffffffffu,0):uvec4(0,0xffffffffu,0,1);return;}
+uint slot=alive[i];float key;
+if(p.options.w!=0){key=uintBitsToFloat(a[p.data.z*p.data.x+slot]).x;if(isnan(key))key=0;
+pairs[i]=uvec4(floatBitsToUint(key),a[p.data.w*p.data.x+slot].x,slot,a[p.data.y*p.data.x+slot].x);return;}
+if(p.options.x==4)key=uintBitsToFloat(a[p.data.z*p.data.x+slot]).x;
+else{vec4 pos=vec4(uintBitsToFloat(a[p.data.y*p.data.x+slot]).xyz,1);if(p.options.z!=0)pos=p.owner*pos;
+key=p.options.x==3?dot(pos.xyz-p.camera.xyz,pos.xyz-p.camera.xyz):-(p.view*pos).z;}
+if(isnan(key))key=0; if(p.options.y==0)key=-key;
+pairs[i]=uvec4(floatBitsToUint(key),i,slot,0);}
+)"};
+                case 10:
+                    return {"SortPrepare", {}, {}, R"(#version 450
+layout(local_size_x=1) in;
+layout(set=0,binding=0,std430) readonly buffer Count{uint count[];};
+layout(set=0,binding=1,std430) buffer Dispatch{uint args[];};
+void main(){uint n=count[1],padded=1;while(padded<n)padded*=2;args[0]=n==0?0:(padded+63)/64;args[1]=1;args[2]=1;args[3]=padded;}
+)"};
+                case 11:
+                    return {"BoundsFinish", {}, {}, R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) buffer Counters{uint c[];};
+layout(set=0,binding=1,std430) readonly buffer Partials{vec4 partials[];};
+layout(push_constant) uniform P{uint groups;}p;
+shared vec4 lower[64],upper[64];
+void main(){uint lane=gl_LocalInvocationID.x;vec4 lo=vec4(vec3(3.402823e38),0),hi=vec4(vec3(-3.402823e38),0);
+for(uint i=lane;i<p.groups;i+=64){lo.xyz=min(lo.xyz,partials[i*2].xyz);lo.w=max(lo.w,partials[i*2].w);hi.xyz=max(hi.xyz,partials[i*2+1].xyz);}
+lower[lane]=lo;upper[lane]=hi;barrier();
+for(uint stride=32;stride>0;stride/=2){if(lane<stride){lower[lane].xyz=min(lower[lane].xyz,lower[lane+stride].xyz);lower[lane].w=max(lower[lane].w,lower[lane+stride].w);upper[lane].xyz=max(upper[lane].xyz,upper[lane+stride].xyz);}barrier();}
+if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=floatBitsToUint(upper[0][k]);}c[14]=floatBitsToUint(lower[0].w);}})"};
+                case 12:
+                    return {"PrepareEvent", {}, {}, R"(#version 450
+layout(local_size_x=1) in;
+layout(set=0,binding=0,std430) buffer Counters{uint c[];};
+layout(set=0,binding=1,std430) readonly buffer Events{uvec4 events[];};
+layout(set=0,binding=2,std430) buffer Arguments{uint args[];};
+layout(push_constant) uniform P{uint number;uint limit;uint every;}p;
+void main(){uint count=min(events[0].x,p.limit);uint n=0u;
+if(p.every!=0u)n=c[1];else{uint hi,lo;umulExtended(count,p.number,hi,lo);uint requested=hi!=0u?0xffffffffu:lo;n=min(requested,c[0]);uint before=atomicAdd(c[0],0u-n);c[2]=n;c[4]=before-n;c[5]=c[3];c[3]+=n;c[6]+=requested-n;c[7]+=n;}
+args[0]=(n+63u)/64u;args[1]=1u;args[2]=1u;}
+)"};
+                case 13:
+                    return {"Prepare", {}, {}, R"(#version 450
+layout(local_size_x=1) in;
+layout(set=0,binding=0,std430) buffer Counters{uint c[];};
+layout(push_constant) uniform P{uint requested;uint allowRate;}p;
+void main(){uint rate=p.allowRate!=0u?c[15]:0u;uint requested=p.requested>0xffffffffu-rate?0xffffffffu:p.requested+rate;uint n=min(requested,c[0]);uint freeBefore=atomicAdd(c[0],0u-n);c[2]=n;c[4]=freeBefore-n;c[5]=c[3];c[3]+=n;c[6]+=requested-n;c[7]+=n;}
+)"};
+                case 14:
+                    return {"GridResolve", {}, {}, R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Previous {vec4 previous[];};
+layout(set=0,binding=1,std430) buffer Next {vec4 nextValues[];};
+layout(set=0,binding=2,std430) readonly buffer Accumulation {ivec4 sums[];};
+layout(push_constant) uniform P {uint words;} p;
+void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.words)return;nextValues[i]=previous[i]+vec4(sums[i])/65536.0;}
+)"};
+                default:
+                    throw std::out_of_range("Unknown VFX kernel");
+            }
+        }};
+#endif
+} // namespace Kans

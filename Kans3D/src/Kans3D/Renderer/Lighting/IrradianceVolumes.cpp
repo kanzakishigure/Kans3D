@@ -1,15 +1,16 @@
 #include "kspch.h"
-#include "Kans3D/VFX/VfxWorld.h"
-#include "DynamicGI.h"
-#include "Kans3D/Renderer/OcclusionMap.h"
-#include "Kans3D/Core/Application.h"
-#include "Kans3D/Renderer/RenderFrame.h"
-#include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
 #include <glm/gtc/packing.hpp>
+#include "Kans3D/Core/Application.h"
 #include "Kans3D/RHI/ProfileSubmission.h"
+#include "Kans3D/Renderer/OcclusionMap.h"
+#include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
+#include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/VFX/VfxWorld.h"
+#include "DynamicGI.h"
 
 namespace Kans
 {
@@ -150,43 +151,7 @@ namespace Kans
     {
         if (!m_ProjectSH)
         {
-            const auto& data = GetInternalComputeShaderData("Irradiance volume SH projection", R"glsl(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0) uniform samplerCube sourceCube;
-layout(std430,set=0,binding=1) writeonly buffer Output { vec4 result[10]; };
-shared vec4 sums[640];
-void main(){
-    int lane=int(gl_LocalInvocationIndex);
-    int side=textureSize(sourceCube,0).x;
-    vec3 sh[9];
-    for(int k=0;k<9;++k) sh[k]=vec3(0);
-    float total=0., backs=0.;
-    for(int i=lane;i<6*side*side;i+=64){
-        vec2 uv=(vec2(i%side,i/side%side)+.5)*2./float(side)-1.;
-        vec3 dirs[6]=vec3[](vec3(1,-uv.y,-uv.x),vec3(-1,-uv.y,uv.x),
-            vec3(uv.x,1,uv.y),vec3(uv.x,-1,-uv.y),vec3(uv.x,-uv.y,1),vec3(-uv.x,-uv.y,-1));
-        vec3 d=normalize(dirs[i/(side*side)]);
-        float x=d.x,y=d.y,z=d.z;
-        float w=pow(1.+dot(uv,uv),-1.5);
-        vec4 c=textureLod(sourceCube,d,0.);
-        total+=w;
-        if(c.a<0.) backs+=1.;
-        float h[9]=float[](.282094792,.488602512*y,.488602512*z,.488602512*x,
-            1.09254843*x*y,1.09254843*y*z,.315391565*(3.*z*z-1.),1.09254843*x*z,.546274215*(x*x-y*y));
-        for(int k=0;k<9;++k) sh[k]+=c.rgb*(w*h[k]);
-    }
-    for(int k=0;k<9;++k) sums[64*k+lane]=vec4(sh[k],0.);
-    sums[576+lane]=vec4(total,backs,0,0);
-    for(int stepSize=32;stepSize>0;stepSize/=2){
-        barrier();
-        if(lane<stepSize) for(int k=0;k<10;++k)
-            sums[64*k+lane]+=sums[64*k+lane+stepSize];
-    }
-    barrier();
-    if(lane<9) result[lane]=sums[64*lane]*(12.566370614/sums[576].x);
-    if(lane==9) result[9]=vec4(sums[576].y/float(6*side*side));
-}
-)glsl");
+            const auto& data = Shaders::Irradiance().Product();
             if (auto error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
             auto layout = m_Device->CreateBindGroupLayout(
@@ -630,6 +595,52 @@ void main(){
         }
         stats.CpuMilliseconds = RenderClockMilliseconds() - start;
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Irradiance {1, [](unsigned) -> Shaders::Source {
+                                                   return {"Irradiance volume SH projection",
+                                                           {},
+                                                           {},
+                                                           R"glsl(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0) uniform samplerCube sourceCube;
+layout(std430,set=0,binding=1) writeonly buffer Output { vec4 result[10]; };
+shared vec4 sums[640];
+void main(){
+    int lane=int(gl_LocalInvocationIndex);
+    int side=textureSize(sourceCube,0).x;
+    vec3 sh[9];
+    for(int k=0;k<9;++k) sh[k]=vec3(0);
+    float total=0., backs=0.;
+    for(int i=lane;i<6*side*side;i+=64){
+        vec2 uv=(vec2(i%side,i/side%side)+.5)*2./float(side)-1.;
+        vec3 dirs[6]=vec3[](vec3(1,-uv.y,-uv.x),vec3(-1,-uv.y,uv.x),
+            vec3(uv.x,1,uv.y),vec3(uv.x,-1,-uv.y),vec3(uv.x,-uv.y,1),vec3(-uv.x,-uv.y,-1));
+        vec3 d=normalize(dirs[i/(side*side)]);
+        float x=d.x,y=d.y,z=d.z;
+        float w=pow(1.+dot(uv,uv),-1.5);
+        vec4 c=textureLod(sourceCube,d,0.);
+        total+=w;
+        if(c.a<0.) backs+=1.;
+        float h[9]=float[](.282094792,.488602512*y,.488602512*z,.488602512*x,
+            1.09254843*x*y,1.09254843*y*z,.315391565*(3.*z*z-1.),1.09254843*x*z,.546274215*(x*x-y*y));
+        for(int k=0;k<9;++k) sh[k]+=c.rgb*(w*h[k]);
+    }
+    for(int k=0;k<9;++k) sums[64*k+lane]=vec4(sh[k],0.);
+    sums[576+lane]=vec4(total,backs,0,0);
+    for(int stepSize=32;stepSize>0;stepSize/=2){
+        barrier();
+        if(lane<stepSize) for(int k=0;k<10;++k)
+            sums[64*k+lane]+=sums[64*k+lane+stepSize];
+    }
+    barrier();
+    if(lane<9) result[lane]=sums[64*lane]*(12.566370614/sums[576].x);
+    if(lane==9) result[9]=vec4(sums[576].y/float(6*side*side));
+}
+)glsl"};
+                                               }};
+#endif
+
 } // namespace Kans
 
 #include "DynamicGI.inl"

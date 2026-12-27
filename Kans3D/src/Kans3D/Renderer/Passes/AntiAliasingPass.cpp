@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Passes/AntiAliasingPass.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 namespace Kans
 {
     void ScatteringFilter::Prepare(RenderHardware::Device& device)
@@ -8,72 +9,7 @@ namespace Kans
         using namespace RenderHardware;
         if (!Pipeline)
         {
-            auto built = CreateInternalShader(device, "Subsurface diffusion", R"(#version 450
-void main(){
-    vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);
-    gl_Position=vec4(p*2-1,0,1);
-})", R"(#version 450
-layout(set=0,binding=0) uniform sampler2D Diffuse;
-layout(set=0,binding=1) uniform sampler2D Radius;
-layout(set=0,binding=2) uniform sampler2D Normal;
-layout(set=0,binding=3) uniform sampler2D Depth;
-layout(location=0) out vec4 Color;
-vec3 decodeNormal(vec2 p){
-    p=p*2.-1.;
-    vec3 n=vec3(p,1.-abs(p.x)-abs(p.y));
-    n.xy+=mix(vec2(1),vec2(-1),greaterThanEqual(n.xy,vec2(0)))*max(-n.z,0.);
-    return normalize(n);
-}
-void main(){
-    ivec2 p=ivec2(gl_FragCoord.xy), size=textureSize(Radius,0);
-    vec4 center=texelFetch(Diffuse,p,0);
-    if(center.w==0.) discard;
-    vec4 profile=texelFetch(Radius,p,0), n=texelFetch(Normal,p,0);
-    float depth=texelFetch(Depth,p,0).r;
-    if(n.w<=0. || abs(profile.w-depth)>.00049) discard;
-    float slope=exp2(n.z*32.-24.);
-    vec3 normal=decodeNormal(n.xy);
-    vec3 scale=abs(profile.xyz)*size.y;
-    float width=max(scale.r,max(scale.g,scale.b));
-    if(width<.1) discard;
-    // Sample the broadest exponential radial distribution. Reweight each
-    // channel by its density ratio and accumulate differences to preserve DC.
-    vec3 ratio=width/max(scale,vec3(.001));
-    vec3 delta=vec3(0), total=vec3(0);
-    float phase=3.14159265*fract(52.9829189*fract(dot(vec2(p),vec2(.06711056,.00583715))));
-    phase+=1.57079633*float(profile.x<0.)+.78539816*float(profile.y<0.);
-    vec2 axis=vec2(cos(phase),sin(phase));
-    for(int i=0;i<3;++i){
-        float t=-log(1.-(float(i)+.5)/3.);
-        vec3 w=exp((1.-ratio)*t);
-        vec2 offset=axis*t*width;
-        axis=mat2(-.7373689,.6754903,-.6754903,-.7373689)*axis;
-        for(int side=-1;side<=1;side+=2){
-            ivec2 q=p+ivec2(round(offset*side));
-            if(any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,size))) continue;
-            vec4 tap=texelFetch(Diffuse,q,0);
-            if(tap.w!=center.w) continue;
-            float z=texelFetch(Depth,q,0).r;
-            if(slope<.0005*size.y && abs(texelFetch(Radius,q,0).w-z)>.00049) continue;
-            vec4 surface=texelFetch(Normal,q,0);
-            float separation=abs(z-depth)*size.y/slope;
-            float gate=smoothstep(.15,.85,dot(normal,decodeNormal(surface.xy)));
-            gate*=1.-smoothstep(1.,3.,separation/max(t*width,1.));
-            vec3 weight=w*gate;
-            delta+=(tap.rgb-center.rgb)*weight;
-            total+=weight;
-        }
-    }
-    vec3 result=center.rgb+delta/max(total,vec3(2.5)/ratio);
-    // Adjacent fragments use independent orientations. Combine estimates
-    // only across a continuous receiver, leaving sharp specular untouched.
-    vec2 signXY=vec2(1)-2.*vec2(p&1);
-    vec3 dx=dFdx(result)*signXY.x, dy=dFdy(result)*signXY.y;
-    vec2 same=vec2(equal(vec2(dFdx(center.w),dFdy(center.w)),vec2(0)));
-    same*=1.-smoothstep(vec2(.05),vec2(.2),vec2(length(dFdx(normal)),length(dFdy(normal))));
-    result+=(dx*same.x+dy*same.y)/(1.+same.x+same.y);
-    Color=vec4(n.w*(result-center.rgb),0);
-})");
+            auto built = Shaders::Diffusion().Create(device);
             if (auto* error = std::get_if<AssetError>(&built))
                 throw std::runtime_error(error->Message);
             Layout = device.CreateBindGroupLayout({0, {{0, BindingType::CombinedTextureSampler},
@@ -129,27 +65,7 @@ void main(){
         radius = std::min(radius, 4.f);
         if (!m_Pipeline)
         {
-            auto built = CreateInternalShader(device,
-                                              "Radial Blackman-Harris reconstruction",
-                                              R"(#version 450
-void main() {
-    vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);
-    gl_Position=vec4(p*2-1,0,1);
-})",
-                                              R"(#version 450
-layout(set=0,binding=0,std140) uniform Kernel { vec4 Info; vec4 Taps[81]; } k;
-layout(set=0,binding=1) uniform sampler2D InputColor;
-layout(location=0) out vec4 Color;
-void main() {
-    ivec2 p=ivec2(gl_FragCoord.xy), last=textureSize(InputColor,0)-1;
-    vec4 center=texelFetch(InputColor,p,0);
-    vec3 sum=center.rgb*k.Taps[0].z;
-    for(int i=1;i<int(k.Info.x);++i) {
-        ivec2 at=clamp(p+ivec2(k.Taps[i].xy),ivec2(0),last);
-        sum+=texelFetch(InputColor,at,0).rgb*k.Taps[i].z;
-    }
-    Color=vec4(sum,center.a);
-})");
+            auto built = Shaders::Blur().Create(device);
             if (auto* error = std::get_if<AssetError>(&built))
                 throw std::runtime_error(error->Message);
             m_Layout = device.CreateBindGroupLayout(
@@ -318,10 +234,7 @@ void main() {
         auto& pipeline = m_Pipelines[{kind, target->GetDesc().PixelFormat}];
         if (!pipeline)
         {
-            std::string fragment = kind == 2 ? FxaaFragment : ResolveFragment;
-            if (kind != 2)
-                fragment.insert(fragment.find('\n') + 1, kind == 0 ? "#define HDR true\n" : "#define HDR false\n");
-            auto built = CreateInternalShader(device, kind == 2 ? "FXAA quality" : "MSAA resolve", Vertex, fragment);
+            auto built = Shaders::AA(kind).Create(device);
             if (auto* error = std::get_if<AssetError>(&built))
                 throw std::runtime_error(error->Message);
             PipelineDesc desc;
@@ -340,4 +253,112 @@ void main() {
         commands.Draw(3);
         commands.EndRendering();
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::AA {3, [](unsigned i) -> Shaders::Source {
+                                           const unsigned kind     = i;
+                                           std::string    fragment = kind == 2 ? FxaaFragment : ResolveFragment;
+                                           if (kind != 2)
+                                               fragment.insert(fragment.find('\n') + 1,
+                                                               kind == 0 ? "#define HDR true\n" :
+                                                                           "#define HDR false\n");
+
+                                           return {kind == 2 ? "FXAA quality" : "MSAA resolve", Vertex, fragment};
+                                       }};
+
+    const Shaders::Family Shaders::Blur {1, [](unsigned) -> Shaders::Source {
+                                             return {"Radial Blackman-Harris reconstruction",
+                                                     R"(#version 450
+void main() {
+    vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);
+    gl_Position=vec4(p*2-1,0,1);
+})",
+                                                     R"(#version 450
+layout(set=0,binding=0,std140) uniform Kernel { vec4 Info; vec4 Taps[81]; } k;
+layout(set=0,binding=1) uniform sampler2D InputColor;
+layout(location=0) out vec4 Color;
+void main() {
+    ivec2 p=ivec2(gl_FragCoord.xy), last=textureSize(InputColor,0)-1;
+    vec4 center=texelFetch(InputColor,p,0);
+    vec3 sum=center.rgb*k.Taps[0].z;
+    for(int i=1;i<int(k.Info.x);++i) {
+        ivec2 at=clamp(p+ivec2(k.Taps[i].xy),ivec2(0),last);
+        sum+=texelFetch(InputColor,at,0).rgb*k.Taps[i].z;
+    }
+    Color=vec4(sum,center.a);
+})"};
+                                         }};
+
+    const Shaders::Family Shaders::Diffusion {1, [](unsigned) -> Shaders::Source {
+                                                  return {"Subsurface diffusion",
+                                                          R"(#version 450
+void main(){
+    vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);
+    gl_Position=vec4(p*2-1,0,1);
+})",
+                                                          R"(#version 450
+layout(set=0,binding=0) uniform sampler2D Diffuse;
+layout(set=0,binding=1) uniform sampler2D Radius;
+layout(set=0,binding=2) uniform sampler2D Normal;
+layout(set=0,binding=3) uniform sampler2D Depth;
+layout(location=0) out vec4 Color;
+vec3 decodeNormal(vec2 p){
+    p=p*2.-1.;
+    vec3 n=vec3(p,1.-abs(p.x)-abs(p.y));
+    n.xy+=mix(vec2(1),vec2(-1),greaterThanEqual(n.xy,vec2(0)))*max(-n.z,0.);
+    return normalize(n);
+}
+void main(){
+    ivec2 p=ivec2(gl_FragCoord.xy), size=textureSize(Radius,0);
+    vec4 center=texelFetch(Diffuse,p,0);
+    if(center.w==0.) discard;
+    vec4 profile=texelFetch(Radius,p,0), n=texelFetch(Normal,p,0);
+    float depth=texelFetch(Depth,p,0).r;
+    if(n.w<=0. || abs(profile.w-depth)>.00049) discard;
+    float slope=exp2(n.z*32.-24.);
+    vec3 normal=decodeNormal(n.xy);
+    vec3 scale=abs(profile.xyz)*size.y;
+    float width=max(scale.r,max(scale.g,scale.b));
+    if(width<.1) discard;
+    // Sample the broadest exponential radial distribution. Reweight each
+    // channel by its density ratio and accumulate differences to preserve DC.
+    vec3 ratio=width/max(scale,vec3(.001));
+    vec3 delta=vec3(0), total=vec3(0);
+    float phase=3.14159265*fract(52.9829189*fract(dot(vec2(p),vec2(.06711056,.00583715))));
+    phase+=1.57079633*float(profile.x<0.)+.78539816*float(profile.y<0.);
+    vec2 axis=vec2(cos(phase),sin(phase));
+    for(int i=0;i<3;++i){
+        float t=-log(1.-(float(i)+.5)/3.);
+        vec3 w=exp((1.-ratio)*t);
+        vec2 offset=axis*t*width;
+        axis=mat2(-.7373689,.6754903,-.6754903,-.7373689)*axis;
+        for(int side=-1;side<=1;side+=2){
+            ivec2 q=p+ivec2(round(offset*side));
+            if(any(lessThan(q,ivec2(0))) || any(greaterThanEqual(q,size))) continue;
+            vec4 tap=texelFetch(Diffuse,q,0);
+            if(tap.w!=center.w) continue;
+            float z=texelFetch(Depth,q,0).r;
+            if(slope<.0005*size.y && abs(texelFetch(Radius,q,0).w-z)>.00049) continue;
+            vec4 surface=texelFetch(Normal,q,0);
+            float separation=abs(z-depth)*size.y/slope;
+            float gate=smoothstep(.15,.85,dot(normal,decodeNormal(surface.xy)));
+            gate*=1.-smoothstep(1.,3.,separation/max(t*width,1.));
+            vec3 weight=w*gate;
+            delta+=(tap.rgb-center.rgb)*weight;
+            total+=weight;
+        }
+    }
+    vec3 result=center.rgb+delta/max(total,vec3(2.5)/ratio);
+    // Adjacent fragments use independent orientations. Combine estimates
+    // only across a continuous receiver, leaving sharp specular untouched.
+    vec2 signXY=vec2(1)-2.*vec2(p&1);
+    vec3 dx=dFdx(result)*signXY.x, dy=dFdy(result)*signXY.y;
+    vec2 same=vec2(equal(vec2(dFdx(center.w),dFdy(center.w)),vec2(0)));
+    same*=1.-smoothstep(vec2(.05),vec2(.2),vec2(length(dFdx(normal)),length(dFdy(normal))));
+    result+=(dx*same.x+dy*same.y)/(1.+same.x+same.y);
+    Color=vec4(n.w*(result-center.rgb),0);
+})"};
+                                              }};
+#endif
+
 } // namespace Kans

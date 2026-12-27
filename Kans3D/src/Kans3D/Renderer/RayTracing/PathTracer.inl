@@ -4,6 +4,7 @@
 #include "../RenderWorld.h"
 #include "../Resource/RenderAssetCache.h"
 #include "RayTracingScene.h"
+#include "RayVariants.h"
 
 namespace Kans
 {
@@ -281,34 +282,11 @@ namespace Kans
                 data.w = (owner << 1) | (data.w & 1u);
             }
         }
-        auto& selected   = state.Kernel[(subsurface ? 4 : 0) + (medium ? 2 : 0) + (materials ? 1 : 0)];
-        auto makeSource = [&] {
-            std::string shader =
-#include "PathSurface.inl"
-                ;
-            if (medium)
-                shader +=
-#include "PathMedium.inl"
-                    ;
-            if (subsurface)
-            {
-                shader.insert(shader.find('#', shader.find("460")), "#define PATH_SUBSURFACE\n");
-                shader +=
-#include "PathSubsurface.inl"
-                    ;
-            }
-            shader +=
-#include "PathLighting.inl"
-                ;
-            if (materials)
-                shader.insert(shader.find('#', shader.find("460")), "#define MATERIALS\n");
-            return shader;
-        };
+        const unsigned mode = (subsurface ? 4 : 0) + (medium ? 2 : 0) + (materials ? 1 : 0);
+        auto& selected = state.Kernel[mode];
         if (!selected)
         {
-            auto shader = makeSource();
-            shader.insert(shader.find('\n', shader.find("#version")) + 1, "#define KANS_CDF\n#define KANS_PIPELINE\n");
-            auto& data = GetInternalComputeShaderData("Reference path tracing", shader);
+            const auto& data = Shaders::PathDistribution(mode).Product();
             if (auto error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
             using B     = BindingType;
@@ -385,7 +363,7 @@ namespace Kans
         group.Entries[1].Subresource = group.Entries[5].Subresource = TextureSubresource {};
         auto bindings                                               = device->CreateBindGroup(group);
         auto cdf      = graph.ImportBuffer("Path sampling distribution", state.Distribution);
-        auto rt = scene->Trace(kernel, RayTracingScene::TraceKind::Path, makeSource);
+        auto rt = scene->Trace(kernel, RayTracingScene::TraceKind::Path, uint32_t(medium) | (uint32_t(subsurface) << 1));
         auto dispatch = [=](RenderGraphContext& c, uint32_t phase) {
             if (!phase)
                 c.Commands.BindRayTracingPipeline(rt.Pipeline);
@@ -430,4 +408,36 @@ namespace Kans
         target.PathSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - state.Started).count();
         return true;
     }
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::PathDistribution {8, [](unsigned mode) -> Shaders::Source {
+        auto source = PathShader(mode & 2, mode & 4, mode & 1);
+        source.insert(source.find('\n', source.find("#version")) + 1, "#define KANS_CDF\n#define KANS_PIPELINE\n");
+        return {"Reference path tracing", {}, {}, std::move(source)};
+    }};
+
+    std::string PathShader(bool medium, bool subsurface, bool materials)
+    {
+        std::string shader =
+#include "PathSurface.inl"
+            ;
+        if (medium)
+            shader +=
+#include "PathMedium.inl"
+                ;
+        // Scattering reads the bindless Standard material table.
+        if (subsurface && materials)
+        {
+            shader.insert(shader.find('#', shader.find("460")), "#define PATH_SUBSURFACE\n");
+            shader +=
+#include "PathSubsurface.inl"
+                ;
+        }
+        shader +=
+#include "PathLighting.inl"
+            ;
+        if (materials)
+            shader.insert(shader.find('#', shader.find("460")), "#define MATERIALS\n");
+        return shader;
+    }
+#endif
 } // namespace Kans

@@ -1,13 +1,15 @@
 #include "kspch.h"
+#include "PostSkin.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 #include <glm/gtc/quaternion.hpp>
 #include <shaderc/shaderc.hpp>
-#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Renderer/Shading/DepthNormals.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/Renderer/Shading/SkinningSource.h"
+#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 namespace Kans
 {
     static std::string
@@ -92,6 +94,17 @@ namespace Kans
         auto rigid       = real * position + glm::vec3(translation.x, translation.y, translation.z);
         return factor == 1 ? rigid : glm::mix(lbs, rigid, factor);
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::PostDeformation {1, [](unsigned) -> Shaders::Source {
+        return {"Post skin", {}, {}, std::string(DeformerContract) + DeformerKernel};
+    }};
+
+    const Shaders::Family Shaders::SkinDeformation {SkinningKernelCount, [](unsigned index) -> Shaders::Source {
+        const bool attributes = index % 3 != 0;
+        return {attributes ? "Shadow skinning attributes" : "Shadow skinning positions",
+                {}, {}, SkinningComputeGLSL(attributes, index % 3 == 2, index / 3)};
+    }};
 
     std::string SkinningComputeGLSL(bool attributes, bool smoothStream, unsigned variant)
     {
@@ -205,9 +218,19 @@ if(factor>0 && dot(kans_Weights,vec4(1))>0){
         return source;
     }
 
+#endif
     static std::variant<ShaderData, AssetError>
     MakeDeformedShader(const ShaderData& data, bool smoothNormalFallback, bool precomputed)
     {
+        if (auto library = GetShaderLibrary())
+            return LookupTransform(
+                *library,
+                data,
+                {precomputed ? ShaderOperation::DeformedShadow : ShaderOperation::Skin, uint32_t(smoothNormalFallback)},
+                "deformation");
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
         try
         {
             ShaderData result  = data;
@@ -335,6 +358,7 @@ if(factor>0 && dot(kans_Weights,vec4(1))>0){
         {
             return AssetError {AssetErrorCode::InvalidData, e.what()};
         }
+#endif
     }
 
     std::variant<ShaderData, AssetError> MakeSkinnedShader(const ShaderData& data, bool smoothNormalFallback)

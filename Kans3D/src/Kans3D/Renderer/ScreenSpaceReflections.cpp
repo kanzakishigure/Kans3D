@@ -1,8 +1,11 @@
 #include "kspch.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "Passes/SsrTrace.h"
+#include "RayTracing/RayVariants.h"
 #include "RenderFrame.h"
 #include "Shading/InternalShader.h"
 #include "Temporal.h"
+
 #include "RayTracing/RayReflections.inl"
 
 namespace Kans
@@ -436,9 +439,7 @@ void main() {
             state.ReflectionResolveLayout = device->CreateBindGroupLayout(desc);
             for (unsigned i = 0; i < 3; ++i)
             {
-                const std::string shader =
-                    "#version 450\n#define SSR_STAGE " + std::to_string(i) + "\n" + SsrResolveShaderSource();
-                const auto& built = GetInternalComputeShaderData("SSR resolve stage " + std::to_string(i), shader);
+                const auto& built = Shaders::Ssr(i).Product();
                 if (auto* error = std::get_if<AssetError>(&built))
                     throw std::runtime_error(error->Message);
                 state.ReflectionResolvePipeline[i] =
@@ -593,8 +594,7 @@ void main() {
             sampler.Min = sampler.Mag = sampler.Mip = Filter::Nearest;
             sampler.MaxLod                          = 32;
             state.ReflectionSampler                 = device.CreateSampler(sampler);
-            const auto& source                      = SsrTraceShaderSource();
-            const auto& built                       = GetInternalComputeShaderData("SSR Hi-Z VNDF trace", source);
+            const auto& built                       = Shaders::Ssr(3).Product();
             if (auto* error = std::get_if<AssetError>(&built))
                 throw std::runtime_error(error->Message);
             state.ReflectionPipeline = device.CreateComputePipeline(
@@ -657,4 +657,16 @@ void main() {
         graph.ExportTexture(trace);
         return trace;
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Ssr {4, [](unsigned i) -> Shaders::Source {
+                                            if (i == 3)
+                                                return {"SSR Hi-Z VNDF trace", {}, {}, SsrTraceShaderSource()};
+                                            const std::string shader = "#version 450\n#define SSR_STAGE " +
+                                                                       std::to_string(i) + "\n" +
+                                                                       SsrResolveShaderSource();
+                                            return {"SSR resolve stage " + std::to_string(i), {}, {}, shader};
+                                        }};
+#endif
+
 } // namespace Kans

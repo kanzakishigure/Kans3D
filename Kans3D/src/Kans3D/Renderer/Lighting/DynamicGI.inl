@@ -1,11 +1,12 @@
 #include <random>
-#include "Kans3D/Renderer/OcclusionMap.h"
 #include <glm/gtc/matrix_transform.hpp>
+#include "Kans3D/Renderer/OcclusionMap.h"
 #include "Kans3D/Renderer/RenderFrame.h"
-#include "DynamicGIShaders.h"
-#include "ShadowMaps.h"
-#include "HitLights.h"
+#include "../RayTracing/RayVariants.h"
 #include "../Resource/FrameUploads.h"
+#include "DynamicGIShaders.h"
+#include "HitLights.h"
+#include "ShadowMaps.h"
 
 namespace Kans
 {
@@ -305,7 +306,7 @@ namespace Kans
               {World.Settings.DynamicGI.MaxRayDistance, std::clamp(cfg.Hysteresis, 0.f, s.AdaptingSky ? .6f : 1.f), std::cos(angle), std::sin(angle)},
               {n, limit, cfg.Bounces, reuse ? int(View.LightingUniforms->ShadowInfo.x) : 0}};
         auto sky = View.EnvironmentMaps.ProbeSky ? View.EnvironmentMaps.ProbeSky : View.EnvironmentMaps.RadianceMap;
-        auto run = [&](int index, const char* name, const char* body) {
+        auto run = [&](int index, const char* name) {
             bool                        trace = index < 8;
             std::vector<BindGroupEntry> entries {{5, work}, {6, s.Rays}, {43, atlas}};
             if (trace)
@@ -356,20 +357,6 @@ namespace Kans
                 layout.Entries.push_back({e.Slot, type});
             }
             auto& pipeline = s.Pipelines[index];
-            auto makeSource = [&] {
-                std::string source = "#version 460\n";
-                if (trace)
-                {
-                    if (reuse)
-                        source += "#define GI_MAPS\n";
-                    if (sky)
-                        source += "#define GI_SKY\n";
-                }
-                source += GIShaders::Common;
-                if (trace) source += GIShaders::HitLighting;
-                source += body;
-                return source;
-            };
             if (!pipeline)
             {
                 std::vector<Handle<BindGroupLayout>> layouts {device->CreateBindGroupLayout(layout)};
@@ -379,15 +366,14 @@ namespace Kans
                     pipeline = RayTracingScene::Layout({{}, layouts, sizeof(pc), name});
                 else
                 {
-                    auto source = makeSource();
-                    auto& built = GetInternalComputeShaderData(name, source);
+                    const auto& built = Shaders::ProbeUpdates(index - 8).Product();
                     if (auto error = std::get_if<AssetError>(&built))
                         throw std::runtime_error(error->Message);
                     pipeline = device->CreateComputePipeline(
                         {device->CreateShader(std::get<ShaderData>(built)), layouts, sizeof(pc), name});
                 }
             }
-            auto rt = trace ? scene->Trace(pipeline, RayTracingScene::TraceKind::Probe, makeSource) :
+            auto rt = trace ? scene->Trace(pipeline, RayTracingScene::TraceKind::Probe, uint32_t(reuse) | (uint32_t(bool(sky)) << 1)) :
                               RayTracingScene::TraceState {};
             if (trace)
             {
@@ -421,9 +407,9 @@ namespace Kans
                 },
                 true);
         };
-        run((reuse ? 4 : 0) + (sky ? 2 : 0) + (scene->m_Materials ? 1 : 0), "Dynamic GI trace", GIShaders::Trace);
-        run(8, "Dynamic GI blend", GIShaders::Blend);
-        run(9, "Dynamic GI relocate", GIShaders::Relocate);
+        run((reuse ? 4 : 0) + (sky ? 2 : 0) + (scene->m_Materials ? 1 : 0), "Dynamic GI trace");
+        run(8, "Dynamic GI blend");
+        run(9, "Dynamic GI relocate");
         size_t readSize = (s.StateBytes + (s.ShowSamples ? s.LightBytes + skyBytes : 0)) * count;
         s.ShowSamples   = false;
         auto read = reserve(&Transfers::States, readSize, BufferUsage::CopyDestination, MemoryUsage::Readback);
@@ -436,4 +422,19 @@ namespace Kans
             true);
         stats.CpuMilliseconds = RenderClockMilliseconds() - start;
     }
+    std::string ProbeShader(bool reuse, bool sky)
+    {
+        std::string source = "#version 460\n";
+        if (reuse)
+            source += "#define GI_MAPS\n";
+        if (sky)
+            source += "#define GI_SKY\n";
+        return source + GIShaders::Common + GIShaders::HitLighting + GIShaders::Trace;
+    }
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::ProbeUpdates {2, [](unsigned index) -> Shaders::Source {
+        return {"Dynamic GI", {}, {}, std::string("#version 460\n") + GIShaders::Common +
+                                      (index ? GIShaders::Relocate : GIShaders::Blend)};
+    }};
+#endif
 } // namespace Kans

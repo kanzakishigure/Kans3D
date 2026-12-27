@@ -2,6 +2,7 @@
 #include "FogInjection.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "Kans3D/VFX/VfxGpu.h"
 
 namespace Kans
@@ -174,7 +175,7 @@ struct SliceWork { uint x,y,width,height,end,z; };
 // 64 lanes, eight cells per lane. This also bounds the size of the flattened indirect dispatch.
 const uint CellsPerGroup=gl_WorkGroupSize.x*8u;
 )";
-        constexpr const char* Bounds    = R"(
+        constexpr const char*   BoundsSource = R"(
 layout(set=0,binding=7,std430) writeonly buffer Particles { ParticleWork particles[]; };
 layout(set=0,binding=8,std430) writeonly buffer Slices { SliceWork slices[]; };
 
@@ -439,10 +440,11 @@ void main(){
     imageStore(media,cell,min(imageLoad(media,cell)+value,vec4(60000)));
 }
 )";
-        Handle<ComputePipeline>
-        MakePipeline(Device& device, const Handle<BindGroupLayout>& layout, const char* name, const std::string& body)
+        Handle<ComputePipeline> MakePipeline(Device& device, const Handle<BindGroupLayout>& layout, unsigned index)
         {
-            auto result = GetInternalComputeShaderData(name, std::string("#version 450\n") + Common + body);
+            auto        source = Shaders::Injection(index);
+            const auto& name   = source.Label;
+            const auto& result = source.Product();
             if (auto e = std::get_if<AssetError>(&result))
                 throw std::runtime_error(e->Message);
             return device.CreateComputePipeline({device.CreateShader(std::get<ShaderData>(result)), {layout}, 0, name});
@@ -457,9 +459,8 @@ void main(){
                                                           {4, BindingType::StorageBuffer},
                                                           {5, BindingType::StorageTexture},
                                                           {6, BindingType::StorageTexture}}});
-            const auto bindings = std::string(ParticleInputs) + SumsBinding + InjectionImages;
-            state.Grid          = MakePipeline(device, state.Layout, "Fog density grid", bindings + Grid);
-            state.Resolve       = MakePipeline(device, state.Layout, "Fog particle resolve", bindings + Resolve);
+            state.Grid    = MakePipeline(device, state.Layout, 0);
+            state.Resolve = MakePipeline(device, state.Layout, 1);
         }
 
         void InitializeParticles(Device& device, FogInjectionState& state, bool diagnostics)
@@ -481,25 +482,16 @@ void main(){
                                                                       {4, BindingType::StorageBuffer},
                                                                       {7, BindingType::ReadOnlyStorageBuffer},
                                                                       {8, BindingType::ReadOnlyStorageBuffer}}});
-                state.Bounds         = MakePipeline(device,
-                                                    state.BoundsLayout,
-                                                    "Fog particle bounds",
-                                                    std::string(ParticleInputs) + WorkTypes + Bounds);
-                state.Schedule       = MakePipeline(
-                    device, state.ScheduleLayout, "Fog particle schedule", std::string(WorkTypes) + Schedule);
-                state.Splat = MakePipeline(
-                    device, state.SplatLayout, "Fog particle splat", std::string(SumsBinding) + WorkTypes + Splat);
+                state.Bounds         = MakePipeline(device, state.BoundsLayout, 2);
+                state.Schedule       = MakePipeline(device, state.ScheduleLayout, 3);
+                state.Splat          = MakePipeline(device, state.SplatLayout, 4);
             }
             if (diagnostics && !state.DiagnosticSplat)
             {
                 auto layout = state.SplatLayout->GetDesc();
                 layout.Entries.push_back({10, BindingType::StorageBuffer});
                 state.DiagnosticLayout = device.CreateBindGroupLayout(layout);
-                state.DiagnosticSplat =
-                    MakePipeline(device,
-                                 state.DiagnosticLayout,
-                                 "Fog particle splat diagnostics",
-                                 std::string(SumsBinding) + WorkTypes + "#define FOG_SPLAT_COUNTERS\n" + Splat);
+                state.DiagnosticSplat  = MakePipeline(device, state.DiagnosticLayout, 5);
             }
         }
 
@@ -685,4 +677,45 @@ void main(){
                 record(s, false);
         return injected;
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Injection {
+        6,
+        [](unsigned i) -> Shaders::Source {
+            const auto bindings = std::string(ParticleInputs) + SumsBinding + InjectionImages;
+            switch (i)
+            {
+                case 0:
+                    return {"Fog density grid", {}, {}, std::string("#version 450\n") + Common + bindings + Grid};
+                case 1:
+                    return {
+                        "Fog particle resolve", {}, {}, std::string("#version 450\n") + Common + bindings + Resolve};
+                case 2:
+                    return {"Fog particle bounds",
+                            {},
+                            {},
+                            std::string("#version 450\n") + Common + std::string(ParticleInputs) + WorkTypes +
+                                BoundsSource};
+                case 3:
+                    return {"Fog particle schedule",
+                            {},
+                            {},
+                            std::string("#version 450\n") + Common + std::string(WorkTypes) + Schedule};
+                case 4:
+                    return {"Fog particle splat",
+                            {},
+                            {},
+                            std::string("#version 450\n") + Common + std::string(SumsBinding) + WorkTypes + Splat};
+                case 5:
+                    return {"Fog particle splat diagnostics",
+                            {},
+                            {},
+                            std::string("#version 450\n") + Common + std::string(SumsBinding) + WorkTypes +
+                                "#define FOG_SPLAT_COUNTERS\n" + Splat};
+                default:
+                    throw std::out_of_range("Unknown fog injection stage");
+            }
+        }};
+#endif
+
 } // namespace Kans

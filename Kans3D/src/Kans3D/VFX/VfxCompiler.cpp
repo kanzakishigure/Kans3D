@@ -1,7 +1,5 @@
 #include "kspch.h"
-#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "VfxCompiler.h"
-#include "Kans3D/Core/Math/SurfaceSample.h"
 #include <iomanip>
 #include <mutex>
 #include <regex>
@@ -12,7 +10,11 @@
 #include <spirv_cross/spirv_cross.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
+#include "Kans3D/Asset/Runtime/ShaderCompileCounter.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
+#include "Kans3D/Core/Math/SurfaceSample.h"
+#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
 namespace Kans::Vfx
 {
@@ -267,6 +269,7 @@ namespace Kans::Vfx
             r.back().Hidden = true;
             return r;
         }
+#ifndef KANS_COOKED_PLAYER
         std::string                           GType(Type);
         void                                  SpecializeGridModule(Module&                                        m,
                                                                    const std::map<std::string, Input>&            inputs,
@@ -1154,7 +1157,9 @@ namespace Kans::Vfx
                                     p += replace.size();
                                 }
                             }
-                            if (Out.Target == SimTarget::GPU)
+                            if (Out.Target == SimTarget::GPU && GetShaderLibrary())
+                                Error(id, guid, output, "Custom GLSL compilation is disabled with a shader library");
+                            else if (Out.Target == SimTarget::GPU)
                             {
                                 auto        code    = i.Code;
                                 std::string prelude = ShaderText::Vfx_version_nlayout_local_size;
@@ -1179,6 +1184,7 @@ namespace Kans::Vfx
                                                       ShaderText::Vfx_Punctuation_5;
                                 shaderc::Compiler compiler;
                                 auto              compiled = ProfileShaderCompile("CustomGLSL", [&] {
+                                    ++ShaderCompilerCalls;
                                     return compiler.CompileGlslToSpv(prelude, shaderc_compute_shader, "CustomGLSL");
                                 });
                                 if (compiled.GetCompilationStatus() != shaderc_compilation_status_success)
@@ -1660,7 +1666,9 @@ namespace Kans::Vfx
             }
             return s + ShaderText::CloseParen;
         }
+#endif
     } // namespace
+#ifndef KANS_COOKED_PLAYER
     CompileResult Compile(const System&           system,
                           const EmitterResolver&  emitters,
                           const ModuleResolver&   modules,
@@ -2411,6 +2419,8 @@ namespace Kans::Vfx
                     if (p.Target == SimTarget::GPU)
                         try
                         {
+                            if (GetShaderLibrary())
+                                throw std::runtime_error("GPU program generation is disabled with a shader library");
                             GenerateGpuProgram(p, e.Attributes);
                         }
                         catch (const std::exception& ex)
@@ -2430,6 +2440,7 @@ namespace Kans::Vfx
                 emitter.NeedsShapes = ReadsShapes(emitter);
         return r;
     }
+#endif
     bool CanConvert(Type from, Type to)
     {
         return from == to || (from == Type::Float && (to == Type::Vec2 || to == Type::Vec3 || to == Type::Vec4));
@@ -2899,6 +2910,7 @@ namespace Kans::Vfx
         });
     }
     uint32_t CollisionGpuBinding(const Program& p) { return ForceFieldsGpuBinding(p) + (UsesForceFields(p) ? 1 : 0); }
+#ifndef KANS_COOKED_PLAYER
     void     GenerateGpuProgram(Program& p, const std::vector<Attribute>& attributes)
     {
         const auto attribute = [&](const std::string& n) -> const Attribute* {
@@ -3755,6 +3767,7 @@ namespace Kans::Vfx
             throw std::invalid_argument(result.Error);
         p.SpirV = std::move(result.Words);
     }
+#endif
     namespace
     {
         YAML::Node ProgramsNode(const std::map<Stage, Program>& programs)

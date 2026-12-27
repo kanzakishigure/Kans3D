@@ -203,13 +203,18 @@ kans_add_assimp()
 # Vulkan SDK — INTERFACE library bundling shaderc, spirv-cross, vulkan
 # ============================================================
 if(VULKAN_SDK_DIR)
+    add_library(kans_shader_compiler INTERFACE)
+    set(kans_with_shader_compiler "$<NOT:$<BOOL:$<TARGET_PROPERTY:KANS_COOKED_PLAYER>>>")
     if(WIN32)
         # Windows: use monolithic Vulkan SDK directory
         add_library(vulkan_sdk INTERFACE)
-        target_link_libraries(vulkan_sdk INTERFACE
+        target_link_libraries(kans_shader_compiler INTERFACE
             ${VULKAN_SDK_DIR}/Lib/shaderc_combined.lib
+            ${VULKAN_SDK_DIR}/Lib/spirv-cross-glsl.lib)
+        target_link_libraries(vulkan_sdk INTERFACE
+            "$<${kans_with_shader_compiler}:kans_shader_compiler>"
             ${VULKAN_SDK_DIR}/Lib/spirv-cross-core.lib
-            ${VULKAN_SDK_DIR}/Lib/spirv-cross-glsl.lib
+            "$<$<NOT:${kans_with_shader_compiler}>:${VULKAN_SDK_DIR}/Lib/SPIRV-Tools-opt$<$<CONFIG:Debug>:d>.lib>"
             ${VULKAN_SDK_DIR}/Lib/SPIRV-Tools$<$<CONFIG:Debug>:d>.lib
             ${VULKAN_SDK_DIR}/Lib/vulkan-1.lib
         )
@@ -243,11 +248,13 @@ if(VULKAN_SDK_DIR)
         find_path(SPIRV_TOOLS_INCLUDE_DIR spirv-tools/libspirv.h)
 
         add_library(vulkan_sdk INTERFACE)
-        target_link_libraries(vulkan_sdk INTERFACE
-            Vulkan::Vulkan
+        target_link_libraries(kans_shader_compiler INTERFACE
             ${SHADERC_LIBRARY}
             ${GLSLANG_LIBRARY}
-            ${SPIRV_CROSS_GLSL_LIB}
+            ${SPIRV_CROSS_GLSL_LIB})
+        target_link_libraries(vulkan_sdk INTERFACE
+            Vulkan::Vulkan
+            "$<${kans_with_shader_compiler}:kans_shader_compiler>"
             ${SPIRV_CROSS_CORE_LIB}
             ${SPIRV_TOOLS_OPT_LIB}
             ${SPIRV_TOOLS_LINK_LIB}

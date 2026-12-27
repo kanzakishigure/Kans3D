@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Passes/ToneMappingPass.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 namespace Kans
 {
     float ToneMappingPass::EffectiveExposure(float exposure)
@@ -72,17 +73,7 @@ namespace Kans
         // recorded grading LUT bake behind in the cache.
         if (!m_FillProgram)
         {
-            auto built = CreateInternalShader(device,
-                                              "Uniform inverse tone mapping fill",
-                                              R"(#version 450
-void main() {
-    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
-    gl_Position = vec4(p * 2 - 1, 0, 1);
-})",
-                                              R"(#version 450
-layout(set=0,binding=0) uniform sampler2D Value;
-layout(location=0) out vec4 Color;
-void main() { Color = texelFetch(Value, ivec2(0), 0); })");
+            auto built = Shaders::Fill().Create(device);
             if (auto* error = std::get_if<AssetError>(&built))
                 throw std::runtime_error(error->Message);
             m_FillProgram = std::get<Handle<RenderHardware::Shader>>(std::move(built));
@@ -119,17 +110,168 @@ void main() { Color = texelFetch(Value, ivec2(0), 0); })");
         commands.EndRendering();
     }
 
-    static const InternalShaderData& ToneShader(uint32_t samples, bool graded, bool autoExposure)
+    void ToneMappingPass::PreparePreviewShader() { Shaders::Tone(0).Product(); }
+
+    bool ToneMappingPass::PreparePreview(RenderHardware::Device& device)
     {
-        return GetInternalShaderData(
-            "ACES fitted + sRGB",
-            R"(#version 450
+        using RenderHardware::Format;
+        const auto toHDR     = PipelineFor(device, {Format::RGBA16Float}, 1, false, false, true);
+        const auto toDisplay = PipelineFor(device, {Format::RGBA8Unorm}, 1, false, false, true);
+        return toHDR && toDisplay;
+    }
+
+    RenderHardware::Handle<RenderHardware::Pipeline>
+    ToneMappingPass::PipelineFor(RenderHardware::Device&                    device,
+                                 const std::vector<RenderHardware::Format>& formats,
+                                 uint32_t                                   samples,
+                                 bool                                       graded,
+                                 bool                                       autoExposure,
+                                 bool                                       asynchronous)
+    {
+        using namespace RenderHardware;
+        auto& layout  = m_Layouts[graded][bool(autoExposure)];
+        auto& program = m_Programs[samples > 1][graded][bool(autoExposure)];
+        if (!program)
+        {
+            const auto& built = Shaders::Tone(4 * (samples > 1) + 2 * graded + autoExposure).Product();
+            if (auto* error = std::get_if<AssetError>(&built))
+                throw std::runtime_error(error->Message);
+            program = device.CreateShader(std::get<ShaderData>(built));
+            BindGroupLayoutDesc bindings {0,
+                                          {{0, BindingType::UniformBuffer}, {1, BindingType::CombinedTextureSampler}}};
+            if (graded)
+                bindings.Entries.push_back({2, BindingType::CombinedTextureSampler});
+            if (autoExposure)
+                bindings.Entries.push_back({3, BindingType::CombinedTextureSampler});
+            layout    = device.CreateBindGroupLayout(bindings);
+            m_Sampler = device.CreateSampler({});
+        }
+        auto& state = m_Pipelines[{formats, samples | (graded ? 0x80000000u : 0u) | (autoExposure ? 0x40000000u : 0u)}];
+        auto& pipeline = state.Ready;
+        if (state.Pending.valid())
+        {
+            if (asynchronous && state.Pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                return {};
+            auto ready = std::move(state.Pending);
+            pipeline   = ready.get();
+        }
+        if (!pipeline)
+        {
+            PipelineDesc desc;
+            desc.Program         = program;
+            desc.Samples         = samples;
+            desc.GroupLayouts    = {layout};
+            desc.ColorFormats    = formats;
+            desc.Rasterizer.Cull = CullMode::None;
+            desc.Blends.resize(formats.size());
+            // Secondary compatibility target is preserved, as with all material draws.
+            for (size_t i = 1; i < formats.size(); ++i)
+                desc.Blends[i].WriteMask = 0;
+            if (asynchronous)
+            {
+                state.Pending = device.CompilePipeline(desc);
+                return {};
+            }
+            pipeline = device.CreatePipeline(desc);
+        }
+        return pipeline;
+    }
+
+    void ToneMappingPass::RecordExtent(RenderHardware::Device&                                             device,
+                                       RenderHardware::CommandList&                                        commands,
+                                       const RenderHardware::Handle<RenderHardware::Texture>&              source,
+                                       const std::vector<RenderHardware::Handle<RenderHardware::Texture>>& targets,
+                                       float                                                               exposure,
+                                       bool                                                                inverse,
+                                       ToneMappingMode                                                     mode,
+                                       const ColorGradingSettings&                                         grading,
+                                       const RenderHardware::Handle<RenderHardware::Texture>&              userLut,
+                                       const RenderHardware::Handle<RenderHardware::Texture>&              autoExposure,
+                                       uint32_t                                                            width,
+                                       uint32_t                                                            height,
+                                       const RenderHardware::Handle<RenderHardware::Texture>&              gradingKey,
+                                       const LensSettings&                                                 lens,
+                                       uint32_t                                                            frameIndex)
+    {
+        using namespace RenderHardware;
+        const auto          samples = source->GetDesc().Samples;
+        const auto          lut     = m_Grading.Record(device, commands, gradingKey, grading, userLut);
+        const bool          graded  = bool(lut);
+        std::vector<Format> formats;
+        RenderingDesc       render;
+        for (const auto& target : targets)
+        {
+            formats.push_back(target->GetDesc().PixelFormat);
+            render.Colors.push_back({target, {}, LoadOp::Load});
+        }
+        auto        pipeline = PipelineFor(device, formats, samples, graded, bool(autoExposure), false);
+        const auto& layout   = pipeline->GetDesc().GroupLayouts.front();
+
+        const auto                     l = lens.Validated();
+        const auto&                    v = l.Vignette;
+        const auto&                    g = l.FilmGrain;
+        const std::array<glm::vec4, 5> settings {
+            {{EffectiveExposure(exposure),
+              inverse ? 1.f : 0.f,
+              float(mode),
+              g.Intensity > 0 ? float(frameIndex >> 24) : 0.f},
+             {float(width), float(height), v.Center},
+             {v.Intensity, std::max(v.Smoothness, .0001f), v.Roundness, l.ChromaticAberration.Intensity},
+             {v.Color, float(l.ChromaticAberration.Samples)},
+             {g.Intensity, g.Response, g.Size, g.Intensity > 0 ? float(frameIndex & 0xffffffu) : 0.f}}};
+        Handle<Buffer> buffer;
+        for (const auto& entry : m_Uniforms)
+            if (entry.first == settings)
+            {
+                buffer = entry.second;
+                break;
+            }
+        if (!buffer)
+        {
+            // Recycle only a snapshot no command list can still reference. This also
+            // avoids unbounded caching while an exposure slider changes every frame.
+            auto reusable = std::find_if(
+                m_Uniforms.begin(), m_Uniforms.end(), [](const auto& entry) { return entry.second.use_count() == 1; });
+            if (reusable == m_Uniforms.end())
+            {
+                m_Uniforms.emplace_back(
+                    settings, device.CreateBuffer({sizeof(settings), BufferUsage::Uniform, MemoryUsage::Upload}));
+                reusable = std::prev(m_Uniforms.end());
+            }
+            reusable->first = settings;
+            buffer          = reusable->second;
+            buffer->Write(0, &settings, sizeof(settings));
+        }
+        BindGroupDesc group;
+        group.Layout  = layout;
+        group.Entries = {{0, buffer}, {1, {}, 0, 0, source, m_Sampler}};
+        if (graded)
+            group.Entries.push_back({2, {}, 0, 0, lut, m_Sampler});
+        if (autoExposure)
+            group.Entries.push_back({3, {}, 0, 0, autoExposure, m_Sampler});
+        commands.BeginRendering(render);
+        commands.SetViewport({0, 0, float(width), float(height)});
+        commands.SetScissor({0, 0, width, height});
+        commands.BindPipeline(pipeline);
+        commands.BindGroup(device.CreateBindGroup(group));
+        commands.Draw(3);
+        commands.EndRendering();
+    }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Tone {
+        8,
+        [](unsigned i) -> Shaders::Source {
+            const bool graded = i & 2, autoExposure = i & 1, multisampled = i & 4;
+            return {
+                "ACES fitted + sRGB",
+                R"(#version 450
 void main() {
     vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
     gl_Position = vec4(p * 2 - 1, 0, 1);
 })",
-            [&] {
-                std::string fragment = R"(#version 450
+                [&] {
+                    std::string fragment = R"(#version 450
 layout(set=0,binding=0,std140) uniform Parameters { vec4 Settings, Geometry, Vignette, FilterColor, Grain; } p;
 layout(set=0,binding=1) uniform sampler2D InputColor;
 layout(location=0) out vec4 Color;
@@ -242,188 +384,58 @@ void main() {
         }
     }
 })";
-                if (graded)
-                {
-                    auto at = fragment.find("vec3 encodeSRGB");
-                    fragment.insert(at, R"(layout(set=0,binding=2) uniform sampler3D GradingLut;
+                    if (graded)
+                    {
+                        auto at = fragment.find("vec3 encodeSRGB");
+                        fragment.insert(at, R"(layout(set=0,binding=2) uniform sampler3D GradingLut;
 vec3 grade(vec3 c) {
     vec3 uv=clamp((log2(max(c,vec3(exp2(-12.))))+12.)/24.,0,1);
     return exp2(texture(GradingLut,uv*(31./32.)+.5/32.).rgb*24.-12.);
 }
 )");
-                    at = fragment.find("vec3 tonemap(vec3 x) {");
-                    fragment.insert(at + std::string("vec3 tonemap(vec3 x) {").size(), "x=grade(x);\n");
-                    at = fragment.find("if (p.Settings.z == 1.0)");
-                    fragment.replace(at, std::string("if (p.Settings.z == 1.0)").size(), "if (false)");
-                    at = fragment.find("if (p.Settings.z >= 2.)");
-                    fragment.replace(at, std::string("if (p.Settings.z >= 2.)").size(), "if (true)");
-                }
-                if (autoExposure)
-                {
-                    auto at = fragment.find("vec3 encodeSRGB");
-                    fragment.insert(at,
-                                    "layout(set=0,binding=3) uniform sampler2D AutoExposure;\nfloat "
-                                    "exposure(){return texelFetch(AutoExposure,ivec2(0),0).r;}\n");
-                    for (size_t index = 0; (index = fragment.find("p.Settings.x", index)) != std::string::npos;
-                         index += 10)
-                        fragment.replace(index, 12, "exposure()");
-                }
-                if (samples > 1)
-                {
-                    fragment.insert(fragment.find('\n') + 1, "#define MULTISAMPLE\n");
-                    auto at = fragment.find("uniform sampler2D InputColor;");
-                    fragment.replace(
-                        at, std::string("uniform sampler2D InputColor;").size(), "uniform sampler2DMS InputColor;");
-                    at = fragment.find("ivec2(gl_FragCoord.xy), 0");
-                    fragment.replace(
-                        at, std::string("ivec2(gl_FragCoord.xy), 0").size(), "ivec2(gl_FragCoord.xy), gl_SampleID");
-                }
-                return fragment;
-            }());
-    }
+                        at = fragment.find("vec3 tonemap(vec3 x) {");
+                        fragment.insert(at + std::string("vec3 tonemap(vec3 x) {").size(), "x=grade(x);\n");
+                        at = fragment.find("if (p.Settings.z == 1.0)");
+                        fragment.replace(at, std::string("if (p.Settings.z == 1.0)").size(), "if (false)");
+                        at = fragment.find("if (p.Settings.z >= 2.)");
+                        fragment.replace(at, std::string("if (p.Settings.z >= 2.)").size(), "if (true)");
+                    }
+                    if (autoExposure)
+                    {
+                        auto at = fragment.find("vec3 encodeSRGB");
+                        fragment.insert(at,
+                                        "layout(set=0,binding=3) uniform sampler2D AutoExposure;\nfloat "
+                                        "exposure(){return texelFetch(AutoExposure,ivec2(0),0).r;}\n");
+                        for (size_t index = 0; (index = fragment.find("p.Settings.x", index)) != std::string::npos;
+                             index += 10)
+                            fragment.replace(index, 12, "exposure()");
+                    }
+                    if (multisampled)
+                    {
+                        fragment.insert(fragment.find('\n') + 1, "#define MULTISAMPLE\n");
+                        auto at = fragment.find("uniform sampler2D InputColor;");
+                        fragment.replace(
+                            at, std::string("uniform sampler2D InputColor;").size(), "uniform sampler2DMS InputColor;");
+                        at = fragment.find("ivec2(gl_FragCoord.xy), 0");
+                        fragment.replace(
+                            at, std::string("ivec2(gl_FragCoord.xy), 0").size(), "ivec2(gl_FragCoord.xy), gl_SampleID");
+                    }
+                    return fragment;
+                }()};
+        }};
 
-    void ToneMappingPass::PreparePreviewShader() { ToneShader(1, false, false); }
+    const Shaders::Family Shaders::Fill {1, [](unsigned) -> Shaders::Source {
+                                             return {"Uniform inverse tone mapping fill",
+                                                     R"(#version 450
+void main() {
+    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    gl_Position = vec4(p * 2 - 1, 0, 1);
+})",
+                                                     R"(#version 450
+layout(set=0,binding=0) uniform sampler2D Value;
+layout(location=0) out vec4 Color;
+void main() { Color = texelFetch(Value, ivec2(0), 0); })"};
+                                         }};
+#endif
 
-    bool ToneMappingPass::PreparePreview(RenderHardware::Device& device)
-    {
-        using RenderHardware::Format;
-        const auto toHDR     = PipelineFor(device, {Format::RGBA16Float}, 1, false, false, true);
-        const auto toDisplay = PipelineFor(device, {Format::RGBA8Unorm}, 1, false, false, true);
-        return toHDR && toDisplay;
-    }
-
-    RenderHardware::Handle<RenderHardware::Pipeline>
-    ToneMappingPass::PipelineFor(RenderHardware::Device&                    device,
-                                 const std::vector<RenderHardware::Format>& formats,
-                                 uint32_t                                   samples,
-                                 bool                                       graded,
-                                 bool                                       autoExposure,
-                                 bool                                       asynchronous)
-    {
-        using namespace RenderHardware;
-        auto& layout  = m_Layouts[graded][bool(autoExposure)];
-        auto& program = m_Programs[samples > 1][graded][bool(autoExposure)];
-        if (!program)
-        {
-            const auto& built = ToneShader(samples, graded, autoExposure);
-            if (auto* error = std::get_if<AssetError>(&built))
-                throw std::runtime_error(error->Message);
-            program = device.CreateShader(std::get<ShaderData>(built));
-            BindGroupLayoutDesc bindings {0,
-                                          {{0, BindingType::UniformBuffer}, {1, BindingType::CombinedTextureSampler}}};
-            if (graded)
-                bindings.Entries.push_back({2, BindingType::CombinedTextureSampler});
-            if (autoExposure)
-                bindings.Entries.push_back({3, BindingType::CombinedTextureSampler});
-            layout    = device.CreateBindGroupLayout(bindings);
-            m_Sampler = device.CreateSampler({});
-        }
-        auto& state = m_Pipelines[{formats, samples | (graded ? 0x80000000u : 0u) | (autoExposure ? 0x40000000u : 0u)}];
-        auto& pipeline = state.Ready;
-        if (state.Pending.valid())
-        {
-            if (asynchronous && state.Pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-                return {};
-            auto ready = std::move(state.Pending);
-            pipeline   = ready.get();
-        }
-        if (!pipeline)
-        {
-            PipelineDesc desc;
-            desc.Program         = program;
-            desc.Samples         = samples;
-            desc.GroupLayouts    = {layout};
-            desc.ColorFormats    = formats;
-            desc.Rasterizer.Cull = CullMode::None;
-            desc.Blends.resize(formats.size());
-            // Secondary compatibility target is preserved, as with all material draws.
-            for (size_t i = 1; i < formats.size(); ++i)
-                desc.Blends[i].WriteMask = 0;
-            if (asynchronous)
-            {
-                state.Pending = device.CompilePipeline(desc);
-                return {};
-            }
-            pipeline = device.CreatePipeline(desc);
-        }
-        return pipeline;
-    }
-
-    void ToneMappingPass::RecordExtent(RenderHardware::Device&                                             device,
-                                       RenderHardware::CommandList&                                        commands,
-                                       const RenderHardware::Handle<RenderHardware::Texture>&              source,
-                                       const std::vector<RenderHardware::Handle<RenderHardware::Texture>>& targets,
-                                       float                                                               exposure,
-                                       bool                                                                inverse,
-                                       ToneMappingMode                                                     mode,
-                                       const ColorGradingSettings&                                         grading,
-                                       const RenderHardware::Handle<RenderHardware::Texture>&              userLut,
-                                       const RenderHardware::Handle<RenderHardware::Texture>&              autoExposure,
-                                       uint32_t                                                            width,
-                                       uint32_t                                                            height,
-                                       const RenderHardware::Handle<RenderHardware::Texture>&              gradingKey,
-                                       const LensSettings&                                                 lens,
-                                       uint32_t                                                            frameIndex)
-    {
-        using namespace RenderHardware;
-        const auto          samples = source->GetDesc().Samples;
-        const auto          lut     = m_Grading.Record(device, commands, gradingKey, grading, userLut);
-        const bool          graded  = bool(lut);
-        std::vector<Format> formats;
-        RenderingDesc       render;
-        for (const auto& target : targets)
-        {
-            formats.push_back(target->GetDesc().PixelFormat);
-            render.Colors.push_back({target, {}, LoadOp::Load});
-        }
-        auto        pipeline = PipelineFor(device, formats, samples, graded, bool(autoExposure), false);
-        const auto& layout   = pipeline->GetDesc().GroupLayouts.front();
-
-        const auto                     l = lens.Validated();
-        const auto&                    v = l.Vignette;
-        const auto&                    g = l.FilmGrain;
-        const std::array<glm::vec4, 5> settings {
-            {{EffectiveExposure(exposure), inverse ? 1.f : 0.f, float(mode), g.Intensity > 0 ? float(frameIndex >> 24) : 0.f},
-             {float(width), float(height), v.Center},
-             {v.Intensity, std::max(v.Smoothness, .0001f), v.Roundness, l.ChromaticAberration.Intensity},
-             {v.Color, float(l.ChromaticAberration.Samples)},
-             {g.Intensity, g.Response, g.Size, g.Intensity > 0 ? float(frameIndex & 0xffffffu) : 0.f}}};
-        Handle<Buffer> buffer;
-        for (const auto& entry : m_Uniforms)
-            if (entry.first == settings)
-            {
-                buffer = entry.second;
-                break;
-            }
-        if (!buffer)
-        {
-            // Recycle only a snapshot no command list can still reference. This also
-            // avoids unbounded caching while an exposure slider changes every frame.
-            auto reusable = std::find_if(
-                m_Uniforms.begin(), m_Uniforms.end(), [](const auto& entry) { return entry.second.use_count() == 1; });
-            if (reusable == m_Uniforms.end())
-            {
-                m_Uniforms.emplace_back(
-                    settings, device.CreateBuffer({sizeof(settings), BufferUsage::Uniform, MemoryUsage::Upload}));
-                reusable = std::prev(m_Uniforms.end());
-            }
-            reusable->first = settings;
-            buffer          = reusable->second;
-            buffer->Write(0, &settings, sizeof(settings));
-        }
-        BindGroupDesc group;
-        group.Layout  = layout;
-        group.Entries = {{0, buffer}, {1, {}, 0, 0, source, m_Sampler}};
-        if (graded)
-            group.Entries.push_back({2, {}, 0, 0, lut, m_Sampler});
-        if (autoExposure)
-            group.Entries.push_back({3, {}, 0, 0, autoExposure, m_Sampler});
-        commands.BeginRendering(render);
-        commands.SetViewport({0, 0, float(width), float(height)});
-        commands.SetScissor({0, 0, width, height});
-        commands.BindPipeline(pipeline);
-        commands.BindGroup(device.CreateBindGroup(group));
-        commands.Draw(3);
-        commands.EndRendering();
-    }
 } // namespace Kans

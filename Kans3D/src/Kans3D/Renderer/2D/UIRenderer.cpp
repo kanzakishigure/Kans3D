@@ -3,6 +3,8 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/UI/StringTable.h"
 #include "Kans3D/UI/UICaret.h"
 namespace Kans
@@ -553,6 +555,8 @@ void main() {
             if (pictured && (w.Material().IsValid() || (preview && preview->Shader)) && w.Size.x > 0 && w.Size.y > 0)
             {
                 draw = resolve(w);
+                if (!draw && GetShaderLibrary())
+                    return;
                 if (draw)
                     g.Pictures.insert(g.Pictures.end(), draw->Textures.begin(), draw->Textures.end());
             }
@@ -959,7 +963,7 @@ void main() {
                                                                         {1, RH::BindingType::CombinedTextureSampler},
                                                                         {2, RH::BindingType::CombinedTextureSampler}}});
                                RH::PipelineDesc pipeline;
-                               pipeline.Program = m_Renderer.GetInternalProgram("UI blur", BlurVertex, BlurFragment);
+                               pipeline.Program         = Shaders::UIBlur().Program(m_Renderer);
                                pipeline.GroupLayouts    = {m_BlurLayout};
                                pipeline.ColorFormats    = {target.Colors.front().Target->GetDesc().PixelFormat};
                                pipeline.Rasterizer.Cull = RH::CullMode::None;
@@ -1000,6 +1004,44 @@ void main() {
         projection[3][1] = -1;
         return projection;
     }
+    void
+    UIRenderer::ConfigurePipeline(RH::PipelineDesc& p, bool screen, bool doubleSided, bool alwaysOnTop, bool material)
+    {
+        p.VertexBindings  = {{0, sizeof(Vertex), false}};
+        p.Attributes      = {{0, 0, offsetof(Vertex, Position), RH::VertexFormat::Float2},
+                             {1, 0, offsetof(Vertex, UV), RH::VertexFormat::Float2},
+                             {2, 0, offsetof(Vertex, Color), RH::VertexFormat::Float4},
+                             {3, 0, offsetof(Vertex, UVBounds), RH::VertexFormat::Float4},
+                             {4, 0, offsetof(Vertex, Metrics), RH::VertexFormat::Float4},
+                             {5, 0, offsetof(Vertex, Outline), RH::VertexFormat::Float4},
+                             {6, 0, offsetof(Vertex, Shadow), RH::VertexFormat::Float4},
+                             {7, 0, offsetof(Vertex, Effects), RH::VertexFormat::Float4}};
+        p.Rasterizer.Cull = doubleSided || screen ? RH::CullMode::None : RH::CullMode::Back;
+        // Canvas +Y points down; mapping it to a world canvas reverses triangle winding.
+        p.Rasterizer.Front = RH::FrontFace::Clockwise;
+        p.DepthStencil.DepthTest    = !screen && !alwaysOnTop;
+        p.DepthStencil.DepthWrite   = false;
+        p.DepthStencil.DepthCompare = RH::CompareOp::LessEqual;
+        p.Blends.resize(p.ColorFormats.size());
+        for (auto& b : p.Blends)
+        {
+            b.Enabled          = true;
+            b.SourceColor      = RH::BlendFactor::SourceAlpha;
+            b.DestinationColor = RH::BlendFactor::OneMinusSourceAlpha;
+            b.SourceAlpha      = RH::BlendFactor::One;
+            b.DestinationAlpha = RH::BlendFactor::OneMinusSourceAlpha;
+        }
+        for (size_t i = 0; i < p.ColorFormats.size(); ++i)
+            if (p.ColorFormats[i] == RH::Format::RG8Unorm)
+                p.Blends[i].WriteMask = 0;
+        if (material)
+        {
+            p.VertexBindings.push_back({1, 5 * sizeof(float), false});
+            p.Attributes.push_back({8, 1, 0, RH::VertexFormat::Float4});
+            p.Attributes.push_back({9, 1, 16, RH::VertexFormat::Float});
+        }
+    }
+
     void UIRenderer::Draw(RH::CommandList&         commands,
                           const ViewUI&            ui,
                           const glm::mat4&         projection,
@@ -1017,41 +1059,14 @@ void main() {
             m_Layout = device->CreateBindGroupLayout(
                 {0, {{0, RH::BindingType::UniformBuffer}, {1, RH::BindingType::CombinedTextureSampler}}});
         RH::PipelineDesc p;
-        p.Program         = m_Renderer.GetInternalProgram("UI", ShaderText::UIVertex, ShaderText::UIFragment);
+        p.Program         = Shaders::UI().Program(m_Renderer);
         p.GroupLayouts    = {m_Layout};
-        p.VertexBindings  = {{0, sizeof(Vertex), false}};
-        p.Attributes      = {{0, 0, offsetof(Vertex, Position), RH::VertexFormat::Float2},
-                             {1, 0, offsetof(Vertex, UV), RH::VertexFormat::Float2},
-                             {2, 0, offsetof(Vertex, Color), RH::VertexFormat::Float4},
-                             {3, 0, offsetof(Vertex, UVBounds), RH::VertexFormat::Float4},
-                             {4, 0, offsetof(Vertex, Metrics), RH::VertexFormat::Float4},
-                             {5, 0, offsetof(Vertex, Outline), RH::VertexFormat::Float4},
-                             {6, 0, offsetof(Vertex, Shadow), RH::VertexFormat::Float4},
-                             {7, 0, offsetof(Vertex, Effects), RH::VertexFormat::Float4}};
-        p.Rasterizer.Cull = ui.DoubleSided || ui.Screen ? RH::CullMode::None : RH::CullMode::Back;
-        // Canvas +Y points down; mapping it to a world canvas reverses triangle winding.
-        p.Rasterizer.Front = RH::FrontFace::Clockwise;
-        p.HasDepthStencil  = bool(target.Depth.Target);
+        p.HasDepthStencil = bool(target.Depth.Target);
         if (p.HasDepthStencil)
             p.DepthStencilFormat = target.Depth.Target->GetDesc().PixelFormat;
-        p.DepthStencil.DepthTest    = !ui.Screen && !ui.AlwaysOnTop;
-        p.DepthStencil.DepthWrite   = false;
-        p.DepthStencil.DepthCompare = RH::CompareOp::LessEqual;
         for (auto& color : target.Colors)
             p.ColorFormats.push_back(color.Target->GetDesc().PixelFormat);
-        p.Samples = target.Colors[0].Target->GetDesc().Samples;
-        p.Blends.resize(p.ColorFormats.size());
-        for (auto& b : p.Blends)
-        {
-            b.Enabled          = true;
-            b.SourceColor      = RH::BlendFactor::SourceAlpha;
-            b.DestinationColor = RH::BlendFactor::OneMinusSourceAlpha;
-            b.SourceAlpha      = RH::BlendFactor::One;
-            b.DestinationAlpha = RH::BlendFactor::OneMinusSourceAlpha;
-        }
-        for (size_t i = 0; i < p.ColorFormats.size(); ++i)
-            if (p.ColorFormats[i] == RH::Format::RG8Unorm)
-                p.Blends[i].WriteMask = 0;
+        p.Samples                      = target.Colors[0].Target->GetDesc().Samples;
         const auto             builtin = p.Program;
         RH::Handle<RH::Shader> bound;
         if (g.MaterialVertices)
@@ -1065,15 +1080,9 @@ void main() {
             if (p.Program != bound)
             {
                 p.GroupLayouts = {b.Draw ? b.Draw->Engine : m_Layout};
-                p.VertexBindings.resize(1);
-                p.Attributes.resize(8);
                 if (b.Draw)
-                {
                     p.GroupLayouts.push_back(b.Draw->Material);
-                    p.VertexBindings.push_back({1, 5 * sizeof(float), false});
-                    p.Attributes.push_back({8, 1, 0, RH::VertexFormat::Float4});
-                    p.Attributes.push_back({9, 1, 16, RH::VertexFormat::Float});
-                }
+                ConfigurePipeline(p, ui.Screen, ui.DoubleSided, ui.AlwaysOnTop, bool(b.Draw));
                 commands.BindPipeline(m_Renderer.CachedPipeline(p));
                 bound = p.Program;
             }
@@ -1115,4 +1124,15 @@ void main() {
             }
         return out;
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::UI {1, [](unsigned) -> Shaders::Source {
+                                           return {"UI", ShaderText::UIVertex, ShaderText::UIFragment};
+                                       }};
+
+    const Shaders::Family Shaders::UIBlur {1, [](unsigned) -> Shaders::Source {
+                                               return {"UI blur", BlurVertex, BlurFragment};
+                                           }};
+#endif
+
 } // namespace Kans

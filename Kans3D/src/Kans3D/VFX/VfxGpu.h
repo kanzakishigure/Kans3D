@@ -3,6 +3,11 @@
 #include "VfxWorld.h"
 namespace Kans::Vfx
 {
+    struct BoundsVariant
+    {
+        std::string Key, Source;
+    };
+    BoundsVariant BoundsShader(const CompiledEmitter& compiled);
     struct FieldGpuStorage
     {
         struct Slot

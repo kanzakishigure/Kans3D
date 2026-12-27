@@ -40,6 +40,12 @@ namespace Kans::Player
                     throw std::invalid_argument("Choose one project");
                 result.Project = fs::u8path(key == "--project" ? value() : key);
             }
+            else if (key == "--shader-library")
+            {
+                if (!result.ShaderLibraryFile.empty())
+                    throw std::invalid_argument("Choose one shader library");
+                result.ShaderLibraryFile = fs::u8path(value());
+            }
             else if (key == "--profile")
                 result.Profile = true;
             else if (key == "--scene")

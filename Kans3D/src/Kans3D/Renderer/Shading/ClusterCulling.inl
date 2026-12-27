@@ -1,6 +1,7 @@
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "../RenderFrame.h"
-#include "FrameDeformation.h"
 #include "ClusterInspection.h"
+#include "FrameDeformation.h"
 #include "MaterialPass.h"
 
 namespace Kans
@@ -623,16 +624,7 @@ void main(){
                 uses.push_back({f.Args, GraphAccess::IndirectRead});
             if (!pipeline)
             {
-                auto        source = std::string("#version 450\n") +
-                                     (hiz       ? "#define HIZ\n" :
-                                      kind == 4 ? "#define INSTANCE\n" :
-                                                  "") +
-                                     Common +
-                                     (kind == 4 ? "" :
-                                      kind == 3 ? Refit :
-                                      kind == 2 ? Expand :
-                                                  Cull);
-                const auto& shader = GetInternalComputeShaderData(name, source);
+                const auto& shader = Shaders::ClusterCull(kind).Product();
                 if (auto error = std::get_if<AssetError>(&shader))
                     throw std::runtime_error(error->Message);
                 pipeline = device->CreateComputePipeline({device->CreateShader(std::get<ShaderData>(shader)),
@@ -866,4 +858,24 @@ void main(){
         uses.push_back({Clusters->Indices, GraphAccess::IndexRead});
         uses.push_back({Clusters->Matrices, GraphAccess::VertexRead});
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::ClusterCull {5, [](unsigned i) -> Shaders::Source {
+                                                    using namespace ClusterDetail;
+                                                    const unsigned kind   = i;
+                                                    const bool     hiz    = i == 1;
+                                                    auto           source = std::string("#version 450\n") +
+                                                                            (hiz       ? "#define HIZ\n" :
+                                                                             kind == 4 ? "#define INSTANCE\n" :
+                                                                                         "") +
+                                                                            Common +
+                                                                            (kind == 4 ? "" :
+                                                                             kind == 3 ? Refit :
+                                                                             kind == 2 ? Expand :
+                                                                                         Cull);
+
+                                                    return {"Cluster culling", {}, {}, std::move(source)};
+                                                }};
+#endif
+
 } // namespace Kans

@@ -1,10 +1,11 @@
 #include "kspch.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Lighting/DynamicGI.h"
+#include "RayTracing/RayAO.h"
+#include "RayTracing/RayTracingScene.h"
 #include "RenderFrame.h"
 #include "Shading/InternalShader.h"
 #include "Temporal.h"
-#include "RayTracing/RayTracingScene.h"
-#include "RayTracing/RayAO.h"
-#include "Lighting/DynamicGI.h"
 namespace Kans
 {
     void RenderFrame::BuildGtao(RenderGraph& graph)
@@ -195,12 +196,7 @@ namespace Kans
                         }
                         else
                         {
-                            std::string source = "#version 460\n";
-                            if (settings.BentNormals)
-                                source += "#define BENT\n";
-                            source += RayAOShaders::Common;
-                            source += RayAOShaders::Pass[i];
-                            const auto& built = GetInternalComputeShaderData(name, source);
+                            const auto& built = Shaders::RayAO(i - 1 + 2 * settings.BentNormals).Product();
                             if (auto error = std::get_if<AssetError>(&built))
                                 throw std::runtime_error(error->Message);
                             pipeline = device->CreateComputePipeline(
@@ -213,10 +209,7 @@ namespace Kans
                     lease->CacheGroup(std::string(bytes), bindings);
                 }
                 auto rt =
-                    i ? RayTracingScene::TraceState {} : scene->Trace(pipeline, RayTracingScene::TraceKind::AO, [&] {
-                        return std::string(settings.BentNormals ? "#define BENT\n" : "") + RayAOShaders::Common +
-                               RayAOShaders::Pass[0];
-                    });
+                    i ? RayTracingScene::TraceState {} : scene->Trace(pipeline, RayTracingScene::TraceKind::AO, settings.BentNormals);
                 if (!i)
                 {
                     state.PendingAO = scene->ProvisionalMaterials(pipeline, RayTracingScene::TraceKind::AO, rt);
@@ -262,8 +255,95 @@ namespace Kans
                                                              {4, BindingType::CombinedTextureSampler},
                                                              {5, BindingType::CombinedTextureSampler},
                                                              {6, BindingType::StorageTexture}}});
-            const std::string                common = std::string("#version 450\n") +
-                (settings.BentNormals ? "#define BENT\n" : "") + R"(
+            for (unsigned i = 0; i < 2; ++i)
+            {
+                const auto& built = Shaders::Gtao(i + 2 * settings.BentNormals).Product();
+                if (auto* error = std::get_if<AssetError>(&built))
+                    throw std::runtime_error(error->Message);
+                state.AOPipeline[i] = device->CreateComputePipeline(
+                    {device->CreateShader(std::get<ShaderData>(built)), {state.AOLayout}, 0, "GTAO"});
+            }
+        }
+        struct Parameters
+        {
+            glm::mat4 InverseProjection, View, InverseView, PreviousView;
+            glm::vec4 Search, Shape, Temporal;
+        };
+        const bool taa   = View.EffectiveAA == AntiAliasing::TAA;
+        const auto phase = GtaoSample(state.AOFrame, 0, 0, settings).x * settings.Slices / glm::pi<float>();
+        Parameters p {glm::inverse(SceneProjection()),
+                      View.Scene.sceneCamera.viewMatrix,
+                      glm::inverse(View.Scene.sceneCamera.viewMatrix),
+                      state.AOPreviousView,
+                      {settings.Radius, settings.Slices, settings.Steps, 0},
+                      {settings.Intensity, settings.Power, settings.Falloff, settings.Thickness},
+                      {phase, !taa && state.AOValid && !state.Reset && settings == state.AOSettings ? 1.f : 0.f, 0, 0}};
+        auto       uniform = device->CreateBuffer({sizeof(p), BufferUsage::Uniform, MemoryUsage::Upload});
+        uniform->Write(0, &p, sizeof(p));
+        auto previous = state.AOHistory[state.AOFrame % 2], result = state.AOHistory[(state.AOFrame + 1) % 2];
+        AmbientOcclusion = result;
+        const auto depth = Output.GetDepth(), normal = Output.GetNormalRoughness();
+        // TAA accumulates AO as part of the final shading. Its velocity can be produced after Main.
+        const auto velocity = taa ? depth : Output.GetVelocity();
+        for (unsigned i = 0; i < 2; ++i)
+        {
+            const auto                                           output = i ? result : state.AORaw;
+            std::vector<GraphUse>                                uses;
+            const std::array<Handle<RenderHardware::Texture>, 5> inputs {
+                depth, normal, state.AORaw, previous, velocity};
+            // The horizon pipeline only reads depth and normals.
+            auto bound = inputs;
+            if (!i)
+                bound[2] = bound[3] = bound[4] = depth;
+            for (auto& image : bound)
+            {
+                auto id = graph.ImportTexture("GTAO input", image);
+                if (std::none_of(uses.begin(), uses.end(), [&](auto u) { return u.Texture == id; }))
+                    uses.push_back({id, GraphAccess::SampledRead});
+            }
+            const auto out = graph.ImportTexture(i ? "GTAO filtered" : "GTAO raw", output);
+            uses.push_back({out, GraphAccess::StorageWrite});
+            graph.ExportTexture(out);
+            auto       layout   = state.AOLayout;
+            auto       pipeline = state.AOPipeline[i];
+            auto       sampler  = state.AOSampler;
+            const auto pass     = graph.AddPass(i ? "GTAO depth-aware denoise and temporal" : "GTAO horizon search",
+                                                uses,
+                                                [uniform, bound, output, layout, pipeline, sampler, size](auto& c) {
+                                                BindGroupDesc group;
+                                                group.Layout = layout;
+                                                group.Entries.push_back({0, uniform});
+                                                for (unsigned j = 0; j < bound.size(); ++j)
+                                                    group.Entries.push_back({j + 1, {}, 0, 0, bound[j], sampler});
+                                                group.Entries.push_back({6, {}, 0, 0, output});
+                                                group.Entries.back().Subresource = TextureSubresource {};
+                                                c.Commands.BindComputePipeline(pipeline);
+                                                c.Commands.BindGroup(c.Device.CreateBindGroup(group));
+                                                c.Commands.Dispatch((size.x + 7) / 8, (size.y + 7) / 8);
+                                                });
+            if (pass)
+                graph.OrderAfter(pass, pass - 1);
+        }
+        state.AOSettings     = settings;
+        state.AOValid        = true;
+        state.AOPreviousView = View.Scene.sceneCamera.viewMatrix;
+        ++state.AOFrame;
+    }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::RayAO {4, [](unsigned i) -> Shaders::Source {
+                                              std::string source = "#version 460\n";
+                                              if (i >= 2)
+                                                  source += "#define BENT\n";
+                                              source += RayAOShaders::Common;
+                                              source += RayAOShaders::Pass[1 + i % 2];
+                                              return {"Ray ambient occlusion", {}, {}, std::move(source)};
+                                          }};
+
+    const Shaders::Family Shaders::Gtao {
+        4,
+        [](unsigned i) -> Shaders::Source {
+            const std::string common = std::string("#version 450\n") + (i >= 2 ? "#define BENT\n" : "") + R"(
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0,std140) uniform Params {
     mat4 inverseProjection; mat4 view; mat4 inverseView; mat4 previousView;
@@ -402,79 +482,8 @@ void main() {
     }
     imageStore(Result,id,vec4(ao,center.g,encodeBent(bent)));
 })"};
-            for (unsigned i = 0; i < 2; ++i)
-            {
-                const auto& built = GetInternalComputeShaderData(i ? "GTAO denoise temporal" : "GTAO horizon search",
-                                                                 common + bodies[i]);
-                if (auto* error = std::get_if<AssetError>(&built))
-                    throw std::runtime_error(error->Message);
-                state.AOPipeline[i] = device->CreateComputePipeline(
-                    {device->CreateShader(std::get<ShaderData>(built)), {state.AOLayout}, 0, "GTAO"});
-            }
-        }
-        struct Parameters
-        {
-            glm::mat4 InverseProjection, View, InverseView, PreviousView;
-            glm::vec4 Search, Shape, Temporal;
-        };
-        const bool taa   = View.EffectiveAA == AntiAliasing::TAA;
-        const auto phase = GtaoSample(state.AOFrame, 0, 0, settings).x * settings.Slices / glm::pi<float>();
-        Parameters p {glm::inverse(SceneProjection()),
-                      View.Scene.sceneCamera.viewMatrix,
-                      glm::inverse(View.Scene.sceneCamera.viewMatrix),
-                      state.AOPreviousView,
-                      {settings.Radius, settings.Slices, settings.Steps, 0},
-                      {settings.Intensity, settings.Power, settings.Falloff, settings.Thickness},
-                      {phase, !taa && state.AOValid && !state.Reset && settings == state.AOSettings ? 1.f : 0.f, 0, 0}};
-        auto       uniform = device->CreateBuffer({sizeof(p), BufferUsage::Uniform, MemoryUsage::Upload});
-        uniform->Write(0, &p, sizeof(p));
-        auto previous = state.AOHistory[state.AOFrame % 2], result = state.AOHistory[(state.AOFrame + 1) % 2];
-        AmbientOcclusion = result;
-        const auto depth = Output.GetDepth(), normal = Output.GetNormalRoughness();
-        // TAA accumulates AO as part of the final shading. Its velocity can be produced after Main.
-        const auto velocity = taa ? depth : Output.GetVelocity();
-        for (unsigned i = 0; i < 2; ++i)
-        {
-            const auto                                           output = i ? result : state.AORaw;
-            std::vector<GraphUse>                                uses;
-            const std::array<Handle<RenderHardware::Texture>, 5> inputs {
-                depth, normal, state.AORaw, previous, velocity};
-            // The horizon pipeline only reads depth and normals.
-            auto bound = inputs;
-            if (!i)
-                bound[2] = bound[3] = bound[4] = depth;
-            for (auto& image : bound)
-            {
-                auto id = graph.ImportTexture("GTAO input", image);
-                if (std::none_of(uses.begin(), uses.end(), [&](auto u) { return u.Texture == id; }))
-                    uses.push_back({id, GraphAccess::SampledRead});
-            }
-            const auto out = graph.ImportTexture(i ? "GTAO filtered" : "GTAO raw", output);
-            uses.push_back({out, GraphAccess::StorageWrite});
-            graph.ExportTexture(out);
-            auto       layout   = state.AOLayout;
-            auto       pipeline = state.AOPipeline[i];
-            auto       sampler  = state.AOSampler;
-            const auto pass     = graph.AddPass(i ? "GTAO depth-aware denoise and temporal" : "GTAO horizon search",
-                                                uses,
-                                                [uniform, bound, output, layout, pipeline, sampler, size](auto& c) {
-                                                BindGroupDesc group;
-                                                group.Layout = layout;
-                                                group.Entries.push_back({0, uniform});
-                                                for (unsigned j = 0; j < bound.size(); ++j)
-                                                    group.Entries.push_back({j + 1, {}, 0, 0, bound[j], sampler});
-                                                group.Entries.push_back({6, {}, 0, 0, output});
-                                                group.Entries.back().Subresource = TextureSubresource {};
-                                                c.Commands.BindComputePipeline(pipeline);
-                                                c.Commands.BindGroup(c.Device.CreateBindGroup(group));
-                                                c.Commands.Dispatch((size.x + 7) / 8, (size.y + 7) / 8);
-                                                });
-            if (pass)
-                graph.OrderAfter(pass, pass - 1);
-        }
-        state.AOSettings     = settings;
-        state.AOValid        = true;
-        state.AOPreviousView = View.Scene.sceneCamera.viewMatrix;
-        ++state.AOFrame;
-    }
+            return {i % 2 ? "GTAO denoise temporal" : "GTAO horizon search", {}, {}, common + bodies[i % 2]};
+        }};
+#endif
+
 } // namespace Kans

@@ -3,6 +3,7 @@
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/Renderer/Shading/FsrShaderSources.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "Kans3D/Renderer/Temporal.h"
 
 namespace Kans
@@ -146,58 +147,9 @@ namespace Kans
         m_Point               = device.CreateSampler(sampler);
         sampler.Min = sampler.Mag                  = Filter::Linear;
         m_Linear                                   = device.CreateSampler(sampler);
-        const auto&                        sources = GetEmbeddedFsrSources();
-        std::map<std::string, std::string> includes;
-        for (const auto& [path, source] : sources)
-            if (path.rfind("gpu/", 0) == 0)
-                includes.emplace(path.substr(4), source);
-        // RCAS reads a cross around each pixel; samplerless loads need an explicit edge clamp.
-        auto&             callbacks = includes.at("fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h");
-        const std::string rcasLoad  = "texelFetch(r_rcas_input, iPxPos, 0)";
-        callbacks.replace(
-            callbacks.find(rcasLoad),
-            rcasLoad.size(),
-            "texelFetch(r_rcas_input, clamp(iPxPos, FfxInt32x2(0), textureSize(r_rcas_input, 0) - 1), 0)");
-        for (const auto* entry : Entries)
+        for (unsigned i = 0; i < Shaders::Fsr.Count; ++i)
         {
-            auto source = std::string(entry) == "combine_masks" ?
-                              R"(#version 450
-layout(local_size_x=8,local_size_y=8) in;
-layout(set=0,binding=0) uniform texture2D r_auto_reactive;
-layout(set=0,binding=1) uniform texture2D r_material_masks;
-layout(set=0,binding=2,r8) writeonly uniform image2D rw_reactive_mask;
-layout(set=0,binding=3,r8) writeonly uniform image2D rw_transparency_and_composition_mask;
-void main(){ ivec2 p=ivec2(gl_GlobalInvocationID.xy); if(any(greaterThanEqual(p,imageSize(rw_reactive_mask))))return;
-vec2 material=texelFetch(r_material_masks,p,0).rg;
-// Composition changes invalidate accumulation as well as locks (the SDK T&C input controls locks).
-imageStore(rw_reactive_mask,p,vec4(max(texelFetch(r_auto_reactive,p,0).r,max(material.r,material.g))));
-imageStore(rw_transparency_and_composition_mask,p,vec4(material.g)); }
-)" :
-                              sources.at(std::string("shaders/ffx_fsr3upscaler_") + entry + "_pass.glsl");
-            if (std::string(entry) == "combine_masks")
-                source.insert(source.find('\n') + 1, "#extension GL_EXT_samplerless_texture_functions : require\n");
-            if (std::string(entry) == "autogen_reactive")
-                source.insert(source.find("    FfxFloat32x3 ColorPreAlpha"),
-                              "    if (any(greaterThanEqual(uDispatchThreadId, FfxUInt32x2(RenderSize())))) return;\n");
-            // FP32, no wave/subgroup requirements: lavapipe and portable Vulkan RHI.
-            // FFX_WAVE must be UNDEFINED (the headers use defined(), not its value).
-            // SPD uses shared-memory reductions. Analytic Lanczos avoids a lookup texture.
-            // HDR input, render-resolution unjittered UV motion, conventional finite depth,
-            // separate optional RCAS. Samplerless texture functions are core SPIR-V sampled images.
-            source.insert(source.find('\n', source.find("#version")) + 1, R"(
-#define FFX_GPU 1
-#define FFX_GLSL 1
-#define FFX_HALF 0
-#define FFX_SPD_NO_WAVE_OPERATIONS 1
-#define FFX_FSR3UPSCALER_OPTION_HDR_COLOR_INPUT 1
-#define FFX_FSR3UPSCALER_OPTION_LOW_RESOLUTION_MOTION_VECTORS 1
-#define FFX_FSR3UPSCALER_OPTION_JITTERED_MOTION_VECTORS 0
-#define FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH 0
-#define FFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING 0
-#define FFX_FSR3UPSCALER_OPTION_UPSAMPLE_USE_LANCZOS_TYPE 0
-#define FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE 0
-)");
-            const auto& product = GetInternalComputeShaderData(std::string("FSR ") + entry, source, includes);
+            const auto& product = Shaders::Fsr(i).Product();
             if (auto* error = std::get_if<AssetError>(&product))
                 throw std::runtime_error(error->Message);
             const auto& data = std::get<ShaderData>(product);
@@ -495,4 +447,66 @@ imageStore(rw_transparency_and_composition_mask,p,vec4(material.g)); }
         ++m_Frame;
         return sharpened;
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Fsr {
+        unsigned(std::size(Entries)),
+        [](unsigned i) -> Shaders::Source {
+            const auto&       sources = GetEmbeddedFsrSources();
+            static const auto files   = [&] {
+                std::map<std::string, std::string> includes;
+                for (const auto& [path, source] : sources)
+                    if (path.rfind("gpu/", 0) == 0)
+                        includes.emplace(path.substr(4), source);
+                // RCAS reads a cross around each pixel; samplerless loads need an explicit edge clamp.
+                auto&             callbacks = includes.at("fsr3upscaler/ffx_fsr3upscaler_callbacks_glsl.h");
+                const std::string rcasLoad  = "texelFetch(r_rcas_input, iPxPos, 0)";
+                callbacks.replace(
+                    callbacks.find(rcasLoad),
+                    rcasLoad.size(),
+                    "texelFetch(r_rcas_input, clamp(iPxPos, FfxInt32x2(0), textureSize(r_rcas_input, 0) - 1), 0)");
+                return includes;
+            }();
+            auto entry  = Entries[i];
+            auto source = std::string(entry) == "combine_masks" ?
+                              R"(#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform texture2D r_auto_reactive;
+layout(set=0,binding=1) uniform texture2D r_material_masks;
+layout(set=0,binding=2,r8) writeonly uniform image2D rw_reactive_mask;
+layout(set=0,binding=3,r8) writeonly uniform image2D rw_transparency_and_composition_mask;
+void main(){ ivec2 p=ivec2(gl_GlobalInvocationID.xy); if(any(greaterThanEqual(p,imageSize(rw_reactive_mask))))return;
+vec2 material=texelFetch(r_material_masks,p,0).rg;
+// Composition changes invalidate accumulation as well as locks (the SDK T&C input controls locks).
+imageStore(rw_reactive_mask,p,vec4(max(texelFetch(r_auto_reactive,p,0).r,max(material.r,material.g))));
+imageStore(rw_transparency_and_composition_mask,p,vec4(material.g)); }
+)" :
+                              sources.at(std::string("shaders/ffx_fsr3upscaler_") + entry + "_pass.glsl");
+            if (std::string(entry) == "combine_masks")
+                source.insert(source.find('\n') + 1, "#extension GL_EXT_samplerless_texture_functions : require\n");
+            if (std::string(entry) == "autogen_reactive")
+                source.insert(source.find("    FfxFloat32x3 ColorPreAlpha"),
+                              "    if (any(greaterThanEqual(uDispatchThreadId, FfxUInt32x2(RenderSize())))) return;\n");
+            // FP32, no wave/subgroup requirements: lavapipe and portable Vulkan RHI.
+            // FFX_WAVE must be UNDEFINED (the headers use defined(), not its value).
+            // SPD uses shared-memory reductions. Analytic Lanczos avoids a lookup texture.
+            // HDR input, render-resolution unjittered UV motion, conventional finite depth,
+            // separate optional RCAS. Samplerless texture functions are core SPIR-V sampled images.
+            source.insert(source.find('\n', source.find("#version")) + 1, R"(
+#define FFX_GPU 1
+#define FFX_GLSL 1
+#define FFX_HALF 0
+#define FFX_SPD_NO_WAVE_OPERATIONS 1
+#define FFX_FSR3UPSCALER_OPTION_HDR_COLOR_INPUT 1
+#define FFX_FSR3UPSCALER_OPTION_LOW_RESOLUTION_MOTION_VECTORS 1
+#define FFX_FSR3UPSCALER_OPTION_JITTERED_MOTION_VECTORS 0
+#define FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH 0
+#define FFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING 0
+#define FFX_FSR3UPSCALER_OPTION_UPSAMPLE_USE_LANCZOS_TYPE 0
+#define FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE 0
+)");
+            return {std::string("FSR ") + entry, {}, {}, std::move(source), &files};
+        }};
+#endif
+
 } // namespace Kans

@@ -2,6 +2,7 @@
 #include "GpuMeshCulling.h"
 #include <cstring>
 #include "Kans3D/Renderer/RenderView.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "InternalShader.h"
 
 namespace Kans
@@ -409,8 +410,7 @@ void main() {
                                              {3, BindingType::StorageBuffer},
                                              {4, BindingType::ReadOnlyStorageBuffer}}};
             const auto*               name = "Shadow mesh culling";
-            const auto&               shader =
-                GetInternalComputeShaderData(name, std::string("#version 450\n#define SHADOW_VIEWS\n") + CullShader);
+            const auto&               shader = Shaders::MeshCull(2).Product();
             if (const auto* error = std::get_if<AssetError>(&shader))
                 throw std::runtime_error(error->Message);
             m_ShadowPipeline = device.CreateComputePipeline(
@@ -566,9 +566,7 @@ void main() {
                 m_Point                                 = device.CreateSampler(sampler);
             }
             const auto* shaderName = occlusion ? "Mesh frustum and occlusion culling" : "Mesh frustum culling";
-            const auto& shader     = GetInternalComputeShaderData(
-                shaderName,
-                std::string(occlusion ? "#version 450\n#define OCCLUSION\n" : "#version 450\n") + CullShader);
+            const auto& shader     = Shaders::MeshCull(occlusion).Product();
             if (const auto* error = std::get_if<AssetError>(&shader))
                 throw std::runtime_error(error->Message);
             pipeline = device.CreateComputePipeline({device.CreateShader(std::get<ShaderData>(shader)),
@@ -788,6 +786,19 @@ void main() {
         Shadows.Invalidate();
         m_Current = {};
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::MeshCull {3, [](unsigned i) -> Shaders::Source {
+                                                 return {"Mesh culling",
+                                                         {},
+                                                         {},
+                                                         std::string(i == 2 ? "#version 450\n#define SHADOW_VIEWS\n" :
+                                                                     i == 1 ? "#version 450\n#define OCCLUSION\n" :
+                                                                              "#version 450\n") +
+                                                             CullShader};
+                                             }};
+#endif
+
 } // namespace Kans
 
 #include "ClusterCulling.inl"

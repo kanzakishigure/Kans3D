@@ -2,6 +2,7 @@
 #include "DebugDrawFeature.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 namespace Kans
 {
     namespace
@@ -42,7 +43,9 @@ void main() { Color=LineColor; }
         if (vertices.empty() || target.Colors.empty())
             return;
         auto device         = renderer.GetDevice();
-        auto desc           = renderer.ScenePipeline("DebugDraw lines", Vertex, Fragment, false);
+        const auto linesProgram   = Shaders::DebugLines();
+        auto       desc           = renderer.ScenePipeline(
+            "DebugDraw lines", linesProgram.Vertex.c_str(), linesProgram.Fragment.c_str(), false);
         desc.Primitive      = Topology::LineList;
         desc.VertexBindings = {{0, sizeof(LineVertex), false}};
         desc.Attributes     = {{0, 0, uint32_t(offsetof(LineVertex, Position)), VertexFormat::Float3},
@@ -111,4 +114,11 @@ void main() { Color=LineColor; }
                                   });
         }
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::DebugLines {1, [](unsigned i) -> Shaders::Source {
+                                                   return {"DebugDraw lines", Vertex, Fragment};
+                                               }};
+#endif
+
 } // namespace Kans

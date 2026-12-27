@@ -4,10 +4,10 @@
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
+#include "ShaderLibrary.h"
 namespace Kans
 {
-    std::variant<GpuShader, AssetError> MakeRenderTextureShader(const ShaderData&                       source,
-                                                                std::shared_ptr<RenderHardware::Device> device)
+    std::variant<ShaderData, AssetError> RenderTextureProgram(const ShaderData& source)
     {
         if (source.Domain == ShaderDomain::UI)
             return AssetError {AssetErrorCode::InvalidData, "UI materials cannot render into render textures"};
@@ -26,6 +26,18 @@ namespace Kans
         for (const auto& [name, role] : source.TextureFallbacks)
             if (std::any_of(resources.begin(), resources.end(), [&](const auto& b) { return b.Name == name; }))
                 data.TextureFallbacks.emplace(name, role);
+        if (auto library = GetShaderLibrary())
+        {
+            data.Code = LookupShader(*library,
+                                     ShaderVariantKey(data.Code, {ShaderOperation::RenderTexture}),
+                                     source.DebugName,
+                                     "render texture")
+                            .Code;
+            return data;
+        }
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
         std::string vertex = ShaderText::RenderTextureVertexPrefix;
         std::string assignments;
         for (const auto& stage : std::get<std::vector<ShaderStageReflection>>(inspected))
@@ -57,6 +69,16 @@ namespace Kans
             return AssetError {AssetErrorCode::InvalidData, compiled.Error};
         data.Code.Modules.insert(data.Code.Modules.begin(),
                                  {ShaderProductStage::Vertex, "main", std::move(compiled.Words)});
-        return GpuShader::Create(data, std::move(device));
+        return data;
+#endif
+    }
+
+    std::variant<GpuShader, AssetError> MakeRenderTextureShader(const ShaderData&                       source,
+                                                                std::shared_ptr<RenderHardware::Device> device)
+    {
+        auto result = RenderTextureProgram(source);
+        if (auto error = std::get_if<AssetError>(&result))
+            return *error;
+        return GpuShader::Create(std::get<ShaderData>(result), std::move(device));
     }
 } // namespace Kans

@@ -2,6 +2,7 @@
 #include "Kans3D/Renderer/Lighting/ClusterLights.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 
 namespace Kans
 {
@@ -168,8 +169,7 @@ void main()
         if (!storage)
         {
             auto        fresh = std::make_shared<ClusterLightStorage>();
-            const auto& data =
-                GetInternalComputeShaderData("Cluster light lists", BuildSource, GetEngineShaderIncludes());
+            const auto& data  = Shaders::Clusters().Product();
             if (const auto* error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
             auto layout =
@@ -279,4 +279,13 @@ void main()
         if (frame.ClusterLights)
             uses.push_back({graph.ImportBuffer("Cluster light lists", frame.ClusterLights), GraphAccess::StorageRead});
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Clusters {
+        1,
+        [](unsigned) -> Shaders::Source {
+            return {"Cluster light lists", {}, {}, BuildSource, &GetEngineShaderIncludes()};
+        }};
+#endif
+
 } // namespace Kans

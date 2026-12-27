@@ -125,8 +125,7 @@ void main(){
             };
             if (!Builtin)
             {
-                const auto& shader =
-                    GetInternalComputeShaderData("Post skin", std::string(DeformerContract) + DeformerKernel);
+                const auto& shader = Shaders::PostDeformation().Product();
                 if (auto error = std::get_if<AssetError>(&shader))
                     throw std::runtime_error(error->Message);
                 Builtin = pipeline(std::get<ShaderData>(shader), true);

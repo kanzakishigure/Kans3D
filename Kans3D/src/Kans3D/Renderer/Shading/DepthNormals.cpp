@@ -1,16 +1,19 @@
 #include "kspch.h"
+#include "Kans3D/Renderer/Shading/MaterialVariants.h"
 #include "DepthNormals.h"
 #include <mutex>
 #include <shaderc/shaderc.hpp>
-#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 
 namespace Kans
 {
+#ifndef KANS_COOKED_PLAYER
     namespace
     {
         class EngineIncludes final : public shaderc::CompileOptions::IncluderInterface
@@ -114,6 +117,7 @@ namespace Kans
         }
     }
 
+#endif
     void MakeSurfacePositionInvariant(ShaderData& data)
     {
         if (data.Domain != ShaderDomain::Surface)
@@ -163,6 +167,12 @@ namespace Kans
 
     std::variant<ShaderData, AssetError> MakeStandardDepthNormalsShader(const ShaderData& surface, bool reflections)
     {
+        if (auto library = GetShaderLibrary())
+            return LookupFragment(
+                *library, surface.Code, {ShaderOperation::DepthNormals, uint32_t(reflections)}, "depth normals");
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
         const auto fragment = [reflections] {
             // Reuse Standard's parameter ABI and exact tangent/derivative normal evaluation.
             auto text = GetStandardShader().DebugSources.at(ShaderProductStage::Fragment);
@@ -207,11 +217,16 @@ namespace Kans
             if (module.Stage == ShaderProductStage::Fragment)
                 module = std::get<ShaderModuleCode>(compiled);
         return result;
+#endif
     }
 
+#ifndef KANS_COOKED_PLAYER
     std::variant<ShaderData, AssetError>
     CompileBindlessStandardShader(std::string name, const std::string& vertex, const std::string& fragment)
     {
+        if (auto library = GetShaderLibrary())
+            return LookupShader(
+                *library, ShaderSourceKey(ShaderOperation::Bindless, vertex, fragment), name, "bindless");
         ShaderData result;
         result.DebugName = std::move(name);
         shaderc::CompileOptions options;
@@ -237,9 +252,19 @@ namespace Kans
         MakeSurfacePositionInvariant(result);
         return result;
     }
+#endif
 
     const std::variant<ShaderData, AssetError>& GetBindlessStandardShader(bool depth, bool reflections)
     {
+        if (auto library = GetShaderLibrary())
+            return LookupCachedShader(
+                *library,
+                ShaderVariantKey({}, BindlessVariant {depth, reflections}.Selection()),
+                "Standard bindless",
+                false);
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
         static std::mutex                                                         mutex;
         const std::lock_guard<std::mutex>                                         lock(mutex);
         static std::array<std::optional<std::variant<ShaderData, AssetError>>, 3> variants;
@@ -259,10 +284,20 @@ namespace Kans
                     depth ? "StandardDepthNormals/Bindless" : "Standard/Bindless", vertex, fragment);
             }();
         return *cached;
+#endif
     }
 
     ShaderData MakeScatteringShader(const ShaderProgramCode& code, bool instanced, bool bindless)
     {
+        if (auto library = GetShaderLibrary())
+        {
+            const auto variant = ScatteringVariant {instanced, bindless}.Selection();
+            return instanced ? LookupShader(*library, ShaderVariantKey({}, variant), "Standard", "scattering") :
+                               LookupFragment(*library, code, variant, "scattering");
+        }
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
         static std::mutex mutex;
         const std::lock_guard<std::mutex> lock(mutex);
         static std::array<ShaderData, 3> variants;
@@ -308,8 +343,10 @@ namespace Kans
             if (module.Stage == ShaderProductStage::Fragment)
                 module = cached.Code.Modules.front();
         return result;
+#endif
     }
 
+#ifndef KANS_COOKED_PLAYER
     static std::variant<ShaderData, AssetError>
     MakeFlagShader(const ShaderProgramCode& code, bool replace, uint32_t location)
     {
@@ -352,12 +389,21 @@ namespace Kans
             return AssetError {AssetErrorCode::InvalidData, error.what()};
         }
     }
+#endif
     std::variant<ShaderData, AssetError> MakeDepthOnlyPrepassShader(const ShaderProgramCode& code)
     {
+        if (auto library = GetShaderLibrary())
+            return LookupFragment(*library, code, {ShaderOperation::DepthOnly}, "depth prepass");
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
         return MakeFlagShader(code, true, 0);
+#endif
     }
+#ifndef KANS_COOKED_PLAYER
     std::variant<ShaderData, AssetError> MakePrepassInvalidationShader(const ShaderProgramCode& code, uint32_t location)
     {
         return MakeFlagShader(code, false, location);
     }
+#endif
 } // namespace Kans

@@ -1,6 +1,6 @@
 #include "kspch.h"
+#include "MaterialPipeline.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
-#include "Kans3D/Renderer/Shading/MaterialOffsets.h"
 #include <chrono>
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
@@ -8,6 +8,9 @@
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
 #include "Kans3D/Renderer/Shading/DepthNormals.h"
 #include "Kans3D/Renderer/Shading/FrameUniforms.h"
+#include "Kans3D/Renderer/Shading/MaterialOffsets.h"
+#include "Kans3D/Renderer/Shading/ShaderFault.h"
+#include "ShaderVariant.h"
 
 namespace Kans
 {
@@ -199,6 +202,114 @@ namespace Kans
         return MaterialEngineGroup(cache, shader, data, shader.EngineLayout);
     }
 
+    void ConfigureMaterialPipeline(RenderHardware::PipelineDesc& desc, const MaterialPassData& data,
+                                   const ShaderPassState* extraPass)
+    {
+        using namespace RenderHardware;
+        const bool transparent = IsTransparentMaterial(data.Render.AlphaMode);
+        desc.ColorFormats                 = data.ColorFormats;
+        desc.HasDepthStencil              = true;
+        desc.DepthStencilFormat           = Format::Depth24Stencil8;
+        desc.DepthStencil.DepthTest       = true;
+        desc.DepthStencil.DepthWrite      = !transparent;
+        desc.DepthStencil.StencilTest     = data.WriteStencil;
+        desc.DepthStencil.Front.Reference = desc.DepthStencil.Back.Reference = 1;
+        desc.DepthStencil.Front.Pass = desc.DepthStencil.Back.Pass = StencilOp::Replace;
+        // DeviceProjection already converts clip Y using the coordinate query.
+        // The converted projection preserves the mesh's visual CCW facing.
+        desc.Rasterizer.Front   = FrontFace::CounterClockwise;
+        desc.Rasterizer.Cull    = data.Render.DoubleSided ? CullMode::None : CullMode::Back;
+        desc.Rasterizer.Polygon = data.Wireframe ? PolygonMode::Line : PolygonMode::Fill;
+        BlendState blend;
+        blend.Enabled          = transparent;
+        blend.WriteMask        = 7;
+        blend.SourceColor      = BlendFactor::SourceAlpha;
+        blend.DestinationColor = BlendFactor::OneMinusSourceAlpha;
+        blend.SourceAlpha      = BlendFactor::Zero;
+        blend.DestinationAlpha = BlendFactor::One;
+        if (data.Render.AlphaMode == MaterialAlphaMode::Additive)
+            blend.DestinationColor = BlendFactor::One;
+        if (data.Render.AlphaMode == MaterialAlphaMode::Premultiplied)
+            blend.SourceColor = BlendFactor::One;
+        if (data.WriteCoverage)
+        {
+            blend.WriteMask = 15;
+            if (data.Render.AlphaMode != MaterialAlphaMode::Additive)
+            {
+                blend.SourceAlpha      = BlendFactor::One;
+                blend.DestinationAlpha = BlendFactor::OneMinusSourceAlpha;
+            }
+        }
+        if (extraPass)
+        {
+            const auto& state              = *extraPass;
+            desc.Rasterizer.Cull           = static_cast<CullMode>(state.Cull);
+            desc.Rasterizer.Polygon        = PolygonMode::Fill;
+            desc.DepthStencil.DepthTest    = state.DepthTest;
+            desc.DepthStencil.DepthCompare = static_cast<CompareOp>(state.DepthCompare);
+            desc.DepthStencil.DepthWrite   = state.DepthWrite;
+            desc.DepthStencil.StencilTest  = false;
+            blend.Enabled                  = state.Blend;
+            blend.SourceColor              = static_cast<BlendFactor>(state.SourceColor);
+            blend.DestinationColor         = static_cast<BlendFactor>(state.DestinationColor);
+            blend.SourceAlpha              = static_cast<BlendFactor>(state.SourceAlpha);
+            blend.DestinationAlpha         = static_cast<BlendFactor>(state.DestinationAlpha);
+            blend.WriteMask                = state.ColorWriteMask;
+        }
+        if (data.ShadowDepth || data.CustomDepth)
+        {
+            desc.Rasterizer.Front       = data.DepthFront;
+            desc.DepthStencilFormat     = data.CustomDepth ? Format::Depth24Stencil8 : Format::Depth32Float;
+            desc.DepthStencil.DepthTest = desc.DepthStencil.DepthWrite = true;
+            desc.DepthStencil.DepthCompare                             = CompareOp::LessEqual;
+            desc.DepthStencil.StencilTest                              = data.CustomDepth;
+            desc.DepthStencil.Front.Reference = desc.DepthStencil.Back.Reference = data.CustomStencil;
+            desc.DepthStencil.Front.Pass = desc.DepthStencil.Back.Pass = StencilOp::Replace;
+            desc.Rasterizer.DepthBiasConstant                          = data.ConstantBias;
+            desc.Rasterizer.DepthBiasSlope                             = data.SlopeBias;
+            desc.Rasterizer.Cull = data.Render.DoubleSided ? CullMode::None :
+                                   extraPass               ? static_cast<CullMode>(extraPass->Cull) :
+                                                             CullMode::Back;
+        }
+        if (data.DepthPrepass)
+        {
+            desc.DepthStencil.DepthTest = desc.DepthStencil.DepthWrite = true;
+            desc.DepthStencil.DepthCompare                             = CompareOp::LessEqual;
+            desc.DepthStencil.StencilTest                              = data.WriteStencil;
+            desc.Rasterizer.Cull    = data.Render.DoubleSided ? CullMode::None : CullMode::Back;
+            desc.Rasterizer.Polygon = data.Wireframe ? PolygonMode::Line : PolygonMode::Fill;
+            blend.Enabled           = false;
+            blend.WriteMask         = 15;
+        }
+        if (data.PrepassCovered && !extraPass)
+        {
+            desc.DepthStencil.DepthWrite   = false;
+            desc.DepthStencil.DepthCompare = CompareOp::LessEqual;
+        }
+        desc.Blends.resize(data.ColorFormats.size(), blend);
+        if (data.Scatter)
+            for (size_t i = 1; i <= 3; ++i)
+                desc.Blends[i].WriteMask = 15;
+        if (data.DepthPrepass && data.ColorFormats.size() == 2 && !data.ReflectionSurface)
+            desc.Blends[1].WriteMask = 0;
+        if (data.InvalidatePrepassNormals)
+        {
+            auto& normal     = desc.Blends.at(desc.Blends.size() - (data.WriteTemporalMasks ? 2 : 1));
+            normal           = {};
+            normal.WriteMask = extraPass ? 0 : 15;
+        }
+        if (data.WriteTemporalMasks)
+        {
+            auto& mask = desc.Blends.back();
+            mask       = {};
+            // Opaque replacement removes hidden masks; transparent layers max-combine visible contributions.
+            mask.Enabled = transparent;
+            mask.ColorOp = mask.AlphaOp = BlendOp::Max;
+            mask.SourceColor = mask.DestinationColor = BlendFactor::One;
+            mask.WriteMask                           = 3;
+        }
+    }
+
     static RenderHardware::Handle<RenderHardware::Pipeline> PrepareMaterialPipeline(RenderAssetCache&       cache,
                                                                                     const GpuShader&        shader,
                                                                                     const GpuMesh&          mesh,
@@ -335,75 +446,40 @@ namespace Kans
                 desc.Program = smoothFallback ? (extraPass ? extraPass->SkinnedNormalFallbackProgram :
                                                              shader.SkinnedNormalFallbackProgram) :
                                                 (extraPass ? extraPass->SkinnedProgram : shader.SkinnedProgram);
+            if (!desc.Program || (data.Scatter && !desc.Program->GetProgramCode()))
+                return {};
             if (data.Scatter)
                 desc.Program = device->CreateShader(MakeScatteringShader(*desc.Program->GetProgramCode(),
                                                                     bool(data.Instances.Buffer), bool(data.BindlessGroup)));
-            if ((data.BindlessGroup || data.Scatter) && !data.ShadowDepth)
+            if (data.BindlessGroup && !data.Scatter && !data.ShadowDepth)
+                desc.Program = shader.PrepareBindlessStandard(data.DepthPrepass, data.ReflectionSurface);
+            const auto variants = SurfaceVariants({uint32_t(data.ColorFormats.size() - 1),
+                                                   data.WriteTemporalMasks,
+                                                   data.InvalidatePrepassNormals,
+                                                   fog,
+                                                   data.DeferFog,
+                                                   data.Scatter,
+                                                   shader.OutputSpace,
+                                                   extraPass ? &extraPass->State : nullptr},
+                                                  data.Render);
+            if (!desc.Program || (!variants.empty() && !desc.Program->GetProgramCode()))
+                return {};
+            if (!variants.empty())
             {
-                if (!data.Scatter)
-                    desc.Program = shader.PrepareBindlessStandard(data.DepthPrepass, data.ReflectionSurface);
-                if (data.WriteTemporalMasks || data.InvalidatePrepassNormals)
+                auto programKey = key;
+                programKey.Flags |= uint64_t(bool(data.BindlessGroup)) << 39;
+                if (!data.Scatter && !data.BindlessGroup)
+                    programKey.Instanced = false;
+                auto& program = shader.SurfacePrograms[programKey];
+                if (!program)
                 {
-                    const uint32_t location = uint32_t(data.ColorFormats.size() - 1);
-                    auto           code     = *desc.Program->GetProgramCode();
-                    if (data.WriteTemporalMasks)
-                    {
-                        auto converted = MakeTemporalMaskShader(code, location, data.Render);
-                        if (const auto* error = std::get_if<AssetError>(&converted))
-                            throw std::runtime_error(error->Message);
-                        code = std::move(std::get<ShaderData>(converted).Code);
-                    }
-                    if (data.InvalidatePrepassNormals)
-                    {
-                        auto converted =
-                            MakePrepassInvalidationShader(code, location - uint32_t(data.WriteTemporalMasks));
-                        if (const auto* error = std::get_if<AssetError>(&converted))
-                            throw std::runtime_error(error->Message);
-                        code = std::move(std::get<ShaderData>(converted).Code);
-                    }
-                    ShaderData variant;
-                    variant.Code      = std::move(code);
-                    variant.DebugName = desc.Program->DebugName + "/Attachments";
-                    desc.Program      = device->CreateShader(variant);
+                    ShaderData product;
+                    product.DebugName = desc.Program->DebugName + "/Surface";
+                    product.Code      = ApplySurfaceVariants(*desc.Program->GetProgramCode(), variants);
+                    program           = device->CreateShader(product);
                 }
+                desc.Program = program;
             }
-            if (!data.Scatter && !data.BindlessGroup && data.InvalidatePrepassNormals && !extraPass && !data.WriteTemporalMasks)
-                desc.Program =
-                    shader.PreparePrepassInvalidation(uint32_t(data.ColorFormats.size() - 1), skinned, smoothFallback);
-            auto programKey = key;
-            programKey.Instanced = false; // Instancing is applied after the attachment and fog variants.
-            if (!data.Scatter && !data.BindlessGroup && data.WriteTemporalMasks)
-                desc.Program = shader.PrepareTemporalMasks(
-                    programKey,
-                    uint32_t(data.ColorFormats.size() - 1),
-                    data.Render,
-                    data.VertexSource,
-                    skinned,
-                    smoothFallback,
-                    data.InvalidatePrepassNormals,
-                    extraPass);
-            if (fog && (data.BindlessGroup || data.Scatter))
-            {
-                const auto mode    = uint32_t(data.Render.AlphaMode) |
-                                     (shader.OutputSpace == ShaderOutputSpace::Display ? 256u : 0u) |
-                                     (data.DeferFog ? 512u : 0u) | (data.Scatter ? 1024u : 0u);
-                auto variant = MakeFogShader(*desc.Program->GetProgramCode(), mode);
-                if (const auto* error = std::get_if<AssetError>(&variant))
-                    throw std::runtime_error(error->Message);
-                desc.Program = device->CreateShader(std::get<ShaderData>(variant));
-            }
-            else if (fog)
-                desc.Program = shader.PrepareFog(
-                    programKey,
-                    uint32_t(data.ColorFormats.size() - 1),
-                    data.Render,
-                    data.VertexSource,
-                    skinned,
-                    smoothFallback,
-                    data.InvalidatePrepassNormals,
-                    data.WriteTemporalMasks,
-                    extraPass,
-                    data.DeferFog);
             if (data.Instances.Buffer && !data.BindlessGroup && !data.Scatter)
             {
                 const auto& instanced = cache.GetInstancedProgram(desc.Program);
@@ -472,107 +548,7 @@ namespace Kans
                 desc.VertexBindings.clear();
                 desc.Attributes.clear();
             }
-            desc.ColorFormats                 = data.ColorFormats;
-            desc.HasDepthStencil              = true;
-            desc.DepthStencilFormat           = Format::Depth24Stencil8;
-            desc.DepthStencil.DepthTest       = true;
-            desc.DepthStencil.DepthWrite      = !transparent;
-            desc.DepthStencil.StencilTest     = data.WriteStencil;
-            desc.DepthStencil.Front.Reference = desc.DepthStencil.Back.Reference = 1;
-            desc.DepthStencil.Front.Pass = desc.DepthStencil.Back.Pass = StencilOp::Replace;
-            // DeviceProjection already converts clip Y using the coordinate query.
-            // The converted projection preserves the mesh's visual CCW facing.
-            desc.Rasterizer.Front   = FrontFace::CounterClockwise;
-            desc.Rasterizer.Cull    = data.Render.DoubleSided ? CullMode::None : CullMode::Back;
-            desc.Rasterizer.Polygon = data.Wireframe ? PolygonMode::Line : PolygonMode::Fill;
-            BlendState blend;
-            blend.Enabled          = transparent;
-            blend.WriteMask        = 7;
-            blend.SourceColor      = BlendFactor::SourceAlpha;
-            blend.DestinationColor = BlendFactor::OneMinusSourceAlpha;
-            blend.SourceAlpha      = BlendFactor::Zero;
-            blend.DestinationAlpha = BlendFactor::One;
-            if (data.Render.AlphaMode == MaterialAlphaMode::Additive)
-                blend.DestinationColor = BlendFactor::One;
-            if (data.Render.AlphaMode == MaterialAlphaMode::Premultiplied)
-                blend.SourceColor = BlendFactor::One;
-            if (data.WriteCoverage)
-            {
-                blend.WriteMask = 15;
-                if (data.Render.AlphaMode != MaterialAlphaMode::Additive)
-                {
-                    blend.SourceAlpha      = BlendFactor::One;
-                    blend.DestinationAlpha = BlendFactor::OneMinusSourceAlpha;
-                }
-            }
-            if (extraPass)
-            {
-                const auto& state              = extraPass->State;
-                desc.Rasterizer.Cull           = static_cast<CullMode>(state.Cull);
-                desc.Rasterizer.Polygon        = PolygonMode::Fill;
-                desc.DepthStencil.DepthTest    = state.DepthTest;
-                desc.DepthStencil.DepthCompare = static_cast<CompareOp>(state.DepthCompare);
-                desc.DepthStencil.DepthWrite   = state.DepthWrite;
-                desc.DepthStencil.StencilTest  = false;
-                blend.Enabled                  = state.Blend;
-                blend.SourceColor              = static_cast<BlendFactor>(state.SourceColor);
-                blend.DestinationColor         = static_cast<BlendFactor>(state.DestinationColor);
-                blend.SourceAlpha              = static_cast<BlendFactor>(state.SourceAlpha);
-                blend.DestinationAlpha         = static_cast<BlendFactor>(state.DestinationAlpha);
-                blend.WriteMask                = state.ColorWriteMask;
-            }
-            if (data.ShadowDepth || data.CustomDepth)
-            {
-                desc.Rasterizer.Front       = data.DepthFront;
-                desc.DepthStencilFormat     = data.CustomDepth ? Format::Depth24Stencil8 : Format::Depth32Float;
-                desc.DepthStencil.DepthTest = desc.DepthStencil.DepthWrite = true;
-                desc.DepthStencil.DepthCompare                             = CompareOp::LessEqual;
-                desc.DepthStencil.StencilTest                              = data.CustomDepth;
-                desc.DepthStencil.Front.Reference = desc.DepthStencil.Back.Reference = data.CustomStencil;
-                desc.DepthStencil.Front.Pass = desc.DepthStencil.Back.Pass = StencilOp::Replace;
-                desc.Rasterizer.DepthBiasConstant                          = data.ConstantBias;
-                desc.Rasterizer.DepthBiasSlope                             = data.SlopeBias;
-                desc.Rasterizer.Cull = data.Render.DoubleSided ? CullMode::None :
-                                       extraPass               ? static_cast<CullMode>(extraPass->State.Cull) :
-                                                                 CullMode::Back;
-            }
-            if (data.DepthPrepass)
-            {
-                desc.DepthStencil.DepthTest = desc.DepthStencil.DepthWrite = true;
-                desc.DepthStencil.DepthCompare                             = CompareOp::LessEqual;
-                desc.DepthStencil.StencilTest                              = data.WriteStencil;
-                desc.Rasterizer.Cull    = data.Render.DoubleSided ? CullMode::None : CullMode::Back;
-                desc.Rasterizer.Polygon = data.Wireframe ? PolygonMode::Line : PolygonMode::Fill;
-                blend.Enabled           = false;
-                blend.WriteMask         = 15;
-            }
-            if (data.PrepassCovered && !extraPass)
-            {
-                desc.DepthStencil.DepthWrite   = false;
-                desc.DepthStencil.DepthCompare = CompareOp::LessEqual;
-            }
-            desc.Blends.resize(data.ColorFormats.size(), blend);
-            if (data.Scatter)
-                for (size_t i = 1; i <= 3; ++i)
-                    desc.Blends[i].WriteMask = 15;
-            if (data.DepthPrepass && data.ColorFormats.size() == 2 && !data.ReflectionSurface)
-                desc.Blends[1].WriteMask = 0;
-            if (data.InvalidatePrepassNormals)
-            {
-                auto& normal     = desc.Blends.at(desc.Blends.size() - (data.WriteTemporalMasks ? 2 : 1));
-                normal           = {};
-                normal.WriteMask = extraPass ? 0 : 15;
-            }
-            if (data.WriteTemporalMasks)
-            {
-                auto& mask = desc.Blends.back();
-                mask       = {};
-                // Opaque replacement removes hidden masks; transparent layers max-combine visible contributions.
-                mask.Enabled = transparent;
-                mask.ColorOp = mask.AlphaOp = BlendOp::Max;
-                mask.SourceColor = mask.DestinationColor = BlendFactor::One;
-                mask.WriteMask                           = 3;
-            }
+            ConfigureMaterialPipeline(desc, data, extraPass ? &extraPass->State : nullptr);
             if (cache.AsyncMaterialPipelines() && asyncVariant)
             {
                 shader.PendingPipelines.emplace(pendingKey, device->CompilePipeline(desc));
@@ -600,7 +576,9 @@ namespace Kans
                                        const GpuShaderPass*         extraPass,
                                        bool*                        recorded,
                                        uint32_t*                    drawCalls)
+    try
     {
+        const ShaderDrawScope scope(data.DebugName.empty() && shader.Program ? shader.Program->DebugName : data.DebugName);
         if (recorded)
             *recorded = false;
         if (drawCalls)
@@ -635,6 +613,8 @@ namespace Kans
         {
             if (data.IndirectCount)
                 throw std::logic_error("GPU culling requires an instanced material program");
+            if (!data.InstanceData)
+                return false;
             // Some authored programs observe object state in the fragment
             // stage or the original instance index. Preserve their draw semantics.
             MaterialPassData single = data;
@@ -804,6 +784,11 @@ namespace Kans
         if (drawCalls)
             *drawCalls = 1;
         return complete;
+    }
+
+    catch (const MissingShader&)
+    {
+        return false;
     }
 
     bool PrepareMaterialDrawPipeline(RenderAssetCache&       cache,

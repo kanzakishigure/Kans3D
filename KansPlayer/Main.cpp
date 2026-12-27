@@ -17,6 +17,8 @@
 #include "Kans3D/Project/GamePackage.h"
 #include "Kans3D/Project/PlayerAssets.h"
 #include "Kans3D/Project/PlayerSettings.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/ShaderFault.h"
 #include "Kans3D/RHI/LoadCounters.h"
 #include "Kans3D/Renderer/GameView.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -182,6 +184,10 @@ namespace Kans::Player
                     return;
                 }
                 list->AddImage(static_cast<ImTextureID>(Target->GetOutput(0)), {0, 0}, extent, {0, 1}, {1, 0});
+#ifndef KS_DIST
+                if (const auto message = ShaderFaultMessage(); !message.empty())
+                    list->AddText({12, 12}, IM_COL32(255, 176, 72, 255), message.c_str());
+#endif
                 return;
             }
             list->AddRectFilled({0, 0}, extent, IM_COL32(16, 18, 22, 255));
@@ -499,6 +505,13 @@ namespace Kans::Player
         try
         {
             const auto options = Parse(args);
+            if (!options.ShaderLibraryFile.empty())
+                SetShaderLibrary(std::make_shared<ShaderLibrary>(ShaderLibrary::Decode(
+                    Require(ReadProductFile(options.ShaderLibraryFile, UINT64_MAX), options.ShaderLibraryFile))));
+#ifdef KANS_COOKED_PLAYER
+            else
+                throw std::invalid_argument("Choose a shader library with --shader-library");
+#endif
             if (options.Profile)
             {
 #ifdef TRACY_ENABLE

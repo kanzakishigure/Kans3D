@@ -6,6 +6,7 @@
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
 #include "RenderFrame.h"
+#include "Shading/ShaderFault.h"
 #include "Temporal.h"
 
 namespace Kans
@@ -257,8 +258,17 @@ namespace Kans
                         continue;
                     }
                 }
-                const bool gpu = GpuCulling && draw.GpuCull && standard && bindings == draw.InstanceBindings &&
-                                 shader == draw.InstanceShader && Assets()->GetInstancedProgram(data.DepthProgram);
+                bool gpu;
+                try
+                {
+                    gpu = GpuCulling && draw.GpuCull && standard && bindings == draw.InstanceBindings &&
+                          shader == draw.InstanceShader && Assets()->GetInstancedProgram(data.DepthProgram);
+                }
+                catch (const MissingShader&)
+                {
+                    Complete = false;
+                    continue;
+                }
                 const auto*          bindless = gpu ? CameraMaterial(item.DrawIndex) : nullptr;
                 EngineObjectUniforms object;
                 object.Transform      = draw.Transform;

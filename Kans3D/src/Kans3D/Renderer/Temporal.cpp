@@ -5,6 +5,8 @@
 #include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Shading/DepthNormals.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/Renderer/Shading/SkinningSource.h"
 #include "RenderFrame.h"
 #include "Shading/MaterialPass.h"
@@ -237,8 +239,18 @@ void main() {
         }
         Handle<Shader> BindlessVelocityProgram(Device& device)
         {
-            static const auto product = CompileBindlessStandardShader(
-                "Bindless velocity", ObjectVertex(false, true, true), ObjectFragment(true));
+            const auto& product = []() -> const ShaderResult& {
+                static const auto source = Shaders::VelocityBindless();
+                if (auto library = GetShaderLibrary())
+                    return LookupCachedShader(*library, ShaderSourceKey(ShaderOperation::Bindless, source.Vertex, source.Fragment),
+                                              "Bindless velocity", false);
+#ifdef KANS_COOKED_PLAYER
+                throw std::logic_error("A shader library is required");
+#else
+                static const auto compiled = CompileBindlessStandardShader("Bindless velocity", source.Vertex, source.Fragment);
+                return compiled;
+#endif
+            }();
             if (const auto* error = std::get_if<AssetError>(&product))
                 throw std::runtime_error(error->Message);
             static std::mutex                                     mutex;
@@ -368,7 +380,7 @@ void main() {
             Fullscreen(*this,
                        graph,
                        "Camera velocity",
-                       CameraFragment,
+                       Shaders::TemporalView().Fragment.c_str(),
                        &camera,
                        sizeof(camera),
                        Output.GetDepth(),
@@ -555,13 +567,7 @@ void main() {
                 auto& program = classicPrograms[4 * skinned + 2 * instanced + standard];
                 if (!program)
                 {
-                    const auto vertex = ObjectVertex(skinned, instanced), fragment = ObjectFragment(standard);
-                    program = Services.GetInternalProgram(
-                        skinned   ? (standard ? "Skinned Standard velocity" : "Skinned velocity") :
-                        instanced ? (standard ? "Instanced Standard velocity" : "Instanced velocity") :
-                                    (standard ? "Standard velocity" : "Static velocity"),
-                        vertex.c_str(),
-                        fragment.c_str());
+                    program = Shaders::Object(4 * skinned + 2 * instanced + standard).Program(Services);
                 }
                 pipeline.Program = program;
             }
@@ -1030,14 +1036,7 @@ void main() {
         auto group = device->CreateBindGroup(
             {layout, {{0, uniform, 0, sizeof(mapping)}, {1, {}, 0, 0, input, state.PointSampler}}});
         PipelineDesc pipeline;
-        pipeline.Program         = Services.GetInternalProgram("FSR display depth", FullscreenVertex, R"(#version 450
-layout(set=0,binding=0,std140) uniform Mapping { vec4 scaleJitter; } u;
-layout(set=0,binding=1) uniform sampler2D sceneDepth;
-void main() {
-    ivec2 p = ivec2(floor(gl_FragCoord.xy*u.scaleJitter.xy+u.scaleJitter.zw));
-    gl_FragDepth = texelFetch(sceneDepth,clamp(p,ivec2(0),textureSize(sceneDepth,0)-1),0).r;
-}
-)");
+        pipeline.Program                = Shaders::DisplayDepth().Program(Services);
         pipeline.GroupLayouts    = {layout};
         pipeline.Rasterizer.Cull = CullMode::None;
         pipeline.HasDepthStencil = true;
@@ -1075,14 +1074,7 @@ void main() {
         stencilGroup.Entries.back().Aspect      = TextureAspect::Stencil;
         stencilGroup.Entries.back().Subresource = TextureSubresource {};
         auto stencilBindings                    = device->CreateBindGroup(stencilGroup);
-        pipeline.Program = Services.GetInternalProgram("FSR display stencil", FullscreenVertex, R"(#version 450
-layout(set=0,binding=0,std140) uniform Mapping { vec4 scaleJitter; } u;
-layout(set=0,binding=1) uniform usampler2D sceneStencil;
-void main() {
-    ivec2 p = ivec2(floor(gl_FragCoord.xy*u.scaleJitter.xy+u.scaleJitter.zw));
-    if (texelFetch(sceneStencil,clamp(p,ivec2(0),textureSize(sceneStencil,0)-1),0).r != 1u) discard;
-}
-)");
+        pipeline.Program                        = Shaders::DisplayStencil().Program(Services);
         pipeline.DepthStencil.DepthTest = pipeline.DepthStencil.DepthWrite = false;
         pipeline.DepthStencil.StencilTest                                  = true;
         pipeline.DepthStencil.Front.Compare                                = CompareOp::Always;
@@ -1132,7 +1124,68 @@ void main() {
         const auto  src = graph.ImportTexture(velocity ? "SceneVelocity" : "SceneNormalRoughness", input);
         const auto  dst = graph.ImportTexture("SceneColor0", Output.GetColors()[0]);
         glm::vec4   size(View.Viewport.x, View.Viewport.y, 0, 0);
-        const char* fragment = R"(#version 450
+        size.w = bent && View.Environment.AmbientOcclusion.BentNormals ? 1 : 0;
+        size.z = source && !TraceReflections                                    ? 2 :
+                 View.DebugBuffer == RenderView::DebugBuffer::ReflectionHitMask ? 1 :
+                                                                                  0;
+        Fullscreen(*this,
+                   graph,
+                   ssr      ? "Debug SSR" :
+                   ao       ? "Debug ambient occlusion" :
+                   velocity ? "Debug velocity" :
+                              "Debug normal roughness",
+                   Shaders::TemporalView(ssr      ? 1 :
+                                         ao       ? 2 :
+                                         velocity ? 3 :
+                                                    4)
+                       .Fragment.c_str(),
+                   &size,
+                   sizeof(size),
+                   input,
+                   Output.GetColors()[0],
+                   {{src, GraphAccess::SampledRead}, {dst, GraphAccess::ColorWrite}});
+    }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::DisplayStencil {1, [](unsigned) -> Shaders::Source {
+                                                       return {"FSR display stencil",
+                                                               FullscreenVertex,
+                                                               R"(#version 450
+layout(set=0,binding=0,std140) uniform Mapping { vec4 scaleJitter; } u;
+layout(set=0,binding=1) uniform usampler2D sceneStencil;
+void main() {
+    ivec2 p = ivec2(floor(gl_FragCoord.xy*u.scaleJitter.xy+u.scaleJitter.zw));
+    if (texelFetch(sceneStencil,clamp(p,ivec2(0),textureSize(sceneStencil,0)-1),0).r != 1u) discard;
+}
+)"};
+                                                   }};
+
+    const Shaders::Family Shaders::DisplayDepth {1, [](unsigned) -> Shaders::Source {
+                                                     return {"FSR display depth",
+                                                             FullscreenVertex,
+                                                             R"(#version 450
+layout(set=0,binding=0,std140) uniform Mapping { vec4 scaleJitter; } u;
+layout(set=0,binding=1) uniform sampler2D sceneDepth;
+void main() {
+    ivec2 p = ivec2(floor(gl_FragCoord.xy*u.scaleJitter.xy+u.scaleJitter.zw));
+    gl_FragDepth = texelFetch(sceneDepth,clamp(p,ivec2(0),textureSize(sceneDepth,0)-1),0).r;
+}
+)"};
+                                                 }};
+
+    const Shaders::Family Shaders::Object {
+        6,
+        [](unsigned i) -> Shaders::Source {
+            const bool skinned = i & 4, instanced = i & 2, standard = i & 1;
+            return {skinned   ? (standard ? "Skinned Standard velocity" : "Skinned velocity") :
+                    instanced ? (standard ? "Instanced Standard velocity" : "Instanced velocity") :
+                                (standard ? "Standard velocity" : "Static velocity"),
+                    ObjectVertex(skinned, instanced),
+                    ObjectFragment(standard)};
+        }};
+
+    const Shaders::Family Shaders::TemporalView {5, [](unsigned i) -> Shaders::Source {
+                                                     const char* fragment    = R"(#version 450
 layout(set=0,binding=0,std140) uniform Settings { vec4 size; } u;
 layout(set=0,binding=1) uniform sampler2D image;
 layout(location=0) out vec4 color;
@@ -1143,7 +1196,7 @@ void main() {
     color=vec4(rgb*clamp(length(v)*32,0,1),1);
 }
 )";
-        const char* normals   = R"(#version 450
+                                                     const char* normals     = R"(#version 450
 layout(set=0,binding=0,std140) uniform Settings { vec4 size; } u;
 layout(set=0,binding=1) uniform sampler2D image;
 layout(location=0) out vec4 color;
@@ -1159,7 +1212,7 @@ void main() {
     color=vec4(rgb,1);
 }
 )";
-        const char* occlusion = R"(#version 450
+                                                     const char* occlusion   = R"(#version 450
 layout(set=0,binding=0,std140) uniform Settings { vec4 size; } u;
 layout(set=0,binding=1) uniform sampler2D image;
 layout(location=0) out vec4 color;
@@ -1170,7 +1223,7 @@ void main() {
     color=vec4(u.size.w>0 ? (ao.g>0 ? normalize(n)*.5+.5 : vec3(0)) : vec3(ao.r),1);
 }
 )";
-        const char* reflections = R"(#version 450
+                                                     const char* reflections = R"(#version 450
 layout(set=0,binding=0,std140) uniform Settings { vec4 size; } u;
 layout(set=0,binding=1) uniform sampler2D image;
 layout(location=0) out vec4 color;
@@ -1181,23 +1234,24 @@ void main() {
     color=vec4(rgb,1);
 }
 )";
-        size.w = bent && View.Environment.AmbientOcclusion.BentNormals ? 1 : 0;
-        size.z = source && !TraceReflections ? 2 :
-                 View.DebugBuffer == RenderView::DebugBuffer::ReflectionHitMask ? 1 : 0;
-        Fullscreen(*this,
-                   graph,
-                   ssr      ? "Debug SSR" :
-                   ao       ? "Debug ambient occlusion" :
-                   velocity ? "Debug velocity" :
-                              "Debug normal roughness",
-                   ssr      ? reflections :
-                   ao       ? occlusion :
-                   velocity ? fragment :
-                              normals,
-                   &size,
-                   sizeof(size),
-                   input,
-                   Output.GetColors()[0],
-                   {{src, GraphAccess::SampledRead}, {dst, GraphAccess::ColorWrite}});
-    }
+                                                     return {"Temporal view",
+                                                             FullscreenVertex,
+                                                             i == 0 ? CameraFragment :
+                                                             i == 1 ? reflections :
+                                                             i == 2 ? occlusion :
+                                                             i == 3 ? fragment :
+                                                                      normals};
+                                                 }};
+
+    const Shaders::Family Shaders::VelocityBindless {1, [](unsigned i) -> Shaders::Source {
+                                                         return {"Bindless velocity",
+                                                                 ObjectVertex(false, true, true),
+                                                                 ObjectFragment(true),
+                                                                 {},
+                                                                 nullptr,
+                                                                 false,
+                                                                 false,
+                                                                 true};
+                                                     }};
+#endif
 } // namespace Kans

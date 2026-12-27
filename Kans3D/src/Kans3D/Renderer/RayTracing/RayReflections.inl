@@ -34,7 +34,7 @@ namespace Kans
         return buffer;
     }
 
-    static std::string ReflectionShader(bool cubeArrays)
+    std::string ReflectionShader(bool cubeArrays)
     {
         std::string source = "#version 460\n#define KANS_RAY_GEOMETRY\n";
         if (cubeArrays)
@@ -325,7 +325,7 @@ void main() {
             pipeline = RayTracingScene::Layout({{}, layouts, 0, name});
         }
         auto rt = scene->Trace(
-            pipeline, RayTracingScene::TraceKind::Reflection, [&] { return ReflectionShader(cubeArrays); });
+            pipeline, RayTracingScene::TraceKind::Reflection, cubeArrays);
         state.PendingReflections = scene->ProvisionalMaterials(pipeline, RayTracingScene::TraceKind::Reflection, rt);
         state.ReflectionMaterials = state.PendingReflections ? 0 : 1;
         graph.AddPass(

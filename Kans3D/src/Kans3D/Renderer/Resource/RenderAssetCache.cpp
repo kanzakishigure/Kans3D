@@ -1,7 +1,5 @@
 #include "kspch.h"
 #include "RenderAssetCache.h"
-#include "Kans3D/Scene/AuthoredPrefab.h"
-#include "Kans3D/Scene/Entity.h"
 #include <chrono>
 #include <numeric>
 #include <type_traits>
@@ -15,6 +13,10 @@
 #include "Kans3D/Renderer/Resource/GpuBuildError.h"
 #include "Kans3D/Renderer/Shading/MeshInstances.h"
 #include "Kans3D/Renderer/Shading/PostSkin.h"
+#include "Kans3D/Renderer/Shading/ShaderFault.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
+#include "Kans3D/Scene/Entity.h"
 
 namespace Kans
 {
@@ -1544,6 +1546,7 @@ namespace Kans
     }
 
     const GpuShader* RenderAssetCache::GetShader(AssetID id)
+    try
     {
         if (IsStandardShader(id) || id == SixWaySmokeShaderID())
         {
@@ -1583,6 +1586,11 @@ namespace Kans
         return status.IsReady() ? shader : nullptr;
     }
 
+    catch (const MissingShader&)
+    {
+        return nullptr;
+    }
+
     Bounds RenderAssetCache::GetModelBounds(AssetID model)
     {
         Bounds bounds;
@@ -1607,10 +1615,14 @@ namespace Kans
         Ref<const MaterialDataAsset> materialSource;
         if (material)
             materialSource = m_Materials.at(materialID).Source;
+        const auto            label = GetShaderLibrary() ? materialID.ToString() : std::string {};
+        const ShaderDrawScope scope(label);
         if (material && !standard && !IsStandardShader(material->Shader) && GetShader(material->Shader))
             if (const auto* bindings =
                     ResolveBindings(materialID, materialSource, m_Shaders.at(material->Shader).Source, false))
                 return bindings;
+        if (material && !standard && !IsStandardShader(material->Shader) && GetShaderLibrary())
+            return nullptr;
         if (!GetShader(StandardShaderID()))
             return nullptr;
         return ResolveBindings(materialID, materialSource, GetStandardShaderAsset(), true);

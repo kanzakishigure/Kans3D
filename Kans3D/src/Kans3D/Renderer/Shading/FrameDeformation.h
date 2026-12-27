@@ -1,4 +1,5 @@
 #pragma once
+#include "ShaderFamily.h"
 #include "Kans3D/Renderer/Graph/RenderGraph.h"
 #include "Kans3D/Renderer/RenderView.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
@@ -6,6 +7,8 @@
 #include "InternalShader.h"
 namespace Kans
 {
+    // Linear, dual quaternion, four vertex weights and four texture channels.
+    constexpr unsigned SkinningKernelCount = 10 * 3;
     struct DeformationCache
     {
         struct Result
@@ -24,7 +27,7 @@ namespace Kans
                             const RenderHardware::Texture*>,
                  Result>
                                                                                 Results;
-        std::array<RenderHardware::Handle<RenderHardware::ComputePipeline>, 21> Pipelines;
+        std::array<RenderHardware::Handle<RenderHardware::ComputePipeline>, SkinningKernelCount> Pipelines;
         std::vector<std::shared_ptr<FrameUniforms>>                             Pool;
     };
     namespace DeformationDetail
@@ -130,14 +133,14 @@ namespace Kans
                     return deformation;
                 const auto width = (std::min)(groups, count[0]);
 
-                auto& pipeline = cache->Pipelines[variant * 2 + (attributes ? (smooth ? 2 : 1) : 0)];
+                const unsigned kernel = 3 * variant + unsigned(attributes) + unsigned(smooth);
+                auto& pipeline = cache->Pipelines.at(kernel);
                 if (!pipeline)
                 {
                     const auto* name = !attributes ? "Shadow skinning positions" :
                                        smooth      ? "Shadow skinning with smooth normals" :
                                                      "Shadow skinning attributes";
-                    const auto& shader =
-                        GetInternalComputeShaderData(name, SkinningComputeGLSL(attributes, smooth, variant));
+                    const auto& shader = Shaders::SkinDeformation(kernel).Product();
                     if (const auto* error = std::get_if<AssetError>(&shader))
                         throw std::runtime_error(error->Message);
                     // These buffers are bound whole. Set 1 avoids consuming dynamic descriptor slots.

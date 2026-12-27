@@ -3,6 +3,7 @@
 #include <spirv-tools/libspirv.h>
 #include <spirv_cross/spirv_cross.hpp>
 #include "Kans3D/Asset/Runtime/ShaderData.h"
+#include "ShaderLibrary.h"
 
 namespace Kans
 {
@@ -202,6 +203,8 @@ namespace Kans
         }
     } // namespace
 
+    bool PatchInstanceModule(ShaderModuleCode& module) { return PatchInstances(module); }
+
     RenderHardware::Handle<RenderHardware::Shader> MakeInstancedMaterialProgram(RenderHardware::Device&       device,
                                                                                 const RenderHardware::Shader& source)
     {
@@ -214,7 +217,15 @@ namespace Kans
             product.Code      = *code;
             product.DebugName = source.DebugName + "/Instances";
             for (auto& module : product.Code.Modules)
-                if (!PatchInstances(module))
+                if (auto library = GetShaderLibrary(); library && module.Stage == ShaderProductStage::Vertex)
+                {
+                    const ShaderProgramCode input {{module}};
+                    if (library->Find(ShaderVariantKey(input, {ShaderOperation::Instances, 1})))
+                        return {}; // The authored vertex cannot be instanced.
+                    const auto key = ShaderVariantKey(input, {ShaderOperation::Instances});
+                    module         = LookupShader(*library, key, source.DebugName, "instances").Code.Modules.at(0);
+                }
+                else if (!PatchInstanceModule(module))
                     return {};
             return device.CreateShader(product);
         }

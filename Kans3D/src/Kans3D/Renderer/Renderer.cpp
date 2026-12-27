@@ -19,6 +19,7 @@
 #include "Kans3D/Renderer/Passes/Fsr3Upscaler.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/SceneShaders.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "Features/ParticleRenderFeature.h"
 #include "Lighting/ShadowMaps.h"
 #include "MeshLodSettings.h"
@@ -256,7 +257,7 @@ namespace Kans
                     desc.PixelFormat = Format::RGBA16Float;
                     desc.Usage = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::RenderTarget;
                     PipelineDesc pass;
-                    pass.Program = GetInternalProgram("brdf", SceneShaders::BrdfVertex, SceneShaders::BrdfFragment);
+                    pass.Program      = Shaders::Environment(3).Program(*this);
                     pass.GroupLayouts = {m_Device->CreateBindGroupLayout({0, {{0, BindingType::UniformBuffer}}})};
                     pass.ColorFormats = {Format::RGBA16Float};
                     pass.Blends.resize(1);
@@ -428,9 +429,11 @@ namespace Kans
         auto panoramaSampler = m_Device->CreateSampler(sampling);
         sampling.U = AddressMode::ClampToEdge;
         auto sampler = m_Device->CreateSampler(sampling);
-        auto pipeline = [&](const char* name, const char* vertex, const char* fragment, bool sampled, bool cube) {
+        auto pipeline           = [&](unsigned index, bool sampled, bool cube) {
+            const auto   source = Shaders::Environment(index);
+            const char*  name   = source.Label.c_str();
             PipelineDesc desc;
-            auto         program = GetInternalProgram(name, vertex, fragment);
+            auto         program = source.Program(*this);
             desc.Program         = program;
             if (!desc.Program)
                 return Handle<Pipeline> {};
@@ -454,12 +457,10 @@ namespace Kans
                 desc.Primitive = Topology::TriangleStrip;
             return CachedPipeline(desc);
         };
-        auto hdrPipeline = pipeline("HdrToCubeMap", SceneShaders::HdrVertex, SceneShaders::HdrFragment, true, true);
-        auto irradiancePipeline =
-            pipeline("genIrradiance", SceneShaders::IrradianceVertex, SceneShaders::IrradianceFragment, true, true);
-        auto prefilterPipeline =
-            pipeline("prefilter", SceneShaders::PrefilterVertex, SceneShaders::PrefilterFragment, true, true);
-        auto brdfPipeline = pipeline("brdf", SceneShaders::BrdfVertex, SceneShaders::BrdfFragment, false, false);
+        auto hdrPipeline        = pipeline(0, true, true);
+        auto irradiancePipeline = pipeline(1, true, true);
+        auto prefilterPipeline  = pipeline(2, true, true);
+        auto brdfPipeline       = pipeline(3, false, false);
         if (!hdrPipeline || !irradiancePipeline || !prefilterPipeline || !brdfPipeline)
             return cached;
         const glm::vec3 directions[] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
@@ -1302,4 +1303,25 @@ namespace Kans
         }
         return *m_Sprites;
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Environment {
+        4,
+        [](unsigned i) -> Shaders::Source {
+            switch (i)
+            {
+                case 0:
+                    return {"HdrToCubeMap", SceneShaders::HdrVertex, SceneShaders::HdrFragment};
+                case 1:
+                    return {"genIrradiance", SceneShaders::IrradianceVertex, SceneShaders::IrradianceFragment};
+                case 2:
+                    return {"prefilter", SceneShaders::PrefilterVertex, SceneShaders::PrefilterFragment};
+                case 3:
+                    return {"brdf", SceneShaders::BrdfVertex, SceneShaders::BrdfFragment};
+                default:
+                    throw std::out_of_range("Unknown environment pass");
+            }
+        }};
+#endif
+
 } // namespace Kans

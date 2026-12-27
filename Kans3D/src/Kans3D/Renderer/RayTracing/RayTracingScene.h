@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include <atomic>
 #include "Kans3D/Renderer/Resource/MeshKey.h"
 #include <map>
@@ -103,7 +104,7 @@ namespace Kans
         uint64_t   ProxyWarnings() const { return m_ProxyWarnings; }
         TraceState Trace(const RenderHardware::Handle<RenderHardware::ComputePipeline>& compute,
                          TraceKind                                                      kind,
-                         const std::function<std::string()>&                            source);
+                         std::optional<uint32_t> flags);
         struct SectionInfo
         {
             glm::mat4 Transform;

@@ -1,6 +1,5 @@
 #include "kspch.h"
 #include "RenderPipeline.h"
-#include "Shading/MaterialPass.h"
 #include <map>
 #include <stdexcept>
 #include "Kans3D/Renderer/2D/SpriteBatch.h"
@@ -14,10 +13,14 @@
 #include "Kans3D/Renderer/Passes/AutoExposurePass.h"
 #include "Kans3D/Renderer/Passes/ExposureBinding.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "Features/ParticleRenderFeature.h"
 #include "Passes/Fsr3Upscaler.h"
+#include "RayTracing/RayVariants.h"
 #include "RenderFrame.h"
+#include "Shading/MaterialPass.h"
 #include "Temporal.h"
+
 #include "RayTracing/PathTracer.inl"
 
 namespace Kans
@@ -1127,23 +1130,7 @@ namespace Kans
         using namespace RenderHardware;
         if (!m_FadeShader)
         {
-            auto built = CreateInternalShader(c.Device,
-                                              "Timeline fade",
-                                              R"(#version 450
-void main() {
-    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
-    gl_Position = vec4(p * 2 - 1, 0, 1);
-}
-)",
-                                              R"(#version 450
-layout(push_constant) uniform Fade { vec4 tint; };
-layout(location = 0) out vec4 color;
-void main() {
-    vec3 rgb = tint.rgb;
-    color = vec4(mix(pow((rgb + 0.055) / 1.055, vec3(2.4)), rgb / 12.92,
-                     lessThanEqual(rgb, vec3(0.04045))), tint.a);
-}
-)");
+            auto built = Shaders::Fade().Create(c.Device);
             if (auto* error = std::get_if<AssetError>(&built))
                 throw std::runtime_error(error->Message);
             m_FadeShader = std::get<Handle<Shader>>(std::move(built));
@@ -1610,4 +1597,26 @@ void main() {
         AddScreenUI(graph, frame);
         Inject(RenderExtensionPoint::Overlay, postFeatures);
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Fade {1, [](unsigned) -> Shaders::Source {
+                                             return {"Timeline fade",
+                                                     R"(#version 450
+void main() {
+    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    gl_Position = vec4(p * 2 - 1, 0, 1);
+}
+)",
+                                                     R"(#version 450
+layout(push_constant) uniform Fade { vec4 tint; };
+layout(location = 0) out vec4 color;
+void main() {
+    vec3 rgb = tint.rgb;
+    color = vec4(mix(pow((rgb + 0.055) / 1.055, vec3(2.4)), rgb / 12.92,
+                     lessThanEqual(rgb, vec3(0.04045))), tint.a);
+}
+)"};
+                                         }};
+#endif
+
 } // namespace Kans

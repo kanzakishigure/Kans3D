@@ -1,7 +1,5 @@
 #include "kspch.h"
-#include "LightTexture.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
-#include "Kans3D/Renderer/Shading/FrameDeformation.h"
 #include <cstdlib>
 #include <cstring>
 #include <glm/gtc/matrix_transform.hpp>
@@ -12,9 +10,13 @@
 #include "Kans3D/Renderer/MeshLod.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/DepthNormals.h"
+#include "Kans3D/Renderer/Shading/FrameDeformation.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/VFX/VfxWorld.h"
+#include "LightTexture.h"
 
 namespace Kans
 {
@@ -839,7 +841,7 @@ namespace Kans
             if (selected == SIZE_MAX)
                 data.DepthProgram = data.Palette ?
                                         GetSkinnedInternalProgram(*device, "ShadowDepth", DepthVertex, DepthFragment) :
-                                        frame.Services.GetInternalProgram("ShadowDepth", DepthVertex, DepthFragment);
+                                        Shaders::ShadowDepth().Program(frame.Services);
             const bool smooth =
                 selected == SIZE_MAX ? shader->UsesSmoothNormals : shader->Passes[selected].UsesSmoothNormals;
             // Warm the owning shader before snapshotting; MSAA records its main draws later.
@@ -961,24 +963,7 @@ namespace Kans
         std::vector<GraphUse> uses {{target, GraphAccess::ColorWrite}};
         for (auto image : images)
             uses.push_back({graph.ImportTexture("Spot cookie source", image), GraphAccess::SampledRead});
-        auto         program = frame.Services.GetInternalProgram("SpotCookieAtlas",
-                                                                 R"(#version 450
-void main() {
-    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
-    gl_Position = vec4(p*2-1,0,1);
-})",
-                                                                 R"(#version 450
-layout(set=0,binding=0) uniform sampler2D Cookie;
-layout(push_constant) uniform Tile { vec2 Origin; } tile;
-layout(location=0) out vec4 Color;
-void main() {
-    vec2 uv = (gl_FragCoord.xy-tile.Origin)/128.0;
-    // Imported textures use bottom-origin material UVs; the projection atlas
-    // stores top-origin image rows, matching the light's device projection.
-    uv.y = 1.0-uv.y;
-    Color = vec4(textureLod(Cookie,uv,0).rgb,1);
-}
-)");
+        auto         program = Shaders::Cookie().Program(frame.Services);
         auto         layout  = device->CreateBindGroupLayout({0, {{0, BindingType::CombinedTextureSampler}}});
         PipelineDesc desc;
         desc.Program           = program;
@@ -2023,11 +2008,7 @@ void main() {
                 if (!clearPipeline)
                 {
                     PipelineDesc desc;
-                    desc.Program = frame.Services.GetInternalProgram(
-                        "StaticShadowClear",
-                        "#version 450\nvoid main(){ vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2); "
-                        "gl_Position=vec4(p*2-1,1,1); }",
-                        "#version 450\nvoid main(){ gl_FragDepth=1.0; }");
+                    desc.Program = Shaders::ClearShadow().Program(frame.Services);
                     desc.ColorFormats.clear();
                     desc.HasDepthStencil        = true;
                     desc.Rasterizer.Cull        = CullMode::None;
@@ -2296,8 +2277,18 @@ void main() {
                 {
                     if (!bindlessDepthProgram)
                     {
-                        static const auto product =
-                            CompileBindlessStandardShader("ShadowDepth/Bindless", DepthVertex, DepthFragment);
+                        const auto& product = []() -> const ShaderResult& {
+                            static const auto source = Shaders::ShadowDepth();
+                            if (auto library = GetShaderLibrary())
+                                return LookupCachedShader(*library, ShaderSourceKey(ShaderOperation::Bindless, source.Vertex, source.Fragment),
+                                                          "ShadowDepth/Bindless", false);
+#ifdef KANS_COOKED_PLAYER
+                            throw std::logic_error("A shader library is required");
+#else
+                            static const auto compiled = CompileBindlessStandardShader("ShadowDepth/Bindless", source.Vertex, source.Fragment);
+                            return compiled;
+#endif
+                        }();
                         if (const auto* error = std::get_if<AssetError>(&product))
                             throw std::runtime_error(error->Message);
                         bindlessDepthProgram = frame.Assets()->GetBindlessShadowProgram(std::get<ShaderData>(product));
@@ -2312,7 +2303,7 @@ void main() {
                     if (!program)
                         program = pass.Palette ?
                                       GetSkinnedInternalProgram(*device, "ShadowDepth", DepthVertex, DepthFragment) :
-                                      frame.Services.GetInternalProgram("ShadowDepth", DepthVertex, DepthFragment);
+                                      Shaders::ShadowDepth().Program(frame.Services);
                     pass.DepthProgram = program;
                 }
                 pass.ColorFormats.clear();
@@ -2391,8 +2382,7 @@ void main() {
                 if (!opaquePipeline)
                 {
                     PipelineDesc desc;
-                    desc.Program = frame.Services.GetInternalProgram(
-                        "Opaque shadow depth", OpaqueDepthVertex, OpaqueDepthFragment);
+                    desc.Program        = Shaders::OpaqueShadow().Program(frame.Services);
                     desc.GroupLayouts   = {device->CreateBindGroupLayout({0, {{0, BindingType::UniformBuffer}}})};
                     desc.VertexBindings = {{0, sizeof(MeshVertexData), false}, {3, sizeof(InstanceMatrices), true}};
                     desc.Attributes     = {{0, 0, 0, VertexFormat::Float3}, {15, 3, 112, VertexFormat::Float4}};
@@ -2533,7 +2523,7 @@ void main() {
                     frame.Stats.Triangles += triangles;
                     stats.MovableTriangles += triangles;
                 }
-                const auto& particleDepth = GetInternalShaderData("ShadowDepth", DepthVertex, DepthFragment);
+                const auto& particleDepth = Shaders::ShadowDepth().Product();
                 if (auto source = std::get_if<ShaderData>(&particleDepth))
                 {
                     const auto before = view.ShadowStats.DrawCalls;
@@ -3039,4 +3029,47 @@ void main() {
         view.ShadowStats.CacheBytes = shadows->StaticCacheBytes();
         view.LightingUniforms = uniforms;
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Cookie {1, [](unsigned i) -> Shaders::Source {
+                                               return {"SpotCookieAtlas",
+                                                       R"(#version 450
+void main() {
+    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    gl_Position = vec4(p*2-1,0,1);
+})",
+                                                       R"(#version 450
+layout(set=0,binding=0) uniform sampler2D Cookie;
+layout(push_constant) uniform Tile { vec2 Origin; } tile;
+layout(location=0) out vec4 Color;
+void main() {
+    vec2 uv = (gl_FragCoord.xy-tile.Origin)/128.0;
+    // Imported textures use bottom-origin material UVs; the projection atlas
+    // stores top-origin image rows, matching the light's device projection.
+    uv.y = 1.0-uv.y;
+    Color = vec4(textureLod(Cookie,uv,0).rgb,1);
+}
+)"};
+                                           }};
+
+    const Shaders::Family Shaders::ClearShadow {
+        1,
+        [](unsigned i) -> Shaders::Source {
+            return {"StaticShadowClear",
+                    "#version 450\nvoid main(){ vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2); "
+                    "gl_Position=vec4(p*2-1,1,1); }",
+                    "#version 450\nvoid main(){ gl_FragDepth=1.0; }"};
+        }};
+
+    const Shaders::Family Shaders::OpaqueShadow {
+        1,
+        [](unsigned i) -> Shaders::Source { return {"Opaque shadow depth", OpaqueDepthVertex, OpaqueDepthFragment}; }};
+
+    const Shaders::Family Shaders::ShadowDepth {
+        1,
+        [](unsigned i) -> Shaders::Source {
+            return {"ShadowDepth", DepthVertex, DepthFragment, {}, nullptr, true, true, true};
+        }};
+#endif
+
 } // namespace Kans

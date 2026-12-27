@@ -1,6 +1,4 @@
 #include "kspch.h"
-#include "Kans3D/RHI/LoadCounters.h"
-#include "Kans3D/ImGui/OffscreenSession.h"
 #include <imgui.h>
 #include <atomic>
 #include <chrono>
@@ -17,6 +15,7 @@
 #include <spirv-tools/libspirv.hpp>
 #include <spirv-tools/optimizer.hpp>
 #include <spirv_cross/spirv_cross.hpp>
+#include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Runtime/ShaderData.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -24,19 +23,25 @@
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Core/ParallelFor.h"
 #include "Kans3D/Core/Window.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/RHI/DeferredDestruction.h"
+#include "Kans3D/RHI/LoadCounters.h"
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/RHI/ProfileSubmission.h"
 #include "Kans3D/RHI/RayTracing.h"
-#include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "VulkanInternal.h"
 #include "VulkanPresentation.h"
 #include "VulkanTestProbes.h"
 
 namespace Kans::RenderHardware
 {
+#ifndef KANS_COOKED_PLAYER
     ShaderData CompileRayTracingShader(ShaderProductStage stage, const std::string& source, const std::string& name)
     {
+        if (auto library = GetShaderLibrary())
+            return LookupShader(
+                *library, ShaderSourceKey(ShaderOperation::Ray, source, {}, {}, uint32_t(stage)), name, "ray tracing");
         constexpr shaderc_shader_kind kinds[] = {shaderc_raygen_shader, shaderc_intersection_shader,
             shaderc_anyhit_shader, shaderc_closesthit_shader, shaderc_miss_shader, shaderc_callable_shader};
         if (stage < ShaderProductStage::RayGeneration || stage > ShaderProductStage::Callable)
@@ -50,6 +55,7 @@ namespace Kans::RenderHardware
         data.Code.Modules.push_back({stage, "main", std::move(result.Words)});
         return data;
     }
+#endif
 
     namespace
     {

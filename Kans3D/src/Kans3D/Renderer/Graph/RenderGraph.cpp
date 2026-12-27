@@ -9,6 +9,7 @@
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/ParallelFor.h"
 #include "Kans3D/RHI/ProfileSubmission.h"
+#include "Kans3D/Renderer/Shading/ShaderFault.h"
 #include "GraphCapture.h"
 
 namespace Kans
@@ -747,6 +748,11 @@ namespace Kans
                 }
                 else
                     commands = RecordPass(device, p);
+            }
+            catch (const MissingShader&)
+            {
+                // Discard any partial command buffer for a missing internal pass.
+                commands = device.CreateCommandList();
             }
             catch (const RenderHardware::PipelineCreationError& error)
             {

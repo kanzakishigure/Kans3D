@@ -4,6 +4,8 @@ namespace Kans
 {
     inline constexpr uint32_t ShaderProductVersion = 11;
 
+    void AppendShaderModules(std::vector<std::byte>& bytes, const ShaderProgramCode& code, uint32_t version);
+
     std::variant<std::vector<std::byte>, AssetError>
     EncodeShaderProduct(const ShaderProgramCode&                   code,
                         const ShaderParameterDefaults&             defaults      = {},

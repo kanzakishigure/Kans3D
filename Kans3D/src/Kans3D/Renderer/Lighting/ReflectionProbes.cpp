@@ -1,10 +1,11 @@
 #include "kspch.h"
-#include "Kans3D/RHI/ProfileSubmission.h"
-#include "Kans3D/Core/Application.h"
 #include <glm/gtc/matrix_transform.hpp>
+#include "Kans3D/Core/Application.h"
+#include "Kans3D/RHI/ProfileSubmission.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "Kans3D/Renderer/ViewTarget.h"
 
 namespace Kans
@@ -186,19 +187,7 @@ void main(){
         Render(world, view, target);
         if (!m_ProbeCopy)
         {
-            const auto& data = GetInternalComputeShaderData("Reflection probe capture", R"glsl(#version 450
-layout(local_size_x=8,local_size_y=8) in;
-layout(set=0,binding=0) uniform sampler2D hdr;
-layout(set=0,binding=1,rgba16f) uniform writeonly image2D outputFace;
-layout(push_constant) uniform Params { int flip; };
-void main(){
-    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy);
-    ivec2 size=imageSize(outputFace);
-    if(any(greaterThanEqual(pixel,size))) return;
-    ivec2 src=flip!=0 ? ivec2(pixel.x,size.y-1-pixel.y) : pixel;
-    imageStore(outputFace,pixel,texelFetch(hdr,src,0));
-}
-)glsl");
+            const auto& data = Shaders::ProbeCapture().Product();
             if (auto error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
             auto layout = device->CreateBindGroupLayout(
@@ -225,7 +214,7 @@ void main(){
     {
         if (!m_ProbeFilter)
         {
-            const auto& data = GetInternalComputeShaderData("Reflection probe filtering", FilterSource);
+            const auto& data = Shaders::ProbeFilter().Product();
             if (auto error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
             auto layout = m_Device->CreateBindGroupLayout(
@@ -544,4 +533,30 @@ void main(){
         }
         return data;
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::ProbeFilter {1, [](unsigned) -> Shaders::Source {
+                                                    return {"Reflection probe filtering", {}, {}, FilterSource};
+                                                }};
+
+    const Shaders::Family Shaders::ProbeCapture {1, [](unsigned) -> Shaders::Source {
+                                                     return {"Reflection probe capture",
+                                                             {},
+                                                             {},
+                                                             R"glsl(#version 450
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2D hdr;
+layout(set=0,binding=1,rgba16f) uniform writeonly image2D outputFace;
+layout(push_constant) uniform Params { int flip; };
+void main(){
+    ivec2 pixel=ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size=imageSize(outputFace);
+    if(any(greaterThanEqual(pixel,size))) return;
+    ivec2 src=flip!=0 ? ivec2(pixel.x,size.y-1-pixel.y) : pixel;
+    imageStore(outputFace,pixel,texelFetch(hdr,src,0));
+}
+)glsl"};
+                                                 }};
+#endif
+
 } // namespace Kans

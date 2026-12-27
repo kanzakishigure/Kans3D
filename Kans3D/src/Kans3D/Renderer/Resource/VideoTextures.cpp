@@ -1,9 +1,10 @@
 #include "kspch.h"
 #include <chrono>
 #include <cstring>
-#include <shaderc/shaderc.hpp>
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
+#include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "Kans3D/Video/VideoDecoder.h"
 #include "RenderAssetCache.h"
 
@@ -90,16 +91,10 @@ void main()
 
     void RenderAssetCache::CreateVideoPipeline()
     {
-        ShaderData shader;
-        shader.DebugName = "Video YUV conversion";
-        const auto add   = [&](ShaderProductStage stage, shaderc_shader_kind kind, const char* text) {
-            auto code = CompileRuntimeShader(text, kind, "VideoTexture");
-            if (code.Words.empty())
-                throw std::runtime_error(code.Error);
-            shader.Code.Modules.push_back({stage, "main", std::move(code.Words)});
-        };
-        add(ShaderProductStage::Vertex, shaderc_vertex_shader, VertexSource);
-        add(ShaderProductStage::Fragment, shaderc_fragment_shader, FragmentSource);
+        const auto& result = Shaders::Video().Product();
+        if (auto error = std::get_if<AssetError>(&result))
+            throw std::runtime_error(error->Message);
+        const auto& shader   = std::get<ShaderData>(result);
         auto device   = GetDevice();
         m_VideoLayout = device->CreateBindGroupLayout(
             {0, {{0, BindingType::CombinedTextureSampler}, {1, BindingType::CombinedTextureSampler}}});
@@ -222,4 +217,11 @@ void main()
         uploadMilliseconds =
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Video {1, [](unsigned) -> Shaders::Source {
+                                              return {"Video YUV conversion", VertexSource, FragmentSource};
+                                          }};
+#endif
+
 } // namespace Kans

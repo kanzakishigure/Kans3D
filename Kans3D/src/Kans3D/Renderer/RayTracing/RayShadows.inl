@@ -442,7 +442,7 @@ namespace Kans
         auto        normal = RayNormals ? RayNormals : Output.GetNormalRoughness();
         auto        run    = [&](int                         index,
                                  const char*                 name,
-                                 const char*                 body,
+
                                  std::vector<BindGroupEntry> entries,
                                  std::vector<uint32_t>       outputs) {
             const bool trace = index < 2;
@@ -495,10 +495,7 @@ namespace Kans
                     pipeline = RayTracingScene::Layout({{}, layouts, sizeof(pc), name});
                 else
                 {
-                    std::string source = "#version 460\n";
-                    source += Common;
-                    source += body;
-                    const auto& built = GetInternalComputeShaderData(name, source);
+                    const auto& built = Shaders::ShadowFilters(index - 2).Product();
                     if (auto error = std::get_if<AssetError>(&built))
                         throw std::runtime_error(error->Message);
                     pipeline = device->CreateComputePipeline(
@@ -508,7 +505,7 @@ namespace Kans
             auto     group  = device->CreateBindGroup({pipeline->GetDesc().GroupLayouts.front(), entries});
             auto     rt     = trace ? scene->Trace(pipeline,
                                                    RayTracingScene::TraceKind::Shadow,
-                                                   [&] { return std::string(device->GetRayTracingCapabilities().RayQuery ? "#define WALL_QUERY\n" : "") + Common + body; }) :
+                                                   device->GetRayTracingCapabilities().RayQuery) :
                                       RayTracingScene::TraceState {};
             if (trace)
                 s.PendingMaterials = scene->ProvisionalMaterials(pipeline, RayTracingScene::TraceKind::Shadow, rt);
@@ -536,7 +533,7 @@ namespace Kans
         top.Structure = scene->m_Top;
         run(scene->m_Materials ? 1 : 0,
             "Ray traced shadows",
-            Trace,
+
             {top,
              {1, {}, 0, 0, s.Raw},
              {2, scene->m_Table},
@@ -571,7 +568,7 @@ namespace Kans
             pc.Params.z = 0;
             run(2,
                 "Shadow denoise temporal",
-                RayShadowShaders::Temporal,
+
                 {{0, {}, 0, 0, s.Raw},
                  {1, {}, 0, 0, s.Width},
                  {2, {}, 0, 0, Output.GetVelocity()},
@@ -586,7 +583,7 @@ namespace Kans
                 // Reuse the shadow reprojection and rejection logic, keeping
                 // visibility history intact when a receiver enters the view.
                 pc.Params.z = newThickness ? 2 : 1;
-                run(2, "Transmission temporal", RayShadowShaders::Temporal,
+                run(2, "Transmission temporal",
                     {{0, {}, 0, 0, s.Thickness},
                      {1, {}, 0, 0, s.Width},
                      {2, {}, 0, 0, Output.GetVelocity()},
@@ -596,7 +593,7 @@ namespace Kans
                      {9, {}, 0, 0, s.Surface[k]},
                      {10, previous}}, {8, 9});
                 pc.Params.y = pc.Params.z = 0;
-                run(3, "Transmission spatial", Spatial,
+                run(3, "Transmission spatial",
                     {{0, {}, 0, 0, s.Raw},
                      {1, {}, 0, 0, s.TransmissionHistory[k]},
                      {2, {}, 0, 0, s.Thickness}}, {2});
@@ -609,7 +606,7 @@ namespace Kans
                 pc.Params.z = i;
                 run(3,
                     "Shadow denoise spatial",
-                    Spatial,
+
                     {{0, {}, 0, 0, i ? s.Width : s.Raw},
                      {1, {}, 0, 0, s.History[k]},
                      {2, {}, 0, 0, i ? s.Raw : s.Width}},
@@ -631,17 +628,7 @@ namespace Kans
         auto& pipeline = s.Pipelines[4];
         if (!pipeline)
         {
-            const auto& built = GetInternalComputeShaderData("Shadow mask view", R"(#version 460
-layout(local_size_x=8,local_size_y=8) in;
-layout(set=0,binding=0) uniform sampler2DArray Mask;
-layout(set=0,binding=1,rgba8) uniform writeonly image2D OutputImage;
-layout(push_constant) uniform Params { int slice; };
-void main() {
-    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
-    if(any(greaterThanEqual(p,imageSize(OutputImage)))) return;
-    float v=texelFetch(Mask,ivec3(p,slice),0).x;
-    imageStore(OutputImage,p,vec4(v,v,v,1));
-})");
+            const auto& built = Shaders::ShadowFilters(2).Product();
             if (auto error = std::get_if<AssetError>(&built))
                 throw std::runtime_error(error->Message);
             auto layout = device->CreateBindGroupLayout(
@@ -679,4 +666,26 @@ void main() {
             [=](RenderGraphContext& c) { c.Commands.CopyTexture(c.Texture(out), {}, c.Texture(dst)); },
             true);
     }
+    std::string ShadowMaskSource()
+    {
+        return R"(#version 460
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform sampler2DArray Mask;
+layout(set=0,binding=1,rgba8) uniform writeonly image2D OutputImage;
+layout(push_constant) uniform Params { int slice; };
+void main() {
+    ivec2 p=ivec2(gl_GlobalInvocationID.xy);
+    if(any(greaterThanEqual(p,imageSize(OutputImage)))) return;
+    float v=texelFetch(Mask,ivec3(p,slice),0).x;
+    imageStore(OutputImage,p,vec4(v,v,v,1));
+})";
+    }
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::ShadowFilters {3, [](unsigned index) -> Shaders::Source {
+        if (index == 2)
+            return {"Shadow mask view", {}, {}, ShadowMaskSource()};
+        return {"Ray shadow filter", {}, {}, std::string("#version 460\n") + RayShadowShaders::Common +
+                                              (index ? RayShadowShaders::Spatial : RayShadowShaders::Temporal)};
+    }};
+#endif
 } // namespace Kans

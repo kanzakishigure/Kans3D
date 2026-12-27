@@ -1,10 +1,12 @@
 #include "kspch.h"
+#include "Kans3D/Renderer/Shading/MaterialVariants.h"
 #include "StandardShader.h"
-#include "../Importer/ImportedModelData.h"
 #include <stdexcept>
 #include "Kans3D/Asset/Importer/MaterialSource.h"
 #include "Kans3D/Asset/Importer/ShaderImporter.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "../Importer/ImportedModelData.h"
 #include "MaterialShaderInterface.h"
 
 namespace Kans
@@ -39,6 +41,12 @@ namespace Kans
 
     const ShaderData& GetStandardShader(bool particle, bool volume)
     {
+        if (auto library = GetShaderLibrary())
+            return library->Builtin(
+                ShaderVariantKey({}, StandardVariant {particle, volume}.Selection(ShaderOperation::Standard)));
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
         static const auto build = [](bool particle, bool volume) {
             const std::string                  manifest = ShaderText::StandardManifest;
             std::map<std::string, std::string> stages   = {{"Standard.vert", ShaderText::StandardVertex},
@@ -94,20 +102,52 @@ namespace Kans
         }
         static const ShaderData particleShader = build(true, false);
         return particleShader;
+#endif
     }
+
+    namespace
+    {
+        Ref<const ShaderDataAsset> MaterialAsset(const ShaderData& data, AssetID id)
+        {
+            auto asset     = CreateRef<ShaderDataAsset>(data);
+            asset->assetID = id;
+            return asset;
+        }
+
+        Ref<const ShaderDataAsset>
+        LibraryAsset(const std::shared_ptr<const ShaderLibrary>& library, ShaderOperation operation, AssetID id)
+        {
+            static std::mutex                                            mutex;
+            static std::weak_ptr<const ShaderLibrary>                    owner;
+            static std::map<ShaderOperation, Ref<const ShaderDataAsset>> assets;
+            const std::lock_guard<std::mutex>                            lock(mutex);
+            if (owner.lock() != library)
+            {
+                assets.clear();
+                owner = library;
+            }
+            auto& asset = assets[operation];
+            if (!asset)
+                asset = MaterialAsset(library->Builtin(ShaderVariantKey({}, {operation})), id);
+            return asset;
+        }
+    } // namespace
 
     Ref<const ShaderDataAsset> GetStandardShaderAsset()
     {
-        static const Ref<const ShaderDataAsset> asset = [] {
-            auto value     = CreateRef<ShaderDataAsset>(GetStandardShader());
-            value->assetID = StandardShaderID();
-            return value;
-        }();
+        if (auto library = GetShaderLibrary())
+            return LibraryAsset(library, ShaderOperation::Standard, StandardShaderID());
+        static const auto asset = MaterialAsset(GetStandardShader(), StandardShaderID());
         return asset;
     }
 
     const ShaderData& GetSixWaySmokeShader(bool particle, bool volume)
     {
+        if (auto library = GetShaderLibrary())
+            return library->Builtin(ShaderVariantKey({}, StandardVariant {particle, volume}.Selection(ShaderOperation::Smoke)));
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
         static const auto build = [](bool particle, bool volume) {
             const std::string                  manifest = ShaderText::StandardSixWayManifest;
             std::map<std::string, std::string> stages   = {{"SixWaySmoke.vert", ShaderText::StandardSixWayVertex},
@@ -145,15 +185,14 @@ namespace Kans
         }
         static const ShaderData particleShader = build(true, false);
         return particleShader;
+#endif
     }
 
     Ref<const ShaderDataAsset> GetSixWaySmokeShaderAsset()
     {
-        static const Ref<const ShaderDataAsset> asset = [] {
-            auto value     = CreateRef<ShaderDataAsset>(GetSixWaySmokeShader());
-            value->assetID = SixWaySmokeShaderID();
-            return value;
-        }();
+        if (auto library = GetShaderLibrary())
+            return LibraryAsset(library, ShaderOperation::Smoke, SixWaySmokeShaderID());
+        static const auto asset = MaterialAsset(GetSixWaySmokeShader(), SixWaySmokeShaderID());
         return asset;
     }
 

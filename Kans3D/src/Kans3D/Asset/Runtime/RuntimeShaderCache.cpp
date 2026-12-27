@@ -2,6 +2,8 @@
 #include "RuntimeShaderCache.h"
 #include <cstring>
 #include "Kans3D/Asset/Product/ContentDigest.h"
+#include "Kans3D/Asset/Runtime/ShaderCompileCounter.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/FileSystem/UserCache.h"
 #include "EngineShaderEnvironment.h"
@@ -18,6 +20,8 @@ namespace Kans
                                                   const char*         name,
                                                   std::string_view    profileName)
     {
+        if (GetShaderLibrary())
+            return {{}, "Runtime shader compilation is disabled with a shader library"};
         shaderc::CompileOptions options;
         options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
         options.SetTargetSpirv(shaderc_spirv_version_1_5);
@@ -32,6 +36,8 @@ namespace Kans
                                                   std::string_view               optionsKey,
                                                   std::string_view               includesKey)
     {
+        if (GetShaderLibrary())
+            return {{}, "Runtime shader compilation is disabled with a shader library"};
         std::filesystem::path entry;
         if (const auto directory = GetUserCacheDirectory(); !directory.empty())
         {
@@ -66,6 +72,7 @@ namespace Kans
 
         thread_local shaderc::Compiler compiler;
         const auto compiled = ProfileShaderCompile(profileName.empty() ? std::string_view(name) : profileName, [&] {
+            ++ShaderCompilerCalls;
             return compiler.CompileGlslToSpv(source.data(), source.size(), kind, name, options);
         });
         if (compiled.GetCompilationStatus() != shaderc_compilation_status_success)

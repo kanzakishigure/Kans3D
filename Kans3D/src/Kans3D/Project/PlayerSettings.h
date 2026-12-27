@@ -13,6 +13,7 @@ namespace Kans::Player
         std::optional<glm::uvec2>     Resolution;
         unsigned                      Frames = 0;
         bool                          Profile = false;
+        std::filesystem::path         ShaderLibraryFile;
     };
 
     Options               Parse(const std::vector<std::string>& args);

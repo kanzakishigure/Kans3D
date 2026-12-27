@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "ColorGradingPass.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFamily.h"
 namespace Kans
 {
     RenderHardware::Handle<RenderHardware::Texture>
@@ -37,32 +38,7 @@ namespace Kans
         }
         if (!m_Shader)
         {
-            const auto& built = GetInternalComputeShaderData("Color grading LUT bake", R"(#version 450
-layout(local_size_x=4,local_size_y=4,local_size_z=4) in;
-layout(set=0,binding=0,std140) uniform Parameters { vec4 Balance; vec4 Lift; vec4 Gamma; vec4 Gain; vec4 Options; } p;
-layout(set=0,binding=1,rgba32f) uniform writeonly image3D OutputLut;
-layout(set=0,binding=2) uniform sampler3D UserLut;
-// Log2 exposure-scaled linear Rec.709, -12..+12 stops. Both user LUT input and output
-// use this normalized log encoding, independently of the final view transform.
-vec3 encode(vec3 c) { return clamp((log2(max(c,vec3(exp2(-12.))))+12.)/24.,0,1); }
-void main() {
-    ivec3 id=ivec3(gl_GlobalInvocationID);
-    vec3 c=exp2(vec3(id)/31.*24.-12.);
-    // Diagonal white-balance model, neutral at 6500 K; positive tint removes green.
-    float warm=log2(p.Balance.x/6500.);
-    c*=exp2(vec3(warm*.5,-p.Balance.y*.5,-warm*.5));
-    c=max(c+p.Lift.rgb,vec3(0));
-    c=pow(c,1./p.Gamma.rgb)*p.Gain.rgb;
-    c=.18*pow(max(c/.18,vec3(1e-12)),vec3(p.Balance.z));
-    c=mix(vec3(dot(c,vec3(.2126,.7152,.0722))),c,p.Balance.w);
-    vec3 encoded=encode(c);
-    if(p.Options.y!=0.) {
-        vec3 size=vec3(textureSize(UserLut,0));
-        vec3 graded=texture(UserLut,encoded*(size-1.)/size+.5/size).rgb;
-        encoded=mix(encoded,graded,p.Options.x);
-    }
-    imageStore(OutputLut,id,vec4(clamp(encoded,0,1),1));
-})");
+            const auto& built = Shaders::Grading().Product();
             if (auto* error = std::get_if<AssetError>(&built))
                 throw std::runtime_error(error->Message);
             m_Shader   = device.CreateShader(std::get<ShaderData>(built));
@@ -114,4 +90,39 @@ void main() {
             *found = entry;
         return output;
     }
+
+#ifndef KANS_COOKED_PLAYER
+    const Shaders::Family Shaders::Grading {1, [](unsigned) -> Shaders::Source {
+                                                return {"Color grading LUT bake",
+                                                        {},
+                                                        {},
+                                                        R"(#version 450
+layout(local_size_x=4,local_size_y=4,local_size_z=4) in;
+layout(set=0,binding=0,std140) uniform Parameters { vec4 Balance; vec4 Lift; vec4 Gamma; vec4 Gain; vec4 Options; } p;
+layout(set=0,binding=1,rgba32f) uniform writeonly image3D OutputLut;
+layout(set=0,binding=2) uniform sampler3D UserLut;
+// Log2 exposure-scaled linear Rec.709, -12..+12 stops. Both user LUT input and output
+// use this normalized log encoding, independently of the final view transform.
+vec3 encode(vec3 c) { return clamp((log2(max(c,vec3(exp2(-12.))))+12.)/24.,0,1); }
+void main() {
+    ivec3 id=ivec3(gl_GlobalInvocationID);
+    vec3 c=exp2(vec3(id)/31.*24.-12.);
+    // Diagonal white-balance model, neutral at 6500 K; positive tint removes green.
+    float warm=log2(p.Balance.x/6500.);
+    c*=exp2(vec3(warm*.5,-p.Balance.y*.5,-warm*.5));
+    c=max(c+p.Lift.rgb,vec3(0));
+    c=pow(c,1./p.Gamma.rgb)*p.Gain.rgb;
+    c=.18*pow(max(c/.18,vec3(1e-12)),vec3(p.Balance.z));
+    c=mix(vec3(dot(c,vec3(.2126,.7152,.0722))),c,p.Balance.w);
+    vec3 encoded=encode(c);
+    if(p.Options.y!=0.) {
+        vec3 size=vec3(textureSize(UserLut,0));
+        vec3 graded=texture(UserLut,encoded*(size-1.)/size+.5/size).rgb;
+        encoded=mix(encoded,graded,p.Options.x);
+    }
+    imageStore(OutputLut,id,vec4(clamp(encoded,0,1),1));
+})"};
+                                            }};
+#endif
+
 } // namespace Kans

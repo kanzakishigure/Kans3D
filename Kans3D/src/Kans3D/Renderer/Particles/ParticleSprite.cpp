@@ -1,12 +1,15 @@
 #include "kspch.h"
+#include "Kans3D/Renderer/Shading/MaterialVariants.h"
+#include "Kans3D/Renderer/Shading/MaterialPipeline.h"
 #include "Kans3D/Renderer/Particles/ParticleSprite.h"
 #include <shaderc/shaderc.hpp>
-#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
-#include "Kans3D/Renderer/Shading/DepthNormals.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
+#include "Kans3D/Renderer/Shading/DepthNormals.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 namespace Kans
 {
     namespace
@@ -16,6 +19,15 @@ namespace Kans
     std::variant<ShaderData, AssetError>
     MakeParticleSpriteShader(const ShaderData& data, bool mesh, bool ribbon, bool volume)
     {
+        if (auto library = GetShaderLibrary())
+            return LookupTransform(
+                *library,
+                data,
+                ParticleVariant {mesh, ribbon, volume}.Selection(),
+                "particles");
+#ifdef KANS_COOKED_PLAYER
+        throw std::logic_error("A shader library is required");
+#else
         try
         {
             auto result = data;
@@ -257,9 +269,15 @@ namespace Kans
         {
             return AssetError {AssetErrorCode::InvalidData, e.what()};
         }
+#endif
     }
     RenderHardware::Handle<RenderHardware::BindGroupLayout> ParticleSpriteLayout(RenderHardware::Device& device,
                                                                                  bool                    volume)
+    {
+        return device.CreateBindGroupLayout(ParticleLayoutDescription(volume));
+    }
+
+    RenderHardware::BindGroupLayoutDesc ParticleLayoutDescription(bool volume)
     {
         using namespace RenderHardware;
         BindGroupLayoutDesc layout {2,
@@ -270,6 +288,6 @@ namespace Kans
         if (volume)
             for (uint32_t binding : {4u, 5u, 6u})
                 layout.Entries.push_back({binding, BindingType::CombinedTextureSampler});
-        return device.CreateBindGroupLayout(layout);
+        return layout;
     }
 } // namespace Kans

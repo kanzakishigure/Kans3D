@@ -1,0 +1,25 @@
+#pragma once
+#include <stdexcept>
+#include <string>
+
+namespace Kans
+{
+    class MissingShader final : public std::runtime_error
+    {
+    public:
+        MissingShader(const std::string& key, const std::string& material, const std::string& pass);
+    };
+
+    std::string ShaderFaultMessage();
+    class ShaderDrawScope
+    {
+    public:
+        explicit ShaderDrawScope(const std::string& material);
+        ~ShaderDrawScope();
+        ShaderDrawScope(const ShaderDrawScope&)            = delete;
+        ShaderDrawScope& operator=(const ShaderDrawScope&) = delete;
+
+    private:
+        const std::string* m_Previous;
+    };
+} // namespace Kans
