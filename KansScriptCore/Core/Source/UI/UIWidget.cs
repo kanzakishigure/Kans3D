@@ -177,6 +177,11 @@ namespace Kans
             get => AssetHandle.TryParse(ReadText("StringTable"), out var handle) ? new StringTableAsset(handle) : null;
             set => WriteText("StringTable", value?.Handle.ToString() ?? "");
         }
+        public UIStyle? TooltipStyle
+        {
+            get => AssetHandle.TryParse(ReadText("TooltipStyle"), out var handle) ? new UIStyle(handle) : null;
+            set => WriteText("TooltipStyle", value?.Handle.ToString() ?? "");
+        }
         public UIStyle? Style
         {
             get => AssetHandle.TryParse(ReadText("Style"), out var handle) ? new UIStyle(handle) : null;
@@ -383,6 +388,11 @@ namespace Kans
     }
     public abstract class UISelection : UIShapeWidget
     {
+        public UIStyle? ItemStyle
+        {
+            get => AssetHandle.TryParse(ReadText("ItemStyle"), out var handle) ? new UIStyle(handle) : null;
+            set => WriteText("ItemStyle", value?.Handle.ToString() ?? "");
+        }
         public int SelectedIndex { get => (int)Read("SelectedIndex").Integer; set => Write("SelectedIndex", new() { Integer = value }); }
         public event Action<int> SelectionChanged { add => Subscribe(UIEventType.Changed, value); remove => Unsubscribe(UIEventType.Changed, value); }
         public Task<int> SelectionChangedAsync(CancellationToken token = default)

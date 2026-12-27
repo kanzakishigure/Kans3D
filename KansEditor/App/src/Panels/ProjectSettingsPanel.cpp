@@ -115,9 +115,10 @@ namespace Kans
             {
                 if (PropertyGrid::BeginGroup("Default styles"))
                 {
-                    for (int i = 0; i <= int(UIWidgetType::Tabs); ++i)
+                    const int types = int(UIWidgetType::Tabs) + 1;
+                    for (int i = 0; i < types + 2; ++i)
                     {
-                        const char* type = UITypeName(UIWidgetType(i));
+                        const char* type = i < types ? UITypeName(UIWidgetType(i)) : i == types ? "Item" : "Tooltip";
                         const bool set = m_UIStyles.count(type) != 0;
                         if (!PropertyGrid::Row(type, "Used when the widget leaves a value unset", set))
                             continue;

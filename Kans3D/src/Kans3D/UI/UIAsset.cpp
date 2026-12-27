@@ -355,8 +355,14 @@ namespace Kans
                      "UI",
                      "ItemTemplate",
                      "Style",
+                     "TooltipStyle",
                      "StringTable"},
                     reference);
+                add("asset", {"ItemStyle"}, [reference](const UIWidget& w, const std::string& p, const YAML::Node& v) {
+                    if (!UIHasItems(w.Type))
+                        throw std::runtime_error("Item style requires a List View, Dropdown or Tabs");
+                    reference(w, p, v);
+                });
                 add("string",
                     {"TextKey", "RichText", "Icons"},
                     [reference](const UIWidget& w, const std::string& p, const YAML::Node& v) {
@@ -493,7 +499,11 @@ namespace Kans
         UIStyleDefaults defaults;
         for (size_t i = 0; i < std::size(Types); ++i)
             if (auto it = values.find(Types[i]); it != values.end() && it->second.IsValid())
-                defaults.emplace(UIWidgetType(i), it->second);
+                defaults.Widgets.emplace(UIWidgetType(i), it->second);
+        if (auto it = values.find("Item"); it != values.end())
+            defaults.Item = it->second;
+        if (auto it = values.find("Tooltip"); it != values.end())
+            defaults.Tooltip = it->second;
         std::atomic_store(&Defaults, std::make_shared<const UIStyleDefaults>(std::move(defaults)));
     }
     bool UITextKey(const std::string& key)
@@ -591,6 +601,8 @@ namespace Kans
                                                               {"CursorTexture", AssetType::Texture},
                                                               {"Material", AssetType::Material},
                                                               {"Style", AssetType::UIStyle},
+                                                              {"ItemStyle", AssetType::UIStyle},
+                                                              {"TooltipStyle", AssetType::UIStyle},
                                                               {"StringTable", AssetType::StringTable},
                                                               {"ItemTemplate", AssetType::UI},
                                                               {"UI", AssetType::UI}};
@@ -912,7 +924,11 @@ namespace Kans
         std::function<void(const std::vector<UIWidget>&)> visit = [&](const std::vector<UIWidget>& nodes) {
             for (auto& w : nodes)
             {
-                if (auto it = defaults->find(w.Type); it != defaults->end())
+                if (UIHasItems(w.Type))
+                    AddReference(out, defaults->Item, AssetType::UIStyle);
+                if (w.Properties["Tooltip"] || w.Properties["TooltipKey"])
+                    AddReference(out, defaults->Tooltip, AssetType::UIStyle);
+                if (auto it = defaults->Widgets.find(w.Type); it != defaults->Widgets.end())
                     AddReference(out, it->second, AssetType::UIStyle);
                 const auto& fields = UIAssetProperties();
                 for (const auto& entry : fields)

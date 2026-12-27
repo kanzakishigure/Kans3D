@@ -97,8 +97,9 @@ namespace Kans
                 case UIWidgetType::Tabs:
                     return ICON_FA_TABLE_COLUMNS;
                 case UIWidgetType::ListView:
-                case UIWidgetType::ScrollView:
                     return ICON_FA_LIST;
+                case UIWidgetType::ScrollView:
+                    return ICON_FA_FILE_LINES;
                 case UIWidgetType::InputField:
                     return ICON_FA_I_CURSOR;
                 case UIWidgetType::BackgroundBlur:
@@ -899,7 +900,7 @@ namespace Kans
             states["Pressed"]["BorderWidth"] = 2;
             states["Disabled"]["BorderColor"] = UIEncode(glm::vec4(.6f, .7f, .85f, .25f));
         }
-        if (ProjectUIStyles()->count(type))
+        if (ProjectUIStyles()->Widgets.count(type))
         {
             for (const auto& key : UIStyleKeys())
                 w.Properties.remove(key);
@@ -1946,12 +1947,18 @@ namespace Kans
                                     UIWidgetType::Tabs,
                                     UIWidgetType::InputField,
                                     UIWidgetType::UIInstance};
-        const float        width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 2) / 3;
+        const float        available = ImGui::GetContentRegionAvail().x;
+        const float        gap       = ImGui::GetStyle().ItemSpacing.x;
+        const float        longest =
+            ImGui::CalcTextSize(ICON_FA_LAYER_GROUP "  Background Blur").x + ImGui::GetStyle().FramePadding.x * 2;
+        const size_t columns = available >= longest * 3 + gap * 2 ? 3 : 2;
+        const float  width   = (available - gap * (columns - 1)) / columns;
         for (size_t i = 0; i < std::size(types); ++i)
         {
-            if (i % 3)
+            if (i % columns)
                 ImGui::SameLine();
-            const std::string label = std::string(TypeIcon(types[i])) + "##add" + std::to_string(i);
+            const auto name = types[i] == UIWidgetType::BackgroundBlur && width < longest ? "Blur" : TypeName(types[i]);
+            const std::string label = std::string(TypeIcon(types[i])) + "  " + name + "##add" + std::to_string(i);
             if (ImGui::Button(label.c_str(), {width, ImGui::GetFrameHeight() * 1.3f}))
                 AddWidget(types[i]);
             if (ImGui::IsItemHovered())
@@ -2441,7 +2448,8 @@ namespace Kans
                     value = choice.ID.ToString(), changed = true;
             ImGui::EndCombo();
         }
-        if (SelectionCount() == 1 && type == AssetType::UIStyle && ImGui::BeginPopupContextItem("##styleMenu"))
+        if (SelectionCount() == 1 && type == AssetType::UIStyle && std::string_view(label) == "Style" &&
+            ImGui::BeginPopupContextItem("##styleMenu"))
         {
             if (ImGui::MenuItem("Create style from widget", nullptr, false, m_Service && !m_File.empty()))
                 CreateStyleFromWidget();
@@ -2560,16 +2568,16 @@ namespace Kans
             {
                 if (UIInteractive(parent->Type) && parent->Type != UIWidgetType::ScrollView)
                 {
-                    if (!UIProperty<std::string>(*parent, "Style", "").empty() || defaults->count(parent->Type))
+                    if (!UIProperty<std::string>(*parent, "Style", "").empty() || defaults->Widgets.count(parent->Type))
                         owner = parent;
                     break;
                 }
                 Find(parent->ID, nullptr, &parent);
             }
         }
-        const auto project = defaults->find(owner->Type);
+        const auto    project   = defaults->Widgets.find(owner->Type);
         const AssetID styleID = AssetID::FromString(UIProperty<std::string>(*owner, "Style", ""));
-        const AssetID projectID = project == defaults->end() ? AssetID() : project->second;
+        const AssetID projectID = project == defaults->Widgets.end() ? AssetID() : project->second;
         const auto styleFor = [&](AssetID id) -> Ref<const UIStyle> {
             if (!id.IsValid())
                 return {};
@@ -2912,6 +2920,9 @@ namespace Kans
         if (PropertyGrid::BeginGroup(TypeName(w.Type)))
         {
             asset("Style", AssetType::UIStyle);
+            if (UIHasItems(w.Type))
+                asset("ItemStyle", AssetType::UIStyle, "Item style");
+            asset("TooltipStyle", AssetType::UIStyle, "Tooltip style");
             asset("StringTable", AssetType::StringTable, "String table");
             text("Tooltip");
             text("TooltipKey", "", nullptr, "Tooltip key");
@@ -3124,57 +3135,76 @@ namespace Kans
                     if (w.Type != UIWidgetType::Tabs)
                     {
                         const YAML::Node items = std::as_const(props)["Items"];
-                        for (int j = 0; items && j < int(items.size()); ++j)
-                        {
-                            ImGui::PushID(j);
-                            bool key = items[j].IsMap() && items[j]["TextKey"] && !items[j]["TextKey"].Scalar().empty();
-                            std::string value = items[j].IsMap() ?
-                                                    items[j][key ? "TextKey" : "Text"].as<std::string>("") :
-                                                    items[j].Scalar();
-                            if (PropertyGrid::Row("Item") && ImGui::InputText("##item", &value))
+                        const int        count     = items ? int(items.size()) : 0;
+                        auto             drawItems = [&](int first, int end) {
+                            for (int j = first; j < end; ++j)
                             {
-                                if (key)
-                                    props["Items"][j]["TextKey"] = value;
-                                else
-                                    props["Items"][j] = value;
-                                changed = true;
-                            }
-                            bool action = false;
-                            if (PropertyGrid::Row("Key"))
-                            {
-                                if (ImGui::Checkbox("##key", &key))
+                                if (!PropertyGrid::Row(std::to_string(j + 1).c_str()))
+                                    continue;
+                                ImGui::PushID(j);
+                                const YAML::Node item = items[j];
+                                const bool       key  = item.IsMap() && item["TextKey"];
+                                std::string      value =
+                                    item.IsMap() ? item[key ? "TextKey" : "Text"].as<std::string>("") : item.Scalar();
+                                const float gap = 2.f;
+                                const float width = std::min(ImGui::GetFrameHeight(), ImGui::GetFontSize() + 4.f);
+                                ImGui::SetNextItemWidth(
+                                    std::max(1.f, ImGui::GetContentRegionAvail().x - 4 * (width + gap)));
+                                if (ImGui::InputText("##item", &value))
+                                {
+                                    if (item.IsMap())
+                                        props["Items"][j][key ? "TextKey" : "Text"] = value;
+                                    else
+                                        props["Items"][j] = value;
+                                    changed = true;
+                                }
+                                auto button = [&](const char* icon, const char* hint) {
+                                    ImGui::SameLine(0, gap);
+                                    bool clicked = ImGui::Button(icon, {width, 0});
+                                    if (ImGui::IsItemHovered())
+                                        ImGui::SetTooltip("%s", hint);
+                                    return clicked;
+                                };
+                                if (button(key ? ICON_FA_KEY : ICON_FA_FONT, key ? "Use plain text" : "Use a text key"))
                                 {
                                     YAML::Node replacement;
                                     if (key)
-                                        replacement["TextKey"] = value;
+                                        replacement = item["Text"].as<std::string>(value);
                                     else
-                                        replacement = value;
+                                        replacement["TextKey"] = value;
                                     props["Items"][j] = replacement;
                                     changed           = true;
                                 }
-                                ImGui::SameLine();
                                 int dest = j;
-                                if (ImGui::SmallButton(ICON_FA_ARROW_UP) && j > 0)
+                                if (button(ICON_FA_ARROW_UP, "Move up") && j > 0)
                                     --dest;
-                                ImGui::SameLine();
-                                if (ImGui::SmallButton(ICON_FA_ARROW_DOWN) && j + 1 < int(items.size()))
+                                if (button(ICON_FA_ARROW_DOWN, "Move down") && j + 1 < count)
                                     ++dest;
-                                ImGui::SameLine();
-                                bool erase = ImGui::SmallButton(ICON_FA_TRASH);
+                                bool erase = button(ICON_FA_TRASH, "Delete item");
+                                ImGui::PopID();
                                 if (dest != j || erase)
                                 {
                                     YAML::Node next(YAML::NodeType::Sequence);
-                                    for (int k = 0; k < int(items.size()); ++k)
+                                    for (int k = 0; k < count; ++k)
                                         if (!erase || k != j)
                                             next.push_back(YAML::Clone(items[k == j ? dest : k == dest ? j : k]));
                                     props["Items"] = next;
-                                    changed = action = true;
+                                    changed        = true;
+                                    return false;
                                 }
                             }
-                            ImGui::PopID();
-                            if (action)
-                                break;
+                            return true;
+                        };
+                        if (count > 50)
+                        {
+                            ImGuiListClipper clip;
+                            clip.Begin(count, ImGui::GetFrameHeightWithSpacing());
+                            while (clip.Step())
+                                if (!drawItems(clip.DisplayStart, clip.DisplayEnd))
+                                    break;
                         }
+                        else
+                            drawItems(0, count);
                         if (PropertyGrid::Row("Items") && ImGui::SmallButton(ICON_FA_PLUS " Add item"))
                             props["Items"].push_back("Item"), changed = true;
                     }

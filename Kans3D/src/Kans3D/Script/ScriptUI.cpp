@@ -925,10 +925,11 @@ namespace Kans::ScriptUI
                     return i->SetProperty(path, "Icons", icons) ? 1 : -1;
                 }
                 const std::string nativeName = p == "FontSize" ? "Size" : p;
-                const bool str = p == "ItemTemplate" || p == "Tooltip" || p == "TooltipKey" || p == "Direction" ||
-                                 p == "TextKey" || p == "StringTable" || p == "Text" || p == "Texture" ||
-                                 p == "GamepadTexture" || p == "CursorTexture" || p == "Style" || p == "CornerMode" ||
-                                 p == "NavUp" || p == "NavDown" || p == "NavLeft" || p == "NavRight";
+                const bool str = p == "ItemStyle" || p == "TooltipStyle" || p == "ItemTemplate" || p == "Tooltip" ||
+                                 p == "TooltipKey" || p == "Direction" || p == "TextKey" || p == "StringTable" ||
+                                 p == "Text" || p == "Texture" || p == "GamepadTexture" || p == "CursorTexture" ||
+                                 p == "Style" || p == "CornerMode" || p == "NavUp" || p == "NavDown" ||
+                                 p == "NavLeft" || p == "NavRight";
                 const bool flag =
                     p == "RichText" || p == "Visible" || p == "Enabled" || p == "Interactable" || p == "IsOn";
                 const bool integer =

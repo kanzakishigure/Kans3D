@@ -379,6 +379,7 @@ namespace Kans
             w.Pose->Rect = w.Data.Rect;
         }
         auto& pose = *w.Pose;
+        w.GeometryToken = 0;
         ++m_RenderRevision;
         if (property == "Opacity")
             pose.Opacity = value ? std::optional<float>(std::clamp(value->x, 0.f, 1.f)) : std::nullopt;

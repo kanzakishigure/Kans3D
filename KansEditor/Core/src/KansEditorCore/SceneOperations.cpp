@@ -2234,8 +2234,8 @@ namespace Kans
 {"name":"ui_animation_set","description":"Create or replace one animation using source fields Name, Length, FrameRate, Tracks. Or remove by name. Assign onOpen, onClose and states [{widgetID,state,animation}]. Empty names clear triggers.","access":"edit","schema":{"type":"object","properties":{"asset":{"type":"string"},"file":{"type":"string"},"revision":{"type":"string"},"animation":{"type":"object"},"remove":{"type":"string"},"onOpen":{"type":"string"},"onClose":{"type":"string"},"states":{"type":"array"}},"required":[],"additionalProperties":false}},
 )ops" + R"ops(
 {"name":"ui_visual_get","description":"Read the five states, sources and material parameters of a widget by slash path in an asset-relative .kui file.","access":"read","schema":{"type":"object","properties":{"file":{"type":"string"},"widget":{"type":"string"}},"required":["file","widget"],"additionalProperties":false}},
-{"name":"ui_visual_set","description":"Edit material, style or blurRadius. Null removes an override. Empty material disables it. Only material takes state Normal, Hovered, Pressed, Selected or Disabled.","access":"edit","schema":{"type":"object","properties":{"file":{"type":"string"},"widget":{"type":"string"},"state":{"type":"string"},"material":{},"style":{},"blurRadius":{}},"required":["file","widget"],"additionalProperties":false}},
-{"name":"ui_new","description":"Create a .kui source file. Each widget needs name, type and center-relative rect [x,y,width,height] at 1920x1080. Types include Panel, Image, Text, UIInstance (ui asset ID), Button, Toggle, Slider, ScrollView, InputField, BackgroundBlur, ListView, Dropdown, ProgressBar and Tabs. Optional items, itemTemplate, itemCount, selectedIndex, rowHeight, tooltip, tooltipKey, tabTitle, tabKey, headerHeight, fillColor, direction, min, max, value, children, text, texture, material, style, states (each with material) and blurRadius. Use assets_import on the returned file then write UIScreenComponent.UI with the imported ID.","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"widgets":{"type":"array"}},"required":["name","widgets"],"additionalProperties":false}},
+{"name":"ui_visual_set","description":"Edit material, style, itemStyle, tooltipStyle or blurRadius. Null removes an override. Empty material disables it. Only material takes state Normal, Hovered, Pressed, Selected or Disabled.","access":"edit","schema":{"type":"object","properties":{"file":{"type":"string"},"widget":{"type":"string"},"state":{"type":"string"},"material":{},"style":{},"itemStyle":{},"tooltipStyle":{},"blurRadius":{}},"required":["file","widget"],"additionalProperties":false}},
+{"name":"ui_new","description":"Create a .kui source file. Each widget needs name, type and center-relative rect [x,y,width,height] at 1920x1080. Types include Panel, Image, Text, UIInstance (ui asset ID), Button, Toggle, Slider, ScrollView, InputField, BackgroundBlur, ListView, Dropdown, ProgressBar and Tabs. Optional items, itemTemplate, itemCount, selectedIndex, rowHeight, tooltip, tooltipKey, tabTitle, tabKey, headerHeight, fillColor, direction, min, max, value, children, text, texture, material, style, itemStyle, tooltipStyle, states (each with material) and blurRadius. Use assets_import on the returned file then write UIScreenComponent.UI with the imported ID.","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"widgets":{"type":"array"}},"required":["name","widgets"],"additionalProperties":false}},
 {"name":"script_new","description":"Create a script from the project template","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},
 {"name":"test_run","description":"Run static [GameTest] Task methods in isolated Play sessions. Filter by name substring. Limit in frames.","access":"run","schema":{"type":"object","properties":{"filter":{"type":"string"},"limit":{"type":"integer"},"list":{"type":"boolean"},"exact":{"type":"boolean"}},"required":[],"additionalProperties":false}},
 {"name":"script_build","description":"Compile and load project scripts","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
@@ -2350,18 +2350,29 @@ namespace Kans
             return std::get<T>(std::move(value));
         }
 
+        const char* LookProperty(const std::string& key)
+        {
+            if (key == "itemStyle")
+                return "ItemStyle";
+            if (key == "tooltipStyle")
+                return "TooltipStyle";
+            return key == "style" ? "Style" : key == "material" ? "Material" : "BlurRadius";
+        }
+
         void SetLook(UIWidget& widget, const J& fields, const std::string& state)
         {
             Require(state.empty() || std::find(VisualStates.begin(), VisualStates.end(), state) != VisualStates.end(),
                     "Unknown visual state " + state);
             auto& props = widget.Properties;
-            for (const std::string key : {"material", "style", "blurRadius"})
+            for (const std::string key : {"material", "style", "itemStyle", "tooltipStyle", "blurRadius"})
             {
                 if (!fields.contains(key))
                     continue;
                 const auto& value = fields.at(key);
                 Require(state.empty() || key == "material", "Only material can be set for a state");
-                const char* property = key == "style" ? "Style" : key == "material" ? "Material" : "BlurRadius";
+                const char* property = LookProperty(key);
+                if (key == "itemStyle")
+                    Require(UIHasItems(widget.Type), "Item style requires a List View, Dropdown or Tabs");
                 if (key == "blurRadius")
                 {
                     Require(widget.Type == UIWidgetType::BackgroundBlur, "Only Background Blur has a radius");
@@ -2402,24 +2413,13 @@ namespace Kans
         UIWidget NewWidget(const J& item, uint64_t& next, size_t depth)
         {
             Require(depth <= 128 && item.is_object(), "Invalid widget or too many levels");
-            static const std::set<std::string> keys {"type",
-                                                     "name",
-                                                     "rect",
-                                                     "text",
-                                                     "children",
-                                                     "ui",
-                                                     "material",
-                                                     "style",
-                                                     "states",
-                                                     "textKey",
-                                                     "richText",
-                                                     "icons",
-                                                     "stringTable",
-                                                     "blurRadius",
-                                                     "items", "itemTemplate", "itemCount", "rowHeight", "selectedIndex",
-                                                     "tooltip", "tooltipKey", "tabTitle", "tabKey", "headerHeight",
-                                                     "fillColor", "min", "max", "value", "direction",
-                                                     "texture"};
+            static const std::set<std::string> keys {
+                "type",      "name",         "rect",          "text",         "children",   "ui",
+                "material",  "style",        "itemStyle",     "tooltipStyle", "states",     "textKey",
+                "richText",  "icons",        "stringTable",   "blurRadius",   "items",      "itemTemplate",
+                "itemCount", "rowHeight",    "selectedIndex", "tooltip",      "tooltipKey", "tabTitle",
+                "tabKey",    "headerHeight", "fillColor",     "min",          "max",        "value",
+                "direction", "texture"};
             for (const auto& entry : item.items())
                 Require(keys.count(entry.key()), "Unknown widget field " + entry.key());
             UIWidget widget;
@@ -2597,18 +2597,21 @@ namespace Kans
             const auto ownStyle = AssetID::FromString(UIProperty<std::string>(widget, "Style", ""));
             const bool inherited =
                 control && widget.Type == UIWidgetType::Text && !ownStyle.IsValid() &&
-                (defaults->count(control->Type) || !UIProperty<std::string>(*control, "Style", "").empty());
+                (defaults->Widgets.count(control->Type) || !UIProperty<std::string>(*control, "Style", "").empty());
             const auto& owner    = inherited ? *control : widget;
             const auto  styleID  = AssetID::FromString(UIProperty<std::string>(owner, "Style", ""));
-            const auto  project  = defaults->find(owner.Type);
+            const auto  project  = defaults->Widgets.find(owner.Type);
             const auto  style    = products.Styles.count(styleID) ? products.Styles.at(styleID).get() : nullptr;
-            const auto  fallback = project == defaults->end() || !products.Styles.count(project->second) ?
+            const auto  fallback = project == defaults->Widgets.end() || !products.Styles.count(project->second) ?
                                        nullptr :
                                        products.Styles.at(project->second).get();
             const auto& props    = widget.Properties;
             J           result   = {{"type", UITypeName(widget.Type)},
                                     {"material", LookValue(props["Material"])},
-                                    {"style", LookValue(props["Style"])}};
+                                    {"style", LookValue(props["Style"])},
+                                    {"tooltipStyle", LookValue(props["TooltipStyle"])}};
+            if (UIHasItems(widget.Type))
+                result["itemStyle"] = LookValue(props["ItemStyle"]);
             if (widget.Type == UIWidgetType::BackgroundBlur)
             {
                 result["blurRadius"]       = UIProperty<int>(widget, "BlurRadius", 8);
@@ -2695,10 +2698,11 @@ namespace Kans
                     auto        defaults = ProjectUIStyles();
                     if (style.IsValid())
                         products.Validate({{style, AssetType::UIStyle}});
-                    if (defaults->count(widget.Type))
-                        products.Validate({{defaults->at(widget.Type), AssetType::UIStyle}});
-                    const auto fallback =
-                        defaults->count(widget.Type) ? products.Styles.at(defaults->at(widget.Type)).get() : nullptr;
+                    if (defaults->Widgets.count(widget.Type))
+                        products.Validate({{defaults->Widgets.at(widget.Type), AssetType::UIStyle}});
+                    const auto fallback = defaults->Widgets.count(widget.Type) ?
+                                              products.Styles.at(defaults->Widgets.at(widget.Type)).get() :
+                                              nullptr;
                     bool found = false;
                     for (const auto& state : VisualStates)
                     {
@@ -3247,14 +3251,15 @@ namespace Kans
                 Require((fs::status(file).permissions() & (fs::perms::owner_write | fs::perms::group_write |
                                                            fs::perms::others_write)) != fs::perms::none,
                         "UI file is read-only");
-                Require(args.contains("style") || args.contains("blurRadius") || args.contains("material"),
+                Require(args.contains("itemStyle") || args.contains("tooltipStyle") || args.contains("style") ||
+                            args.contains("blurRadius") || args.contains("material"),
                         "Choose at least one look value");
                 const auto before = YAML::Dump(selected->Properties);
                 const auto state  = args.value("state", "");
                 Require(!args.contains("state") || !state.empty(), "Choose a visual state");
                 J                look  = args;
                 const YAML::Node props = selected->Properties;
-                for (const std::string key : {"style", "material"})
+                for (const std::string key : {"style", "itemStyle", "tooltipStyle", "material"})
                 {
                     if (!args.contains(key) || !args.at(key).is_string())
                         continue;
@@ -3263,7 +3268,7 @@ namespace Kans
                         documents.Rows)
                     {
                         value =
-                            SourceEditing::Reference(documents.Rows(), value, key == "style" ? "UIStyle" : "Material")
+                            SourceEditing::Reference(documents.Rows(), value, key == "material" ? "Material" : "UIStyle")
                                 .at("id")
                                 .get<std::string>();
                         look[key] = value;
@@ -3272,9 +3277,8 @@ namespace Kans
                     const YAML::Node block = state.empty()   ? props :
                                              props["States"] ? props["States"][state] :
                                                                YAML::Node();
-                    if (id.IsValid() &&
-                        (!block || block[key == "style" ? "Style" : "Material"].as<std::string>("") != value))
-                        introduced[id] = key == "style" ? AssetType::UIStyle : AssetType::Material;
+                    if (id.IsValid() && (!block || block[LookProperty(key)].as<std::string>("") != value))
+                        introduced[id] = key == "material" ? AssetType::Material : AssetType::UIStyle;
                 }
                 SetLook(*selected, look, state);
                 changed = before != YAML::Dump(selected->Properties);

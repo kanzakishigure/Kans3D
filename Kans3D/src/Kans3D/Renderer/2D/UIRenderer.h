@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include <unordered_map>
 #include "Kans3D/Renderer/2D/PictureSamplers.h"
 #include <set>
 #include "Kans3D/Renderer/2D/GpuFontAtlas.h"
@@ -51,7 +52,7 @@ namespace Kans
         std::vector<RenderHardware::Handle<RenderHardware::Texture>> Textures() const;
         struct Statistics
         {
-            size_t Batches = 0, Quads = 0, Blurs = 0, Builds = 0;
+            size_t Batches = 0, Quads = 0, Blurs = 0, Builds = 0, WidgetsBuilt = 0;
         };
         const Statistics& Stats() const { return m_Stats; }
 
@@ -64,9 +65,19 @@ namespace Kans
             glm::vec2 Position, UV;
             glm::vec4 Color, UVBounds, Metrics, Outline, Shadow, Effects;
         };
+        struct MaterialVertex
+        {
+            glm::vec4 LocalSize;
+            float     Progress;
+        };
+        struct WidgetRange
+        {
+            size_t First, Count, TextureStart, TextureCount;
+        };
         struct MaterialDraw
         {
             bool                                                         ReadsTime;
+            std::vector<AssetID>                                         Textures;
             RenderHardware::Handle<RenderHardware::Shader>               Program;
             RenderHardware::Handle<RenderHardware::BindGroupLayout>      Engine, Material;
             RenderHardware::Handle<RenderHardware::BindGroup>            Group;
@@ -89,6 +100,12 @@ namespace Kans
         struct Geometry
         {
             std::weak_ptr<UIInstance> Instance;
+            uint64_t                                         PromptRevision = 0;
+            std::vector<Vertex>                              CPUVertices;
+            std::vector<MaterialVertex>                      CPUParameters;
+            std::unordered_map<uint64_t, WidgetRange>        Ranges;
+            std::vector<AssetID>                             Pictures;
+            std::map<AssetID, std::shared_ptr<MaterialDraw>> Shared;
             RenderAssetCache*         Assets   = nullptr;
             uint64_t                  Revision = 0, AssetRevision = 0, SamplerRevision = 0;
             size_t                    Quads = 0, PriorBlurs = 0;

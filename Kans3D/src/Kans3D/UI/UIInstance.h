@@ -82,6 +82,7 @@ namespace Kans
         bool                                   InactivePage = false;
         std::vector<UIRuntimeWidget>           Captions;
         AssetID                                TableID;
+        std::optional<glm::vec4>               RowInk;
         int                                    RowIndex     = -1;
         bool                                   NeedsBinding = false;
         int                                    ItemCount() const;
@@ -98,7 +99,7 @@ namespace Kans
             return Pose && Pose->Parameters ? Pose->Parameters : Parameters;
         }
         YAML::Node Authored {YAML::NodeType::Undefined};
-        AssetID StyleID, ProjectID;
+        AssetID                             StyleID, ProjectID, ItemStyle, TooltipStyle;
         std::map<std::string, UIAppearance> Looks;
         bool Interactive = false, Interactable = false, Styled = false;
         float                               Duration = 0, StateProgress = 1;
@@ -110,6 +111,8 @@ namespace Kans
         void                            ValidatePendingParameters(const ShaderData& shader) const;
         Ref<InstanceMaterialParameters> Parameters;
         glm::vec4 TextTint {1}, TextFrom {1}, TextTo {1};
+        // Unique within a surface. A zero token requests new vertices at the next layout.
+        uint64_t GeometryToken = 0;
         size_t   TreeOrder = 0;
         // Instance IDs prefix the source widget ID, so repeated reusable widgets have independent state.
         std::string           Key, Path;
@@ -175,12 +178,14 @@ namespace Kans
                 ++m_RenderRevision;
             }
         }
+        uint64_t PromptRevision() const { return m_PromptRevision; }
         bool GamepadPrompts() const { return m_GamepadPrompts; }
         void SetGamepadPrompts(bool enabled)
         {
             if (m_GamepadPrompts != enabled)
             {
                 m_GamepadPrompts = enabled;
+                ++m_PromptRevision;
                 ++m_RenderRevision;
             }
         }
@@ -221,7 +226,7 @@ namespace Kans
         uint64_t                            RenderRevision() const { return m_RenderRevision; }
         struct Statistics
         {
-            size_t RectsResolved = 0, TextsLaidOut = 0, LayoutPasses = 0, MeasurePasses = 0;
+            size_t Expanded = 0, RectsResolved = 0, TextsLaidOut = 0, LayoutPasses = 0, MeasurePasses = 0;
         };
         const Statistics& Stats() const { return m_Stats; }
 
@@ -264,18 +269,27 @@ namespace Kans
         std::string m_LastLocale;
         std::map<AssetID, Ref<const StringTableAsset>> m_Tables;
         std::set<std::pair<AssetID,std::string>> m_MissingKeys;
-        void BindStyles();
+        void                                           BindStyles(UIRuntimeWidget* target = nullptr);
+        void                                           LoadStyle(AssetID);
+        void            ApplyLook(UIRuntimeWidget&, const char*, UIRuntimeWidget*, float, bool, bool);
+        void            StylePart(UIRuntimeWidget&, const UIRuntimeWidget&, int, bool, bool, float);
+        std::string     m_ItemHover;
+        int             m_HoverIndex = -1, m_PopupPress = -1;
+        bool            m_ItemPressed = false;
+        float           m_PartTime    = 0;
         bool RefreshStyles();
         UIStyleResolver m_StyleResolver;
         std::shared_ptr<const UIStyleDefaults> m_ProjectStyles;
         UIStyleDefaults m_Defaults;
         std::map<AssetID, Ref<const UIStyle>> m_Styles;
-        void               UpdateInteraction(float,
-                                             const std::string&,
-                                             const std::string&,
-                                             const std::string&,
-                                             bool snap,
-                                             const UIStateOverride*, bool retain = false);
+        void                                   UpdateInteraction(float,
+                                                                 const std::string&,
+                                                                 const std::string&,
+                                                                 const std::string&,
+                                                                 bool snap,
+                                                                 const UIStateOverride*,
+                                                                 bool             retain = false,
+                                                                 UIRuntimeWidget* target = nullptr);
         void               Invalidate(const std::string& path, bool geometry = true);
         void               Measure(UIRuntimeWidget&, glm::vec2 available, FontSystem*, const FontResolver&);
         void               Arrange(UIRuntimeWidget&);
@@ -299,13 +313,29 @@ namespace Kans
         };
         std::map<uint64_t, Addition>                             m_Additions;
         std::set<std::string>                                    m_Removed;
-        bool                                                     m_StructureDirty = false;
+        struct Expansion
+        {
+            size_t                                    Count = 0;
+            std::map<AssetID, Ref<const UIAsset>>     Sources;
+            std::map<std::string, Ref<const UIAsset>> Placements;
+            std::set<uint64_t>                        Replayed;
+        };
+        std::vector<UIRuntimeWidget>
+        Expand(Expansion&, const std::vector<UIWidget>&, const Addition* = nullptr, const std::string& parent = {});
+        void                                    InitializeControl(UIRuntimeWidget&);
+        void                                    IndexBranch(UIRuntimeWidget&, size_t index);
+        void                                    ChildrenChanged(UIRuntimeWidget*, size_t first, bool placementsChanged);
+        void                                    EnsureIndex();
+        size_t                                  m_NodeCount = 0;
+        std::unordered_map<uint64_t, size_t>    m_IDCounts;
+        std::unordered_map<std::string, size_t> m_ChildIndex;
         std::map<std::string, std::map<std::string, YAML::Node>> m_Changes;
         glm::vec2                                                m_Canvas {-1};
         float                                                    m_PixelScale = 1;
         bool                                                     m_Dirty      = true;
         uint64_t                                                 m_Revision   = 0;
         uint64_t                                                 m_RenderRevision = 0;
+        uint64_t                                                 m_NextGeometryToken = 0, m_PromptRevision = 0;
         Statistics                                               m_Stats;
     };
 } // namespace Kans

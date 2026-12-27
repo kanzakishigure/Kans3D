@@ -740,7 +740,7 @@ namespace Kans::SourceEditing
         {
             auto data = Checked(ParseUISource(reinterpret_cast<const std::byte*>(text.data()), text.size()));
             screen    = std::make_shared<UIInstance>(CreateRef<UIAsset>(data), resolve);
-            screen->SetStyles([assets](AssetID id) { return Checked(assets->Load<UIStyle>(id)); }, *ProjectUIStyles());
+            screen->SetStyles([assets](AssetID id) { return Checked(assets->Load<UIStyle>(id)); });
             for (const auto& [id, type] : UIDependencies(data, [&](AssetID id) { return &resolve(id)->GetData(); }))
                 if (type == AssetType::StringTable)
                     Checked(assets->Load<StringTableAsset>(id));

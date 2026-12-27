@@ -673,7 +673,7 @@ namespace Kans
                 for (auto it = nodes.rbegin(); it != nodes.rend(); ++it)
                 {
                     auto& w = *it;
-                    if (!w.Visible || !w.Enabled)
+                    if (!w.Visible)
                         continue;
                     const auto* shape = w.CursorTexture.IsValid() ? &w : inherited;
                     const bool  childHit = self(self, w.Children, shape);
@@ -695,6 +695,8 @@ namespace Kans
                     }
                     if (childHit)
                         return true;
+                    if (!w.Enabled)
+                        continue;
                     if (!cursor)
                         cursor = shape;
                     if (w.Data.Type == UIWidgetType::BackgroundBlur || w.Data.Type == UIWidgetType::ProgressBar)
@@ -735,11 +737,15 @@ namespace Kans
         if (auto ui = m_Popup.Instance.lock())
         {
             int option = -1;
+            bool styledOption = false;
             for (const auto& candidate : candidates)
                 if (candidate.UI->Instance == ui)
                     for (const auto& row : ui->Overlay())
                         if (Inside(candidate.Point, row.Bounds))
-                            option = ui->m_FirstOption + int(&row - ui->Overlay().data());
+                        {
+                            option       = row.RowIndex;
+                            styledOption = !row.Looks.empty();
+                        }
             if (option >= 0)
             {
                 hit = m_Popup;
@@ -752,9 +758,14 @@ namespace Kans
                 ui->m_FirstOption = std::max(0, ui->m_FirstOption + (input.Scroll.y < 0 ? 1 : -1));
                 blocked           = true;
             }
-            if (input.ButtonDown[0])
+            if (input.ButtonDown[0] && option >= 0 && styledOption)
             {
-                if (option >= 0)
+                ui->m_PopupPress = option;
+                blocked = popupInput = true;
+            }
+            if ((input.ButtonDown[0] && ui->m_PopupPress < 0) || (input.ButtonUp[0] && ui->m_PopupPress >= 0))
+            {
+                if (option >= 0 && (ui->m_PopupPress < 0 || ui->m_PopupPress == option))
                     SetValue(m_Popup, YAML::Node(option));
                 ClosePopup();
                 m_Press = {};
@@ -972,8 +983,10 @@ namespace Kans
             }
             if (w && w->List && (up || down) && w->ItemCount())
             {
-                auto index =
-                    std::clamp(UIProperty<int>(w->Data, "SelectedIndex", -1) + (down ? 1 : -1), 0, w->ItemCount() - 1);
+                const int current = w->Selection();
+                if ((up && current == 0) || (down && current == w->ItemCount() - 1))
+                    return false;
+                const int index = std::clamp(current + (down ? 1 : -1), 0, w->ItemCount() - 1);
                 SetValue(m_Focus, YAML::Node(index));
                 m_Focus.Instance.lock()->ScrollTo(w->Path, index);
                 return true;
@@ -1091,6 +1104,28 @@ namespace Kans
                 }
             };
             remember(remember, ui->Instance->Widgets());
+            auto& instance        = *ui->Instance;
+            instance.m_HoverIndex = -1;
+            instance.m_ItemHover.clear();
+            instance.m_ItemPressed = instance.m_PopupPress >= 0;
+            if (!same(hit).empty() && !m_Popup)
+            {
+                const auto list = Ancestor(hit, UIWidgetType::ListView);
+                if (auto row = rowAt(list, hitPoint))
+                {
+                    instance.m_HoverIndex = row->RowIndex;
+                    instance.m_ItemHover  = list.Path;
+                }
+                else if (auto widget = Resolve(hit); widget && widget->Data.Type == UIWidgetType::Tabs)
+                    for (const auto& header : widget->Captions)
+                        if (Inside(Local(header, hitPoint), {0, 0, header.Size.x, header.Size.y}))
+                        {
+                            instance.m_HoverIndex = header.RowIndex;
+                            instance.m_ItemHover  = hit.Path;
+                            break;
+                        }
+                instance.m_ItemPressed = hit == m_Press && !m_Dragging;
+            }
             ui->Instance->UpdateInteraction(seconds, same(m_Hover), same(m_Press), same(m_Focus), false, nullptr);
             for (auto& [target, before] : scrolling)
                 if (before != YAML::Dump(ui->Instance->Value(target.Path)))

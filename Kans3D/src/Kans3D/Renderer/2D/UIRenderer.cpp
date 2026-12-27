@@ -78,8 +78,10 @@ void main() {
             for (auto& w : nodes)
             {
                 f(w);
+                if (w.Visible && w.List && !w.Captions.empty())
+                    Walk(w.Captions, f);
                 Walk(w.Children, f);
-                if (w.Visible && !w.Captions.empty())
+                if (w.Visible && !w.List && !w.Captions.empty())
                     Walk(w.Captions, f);
             }
         }
@@ -209,19 +211,21 @@ void main() {
         const auto changes  = assets ? assets->GetAssetManager().GetChangeRevision() : 0;
         const auto samplers = assets ? assets->GetMaterialSamplerRevision() : 0;
         auto       previous = m_Geometry.find(ui.Instance.get());
+        const Geometry*   reuse    = nullptr;
+        std::set<AssetID> stale;
         if (!preview && previous != m_Geometry.end())
         {
             const auto& cached = previous->second;
-            if (cached.Reusable && cached.Instance.lock() == ui.Instance && cached.Revision == revision &&
-                cached.Assets == assets && cached.AssetRevision == changes && cached.SamplerRevision == samplers &&
-                cached.Screen == ui.Screen && cached.Transform == ui.Transform && cached.Viewport == viewport &&
-                cached.PriorBlurs == m_Stats.Blurs)
+            if (cached.Instance.lock() == ui.Instance && cached.PromptRevision == ui.Instance->PromptRevision() &&
+                cached.Assets == assets && cached.SamplerRevision == samplers && cached.Screen == ui.Screen &&
+                cached.Transform == ui.Transform && cached.Viewport == viewport && cached.PriorBlurs == m_Stats.Blurs)
             {
                 // The lookup also renews streaming demand and schedules render textures.
-                bool current = true;
+                reuse = &cached;
                 for (const auto& [id, resource] : cached.Textures)
-                    current &= assets->GetTextureResource(id) == resource;
-                if (current)
+                    if (assets->GetTextureResource(id) != resource)
+                        stale.insert(id);
+                if (cached.Reusable && cached.Revision == revision && cached.AssetRevision == changes && stale.empty())
                 {
                     m_Stats.Quads += cached.Quads;
                     m_Stats.Batches += cached.Batches.size();
@@ -236,6 +240,7 @@ void main() {
         Geometry g;
         g.Instance = ui.Instance;
         g.Revision        = revision;
+        g.PromptRevision  = ui.Instance->PromptRevision();
         g.Assets          = assets;
         g.AssetRevision   = changes;
         g.SamplerRevision = samplers;
@@ -249,22 +254,34 @@ void main() {
             {
                 if (!image)
                     complete &= assets->GetAssetManager().Request<TextureAsset>(id).State != AssetLoadState::Loading;
+                g.Pictures.push_back(id);
                 g.Textures[id] = image ? image->GetResource() : nullptr;
             }
             return image;
         };
-        struct MaterialVertex
+        auto& extra    = g.CPUParameters;
+        auto& vertices = g.CPUVertices;
+        if (reuse)
         {
-            glm::vec4 LocalSize;
-            float     Progress;
-        };
-        std::vector<MaterialVertex>                      extra;
-        std::shared_ptr<MaterialDraw>                    draw;
-        std::map<AssetID, std::shared_ptr<MaterialDraw>> shared;
+            vertices.reserve(reuse->CPUVertices.size());
+            extra.reserve(reuse->CPUParameters.size());
+            g.Ranges.reserve(reuse->Ranges.size());
+            g.Pictures.reserve(reuse->Pictures.size());
+        }
+        const bool                    reuseMaterials = reuse && reuse->AssetRevision == changes && stale.empty();
+        std::shared_ptr<MaterialDraw> draw;
+        auto&                         shared  = g.Shared;
         const auto resolve = [&](const UIRuntimeWidget& w) -> std::shared_ptr<MaterialDraw> {
             const auto id = w.Material();
             if (!assets || (!id.IsValid() && !(preview && preview->Shader)))
                 return {};
+            if (!w.EffectiveParameters() && reuseMaterials && reuse->Shared.count(id))
+            {
+                const auto& cached = reuse->Shared.at(id);
+                for (auto texture : cached->Textures)
+                    g.Textures.emplace(texture, reuse->Textures.at(texture));
+                return shared[id] = cached;
+            }
             if (!w.EffectiveParameters() && shared.count(id))
                 return shared.at(id);
             if (preview && id.IsValid())
@@ -331,16 +348,31 @@ void main() {
                 return fallback(!ready, "invalid material group");
             m_Warned.erase(id);
             auto result = std::make_shared<MaterialDraw>(MaterialDraw {preview && ReadsUITime(*shader->Source()),
+                                                                                          {},
                                                                        shader->Program,
                                                                        shader->EngineLayout,
                                                                        shader->MaterialLayout,
                                                                        group,
                                                                        bindings->Images});
+            for (const auto& entry : bindings->Textures)
+                if (entry.second.IsValid())
+                    result->Textures.push_back(entry.second);
             if (!w.EffectiveParameters())
                 shared[id] = result;
             return result;
         };
-        std::vector<Vertex>                                 vertices;
+        auto batch = [&](const auto&                          texture,
+                         const auto&                          sampler,
+                         glm::vec4                            clip,
+                         const std::shared_ptr<MaterialDraw>& material,
+                         uint32_t                             first,
+                         uint32_t                             count) {
+            if (g.Batches.empty() || (!g.Blurs.empty() && g.Blurs.back().Before == g.Batches.size()) ||
+                g.Batches.back().Texture != texture || g.Batches.back().Sampler != sampler ||
+                g.Batches.back().Clip != clip || g.Batches.back().Draw != material)
+                g.Batches.push_back({texture, sampler, clip, first, 0, material});
+            g.Batches.back().Count += count;
+        };
         // Pictures reuse text effect fields, so shapes need neither extra attributes nor a batch key.
         glm::vec4  shapeBox(0), radii(0), stroke(0);
         float      width    = 0;
@@ -371,10 +403,7 @@ void main() {
                 return;
             if (preview && draw)
                 preview->ReadsTime |= draw->ReadsTime;
-            if (g.Batches.empty() || (!g.Blurs.empty() && g.Blurs.back().Before == g.Batches.size()) ||
-                g.Batches.back().Texture != texture || g.Batches.back().Sampler != sampler ||
-                g.Batches.back().Clip != clip || g.Batches.back().Draw != draw)
-                g.Batches.push_back({texture, sampler, clip, uint32_t(vertices.size()), 0, draw});
+            batch(texture, sampler, clip, draw, uint32_t(vertices.size()), 6);
             const auto footprint = glm::vec2(metrics);
             const bool shaped    = width > 0 || radii != glm::vec4(0);
             if (shaped)
@@ -427,12 +456,64 @@ void main() {
                      outline,
                      shadow,
                      shaped ? glm::vec4(pos[i] - glm::vec2(shapeBox), shapeBox.z, shapeBox.w) : effects});
-            g.Batches.back().Count += 6;
             ++m_Stats.Quads;
         };
         Walk(*ui.Instance, [&](const auto& w) {
             if (!w.Visible)
                 return;
+            const size_t first = vertices.size(), pictures = g.Pictures.size();
+            const bool   cacheable = !preview && w.GeometryToken && w.Data.Type != UIWidgetType::BackgroundBlur;
+            if (reuse && cacheable && (!w.Material().IsValid() || reuseMaterials))
+            {
+                auto it = reuse->Ranges.find(w.GeometryToken);
+                if (it != reuse->Ranges.end())
+                {
+                    const auto& range = it->second;
+                    auto        begin = reuse->Pictures.begin() + range.TextureStart;
+                    auto        end   = begin + range.TextureCount;
+                    if (stale.empty() || std::none_of(begin, end, [&](AssetID id) { return stale.count(id); }))
+                    {
+                        for (auto at = begin; at != end; ++at)
+                            g.Textures.try_emplace(*at, reuse->Textures.at(*at));
+                        g.Pictures.insert(g.Pictures.end(), begin, end);
+                        g.Ranges.emplace(w.GeometryToken,
+                                         WidgetRange {first, range.Count, pictures, range.TextureCount});
+                        if (!range.Count)
+                            return;
+                        const size_t stop   = range.First + range.Count;
+                        auto         source = reuse->CPUVertices.begin() + range.First;
+                        vertices.insert(vertices.end(), source, source + range.Count);
+                        m_Stats.Quads += range.Count / 6;
+                        // A batch can straddle either boundary. Copy only this widget's portion and
+                        // merge again in current paint order, including the barrier after a blur.
+                        auto run = std::lower_bound(
+                            reuse->Batches.begin(),
+                            reuse->Batches.end(),
+                            range.First,
+                            [](const Batch& b, size_t offset) { return size_t(b.First) + b.Count <= offset; });
+                        for (; run != reuse->Batches.end() && run->First < stop; ++run)
+                        {
+                            auto from = std::max<size_t>(range.First, run->First);
+                            auto to   = std::min<size_t>(stop, size_t(run->First) + run->Count);
+                            auto dest = first + (from - range.First);
+                            batch(
+                                run->Texture, run->Sampler, run->Clip, run->Draw, uint32_t(dest), uint32_t(to - from));
+                            if (run->Draw)
+                            {
+                                extra.resize(dest);
+                                extra.insert(extra.end(),
+                                             reuse->CPUParameters.begin() + from,
+                                             reuse->CPUParameters.begin() + to);
+                                if (!w.EffectiveParameters())
+                                    shared[w.Material()] = run->Draw;
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+            ++m_Stats.WidgetsBuilt;
+            const bool  priorComplete = std::exchange(complete, true);
             const auto& p = w.Data.Properties;
             const bool  pictured = Pictured(w.Data.Type),
                        panel     = w.Data.Type == UIWidgetType::Panel || w.Data.Type == UIWidgetType::BackgroundBlur;
@@ -470,7 +551,11 @@ void main() {
                 }
             }
             if (pictured && (w.Material().IsValid() || (preview && preview->Shader)) && w.Size.x > 0 && w.Size.y > 0)
+            {
                 draw = resolve(w);
+                if (draw)
+                    g.Pictures.insert(g.Pictures.end(), draw->Textures.begin(), draw->Textures.end());
+            }
             if (panel && !id.IsValid() && !draw)
             {
                 auto c = w.Pose && w.Pose->Color ? *w.Pose->Color :
@@ -621,32 +706,14 @@ void main() {
                         w, {x - halfWidth, y, x + halfWidth, y + unit}, {0, 0, 1, 1}, ink, m_White, m_WhiteSampler, {});
                 }
             }
-            if (w.List)
-            {
-                const int selection = UIProperty<int>(w.Data, "SelectedIndex", -1);
-                if (selection >= 0 && selection < w.List->Count)
-                {
-                    const float y   = float(double(selection) * w.List->Height - w.List->Offset);
-                    float       top = std::max(0.f, y), bottom = std::min(w.Size.y, y + w.List->Height);
-                    if (bottom > top)
-                    {
-                        setShape({}, {}, w.Size);
-                        quad(w,
-                             {0, top, w.Size.x, bottom},
-                             {0, 0, 1, 1},
-                             {.17f, .46f, .87f, .55f},
-                             m_White,
-                             m_WhiteSampler,
-                             {});
-                    }
-                }
-            }
             width = 0;
             radii = glm::vec4(0);
             if (w.Data.Type == UIWidgetType::Text || w.Data.Type == UIWidgetType::InputField)
             {
                 auto style = UITextStyle(w.Data, ui.Instance->PixelScale());
-                if (w.Styled)
+                if (w.RowInk)
+                    style.Color = *w.RowInk;
+                else if (w.Styled)
                     style.Color = w.TextTint;
                 else
                     style.Color *= w.Tint;
@@ -766,6 +833,10 @@ void main() {
                          {});
                 }
             }
+            if (cacheable && complete)
+                g.Ranges.emplace(w.GeometryToken,
+                                 WidgetRange {first, vertices.size() - first, pictures, g.Pictures.size() - pictures});
+            complete &= priorComplete;
         });
         if (!extra.empty())
         {

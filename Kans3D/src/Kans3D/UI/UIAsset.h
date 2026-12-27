@@ -34,7 +34,15 @@ namespace Kans
                t == UIWidgetType::Dropdown || t == UIWidgetType::Tabs;
     }
     inline constexpr const char* BlurChildError = "Background Blur can hold one child. Use a Panel for more.";
-    using UIStyleDefaults = std::map<UIWidgetType, AssetID>;
+    inline bool                  UIHasItems(UIWidgetType type)
+    {
+        return type == UIWidgetType::ListView || type == UIWidgetType::Dropdown || type == UIWidgetType::Tabs;
+    }
+    struct UIStyleDefaults
+    {
+        std::map<UIWidgetType, AssetID> Widgets;
+        AssetID                         Item, Tooltip;
+    };
     const char* UITypeName(UIWidgetType);
     std::shared_ptr<const UIStyleDefaults> ProjectUIStyles();
     void SetProjectUIStyles(const std::map<std::string, AssetID>&);
