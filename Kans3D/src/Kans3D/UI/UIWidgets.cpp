@@ -1,7 +1,9 @@
 #include "kspch.h"
+#include <charconv>
 #include <cmath>
 #include <mutex>
 #include <set>
+#include "Kans3D/Core/Log/Log.h"
 #include "UIInput.h"
 #include "UIInstance.h"
 #include "UIStyleEdits.h"
@@ -12,8 +14,11 @@ namespace Kans
         auto w = Find(path);
         if (!w)
             return {};
-        const char* key = w->Data.Type == UIWidgetType::Toggle     ? "IsOn" :
-                          w->Data.Type == UIWidgetType::Slider     ? "Value" :
+        if (w->List || w->Data.Type == UIWidgetType::Dropdown || w->Data.Type == UIWidgetType::Tabs)
+            return YAML::Node(w->Selection());
+        const char* key = w->Data.Type == UIWidgetType::Toggle ? "IsOn" :
+                          (w->Data.Type == UIWidgetType::Slider || w->Data.Type == UIWidgetType::ProgressBar) ?
+                                                                 "Value" :
                           w->Data.Type == UIWidgetType::ScrollView ? "ScrollPosition" :
                                                                      "Text";
         return YAML::Clone(w->Data.Properties[key]);
@@ -24,6 +29,27 @@ namespace Kans
         auto w = MutableFind(path);
         if (!w)
             return false;
+        if (w->List || w->Data.Type == UIWidgetType::Dropdown || w->Data.Type == UIWidgetType::Tabs)
+        {
+            if (value.IsSequence() && w->Data.Type != UIWidgetType::Tabs)
+                return ApplyProperty(path, "Items", value) &&
+                       ApplyProperty(path, "ItemCount", YAML::Node(int(value.size())));
+            int index = value.as<int>();
+            if (index < -1)
+                return false;
+            index = std::min(index, w->ItemCount() - 1);
+            if (w->Data.Type == UIWidgetType::Tabs && index >= 0 &&
+                (!w->Children[index].Data.Enabled || !w->Children[index].Data.Visible))
+                return false;
+            return ApplyProperty(path, "SelectedIndex", YAML::Node(index));
+        }
+        if (w->Data.Type == UIWidgetType::ProgressBar)
+        {
+            const float low    = UIProperty<float>(w->Data, "Min", 0);
+            const float high   = std::max(low, UIProperty<float>(w->Data, "Max", 1));
+            const float number = value.as<float>();
+            return std::isfinite(number) && ApplyProperty(path, "Value", YAML::Node(std::clamp(number, low, high)));
+        }
         if (w->Data.Type == UIWidgetType::Slider)
         {
             float min = UIProperty<float>(w->Data, "Min", 0), max = std::max(min, UIProperty<float>(w->Data, "Max", 1));
@@ -95,6 +121,229 @@ namespace Kans
     {
         return false;
     }
+    int UIRuntimeWidget::ItemCount() const
+    {
+        if (Data.Type == UIWidgetType::Tabs)
+            return int(Children.size());
+        const YAML::Node items = Data.Properties["Items"];
+        return UIProperty<int>(Data, "ItemCount", items ? int(items.size()) : 0);
+    }
+    int UIRuntimeWidget::Selection() const
+    {
+        const int count = ItemCount();
+        int       index = UIProperty<int>(Data, "SelectedIndex", List ? -1 : 0);
+        if (Data.Type != UIWidgetType::Tabs)
+            return std::min(index, count - 1);
+        auto available = [&](int j) { return Children[j].Data.Visible && Children[j].Data.Enabled; };
+        if (index >= 0 && index < count && available(index))
+            return index;
+        for (int j = 0; j < count; ++j)
+            if (available(j))
+                return j;
+        return -1;
+    }
+    glm::vec2 UIRuntimeWidget::ListPosition() const
+    {
+        const double extent = List ? double(List->Height) * List->Count - Size.y : 0;
+        return {0, extent > 0 ? float(List->Offset / extent) : 0};
+    }
+    std::string UIRuntimeWidget::ItemText(int index) const
+    {
+        const YAML::Node items = Data.Properties["Items"];
+        if (!items || index < 0 || size_t(index) >= items.size())
+            return {};
+        const YAML::Node item = items[index];
+        return item.IsScalar() ? item.Scalar() : item["Text"].as<std::string>("");
+    }
+    bool UIInstance::ScrollTo(const std::string& path, int index)
+    {
+        auto w = MutableFind(path);
+        if (!w || !w->List || index < 0 || index >= (w->List->First < 0 ? w->ItemCount() : w->List->Count))
+            return false;
+        w->List->Pending = index;
+        return true;
+    }
+    void UIInstance::UpdateRows(UIRuntimeWidget& w, float scale)
+    {
+        auto& state = *w.List;
+        if (state.First < 0)
+        {
+            state.Count     = w.ItemCount();
+            state.RowHeight = UIProperty<float>(w.Data, "RowHeight", 32);
+            state.Template  = AssetID::FromString(UIProperty<std::string>(w.Data, "ItemTemplate", ""));
+        }
+        const int    count    = state.Count;
+        const float  height   = state.RowHeight * scale;
+        const double viewport = w.Size.y;
+        if (!(height > 0) || !std::isfinite(height))
+            return;
+        if (state.Position)
+        {
+            state.Offset = *state.Position * std::max(0., count * double(height) - viewport);
+            state.Position.reset();
+        }
+        if (state.Pending >= 0)
+        {
+            double top    = double(state.Pending) * height;
+            state.Offset  = std::clamp(state.Offset, std::min(top, top + height - viewport), top);
+            state.Pending = -1;
+        }
+        state.Offset = std::clamp(state.Offset, 0., std::max(0., count * double(height) - viewport));
+        int first    = int(std::floor(state.Offset / height));
+        int end      = w.Visible && w.Size.x > 0 && viewport > 0 ?
+                           int(std::min(double(count), std::ceil((state.Offset + viewport) / height))) :
+                           first;
+        if (w.Transform[1][0] == 0 && w.Transform[1][1] > 0)
+        {
+            const double y      = w.Transform[3][1];
+            const double top    = std::clamp((w.Clip.y - y) / w.Transform[1][1], 0., viewport);
+            const double bottom = std::clamp((w.Clip.w - y) / w.Transform[1][1], 0., viewport);
+            first = std::max(first, int(std::min(double(count), std::floor((state.Offset + top) / height))));
+            end   = std::max(first,
+                           std::min(end, int(std::min(double(count), std::ceil((state.Offset + bottom) / height)))));
+            if (top >= bottom || w.Bounds.z <= w.Clip.x || w.Bounds.x >= w.Clip.z)
+                end = first;
+        }
+        auto&      rows    = w.Children;
+        const auto id      = state.Template;
+        auto       source  = id.IsValid() && m_Resolver ? m_Resolver(id) : nullptr;
+        bool       changed = source != state.Source;
+        for (const auto& [dependency, previous] : state.Dependencies)
+            changed |= m_Resolver(dependency) != previous;
+        if (changed)
+        {
+            ++m_RenderRevision;
+            state.Dependencies.clear();
+            state.Source   = source;
+            state.Rejected = false;
+            state.First    = -1;
+            rows.clear();
+        }
+        if (state.Rejected || (id.IsValid() && !source))
+            return;
+        if (end - first > 100000)
+        {
+            if (!rows.empty())
+                ++m_RenderRevision;
+            rows.clear();
+            if (!std::exchange(state.OverLimit, true) && Log::GetCoreLogger())
+                CORE_WARN("List {} exceeds the expanded UI widget limit with {} visible rows", w.Path, end - first);
+            return;
+        }
+        state.OverLimit = false;
+        bool grew       = false;
+        while (int(rows.size()) < end - first)
+        {
+            UIRuntimeWidget row;
+            row.Data.Type              = source ? UIWidgetType::Panel : UIWidgetType::Text;
+            row.Data.Name              = "Row" + std::to_string(rows.size());
+            row.Path                   = w.Path + "/" + row.Data.Name;
+            row.Data.Rect.Pivot        = {0, 0};
+            row.Data.Rect.AnchorsMax.x = 1;
+            if (!source && w.Data.Properties["Items"])
+            {
+                row.Data.Properties["VerticalAlignment"] = "Center";
+                row.Data.Properties["Overflow"]          = "Ellipsis";
+                const YAML::Node props                   = w.Data.Properties;
+                for (auto name : {"Font", "Size", "TextColor"})
+                    if (props[name])
+                        row.Data.Properties[std::string(name) == "TextColor" ? "Color" : name] =
+                            YAML::Clone(props[name]);
+            }
+            if (source)
+            {
+                UIInstance entry(source, m_Resolver);
+                auto       loaded = entry.Refresh();
+                if (auto error = std::get_if<AssetError>(&loaded))
+                {
+                    if (Log::GetCoreLogger())
+                        CORE_WARN("List template {}: {}", w.Path, error->Message);
+                    return;
+                }
+                state.Dependencies = entry.m_Sources;
+                bool nested        = false;
+                auto prefix        = [&](auto&& self, auto& nodes) -> void {
+                    for (auto& child : nodes)
+                    {
+                        nested |= child.List.has_value();
+                        child.Path = row.Path + "/" + child.Path;
+                        self(self, child.Children);
+                    }
+                };
+                prefix(prefix, entry.m_Widgets);
+                if (nested)
+                {
+                    state.Rejected = true;
+                    if (Log::GetCoreLogger())
+                        CORE_WARN("List template {} cannot contain another List View", w.Path);
+                    return;
+                }
+                row.Children = std::move(entry.m_Widgets);
+            }
+            rows.emplace_back(std::move(row));
+            grew = true;
+        }
+        if (int(rows.size()) > end - first)
+            ++m_RenderRevision;
+        while (int(rows.size()) > end - first)
+            rows.pop_back();
+        if (state.First != first || state.Height != height || grew)
+            ++m_RenderRevision;
+        for (size_t slot = 0; slot < rows.size(); ++slot)
+        {
+            auto&     row   = rows[slot];
+            const int index = first + (int(slot) + int(rows.size()) - first % int(rows.size())) % int(rows.size());
+            if (row.RowIndex != index || state.First < 0)
+            {
+                static std::atomic<uint64_t> binding {0};
+                char                         number[24];
+                auto                         digits = std::to_chars(number, number + sizeof(number), ++binding);
+                auto                         rekey  = [&](auto&& self, auto& widget) -> void {
+                    m_Changes.erase(widget.Key);
+                    widget.Key.clear();
+                    widget.Key.append("runtime:row:");
+                    widget.Key.append(number, digits.ptr);
+                    widget.Key += ':';
+                    widget.Key += widget.Path;
+                    for (auto& child : widget.Children)
+                        self(self, child);
+                };
+                rekey(rekey, row);
+                row.RowIndex     = index;
+                row.NeedsBinding = true;
+                if (!source)
+                {
+                    const YAML::Node items = w.Data.Properties["Items"];
+                    if (items || row.Data.Properties["Text"])
+                    {
+                        auto text = w.ItemText(index);
+                        if (items && size_t(index) < items.size() && items[index].IsMap())
+                            text = Translate(w, items[index]["TextKey"].as<std::string>(""), text);
+                        row.Data.Properties["Text"] = text;
+                        if (row.Authored && !row.Authored.is(row.Data.Properties))
+                        {
+                            row.Authored["Text"] = text;
+                            row.Looks.clear();
+                        }
+                        row.LayoutDirty = true;
+                    }
+                }
+            }
+            auto&       rect = row.Data.Rect;
+            const float y    = float((double(index) * height - state.Offset) / scale);
+            if (rect.Position.y != y || state.Height != height || grew)
+            {
+                rect.Position.y = y;
+                rect.Size.y     = height / scale;
+                row.RectDirty   = true;
+                ++m_RenderRevision;
+            }
+        }
+        state.First  = first;
+        state.Height = height;
+        if (grew)
+            BindStyles();
+    }
     bool UIInstance::AddChild(const std::string& path, UIWidget child)
     {
         UIData data;
@@ -124,65 +373,76 @@ namespace Kans
         auto parent = path.empty() ? nullptr : MutableFind(path);
         if (!path.empty() && !parent)
             return false;
+        if (parent && (parent->List || parent->Key.find("runtime:row:") == 0))
+            return false;
         if (parent && parent->Data.Type == UIWidgetType::BackgroundBlur && !parent->Children.empty())
             return false;
         auto& nodes = parent ? parent->Children : m_Widgets;
         for (auto& c : nodes)
             if (c.Data.Name == child.Name)
                 return false;
-        UIInstance expanded(CreateRef<UIAsset>(data), m_Resolver);
-        if (std::holds_alternative<AssetError>(expanded.Refresh()))
+        static std::atomic<uint64_t> sequence {0};
+        const auto                   serial = ++sequence;
+        m_Additions.emplace(serial,
+                            Addition {parent ? parent->Key : "", "runtime:" + std::to_string(serial) + ":", {child}});
+        const auto addedPath = path.empty() ? child.Name : path + '/' + child.Name;
+        m_StructureDirty     = true;
+        auto result          = Refresh();
+        m_StructureDirty     = false;
+        if (auto error = std::get_if<AssetError>(&result))
+        {
+            m_Additions.erase(serial);
+            if (Log::GetCoreLogger())
+                CORE_WARN("Cannot add UI widget {}: {}", child.Name, error->Message);
             return false;
-        auto w      = std::move(expanded.m_Widgets.front());
-        w.TreeOrder = 0;
-        for (auto& c : nodes)
-            w.TreeOrder = std::max(w.TreeOrder, c.TreeOrder + 1);
-        std::function<void(UIRuntimeWidget&)> prefix = [&](auto& n) {
-            if (!path.empty())
-                n.Path = path + '/' + n.Path;
-            n.Key = "runtime:" + path + ':' + n.Key;
-            for (auto& c : n.Children)
-                prefix(c);
-        };
-        prefix(w);
-        nodes.push_back(std::move(w));
-        RebindAnimations();
-        BindStyles();
-        ++m_RenderRevision;
-        if (parent)
-            Invalidate(path);
-        else
-            m_Dirty = true;
+        }
+        auto added = Find(addedPath);
+        if (!added || added->Key.find(m_Additions.at(serial).Scope) != 0)
+        {
+            m_Additions.erase(serial);
+            return false;
+        }
         return true;
     }
     bool UIInstance::Remove(const std::string& path)
     {
-        auto slash      = path.find_last_of('/');
-        auto parentPath = slash == std::string::npos ? "" : path.substr(0, slash);
-        auto parent     = parentPath.empty() ? nullptr : MutableFind(parentPath);
-        if (!parentPath.empty() && !parent)
+        auto target = Find(path);
+        if (!target || path.empty() || target->Key.find("runtime:row:") == 0)
             return false;
-        auto& nodes = parent ? parent->Children : m_Widgets;
-        for (auto i = nodes.begin(); i != nodes.end(); ++i)
-            if (i->Path == path)
+        std::set<std::string> keys;
+        auto                  collect = [&](auto&& self, const UIRuntimeWidget& node) -> void {
+            keys.insert(node.Key);
+            for (const auto& child : node.Children)
+                self(self, child);
+        };
+        collect(collect, *target);
+        const auto key = target->Key;
+        m_Removed.insert(key);
+        m_StructureDirty = true;
+        auto result      = Refresh();
+        m_StructureDirty = false;
+        if (auto error = std::get_if<AssetError>(&result))
+        {
+            m_Removed.erase(key);
+            if (Log::GetCoreLogger())
+                CORE_WARN("Cannot remove UI widget {}: {}", path, error->Message);
+            return false;
+        }
+        for (const auto& removed : keys)
+            m_Changes.erase(removed);
+        for (auto it = m_Additions.begin(); it != m_Additions.end();)
+        {
+            const auto& item = it->second;
+            if (keys.count(item.Parent) || key == item.Scope + std::to_string(item.Nodes.front().ID))
             {
-                // YAML nodes alias on assignment; move-construct survivors instead of vector::erase's shifting
-                // assignments.
-                std::vector<UIRuntimeWidget> survivors;
-                survivors.reserve(nodes.size() - 1);
-                for (auto at = nodes.begin(); at != nodes.end(); ++at)
-                    if (at != i)
-                        survivors.push_back(std::move(*at));
-                nodes = std::move(survivors);
-                RebindAnimations();
-                ++m_RenderRevision;
-                if (parent)
-                    Invalidate(parentPath);
-                else
-                    m_Dirty = true;
-                return true;
+                for (auto at = m_Removed.lower_bound(item.Scope); at != m_Removed.end() && at->find(item.Scope) == 0;)
+                    at = m_Removed.erase(at);
+                it = m_Additions.erase(it);
             }
-        return false;
+            else
+                ++it;
+        }
+        return true;
     }
     namespace
     {
@@ -221,6 +481,8 @@ namespace Kans
                 if (!w.Authored)
                     w.Authored.reset(w.Data.Properties);
                 const YAML::Node own = w.Authored;
+                if (own["Texture"])
+                    w.PictureID = AssetID::FromString(own["Texture"].Scalar());
                 if (own["CursorTexture"])
                     w.CursorTexture = AssetID::FromString(own["CursorTexture"].Scalar());
                 if (w.Data.Type == UIWidgetType::Image)
@@ -228,9 +490,11 @@ namespace Kans
                 if (own["Material"] ||
                     (own["States"] && own["States"]["Normal"] && own["States"]["Normal"]["Material"]))
                     w.VisualState = "Normal";
-                w.Interactive = w.Data.Type != UIWidgetType::BackgroundBlur &&
+                w.Interactive = w.Data.Type != UIWidgetType::ProgressBar &&
+                                w.Data.Type != UIWidgetType::BackgroundBlur &&
                                 (UIInteractive(w.Data.Type) || UIProperty<bool>(w.Data, "Interactable", false));
-                w.Interactable = w.Data.Type != UIWidgetType::BackgroundBlur &&
+                w.Interactable = w.Data.Type != UIWidgetType::ProgressBar &&
+                                 w.Data.Type != UIWidgetType::BackgroundBlur &&
                                  UIProperty<bool>(w.Data, "Interactable", UIInteractive(w.Data.Type));
                 w.StyleID = AssetID::FromString(UIProperty<std::string>(w.Data, "Style", ""));
                 auto it = m_Defaults.find(w.Data.Type);
@@ -357,7 +621,7 @@ namespace Kans
                                glm::vec4(0) :
                                glm::vec4(1));
             look.Shape = UIShape::Read(p);
-            if (look.StateTexture && p["Texture"])
+            if (p["Texture"])
                 look.Texture = AssetID::FromString(p["Texture"].as<std::string>());
             if (p["TransitionDuration"])
                 look.Duration = p["TransitionDuration"].as<float>();
@@ -476,7 +740,9 @@ namespace Kans
                         w.FadeTime = 0;
                         w.Duration = inherited ? control->Duration : look.Duration;
                         w.HasVisualTexture = look.StateTexture;
-                        w.VisualTexture = look.Texture;
+                        w.VisualTexture    = look.StateTexture ? look.Texture : AssetID {};
+                        if (!look.StateTexture)
+                            w.PictureID = look.Texture;
                         w.VisualMaterial   = AssetID::FromString(UIProperty<std::string>(w.Data, "Material", ""));
                         if (!initial)
                         {
@@ -518,6 +784,8 @@ namespace Kans
                     }
                     else if (!retain || changed)
                     {
+                        if (seconds > 0 && w.FadeTime < w.Duration && previousProgress == w.StateProgress)
+                            ++m_RenderRevision;
                         w.FadeTime += std::max(0.f, seconds);
                         float duration = w.Duration;
                         const float t = duration > 0 ? std::min(1.f, w.FadeTime / duration) : 1.f;

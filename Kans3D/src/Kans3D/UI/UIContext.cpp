@@ -13,7 +13,8 @@ namespace Kans
         bool      Inside(glm::vec2 p, glm::vec4 r) { return p.x >= r.x && p.y >= r.y && p.x < r.z && p.y < r.w; }
         bool      HasLinks(const UIRuntimeWidget& w)
         {
-            return w.Text.Rich && !w.Text.Rich->Links.empty() && UIProperty<bool>(w.Data, "Interactable", true);
+            return w.Enabled && w.Visible && w.Text.Rich && !w.Text.Rich->Links.empty() &&
+                   UIProperty<bool>(w.Data, "Interactable", true);
         }
         bool Selectable(const UIRuntimeWidget& w) { return w.Visible && w.Enabled && (w.Interactable || HasLinks(w)); }
         glm::vec2 Local(const UIRuntimeWidget& w, glm::vec2 p)
@@ -172,8 +173,39 @@ namespace Kans
         }
         m_Events.push_back(std::move(e));
     }
+    bool UIContext::OpenDropdown(const UITarget& t)
+    {
+        auto widget = Resolve(t);
+        if (!widget || widget->Data.Type != UIWidgetType::Dropdown || !widget->ItemCount() || !SetFocus(t))
+            return false;
+        ClosePopup();
+        HideTooltip();
+        m_Popup = t;
+        t.Instance.lock()->PreviewPopup(widget->Path, std::max(0, widget->Selection()));
+        return true;
+    }
+    void UIContext::CloseDropdown(const UITarget& t)
+    {
+        if (m_Popup == t)
+            ClosePopup();
+    }
+    void UIContext::ClosePopup()
+    {
+        if (auto ui = m_Popup.Instance.lock())
+            ui->PreviewPopup({});
+        m_Popup = {};
+    }
+    void UIContext::HideTooltip()
+    {
+        if (auto ui = m_Tip.Instance.lock())
+            ui->PreviewTooltip({}, {});
+        m_Tip  = {};
+        m_Rest = 0;
+    }
     void UIContext::Suspend()
     {
+        ClosePopup();
+        HideTooltip();
         EndInputMethod();
         Cursors.reset();
         m_Press = m_Hover = {};
@@ -277,6 +309,27 @@ namespace Kans
         m_Dragging      = false;
         m_PointerOverUI = false;
     }
+    void UIContext::Forget(const UITarget& root)
+    {
+        auto matches = [&](const UITarget& target) {
+            return target.Instance.lock() == root.Instance.lock() &&
+                   (target.Path == root.Path || target.Path.find(root.Path + '/') == 0);
+        };
+        if (matches(m_Popup))
+            ClosePopup();
+        if (matches(m_Tip))
+            HideTooltip();
+        if (matches(m_Focus))
+            SetFocus({});
+        if (matches(m_Press))
+        {
+            m_Press    = {};
+            m_Dragging = false;
+        }
+        for (auto target : {&m_Hover, &m_BaseFocus, &m_Restore})
+            if (matches(*target))
+                *target = {};
+    }
     bool UIContext::SetFocus(const UITarget& t)
     {
         if (t)
@@ -308,12 +361,23 @@ namespace Kans
         Emit(t, UIEventType::Focused);
         return true;
     }
-    bool UIContext::SetValue(const UITarget& t, const YAML::Node& value)
+    bool UIContext::SetValue(const UITarget& t, const YAML::Node& value, const std::string& property)
     {
         auto i = t.Instance.lock();
         auto w = Resolve(t);
         if (!i || !w)
             return false;
+        if (w->Data.Type != UIWidgetType::Toggle)
+        {
+            auto before = i->Value(t.Path);
+            if (!(property.empty() ? i->SetValue(t.Path, value) : i->SetProperty(t.Path, property, value)))
+                return false;
+            auto after = i->Value(t.Path);
+            if (before.IsScalar() && after.IsScalar() ? before.Scalar() != after.Scalar() :
+                                                        YAML::Dump(before) != YAML::Dump(after))
+                Emit(t, UIEventType::Changed);
+            return true;
+        }
         std::vector<std::pair<UITarget, std::string>>            before;
         std::function<void(const std::vector<UIRuntimeWidget>&)> visit = [&](auto& nodes) {
             for (auto& c : nodes)
@@ -351,6 +415,17 @@ namespace Kans
             return;
         }
         Emit(t, UIEventType::Clicked, glm::vec2(w->Transform * glm::vec4(w->Size * .5f, 0, 1)));
+        if (w->Data.Type == UIWidgetType::Dropdown && w->ItemCount())
+        {
+            auto ui = t.Instance.lock();
+            if (m_Popup == t)
+            {
+                SetValue(t, YAML::Node(ui->m_Highlight));
+                ClosePopup();
+            }
+            else
+                OpenDropdown(t);
+        }
         if (w->Data.Type == UIWidgetType::Toggle)
         {
             bool grouped = !UIProperty<std::string>(w->Data, "Group", "").empty();
@@ -366,7 +441,7 @@ namespace Kans
         while (true)
         {
             auto w = i->Find(out.Path);
-            if (w && w->Data.Type == type)
+            if (w && (w->Data.Type == type || (type == UIWidgetType::ScrollView && w->List)))
             {
                 out.Key = w->Key;
                 return out;
@@ -397,6 +472,11 @@ namespace Kans
         if (!w)
             return;
         auto i       = t.Instance.lock();
+        if (w->List)
+        {
+            w->List->Offset -= delta.y * (dragging ? 1.f : UIProperty<float>(w->Data, "WheelSpeed", w->List->Height));
+            return;
+        }
         auto name    = UIProperty<std::string>(w->Data, "Content", "Content");
         auto content = i->Find(w->Path + '/' + name);
         if (!content)
@@ -506,7 +586,10 @@ namespace Kans
             });
         };
         if (m_Focus && !live(m_Focus))
-            SetFocus({});
+        {
+            auto tabs = Ancestor(m_Focus, UIWidgetType::Tabs);
+            SetFocus(tabs && live(tabs) ? tabs : UITarget {});
+        }
         if (m_Press && !live(m_Press))
         {
             if (m_Dragging)
@@ -558,6 +641,8 @@ namespace Kans
                 return a.UI->SortOrder > b.UI->SortOrder;
             return a.UI->EntityID > b.UI->EntityID;
         });
+        UITarget               tip;
+        glm::vec2              tipPoint {};
         UITarget  hit;
         glm::vec2 hitPoint = input.Pointer;
         bool      blocked  = false;
@@ -571,14 +656,28 @@ namespace Kans
                     if (!w.Visible || !w.Enabled)
                         continue;
                     const auto* shape = w.CursorTexture.IsValid() ? &w : inherited;
-                    if (self(self, w.Children, shape))
+                    const bool  childHit = self(self, w.Children, shape);
+                    if (childHit && tip)
                         return true;
                     if (std::abs(glm::determinant(w.Transform)) < 1e-10f || !Inside(c.Point, w.Clip) ||
                         !Inside(Local(w, c.Point), {0, 0, w.Size.x, w.Size.y}))
+                    {
+                        if (childHit)
+                            return true;
                         continue;
+                    }
+                    if (!tip && (w.Data.Properties["Tooltip"] || w.Data.Properties["TooltipKey"]) &&
+                        (!UIProperty<std::string>(w.Data, "Tooltip", "").empty() ||
+                         !UIProperty<std::string>(w.Data, "TooltipKey", "").empty()))
+                    {
+                        tip      = Target(*c.UI, w);
+                        tipPoint = c.Point;
+                    }
+                    if (childHit)
+                        return true;
                     if (!cursor)
                         cursor = shape;
-                    if (w.Data.Type == UIWidgetType::BackgroundBlur)
+                    if (w.Data.Type == UIWidgetType::BackgroundBlur || w.Data.Type == UIWidgetType::ProgressBar)
                         continue;
                     if (HasLinks(w))
                     {
@@ -610,6 +709,51 @@ namespace Kans
                 break;
             }
         }
+        if (m_Popup && (!live(m_Popup) || !Resolve(m_Popup)->ItemCount()))
+            ClosePopup();
+        bool popupInput = false;
+        if (auto ui = m_Popup.Instance.lock())
+        {
+            int option = -1;
+            for (const auto& candidate : candidates)
+                if (candidate.UI->Instance == ui)
+                    for (const auto& row : ui->Overlay())
+                        if (Inside(candidate.Point, row.Bounds))
+                            option = ui->m_FirstOption + int(&row - ui->Overlay().data());
+            if (option >= 0)
+            {
+                hit = m_Popup;
+                if (input.Pointer != m_Last || input.ButtonDown[0])
+                    ui->m_Highlight = option;
+            }
+            if (input.Scroll.y != 0)
+            {
+                ui->m_Highlight += input.Scroll.y < 0 ? 1 : -1;
+                ui->m_FirstOption = std::max(0, ui->m_FirstOption + (input.Scroll.y < 0 ? 1 : -1));
+                blocked           = true;
+            }
+            if (input.ButtonDown[0])
+            {
+                if (option >= 0)
+                    SetValue(m_Popup, YAML::Node(option));
+                ClosePopup();
+                m_Press = {};
+                hit     = {};
+                blocked = popupInput = true;
+            }
+        }
+        const bool pressing = std::any_of(input.ButtonDown.begin(), input.ButtonDown.end(), [](bool b) { return b; }) ||
+                              std::any_of(input.Buttons.begin(), input.Buttons.end(), [](bool b) { return b; });
+        if (tip != m_Tip || input.Pointer != m_TipPointer || input.Scroll != glm::vec2(0) || pressing || input.Submit ||
+            input.Cancel || !input.KeyDown.empty() || m_Popup || m_Press)
+        {
+            HideTooltip();
+            m_TipPointer = input.Pointer;
+            if (!pressing && !m_Popup)
+                m_Tip = tip;
+        }
+        else if (tip && (m_Rest += seconds) >= .5f)
+            tip.Instance.lock()->PreviewTooltip(tip.Path, tipPoint);
         m_PointerOverUI    = bool(hit) || blocked;
         if (viewport && viewport->Window && input.GameFocused && input.PointerInside && CursorPicture)
         {
@@ -643,10 +787,21 @@ namespace Kans
             m_Hover = hit;
             Emit(hit, UIEventType::PointerEnter, hitPoint);
         }
+        auto rowAt = [&](const UITarget& target, glm::vec2 point) -> const UIRuntimeWidget* {
+            auto list = Resolve(target);
+            if (list && list->List)
+                for (const auto& row : list->Children)
+                    if (Inside(Local(row, point), {0, 0, row.Size.x, row.Size.y}))
+                        return &row;
+            return nullptr;
+        };
         bool clicked = false;
-        if (input.ButtonDown[0])
+        if (input.ButtonDown[0] && !popupInput)
         {
             m_Press = hit;
+            m_PressedRow.clear();
+            if (auto row = rowAt(hit, hitPoint))
+                m_PressedRow = row->Key;
             m_Down = m_Last = input.Pointer;
             m_LastCanvas    = hitPoint;
             m_Dragging      = false;
@@ -662,6 +817,14 @@ namespace Kans
             auto p = capturedPoint(m_Press);
             if (!m_Dragging && glm::length(input.Pointer - m_Down) > DragThreshold)
             {
+                // A button's binding can expire mid-drag. The list owns the scroll gesture.
+                if (auto pressed = Resolve(m_Press);
+                    pressed && pressed->Data.Type == UIWidgetType::Button && pressed->Key.find("runtime:row:") == 0)
+                {
+                    auto scroll = Ancestor(m_Press, UIWidgetType::ScrollView);
+                    if (auto owner = Resolve(scroll); owner && owner->List)
+                        m_Press = scroll;
+                }
                 m_Dragging = true;
                 Emit(m_Press, UIEventType::DragBegin, p);
             }
@@ -679,10 +842,32 @@ namespace Kans
                 Emit(m_Press, UIEventType::PointerUp, p);
                 if (m_Dragging)
                     Emit(m_Press, UIEventType::DragEnd, p);
-                else if (hit == m_Press)
+                else if (hit == m_Press &&
+                         (m_PressedRow.empty() || (rowAt(hit, hitPoint) && rowAt(hit, hitPoint)->Key == m_PressedRow)))
                 {
                     auto firstEvent = m_Events.size();
                     clicked         = true;
+                    if (auto list = Ancestor(hit, UIWidgetType::ListView))
+                    {
+                        auto widget = Resolve(list);
+                        if (widget && widget->List->Height > 0)
+                        {
+                            auto index = int(
+                                std::floor((Local(*widget, hitPoint).y + widget->List->Offset) / widget->List->Height));
+                            if (index >= 0 && index < widget->ItemCount())
+                                SetValue(list, YAML::Node(index));
+                        }
+                    }
+                    if (auto widget = Resolve(hit);
+                        widget && widget->Data.Type == UIWidgetType::Tabs && widget->Size.x > 0)
+                    {
+                        for (const auto& header : widget->Captions)
+                            if (Inside(hitPoint, header.Bounds))
+                            {
+                                SetValue(hit, YAML::Node(header.RowIndex));
+                                break;
+                            }
+                    }
                     Activate(hit);
                     for (size_t event = firstEvent; event < m_Events.size(); ++event)
                         if (m_Events[event].Type == UIEventType::Clicked)
@@ -750,6 +935,29 @@ namespace Kans
         ConsumedSubmit     = submit && (w || !choices.empty());
         ConsumedBack       = cancel && (w || !m_Stack.empty());
         auto adjust        = [&]() {
+            if (w && w->Data.Type == UIWidgetType::Tabs && (left || right) && w->ItemCount())
+            {
+                const int count = w->ItemCount();
+                int       index = w->Selection();
+                for (int step = 0; step < count; ++step)
+                {
+                    index = (index + (right ? 1 : count - 1)) % count;
+                    if (w->Children[index].Data.Enabled && w->Children[index].Data.Visible)
+                    {
+                        SetValue(m_Focus, YAML::Node(index));
+                        break;
+                    }
+                }
+                return true;
+            }
+            if (w && w->List && (up || down) && w->ItemCount())
+            {
+                auto index =
+                    std::clamp(UIProperty<int>(w->Data, "SelectedIndex", -1) + (down ? 1 : -1), 0, w->ItemCount() - 1);
+                SetValue(m_Focus, YAML::Node(index));
+                m_Focus.Instance.lock()->ScrollTo(w->Path, index);
+                return true;
+            }
             if (!w || w->Data.Type != UIWidgetType::Slider)
                 return false;
             auto  dir      = UIProperty<std::string>(w->Data, "Direction", "LeftToRight");
@@ -769,7 +977,25 @@ namespace Kans
             SetValue(m_Focus, YAML::Node(UIProperty<float>(w->Data, "Value", 0) + sign * step));
             return true;
         };
-        if (field && w->Composition && ProcessComposition(*w))
+        if (tab && m_Popup)
+            ClosePopup();
+        if (w && w->List && w->ItemCount() && (key(KeyCode::Home) || key(KeyCode::End)))
+        {
+            const int index = key(KeyCode::Home) ? 0 : w->ItemCount() - 1;
+            SetValue(m_Focus, YAML::Node(index));
+            m_Focus.Instance.lock()->ScrollTo(w->Path, index);
+            ConsumedNavigation = true;
+        }
+        else if (m_Popup && (cancel || direction || submit))
+        {
+            if (cancel)
+                ClosePopup();
+            else if (submit)
+                Activate(m_Popup);
+            else
+                m_Popup.Instance.lock()->m_Highlight += down || right ? 1 : -1;
+        }
+        else if (field && w->Composition && ProcessComposition(*w))
         {
             ConsumedNavigation |= direction || tab;
             ConsumedSubmit |= submit;
@@ -833,10 +1059,12 @@ namespace Kans
                            t.Path :
                            empty;
             };
+            bool                                          hasList = false;
             std::vector<std::pair<UITarget, std::string>> scrolling;
             auto                                          remember = [&](auto&& self, const auto& nodes) -> void {
                 for (auto& widget : nodes)
                 {
+                    hasList |= widget.List.has_value();
                     if (widget.Data.Type == UIWidgetType::ScrollView && glm::length(widget.ScrollVelocity) > .01f)
                         scrolling.push_back({Target(*ui, widget), YAML::Dump(ui->Instance->Value(widget.Path))});
                     self(self, widget.Children);
@@ -849,6 +1077,35 @@ namespace Kans
                     Emit(target, UIEventType::Changed);
             ui->Instance->Update(
                 ui->Screen ? pixels : ui->Instance->Data()->ReferenceResolution, m_Fonts, m_FontResolver);
+            auto bind = [&](auto&& self, auto& nodes) -> void {
+                for (auto& widget : nodes)
+                {
+                    if (!widget.List)
+                    {
+                        self(self, widget.Children);
+                        continue;
+                    }
+                    auto& state = *widget.List;
+                    if (state.Reported != state.Offset)
+                    {
+                        Emit(Target(*ui, widget), UIEventType::Scrolled);
+                        m_Events.back().Value.reset(UIEncode(widget.ListPosition()));
+                        state.Reported = state.Offset;
+                    }
+                    for (auto& row : widget.Children)
+                        if (row.NeedsBinding)
+                        {
+                            Emit(Target(*ui, widget), UIEventType::BindItem);
+                            auto& event   = m_Events.back();
+                            event.RowPath = row.Path;
+                            event.RowKey  = row.Key;
+                            event.Value.reset(YAML::Node(row.RowIndex));
+                            row.NeedsBinding = false;
+                        }
+                }
+            };
+            if (hasList)
+                bind(bind, ui->Instance->m_Widgets);
             if (input.GameFocused && viewport && viewport->Window && ui->Instance == m_Focus.Instance.lock())
                 PositionInputMethod(*ui, *viewport, vp);
         }

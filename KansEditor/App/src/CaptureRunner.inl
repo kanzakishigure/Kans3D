@@ -535,6 +535,10 @@ namespace Kans
                         if (!designer || !contains(contains, designer->Data().Widgets))
                             throw std::runtime_error("missing UI Designer widget " + std::to_string(id));
                         designer->Select(id);
+                        if (s.contains("previewDropdown"))
+                            designer->PreviewDropdown(s.at("previewDropdown").get<bool>());
+                        if (s.contains("previewTooltip"))
+                            designer->PreviewTooltip(s.at("previewTooltip").get<bool>());
                         Frame(2);
                     }
                     return;

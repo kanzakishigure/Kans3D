@@ -115,7 +115,7 @@ namespace Kans
             {
                 if (PropertyGrid::BeginGroup("Default styles"))
                 {
-                    for (int i = 0; i <= int(UIWidgetType::BackgroundBlur); ++i)
+                    for (int i = 0; i <= int(UIWidgetType::Tabs); ++i)
                     {
                         const char* type = UITypeName(UIWidgetType(i));
                         const bool set = m_UIStyles.count(type) != 0;

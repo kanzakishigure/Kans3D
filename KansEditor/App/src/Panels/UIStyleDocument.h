@@ -213,7 +213,7 @@ namespace Kans
         {
             m_Type = UIWidgetType::Button;
             const YAML::Node types = std::as_const(m_Source)["WidgetTypes"];
-            for (int i = 0; types && types.size() && i <= int(UIWidgetType::BackgroundBlur); ++i)
+            for (int i = 0; types && types.size() && i <= int(UIWidgetType::Tabs); ++i)
                 if (types[0].Scalar() == UITypeName(UIWidgetType(i)))
                     m_Type = UIWidgetType(i);
         }
@@ -264,7 +264,7 @@ namespace Kans
             {
                 if (PropertyGrid::Row("Widget type") && ImGui::BeginCombo("##type", UITypeName(m_Type)))
                 {
-                    for (int i = 0; i <= int(UIWidgetType::BackgroundBlur); ++i)
+                    for (int i = 0; i <= int(UIWidgetType::Tabs); ++i)
                     {
                         auto type = UIWidgetType(i);
                         if (type != UIWidgetType::UIInstance && ImGui::Selectable(UITypeName(type), type == m_Type))

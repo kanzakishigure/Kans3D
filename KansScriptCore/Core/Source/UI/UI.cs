@@ -10,7 +10,7 @@ namespace Kans
         KeyboardMouse,
         Gamepad
     }
-    public enum UIEventType { PointerEnter, PointerExit, PointerDown, PointerUp, Clicked, DragBegin, Drag, DragEnd, Scroll, Focused, Blurred, Changed, Submitted, Cancelled, LinkClicked }
+    public enum UIEventType { PointerEnter, PointerExit, PointerDown, PointerUp, Clicked, DragBegin, Drag, DragEnd, Scroll, Focused, Blurred, Changed, Submitted, Cancelled, LinkClicked, BindItem, Scrolled }
     public sealed class UIEvent
     {
         public UIWidget Widget { get; }
@@ -87,6 +87,12 @@ namespace Kans
             Scheduler.RequireMainThread();
             s_Subscriptions.Remove(handler, s => Same(s.Widget, widget) && s.Type == type, s => s.Handler);
         }
+        internal static void Forget(UIWidget root)
+        {
+            string prefix = root.HandlePath + "/";
+            s_Subscriptions.RemoveWhere(s => s.Widget.EntityID == root.EntityID && s.Widget.Screen == root.Screen &&
+                (s.Widget.HandlePath == root.HandlePath || s.Widget.HandlePath.StartsWith(prefix, StringComparison.Ordinal)));
+        }
         private static bool Same(UIWidget a, UIWidget b) => a.EntityID == b.EntityID && a.Screen == b.Screen && a.HandlePath == b.HandlePath && a.Generation == b.Generation;
         private static string ReadEventString(int index, int field, ref UIEventData data)
         {
@@ -111,9 +117,14 @@ namespace Kans
                 var w = new UIWidget { EntityID = data.Entity, Screen = data.Screen != 0, HandlePath = path, Key = key, Generation = Generation };
                 object? payload = data.ValueKind switch {
                     1 => data.Payload.Integer != 0, 2 => data.Payload.X, 3 => Properties.V2(data.Payload),
-                    4 => ReadEventString(index, 2, ref data), _ => null };
+                    4 => ReadEventString(index, 2, ref data), 5 => (int)data.Payload.Integer,
+                    6 => ((int)data.Payload.Integer, new UIWidget { EntityID = w.EntityID, Screen = w.Screen,
+                        HandlePath = ReadEventString(index, 2, ref data), Key = ReadEventString(index, 3, ref data), Generation = Generation }),
+                    _ => null };
                 events.Add(new UIEvent(w, data, path, payload));
             }
+            if (events.Exists(e => e.Type == UIEventType.BindItem))
+                s_Subscriptions.RemoveWhere(s => s.Widget.Key.StartsWith("runtime:row:", StringComparison.Ordinal) && !s.Widget.IsValid);
             s_Events = events.AsReadOnly();
             // Freeze listeners for the whole drain; additions start next frame. Removals take effect immediately.
             var subscriptions = s_Subscriptions.Snapshot();
@@ -130,6 +141,12 @@ namespace Kans
                     {
                         if (s.Handler is Action action) action();
                         else if (s.Handler is Action<bool> boolean) boolean((bool)e.Value!);
+                        else if (s.Handler is Action<int> selection) selection((int)e.Value!);
+                        else if (s.Handler is Action<int, UIWidget> bind)
+                        {
+                            var (item, row) = ((int, UIWidget))e.Value!;
+                            if (row.IsValid) bind(item, row);
+                        }
                         else if (s.Handler is Action<float> number) number((float)e.Value!);
                         else if (s.Handler is Action<string> text) text((string)e.Value!);
                         else if (s.Handler is Action<Vector2> vector) vector(e.Type == UIEventType.Drag ? e.Delta : (Vector2)e.Value!);

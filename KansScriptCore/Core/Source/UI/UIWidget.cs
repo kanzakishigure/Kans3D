@@ -6,6 +6,9 @@ using Kans.Interop;
 
 namespace Kans
 {
+    public readonly record struct UIItem(string Text, string TextKey = "");
+    public enum UIFillDirection { LeftToRight, RightToLeft, TopToBottom, BottomToTop }
+    public enum UIWidgetType { Panel, Image, Text, UIInstance, Button, Toggle, Slider, ScrollView, InputField, BackgroundBlur, ListView, Dropdown, ProgressBar, Tabs }
     public readonly struct UIRect
     {
         public Vector2 Position { get; }
@@ -67,7 +70,7 @@ namespace Kans
             w.Key = Properties.ReadString(0, 0, w, "Key");
             return w;
         }
-        private void Check()
+        internal void Check()
         {
             if (!IsValid) throw new InvalidOperationException($"UI widget '{HandlePath}' on entity {EntityID} no longer exists or belongs to an ended Play session.");
         }
@@ -127,6 +130,8 @@ namespace Kans
             get => ReadText("NavRight");
             set => WriteText("NavRight", value);
         }
+        public string Tooltip { get => ReadText("Tooltip"); set => WriteText("Tooltip", value); }
+        public string TooltipKey { get => ReadText("TooltipKey"); set => WriteText("TooltipKey", value); }
         public string Name => ReadText("Name");
         public string CursorTexture { get => ReadText("CursorTexture"); set => WriteText("CursorTexture", value); }
         public Vector2 CursorHotspot { get => Properties.V2(Read("CursorHotspot")); set => Write("CursorHotspot", Properties.Value(value)); }
@@ -201,6 +206,28 @@ namespace Kans
                 return result.AsReadOnly();
             }
         }
+        public UIWidget AddChild(UIWidgetType type, string name)
+        {
+            if (type == UIWidgetType.UIInstance) throw new ArgumentException("Use Instantiate for UI assets.", nameof(type));
+            return CreateChild((int)type, name);
+        }
+        public UIWidget Instantiate(UIAsset uiAsset, string name) => CreateChild(3, name, uiAsset.Handle.ToString());
+        private UIWidget CreateChild(int type, string name, string asset = "")
+        {
+            Check();
+            if (string.IsNullOrEmpty(name) || name.Contains('/') || name.Contains('\0')) throw new ArgumentException("Invalid widget name.", nameof(name));
+            PropertyValue value = new() { Integer = type };
+            Properties.Check(Properties.Call(0, 0, this, "AddChild." + asset, true, ref value, Properties.Utf8(name)), "AddChild");
+            return Find(name) ?? throw new InvalidOperationException("Cannot resolve new UI widget.");
+        }
+        public bool Remove()
+        {
+            if (!IsValid || HandlePath.Length == 0) return false;
+            PropertyValue value = default;
+            if (Properties.Call(0, 0, this, "Remove", true, ref value, null) <= 0) return false;
+            UI.Forget(this);
+            return true;
+        }
         public UIWidget? Find(string path)
         {
             Check();
@@ -213,6 +240,10 @@ namespace Kans
         {
             int type = (int)Read("Type").Integer;
             UIWidget? view = typeof(T) == typeof(UIWidget) ? new UIWidget() :
+                typeof(T) == typeof(UIListView) && type == 10 ? new UIListView() :
+                typeof(T) == typeof(UIDropdown) && type == 11 ? new UIDropdown() :
+                typeof(T) == typeof(UIProgressBar) && type == 12 ? new UIProgressBar() :
+                typeof(T) == typeof(UITabs) && type == 13 ? new UITabs() :
                 typeof(T) == typeof(UIBackgroundBlur) && type == 9 ? new UIBackgroundBlur() :
                 typeof(T) == typeof(UIPanel) && type == 0 ? new UIPanel() :
                 typeof(T) == typeof(UIText) && type == 2 ? new UIText() :
@@ -349,6 +380,93 @@ namespace Kans
         public System.Threading.Tasks.Task<float> ValueChangedAsync(System.Threading.CancellationToken token = default)
             => NextEvent.Listen<float>(h => ValueChanged += h, h => ValueChanged -= h, token);
         public event Action<float> ValueChanged { add => Subscribe(UIEventType.Changed, value); remove => Unsubscribe(UIEventType.Changed, value); }
+    }
+    public abstract class UISelection : UIShapeWidget
+    {
+        public int SelectedIndex { get => (int)Read("SelectedIndex").Integer; set => Write("SelectedIndex", new() { Integer = value }); }
+        public event Action<int> SelectionChanged { add => Subscribe(UIEventType.Changed, value); remove => Unsubscribe(UIEventType.Changed, value); }
+        public Task<int> SelectionChangedAsync(CancellationToken token = default)
+            => NextEvent.Listen<int>(h => SelectionChanged += h, h => SelectionChanged -= h, token);
+    }
+    public sealed class UITabs : UISelection
+    {
+        internal override int ExpectedType => 13;
+        public int PageCount => (int)Read("ItemCount").Integer;
+    }
+    public abstract class UIItems : UISelection
+    {
+        public void SetItems(IReadOnlyList<UIItem> items)
+        {
+            ArgumentNullException.ThrowIfNull(items);
+            WriteItems(items.Count, i => items[i]);
+        }
+        public void SetItems(params string[] items)
+        {
+            ArgumentNullException.ThrowIfNull(items);
+            WriteItems(items.Length, i => new UIItem(items[i]));
+        }
+        private void WriteItems(int count, Func<int, UIItem> get)
+        {
+            Check();
+            using var bytes = new System.IO.MemoryStream();
+            using var output = new System.IO.BinaryWriter(bytes);
+            void Field(string field)
+            {
+                ArgumentNullException.ThrowIfNull(field);
+                if (field.Contains('\0')) throw new ArgumentException("Items cannot contain NUL.");
+                var data = System.Text.Encoding.UTF8.GetBytes(field);
+                output.Write(data.Length);
+                output.Write(data);
+            }
+            output.Write(count);
+            for (int i = 0; i < count; ++i)
+            {
+                UIItem item = get(i);
+                Field(item.Text);
+                Field(item.TextKey);
+            }
+            PropertyValue value = default;
+            Properties.Check(Properties.Call(0, 0, this, "Items", true, ref value, bytes.ToArray()), "Items");
+        }
+        public float RowHeight { get => Read("RowHeight").X; set => Write("RowHeight", new() { X = value }); }
+    }
+    public sealed class UIDropdown : UIItems
+    {
+        internal override int ExpectedType => 11;
+        public int ItemCount => (int)Read("ItemCount").Integer;
+        public bool IsOpen => Read("IsOpen").Integer != 0;
+        public void Open() => Write("Open", default);
+        public void Close() => Write("Close", default);
+    }
+    public sealed class UIListView : UIItems
+    {
+        internal override int ExpectedType => 10;
+        public int ItemCount { get => (int)Read("ItemCount").Integer; set => Write("ItemCount", new() { Integer = value }); }
+        public UIAsset? ItemTemplate
+        {
+            get => AssetHandle.TryParse(ReadText("ItemTemplate"), out var id) ? new UIAsset(id) : null;
+            set => WriteText("ItemTemplate", value?.Handle.ToString() ?? "");
+        }
+        public void ScrollTo(int index) => Write("ScrollTo", new() { Integer = index });
+        public event Action<int, UIWidget> BindItem { add => Subscribe(UIEventType.BindItem, value); remove => Unsubscribe(UIEventType.BindItem, value); }
+        public Task<(int, UIWidget)> BindItemAsync(CancellationToken token = default)
+            => NextEvent.Pair<int, UIWidget>(h => BindItem += h, h => BindItem -= h, token);
+        public Vector2 ScrollPosition { get => Properties.V2(Read("ScrollPosition")); set => Write("ScrollPosition", Properties.Value(value)); }
+        public event Action<Vector2> Scrolled { add => Subscribe(UIEventType.Scrolled, value); remove => Unsubscribe(UIEventType.Scrolled, value); }
+        public Task<Vector2> ScrolledAsync(CancellationToken token = default)
+            => NextEvent.Listen<Vector2>(h => Scrolled += h, h => Scrolled -= h, token);
+    }
+    public sealed class UIProgressBar : UIShapeWidget
+    {
+        internal override int ExpectedType => 12;
+        public UIFillDirection Direction { get => Enum.Parse<UIFillDirection>(ReadText("Direction")); set => WriteText("Direction", value.ToString()); }
+        public Vector4 FillColor { get => Properties.V4(Read("FillColor")); set => Write("FillColor", Properties.Value(value)); }
+        public float Value { get => Read("Value").X; set => Write("Value", new() { X = value }); }
+        public float Min { get => Read("Min").X; set => Write("Min", new() { X = value }); }
+        public float Max { get => Read("Max").X; set => Write("Max", new() { X = value }); }
+        public event Action<float> ValueChanged { add => Subscribe(UIEventType.Changed, value); remove => Unsubscribe(UIEventType.Changed, value); }
+        public Task<float> ValueChangedAsync(CancellationToken token = default)
+            => NextEvent.Listen<float>(h => ValueChanged += h, h => ValueChanged -= h, token);
     }
     public sealed class UIScrollView : UIWidget
     {

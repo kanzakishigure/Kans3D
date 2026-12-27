@@ -20,9 +20,18 @@ namespace Kans
         Slider,
         ScrollView,
         InputField,
-        BackgroundBlur
+        BackgroundBlur,
+        ListView,
+        Dropdown,
+        ProgressBar,
+        Tabs
     };
-    inline bool UIInteractive(UIWidgetType t) { return t >= UIWidgetType::Button && t <= UIWidgetType::InputField; }
+    inline bool UIInteractive(UIWidgetType t)
+    {
+        return t == UIWidgetType::Button || t == UIWidgetType::Toggle || t == UIWidgetType::Slider ||
+               t == UIWidgetType::ScrollView || t == UIWidgetType::InputField || t == UIWidgetType::ListView ||
+               t == UIWidgetType::Dropdown || t == UIWidgetType::Tabs;
+    }
     inline constexpr const char* BlurChildError = "Background Blur can hold one child. Use a Panel for more.";
     using UIStyleDefaults = std::map<UIWidgetType, AssetID>;
     const char* UITypeName(UIWidgetType);

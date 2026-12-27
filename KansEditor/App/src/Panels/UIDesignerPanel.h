@@ -112,6 +112,8 @@ namespace Kans
         // Adds a widget of `type` under the selection (or at the root) and selects it.
         uint64_t AddWidget(UIWidgetType type);
         void     Select(uint64_t id) { m_Selected = id; }
+        void     PreviewDropdown(bool show) { m_ShowPopup = show; }
+        void     PreviewTooltip(bool show) { m_ShowTip = show; }
         uint64_t Selected() const { return m_Selected; }
         bool     DeleteSelected();
         bool     SelectAnimation(const std::string& name);
@@ -255,6 +257,13 @@ namespace Kans
         std::shared_ptr<Renderer>                       m_Renderer;
         std::shared_ptr<RenderAssetCache>               m_PreviewAssets;
         UIStyleResolver m_StyleResolver;
+        bool                                             m_ShowPopup = false, m_ShowTip = false;
+        uint64_t                                         m_PreviewSelection = 0;
+        std::weak_ptr<const StringTableAsset>            m_KeyTable;
+        std::string                                      m_KeyFilter, m_KeyLocale;
+        std::vector<std::pair<std::string, std::string>> m_KeyRows;
+        uint64_t                                         m_TextWidget = 0;
+        size_t                                           m_TextStart = 0, m_TextEnd = 0;
         std::string m_PreviewLocale, m_IconName;
         UIAssetResolver                                 m_UIResolver;
         UIInstance::FontResolver                        m_FontResolver;

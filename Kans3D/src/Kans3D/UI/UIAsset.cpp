@@ -101,7 +101,11 @@ namespace Kans
                                                            "Slider",
                                                            "ScrollView",
                                                            "InputField",
-                                                           "BackgroundBlur"};
+                                                           "BackgroundBlur",
+                                                           "ListView",
+                                                           "Dropdown",
+                                                           "ProgressBar",
+                                                           "Tabs"};
         bool Finite(glm::vec4 v)
         {
             return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && std::isfinite(v.w);
@@ -212,6 +216,27 @@ namespace Kans
                         if (!std::isfinite(v.as<float>()))
                             throw std::runtime_error("Non-finite " + p);
                     });
+                add({"Items"}, [](const UIWidget&, const std::string&, const YAML::Node& v) {
+                    if (!v.IsSequence())
+                        throw std::runtime_error("Items must be a sequence");
+                    for (const YAML::Node item : v)
+                    {
+                        if (item.IsScalar())
+                            continue;
+                        if (!item.IsMap() || (!item["Text"] && !item["TextKey"]) ||
+                            (item["Text"] && !item["Text"].IsScalar()) ||
+                            (item["TextKey"] && !item["TextKey"].IsScalar()))
+                            throw std::runtime_error("An item needs text or a text key");
+                    }
+                });
+                add({"RowHeight", "HeaderHeight"}, [](const UIWidget&, const std::string&, const YAML::Node& v) {
+                    if (!std::isfinite(v.as<float>()) || v.as<float>() <= 0)
+                        throw std::runtime_error("Row height must be positive");
+                });
+                add({"SelectedIndex", "ItemCount"}, [](const UIWidget&, const std::string& p, const YAML::Node& v) {
+                    if (v.as<int>() < (p == "ItemCount" ? 0 : -1))
+                        throw std::runtime_error("Invalid " + p);
+                });
                 add({"BlurRadius"}, [](const UIWidget& w, const std::string&, const YAML::Node& v) {
                     if (w.Type == UIWidgetType::BackgroundBlur && (v.as<int>() < 0 || v.as<int>() > 32))
                         throw std::runtime_error("Blur radius must be a whole number from 0 to 32.");
@@ -226,7 +251,16 @@ namespace Kans
                         if (!Finite({UIVec2(v), 0, 0}))
                             throw std::runtime_error("Non-finite " + p);
                     });
-                add({"Padding", "TextColor", "Color", "BackgroundColor", "UVRect", "Borders", "CornerRadius", "BorderColor", "OutlineColor",
+                add({"Padding",
+                     "FillColor",
+                     "TextColor",
+                     "Color",
+                     "BackgroundColor",
+                     "UVRect",
+                     "Borders",
+                     "CornerRadius",
+                     "BorderColor",
+                     "OutlineColor",
                      "ShadowColor"},
                     [](const UIWidget&, const std::string& p, const YAML::Node& v) {
                         if (!Finite(UIVec4(v)))
@@ -239,15 +273,39 @@ namespace Kans
                         if (!std::isfinite(f) || (p != "LetterSpacing" && f < 0) || (p == "Opacity" && f > 1))
                             throw std::runtime_error("Invalid numeric property: " + p);
                     });
-                add({"Group", "NavUp", "NavDown", "NavLeft", "NavRight", "Fill", "Check", "Handle", "Viewport",
-                     "Content", "Placeholder", "MaskCharacter", "Text", "Language"},
+                add({"Tooltip",
+                     "TooltipKey",
+                     "TabTitle",
+                     "TabKey",
+                     "Group",
+                     "NavUp",
+                     "NavDown",
+                     "NavLeft",
+                     "NavRight",
+                     "Fill",
+                     "Check",
+                     "Handle",
+                     "Viewport",
+                     "Content",
+                     "Placeholder",
+                     "MaskCharacter",
+                     "Text",
+                     "Language"},
                     [](const UIWidget&, const std::string&, const YAML::Node& v) { (void)v.as<std::string>(); });
                 const PropertyCheck reference = [](const UIWidget&, const std::string& p, const YAML::Node& v) {
                     auto s = v.as<std::string>();
                     if (!s.empty() && s != AssetID().ToString() && !AssetID::FromString(s).IsValid())
                         throw std::runtime_error("Invalid asset reference: " + p);
                 };
-                add({"Texture", "GamepadTexture", "CursorTexture", "Font", "UI", "Style", "StringTable"}, reference);
+                add({"Texture",
+                     "GamepadTexture",
+                     "CursorTexture",
+                     "Font",
+                     "UI",
+                     "ItemTemplate",
+                     "Style",
+                     "StringTable"},
+                    reference);
                 add({"TextKey", "RichText", "Icons"},
                     [reference](const UIWidget& w, const std::string& p, const YAML::Node& v) {
                         if (w.Type != UIWidgetType::Text)
@@ -393,6 +451,7 @@ namespace Kans
             result.insert(result.end(),
                           {"Color",
                            "BackgroundColor",
+                           "FillColor",
                            "Texture",
                            "Material",
                            "DrawMode",
@@ -620,6 +679,11 @@ namespace Kans
                         throw std::runtime_error("Duplicate sibling name or invalid widget name: " + w.Name);
                     if (int(w.Type) < 0 || int(w.Type) >= int(std::size(Types)))
                         throw std::runtime_error("Invalid widget type");
+                    if (w.Type == UIWidgetType::ProgressBar &&
+                        UIProperty<float>(w, "Max", 1) < UIProperty<float>(w, "Min", 0))
+                        throw std::runtime_error("Progress bar maximum is below its minimum");
+                    if (w.Type == UIWidgetType::ListView && !w.Children.empty())
+                        throw std::runtime_error("Use an item template for List View rows");
                     if (w.Type == UIWidgetType::BackgroundBlur && w.Children.size() > 1)
                         throw std::runtime_error(BlurChildError);
                     CheckRect(w.Rect);
@@ -774,6 +838,7 @@ namespace Kans
                                           {"Material", AssetType::Material},
                                           {"Style", AssetType::UIStyle},
                                           {"StringTable", AssetType::StringTable},
+                                          {"ItemTemplate", AssetType::UI},
                                           {"UI", AssetType::UI}})
                 {
                     auto id = AssetID::FromString(UIProperty<std::string>(w, entry.first, ""));

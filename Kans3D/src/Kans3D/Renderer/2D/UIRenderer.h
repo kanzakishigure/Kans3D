@@ -51,7 +51,7 @@ namespace Kans
         std::vector<RenderHardware::Handle<RenderHardware::Texture>> Textures() const;
         struct Statistics
         {
-            size_t Batches = 0, Quads = 0, Blurs = 0;
+            size_t Batches = 0, Quads = 0, Blurs = 0, Builds = 0;
         };
         const Statistics& Stats() const { return m_Stats; }
 
@@ -88,13 +88,20 @@ namespace Kans
         };
         struct Geometry
         {
-            std::weak_ptr<UIInstance>                      Instance;
+            std::weak_ptr<UIInstance> Instance;
+            RenderAssetCache*         Assets   = nullptr;
+            uint64_t                  Revision = 0, AssetRevision = 0, SamplerRevision = 0;
+            size_t                    Quads = 0, PriorBlurs = 0;
+            glm::mat4                 Transform {1};
+            glm::uvec2                Viewport {};
+            bool                      Screen = false, Reusable = false;
+            std::map<AssetID, RenderHardware::Handle<RenderHardware::Texture>> Textures;
             RenderHardware::Handle<RenderHardware::Buffer> Vertices;
             RenderHardware::Handle<RenderHardware::Buffer> MaterialVertices;
             std::vector<Blur>                              Blurs;
             std::vector<Batch>                             Batches;
         };
-        bool Build(const ViewUI&, RenderAssetCache*, StaticPreview*);
+        bool Build(const ViewUI&, RenderAssetCache*, StaticPreview*, glm::uvec2 viewport);
         Renderer&                                                 m_Renderer;
         std::map<const UIInstance*, Geometry>                     m_Geometry;
         std::map<const FontAsset*, std::unique_ptr<GpuFontAtlas>> m_Atlases;

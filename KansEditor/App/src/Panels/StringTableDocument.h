@@ -16,6 +16,9 @@ namespace Kans
         std::filesystem::path m_File;
         StringTable           m_Data;
         std::string           m_Key, m_Query, m_NewKey, m_NewLocale, m_Status;
+        bool                     m_FilterDirty = true;
+        std::vector<std::string> m_Keys;
+        std::string              m_Rename;
         bool                  m_Loaded = false;
         AssetID               m_ID;
         void                  Publish()
@@ -36,7 +39,18 @@ namespace Kans
 
         void Apply(const Change& change, bool forward)
         {
+            m_FilterDirty     = true;
             const auto& value = forward ? change.After : change.Before;
+            if (!change.Key.empty() && change.Locale.empty())
+            {
+                const auto& previous = forward ? change.Before : change.After;
+                if (previous)
+                    m_Data.Entries.erase(*previous);
+                if (value)
+                    m_Data.Entries[*value] = change.Column;
+                m_Key = value.value_or(m_Data.Entries.empty() ? "" : m_Data.Entries.begin()->first);
+                return;
+            }
             if (change.Key.empty())
             {
                 if (change.Locale.empty())
@@ -141,6 +155,7 @@ namespace Kans
                 return;
             }
             m_Data   = std::get<StringTable>(std::move(parsed));
+            m_FilterDirty = true;
             m_Loaded = true;
             m_Index  = 0;
             m_Saved  = 0;
@@ -176,6 +191,20 @@ namespace Kans
                 Publish();
             return true;
         }
+        bool RenameKey(const std::string& key, const std::string& name)
+        {
+            if (!m_Data.Entries.count(key) || !ValidStringKey(name) || m_Data.Entries.count(name))
+                return false;
+            Record({key, {}, key, name, m_Data.Entries.at(key)});
+            return true;
+        }
+        bool DeleteKey(const std::string& key)
+        {
+            if (!m_Data.Entries.count(key))
+                return false;
+            Record({key, {}, key, {}, m_Data.Entries.at(key)});
+            return true;
+        }
         void SetTranslation(const std::string& key, const std::string& tag, std::string value, ImGuiID edit = 0)
         {
             auto& row = m_Data.Entries[key];
@@ -200,7 +229,7 @@ namespace Kans
                     ImGui::TextWrapped("%s", m_Status.c_str());
                 if (!m_Loaded)
                     return;
-                ImGui::InputTextWithHint("##search", "Search keys", &m_Query);
+                m_FilterDirty |= ImGui::InputTextWithHint("##search", "Search keys", &m_Query);
                 ImGui::InputTextWithHint("##key", "New key", &m_NewKey);
                 ImGui::SameLine();
                 ImGui::BeginDisabled(!ValidStringKey(m_NewKey) || m_Data.Entries.count(m_NewKey) ||
@@ -212,11 +241,57 @@ namespace Kans
                     m_Query.clear();
                 }
                 ImGui::EndDisabled();
-                for (const auto& [key, row] : m_Data.Entries)
-                    if (key.find(m_Query) != std::string::npos &&
-                        ImGui::Selectable((key + (row.size() < m_Data.Locales.size() ? "  (missing)" : "")).c_str(),
-                                          key == m_Key))
-                        m_Key = key;
+                if (m_FilterDirty)
+                {
+                    m_Keys.clear();
+                    for (const auto& [key, row] : m_Data.Entries)
+                        if (key.find(m_Query) != std::string::npos)
+                            m_Keys.push_back(key);
+                    m_FilterDirty = false;
+                }
+                bool shortcuts = ImGui::IsWindowFocused() && !ImGui::IsAnyItemActive() && m_Data.Entries.count(m_Key);
+                bool rename    = shortcuts && ImGui::IsKeyPressed(ImGuiKey_F2, false);
+                bool erase     = shortcuts && ImGui::IsKeyPressed(ImGuiKey_Delete, false);
+                ImGuiListClipper clip;
+                clip.Begin(int(m_Keys.size()));
+                while (clip.Step())
+                    for (int j = clip.DisplayStart; j < clip.DisplayEnd; ++j)
+                    {
+                        const auto& key = m_Keys[j];
+                        const auto& row = m_Data.Entries.at(key);
+                        ImGui::PushID(j);
+                        if (ImGui::Selectable((key + (row.size() < m_Data.Locales.size() ? "  (missing)" : "")).c_str(),
+                                              key == m_Key))
+                            m_Key = key;
+                        if (ImGui::BeginPopupContextItem("Key actions"))
+                        {
+                            m_Key = key;
+                            rename |= ImGui::MenuItem("Rename", "F2");
+                            erase |= ImGui::MenuItem("Delete", "Delete");
+                            ImGui::EndPopup();
+                        }
+                        ImGui::PopID();
+                    }
+                if (erase)
+                    DeleteKey(m_Key);
+                else if (rename)
+                {
+                    m_Rename = m_Key;
+                    ImGui::OpenPopup("Rename key");
+                }
+                if (ImGui::BeginPopupModal("Rename key", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+                {
+                    ImGui::TextUnformatted("UI files stay unchanged. Labels with the old key show their own text.");
+                    ImGui::InputText("New name", &m_Rename);
+                    ImGui::BeginDisabled(!ValidStringKey(m_Rename) || m_Data.Entries.count(m_Rename));
+                    if (ImGui::Button("Rename") && RenameKey(m_Key, m_Rename))
+                        ImGui::CloseCurrentPopup();
+                    ImGui::EndDisabled();
+                    ImGui::SameLine();
+                    if (ImGui::Button("Cancel"))
+                        ImGui::CloseCurrentPopup();
+                    ImGui::EndPopup();
+                }
                 return;
             }
             if (!m_Loaded || !PropertyGrid::BeginGroup("Languages"))

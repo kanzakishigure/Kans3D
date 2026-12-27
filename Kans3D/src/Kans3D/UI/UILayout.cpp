@@ -23,7 +23,8 @@ namespace Kans
                     w.RectDirty |= geometry;
                     return true;
                 }
-                if (mark(w.Children))
+                if (path.size() > w.Path.size() && path[w.Path.size()] == '/' &&
+                    path.compare(0, w.Path.size(), w.Path) == 0 && mark(w.Children))
                 {
                     w.MeasureDirty = true;
                     if (geometry && (Group(w) != "None" || UIProperty<bool>(w.Data, "FitWidth", false) ||
@@ -64,6 +65,8 @@ namespace Kans
                     if (group == "Grid" || UIProperty<bool>(w.Data, axis ? "ControlHeight" : "ControlWidth", true))
                         c.Pose->Rect.Size[axis] = c.Data.Rect.Size[axis];
             auto previous = c.Preferred;
+            if (w.Data.Type == UIWidgetType::Tabs && int(&c - w.Children.data()) != w.Selection())
+                continue;
             Measure(c, inner, fonts, resolver);
             if (previous != c.Preferred)
                 w.GroupDirty = true;

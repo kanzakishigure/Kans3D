@@ -70,7 +70,7 @@ void main() {
         bool Pictured(UIWidgetType type)
         {
             return type == UIWidgetType::BackgroundBlur || type == UIWidgetType::Panel || type == UIWidgetType::Image ||
-                   UIInteractive(type);
+                   UIInteractive(type) || type == UIWidgetType::ProgressBar;
         }
         template<class F>
         void Walk(const std::vector<UIRuntimeWidget>& nodes, F&& f)
@@ -79,7 +79,15 @@ void main() {
             {
                 f(w);
                 Walk(w.Children, f);
+                if (w.Visible && !w.Captions.empty())
+                    Walk(w.Captions, f);
             }
+        }
+        template<class F>
+        void Walk(const UIInstance& instance, F&& visitor)
+        {
+            Walk(instance.Widgets(), visitor);
+            Walk(instance.Overlay(), visitor);
         }
     } // namespace
     bool UIRenderer::Prepare(std::vector<ViewUI>& uis,
@@ -90,6 +98,7 @@ void main() {
     {
         m_Time        = time;
         bool complete = true;
+        bool hasGlyphs = false;
         m_Stats       = {};
         if (!m_White)
         {
@@ -146,7 +155,7 @@ void main() {
                 ui.Instance->ApplyStaticVisualState(preview->Override);
                 ui.Instance->Update(ui.Screen ? glm::vec2(viewport) : ui.Instance->Data()->ReferenceResolution, &fonts, fontsByID);
             }
-            Walk(ui.Instance->Widgets(), [&](const auto& w) {
+            Walk(*ui.Instance, [&](const auto& w) {
                 if (preview && assets)
                 {
                     auto table = AssetID::FromString(UIProperty<std::string>(w.Data, "StringTable", ""));
@@ -157,14 +166,7 @@ void main() {
                             complete &= assets->GetAssetManager().Request<StringTableAsset>(table).IsReady();
                     }
                 }
-                if (w.Visible && Pictured(w.Data.Type) && assets && !preview)
-                {
-                    auto id = w.HasVisualTexture ? w.VisualTexture :
-                                                   AssetID::FromString(UIProperty<std::string>(w.Data, "Texture", ""));
-                    if (id.IsValid())
-                        complete &=
-                            assets->GetAssetManager().Request<TextureAsset>(id).State != AssetLoadState::Loading;
-                }
+                hasGlyphs |= !w.Text.Glyphs.empty();
                 for (auto& q : w.Text.Glyphs)
                     if (!m_Atlases.count(q.Font.get()))
                         m_Atlases[q.Font.get()] = std::make_unique<GpuFontAtlas>(m_Renderer.GetDevice(), q.Font);
@@ -177,19 +179,22 @@ void main() {
         {
             if (!ui.Instance || !ui.Instance->Data())
                 continue;
-            ui.Instance->Update(
-                ui.Screen ? glm::vec2(viewport) : ui.Instance->Data()->ReferenceResolution, &fonts, fontsByID);
-            Walk(ui.Instance->Widgets(), [&](const auto& w) {
-                if (w.Visible)
-                    for (auto& q : w.Text.Glyphs)
-                    {
-                        const bool ready = q.Ready || q.Position.x == q.Position.z || q.Position.y == q.Position.w;
-                        complete &= ready;
-                        if (preview)
-                            preview->PendingGlyphs |= !ready;
-                    }
-            });
-            complete &= Build(ui, assets, preview);
+            if (hasGlyphs)
+            {
+                ui.Instance->Update(
+                    ui.Screen ? glm::vec2(viewport) : ui.Instance->Data()->ReferenceResolution, &fonts, fontsByID);
+                Walk(*ui.Instance, [&](const auto& w) {
+                    if (w.Visible)
+                        for (auto& q : w.Text.Glyphs)
+                        {
+                            const bool ready = q.Ready || q.Position.x == q.Position.z || q.Position.y == q.Position.w;
+                            complete &= ready;
+                            if (preview)
+                                preview->PendingGlyphs |= !ready;
+                        }
+                });
+            }
+            complete &= Build(ui, assets, preview, viewport);
         }
         for (auto it = m_Geometry.begin(); it != m_Geometry.end();)
             if (it->second.Instance.expired())
@@ -198,11 +203,56 @@ void main() {
                 ++it;
         return complete;
     }
-    bool UIRenderer::Build(const ViewUI& ui, RenderAssetCache* assets, StaticPreview* preview)
+    bool UIRenderer::Build(const ViewUI& ui, RenderAssetCache* assets, StaticPreview* preview, glm::uvec2 viewport)
     {
+        const auto revision = ui.Instance->RenderRevision();
+        const auto changes  = assets ? assets->GetAssetManager().GetChangeRevision() : 0;
+        const auto samplers = assets ? assets->GetMaterialSamplerRevision() : 0;
+        auto       previous = m_Geometry.find(ui.Instance.get());
+        if (!preview && previous != m_Geometry.end())
+        {
+            const auto& cached = previous->second;
+            if (cached.Reusable && cached.Instance.lock() == ui.Instance && cached.Revision == revision &&
+                cached.Assets == assets && cached.AssetRevision == changes && cached.SamplerRevision == samplers &&
+                cached.Screen == ui.Screen && cached.Transform == ui.Transform && cached.Viewport == viewport &&
+                cached.PriorBlurs == m_Stats.Blurs)
+            {
+                // The lookup also renews streaming demand and schedules render textures.
+                bool current = true;
+                for (const auto& [id, resource] : cached.Textures)
+                    current &= assets->GetTextureResource(id) == resource;
+                if (current)
+                {
+                    m_Stats.Quads += cached.Quads;
+                    m_Stats.Batches += cached.Batches.size();
+                    m_Stats.Blurs += cached.Blurs.size();
+                    return true;
+                }
+            }
+        }
+        ++m_Stats.Builds;
+        auto     start    = m_Stats.Quads;
         bool     complete = true;
         Geometry g;
         g.Instance = ui.Instance;
+        g.Revision        = revision;
+        g.Assets          = assets;
+        g.AssetRevision   = changes;
+        g.SamplerRevision = samplers;
+        g.Screen          = ui.Screen;
+        g.Transform       = ui.Transform;
+        g.Viewport        = viewport;
+        g.PriorBlurs      = m_Stats.Blurs;
+        auto picture      = [&](AssetID id) {
+            auto image = assets->GetTexture(id);
+            if (!preview)
+            {
+                if (!image)
+                    complete &= assets->GetAssetManager().Request<TextureAsset>(id).State != AssetLoadState::Loading;
+                g.Textures[id] = image ? image->GetResource() : nullptr;
+            }
+            return image;
+        };
         struct MaterialVertex
         {
             glm::vec4 LocalSize;
@@ -265,6 +315,8 @@ void main() {
             auto group = assets->GetMaterialGroup(*shader, *bindings, &ready);
             for (const auto& entry : bindings->Textures)
             {
+                if (!preview && entry.second.IsValid())
+                    g.Textures[entry.second] = assets->GetTextureResource(entry.second);
                 if (preview)
                 {
                     preview->Dependencies.insert(entry.second);
@@ -378,15 +430,13 @@ void main() {
             g.Batches.back().Count += 6;
             ++m_Stats.Quads;
         };
-        Walk(ui.Instance->Widgets(), [&](const auto& w) {
+        Walk(*ui.Instance, [&](const auto& w) {
             if (!w.Visible)
                 return;
             const auto& p = w.Data.Properties;
             const bool  pictured = Pictured(w.Data.Type),
                        panel     = w.Data.Type == UIWidgetType::Panel || w.Data.Type == UIWidgetType::BackgroundBlur;
-            auto       id        = !pictured          ? AssetID() :
-                                   w.HasVisualTexture ? w.VisualTexture :
-                                                        AssetID::FromString(UIProperty<std::string>(w.Data, "Texture", ""));
+            auto       id        = !pictured ? AssetID() : w.HasVisualTexture ? w.VisualTexture : w.PictureID;
             const auto shape = pictured && w.VisualState.empty() ? UIShape::Read(p) : w.Shape;
             if (w.Data.Type == UIWidgetType::BackgroundBlur)
             {
@@ -438,12 +488,12 @@ void main() {
                 {
                     if (preview)
                         preview->Dependencies.insert(w.GamepadTexture);
-                    pad = assets->GetTexture(w.GamepadTexture);
+                    pad = picture(w.GamepadTexture);
                     if (!pad && ui.Instance->GamepadPrompts())
                         complete &= assets->GetAssetManager().Request<TextureAsset>(w.GamepadTexture).State !=
                                     AssetLoadState::Loading;
                 }
-                auto image = assets && id.IsValid() ? assets->GetTexture(id) : Ref<Texture2D>();
+                auto image = assets && id.IsValid() ? picture(id) : Ref<Texture2D>();
                 if (pad && ui.Instance->GamepadPrompts())
                 {
                     image = pad;
@@ -465,11 +515,14 @@ void main() {
                     sampler = m_Samplers.Get(*m_Renderer.GetDevice(), image->GetSampling());
                 glm::vec2  texSize = image ? glm::vec2(image->GetWidth(), image->GetHeight()) : glm::vec2(1);
                 auto       uv      = UIVec4(p["UVRect"], {0, 0, 1, 1});
-                const auto color   = w.Pose && w.Pose->Color ? *w.Pose->Color :
+                auto       color   = w.Pose && w.Pose->Color ? *w.Pose->Color :
                                      panel && draw && !p["BackgroundColor"] && w.Styled && !w.VisualMaterial.IsValid() ?
                                                                glm::vec4(1) :
                                      w.Styled ? w.Tint :
                                                 UIVec4(p[panel ? "BackgroundColor" : "Color"], glm::vec4(1)) * w.Tint;
+                if (!w.Styled && !p["Color"] && !draw && !image &&
+                    (w.List || w.Data.Type == UIWidgetType::Dropdown || w.Data.Type == UIWidgetType::Tabs))
+                    color = glm::vec4(.1f, .12f, .16f, 1) * w.Tint;
                 auto       mode    = UIProperty<std::string>(w.Data, "DrawMode", "Simple");
                 std::swap(uv.y, uv.w); // Image UVRect is min/max in the engine bottom-left texture convention.
                 glm::vec2 origin(0), endPoint = w.Size,
@@ -479,6 +532,31 @@ void main() {
                     auto size = source * std::min(w.Size.x / source.x, w.Size.y / source.y);
                     origin    = (w.Size - size) * .5f;
                     endPoint  = origin + size;
+                }
+                if (w.Data.Type == UIWidgetType::ProgressBar)
+                {
+                    if (p["FillColor"] || !p["Color"])
+                        color = UIVec4(p["FillColor"], glm::vec4(.23f, .51f, .96f, 1));
+                    setShape(shape, origin, w.Size);
+                    quad(w,
+                         {origin, endPoint},
+                         uv,
+                         UIVec4(p["BackgroundColor"], glm::vec4(.15f, .15f, .15f, 1)),
+                         m_White,
+                         m_WhiteSampler,
+                         uv);
+                    const double low  = UIProperty<float>(w.Data, "Min", 0);
+                    const double high = UIProperty<float>(w.Data, "Max", 1);
+                    float        fraction =
+                        high > low ?
+                                   float(std::clamp((UIProperty<float>(w.Data, "Value", 0) - low) / (high - low), 0., 1.)) :
+                                   0;
+                    auto direction = UIProperty<std::string>(w.Data, "Direction", "LeftToRight");
+                    int  axis      = direction == "BottomToTop" || direction == "TopToBottom";
+                    if (direction == "RightToLeft" || direction == "BottomToTop")
+                        origin[axis] += (1 - fraction) * (endPoint[axis] - origin[axis]);
+                    else
+                        endPoint[axis] = origin[axis] + fraction * (endPoint[axis] - origin[axis]);
                 }
                 setShape(shape, origin, endPoint - origin);
                 if (mode == "Sliced")
@@ -529,6 +607,40 @@ void main() {
                     quad(w, {origin, endPoint}, uv, color, texture, sampler, uv);
             }
             draw.reset();
+            if (w.Data.Type == UIWidgetType::Dropdown)
+            {
+                const float unit = std::min({ui.Instance->PixelScale(), w.Size.x / 24, w.Size.y / 8});
+                const auto  ink  = w.Styled ? w.TextTint : UIVec4(p["TextColor"], glm::vec4(1));
+                const float x    = w.Size.x - 14 * unit;
+                setShape({}, {}, w.Size);
+                for (int j = 0; j < 5; ++j)
+                {
+                    float y         = w.Size.y * .5f + (j - 2) * unit;
+                    float halfWidth = (5 - j) * unit;
+                    quad(
+                        w, {x - halfWidth, y, x + halfWidth, y + unit}, {0, 0, 1, 1}, ink, m_White, m_WhiteSampler, {});
+                }
+            }
+            if (w.List)
+            {
+                const int selection = UIProperty<int>(w.Data, "SelectedIndex", -1);
+                if (selection >= 0 && selection < w.List->Count)
+                {
+                    const float y   = float(double(selection) * w.List->Height - w.List->Offset);
+                    float       top = std::max(0.f, y), bottom = std::min(w.Size.y, y + w.List->Height);
+                    if (bottom > top)
+                    {
+                        setShape({}, {}, w.Size);
+                        quad(w,
+                             {0, top, w.Size.x, bottom},
+                             {0, 0, 1, 1},
+                             {.17f, .46f, .87f, .55f},
+                             m_White,
+                             m_WhiteSampler,
+                             {});
+                    }
+                }
+            }
             width = 0;
             radii = glm::vec4(0);
             if (w.Data.Type == UIWidgetType::Text || w.Data.Type == UIWidgetType::InputField)
@@ -578,7 +690,7 @@ void main() {
                         AssetID          id;
                         if (icons && icons[icon.Name])
                             id = AssetID::FromString(icons[icon.Name].Scalar());
-                        auto image = assets && id.IsValid() ? assets->GetTexture(id) : Ref<Texture2D>();
+                        auto image = assets && id.IsValid() ? picture(id) : Ref<Texture2D>();
                         if (id.IsValid() && assets)
                         {
                             auto status = assets->GetAssetManager().Request<TextureAsset>(id);
@@ -623,7 +735,7 @@ void main() {
                                                glm::abs(style.Shadow.Offset) + glm::vec2(style.Shadow.Softness) :
                                                glm::vec2(0);
                     const auto& settings = q.Font->GetData().Settings;
-                    const float weight   = bold ? std::min(.035f, .5f * settings.PixelRange / settings.GlyphSize) : 0.f;
+                    const float weight   = bold ? std::min(.008f, .5f * settings.PixelRange / settings.GlyphSize) : 0.f;
                     auto        extra    = (shadow + glm::vec2(style.Outline.Width + weight)) * size;
                     float emUV     = float(q.Font->GetData().Settings.GlyphSize) / GlyphAtlas::PageSize;
                     auto  texExtra = extra / std::max(.001f, size) * emUV;
@@ -669,6 +781,8 @@ void main() {
             g.Vertices->Write(0, vertices.data(), vertices.size() * sizeof(Vertex));
         }
         m_Stats.Batches += g.Batches.size();
+        g.Quads                       = m_Stats.Quads - start;
+        g.Reusable                    = !preview && complete;
         m_Geometry[ui.Instance.get()] = std::move(g);
         return complete;
     }

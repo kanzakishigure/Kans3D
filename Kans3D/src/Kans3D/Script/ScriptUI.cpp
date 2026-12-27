@@ -19,7 +19,7 @@ namespace Kans::ScriptUI
         struct Event
         {
             Scripting::UIEventData Data;
-            std::string            Path, Key, Text;
+            std::string            Path, Key, Text, RowKey;
         };
         std::vector<Event> Pending, Frame;
         uint64_t           Seen = 0;
@@ -94,6 +94,23 @@ namespace Kans::ScriptUI
                             out.Data.ValueKind       = 1;
                             out.Data.Payload.Integer = e.Value.as<bool>();
                             break;
+                        case UIWidgetType::ListView:
+                        case UIWidgetType::Dropdown:
+                        case UIWidgetType::Tabs:
+                            if (e.Type == UIEventType::Scrolled)
+                            {
+                                out.Data.ValueKind = 3;
+                                Store(out.Data.Payload, UIVec2(e.Value));
+                            }
+                            else
+                            {
+                                out.Data.ValueKind       = e.Type == UIEventType::BindItem ? 6 : 5;
+                                out.Data.Payload.Integer = e.Value.as<int>();
+                                out.Text                 = e.RowPath;
+                                out.RowKey               = e.RowKey;
+                            }
+                            break;
+                        case UIWidgetType::ProgressBar:
                         case UIWidgetType::Slider:
                             out.Data.ValueKind = 2;
                             out.Data.Payload.X = e.Value.as<float>();
@@ -425,7 +442,15 @@ namespace Kans::ScriptUI
             if (!address)
                 return {};
             auto e = Resolve(address->Entity);
-            return e ? SceneContext()->GetRenderWorld().GetUIInstance(e, !address->Screen) : nullptr;
+            auto ui = e ? SceneContext()->GetRenderWorld().GetUIInstance(e, !address->Screen) : nullptr;
+            if (ui && address->Path && address->Key && *address->Key)
+            {
+                auto widget = ui->Find(address->Path);
+                if (widget && widget->Key != address->Key &&
+                    (widget->Key.find("runtime:") == 0 || std::string_view(address->Key).find("runtime:") == 0))
+                    return {};
+            }
+            return ui;
         }
         struct AnimationWait
         {
@@ -677,6 +702,87 @@ namespace Kans::ScriptUI
                 if (!w)
                     return -1; // The virtual canvas root exposes lookup and children only.
                 auto t = Target(*a, i, *w);
+                if (write && p == "Remove")
+                {
+                    if (!i->Remove(path))
+                        return -1;
+                    SceneContext()->UI().Forget(t);
+                    return 1;
+                }
+                if (write && p.find("AddChild.") == 0 && text)
+                {
+                    if (v->Integer < 0 || v->Integer > int(UIWidgetType::Tabs))
+                        return -1;
+                    static uint64_t nextID = uint64_t(-1);
+                    UIWidget        child;
+                    child.ID   = nextID--;
+                    child.Type = UIWidgetType(v->Integer);
+                    child.Name = text;
+                    if (child.Type == UIWidgetType::UIInstance)
+                        child.Properties["UI"] = p.substr(9);
+                    return i->AddChild(path, std::move(child)) ? 1 : -1;
+                }
+                if (p == "IsOpen")
+                {
+                    v->Integer = SceneContext()->UI().IsOpen(t);
+                    return 1;
+                }
+                if (write && p == "Open")
+                    return SceneContext()->UI().OpenDropdown(t) ? 1 : -1;
+                if (write && p == "Close")
+                {
+                    SceneContext()->UI().CloseDropdown(t);
+                    return 1;
+                }
+                if (write && p == "ScrollTo")
+                    return i->ScrollTo(path, int(v->Integer)) ? 1 : -1;
+                if (write && p == "Items" && text)
+                {
+                    if (w->Data.Type != UIWidgetType::Dropdown && !w->List)
+                        return -1;
+                    // BinaryWriter uses little-endian int32 lengths. Never keep the caller's buffer.
+                    auto length = [&]() {
+                        if (capacity < 4)
+                            throw std::invalid_argument("Incomplete UI items");
+                        uint32_t result = 0;
+                        for (int shift = 0; shift < 32; shift += 8)
+                            result |= uint32_t(uint8_t(*text++)) << shift;
+                        capacity -= 4;
+                        return result;
+                    };
+                    auto field = [&]() {
+                        auto bytes = length();
+                        if (bytes > uint32_t(capacity))
+                            throw std::invalid_argument("Incomplete UI item text");
+                        std::string result(text, bytes);
+                        text += bytes;
+                        capacity -= int(bytes);
+                        return result;
+                    };
+                    auto count = length();
+                    if (count > uint32_t(capacity / 8))
+                        return -1;
+                    YAML::Node items(YAML::NodeType::Sequence);
+                    for (uint32_t j = 0; j < count; ++j)
+                    {
+                        auto label = field();
+                        auto key   = field();
+                        if (key.empty())
+                            items.push_back(label);
+                        else
+                        {
+                            if (!ValidStringKey(key))
+                                return -1;
+                            YAML::Node item;
+                            item["Text"]    = label;
+                            item["TextKey"] = key;
+                            items.push_back(item);
+                        }
+                    }
+                    bool ok = !capacity && SceneContext()->UI().SetValue(t, items);
+                    Remember();
+                    return ok ? 1 : -1;
+                }
                 if (p == "Focus")
                 {
                     if (path.empty())
@@ -819,15 +925,19 @@ namespace Kans::ScriptUI
                     return i->SetProperty(path, "Icons", icons) ? 1 : -1;
                 }
                 const std::string nativeName = p == "FontSize" ? "Size" : p;
-                const bool        str        = p == "TextKey" || p == "StringTable" || p == "Text" || p == "Texture" ||
+                const bool str = p == "ItemTemplate" || p == "Tooltip" || p == "TooltipKey" || p == "Direction" ||
+                                 p == "TextKey" || p == "StringTable" || p == "Text" || p == "Texture" ||
                                  p == "GamepadTexture" || p == "CursorTexture" || p == "Style" || p == "CornerMode" ||
                                  p == "NavUp" || p == "NavDown" || p == "NavLeft" || p == "NavRight";
                 const bool flag =
                     p == "RichText" || p == "Visible" || p == "Enabled" || p == "Interactable" || p == "IsOn";
-                const bool        integer    = p == "CharacterLimit" || p == "BlurRadius";
-                const bool        vector4    = p == "Color" || p == "UVRect" || p == "CornerRadius" || p == "BorderColor";
+                const bool integer =
+                    p == "ItemCount" || p == "SelectedIndex" || p == "CharacterLimit" || p == "BlurRadius";
+                const bool vector4 =
+                    p == "FillColor" || p == "Color" || p == "UVRect" || p == "CornerRadius" || p == "BorderColor";
                 const bool        vector2    = p == "ScrollPosition" || p == "CursorHotspot";
-                const bool scalar = p == "BorderWidth" || p == "Opacity" || p == "FontSize" || p == "Value" || p == "Min" || p == "Max";
+                const bool scalar = p == "RowHeight" || p == "BorderWidth" || p == "Opacity" || p == "FontSize" ||
+                                    p == "Value" || p == "Min" || p == "Max";
                 if (!str && !flag && !integer && !vector4 && !vector2 && !scalar)
                     return -1;
                 if (write)
@@ -845,8 +955,14 @@ namespace Kans::ScriptUI
                         n = UIEncode(Vec2(*v));
                     else
                         n = v->X;
-                    bool isValue = p == "IsOn" || p == "Value" || p == "ScrollPosition" || p == "Text";
-                    bool ok      = isValue ? SceneContext()->UI().SetValue(t, n) : i->SetProperty(path, nativeName, n);
+                    bool isValue = p == "SelectedIndex" || p == "IsOn" || p == "Value" ||
+                                   (p == "ScrollPosition" && !w->List) || p == "Text";
+                    const bool affectsValue =
+                        (w->Data.Type == UIWidgetType::ProgressBar && (p == "Min" || p == "Max")) ||
+                        (w->List && p == "ItemCount");
+                    bool ok = affectsValue ? SceneContext()->UI().SetValue(t, n, nativeName) :
+                              isValue      ? SceneContext()->UI().SetValue(t, n) :
+                                             i->SetProperty(path, nativeName, n);
                     Remember();
                     return ok ? 1 : -1;
                 }
@@ -857,10 +973,26 @@ namespace Kans::ScriptUI
                 else if (flag)
                     v->Integer =
                         UIProperty<bool>(w->Data, nativeName, p == "Interactable" && UIInteractive(w->Data.Type));
+                else if (p == "ScrollPosition" && w->List)
+                    Store(*v, w->ListPosition());
+                else if (p == "ItemCount")
+                    v->Integer = w->ItemCount();
+                else if (p == "SelectedIndex")
+                    v->Integer = i->Value(path).as<int>();
                 else if (integer)
                     v->Integer = UIProperty<int>(w->Data, nativeName, p == "BlurRadius" ? 8 : 0);
                 else if (str)
-                    return Copy(UIProperty<std::string>(w->Data, nativeName, p == "CornerMode" ? "Fixed" : ""), text, capacity);
+                    return Copy(UIProperty<std::string>(w->Data,
+                                                        nativeName,
+                                                        p == "CornerMode" ? "Fixed" :
+                                                        p == "Direction"  ? "LeftToRight" :
+                                                                            ""),
+                                text,
+                                capacity);
+                else if (p == "FillColor")
+                    Store(*v,
+                          UIVec4(w->Data.Properties["FillColor"],
+                                 UIVec4(w->Data.Properties["Color"], glm::vec4(.23f, .51f, .96f, 1))));
                 else if (vector4)
                     Store(*v,
                           UIVec4(w->Data.Properties[nativeName], p == "UVRect" ? glm::vec4(0, 0, 1, 1) :
@@ -872,6 +1004,7 @@ namespace Kans::ScriptUI
                                              nativeName,
                                              p == "Opacity" || p == "Max" ? 1 :
                                              p == "FontSize"              ? 16 :
+                                             p == "RowHeight"             ? 32 :
                                                                             0);
                 return 1;
             }
@@ -907,7 +1040,12 @@ namespace Kans::ScriptUI
                 if (!event)
                     return 0;
                 *out = event->Data;
-                return Copy(field == 0 ? event->Path : field == 1 ? event->Key : event->Text, text, capacity);
+                return Copy(field == 0 ? event->Path :
+                            field == 1 ? event->Key :
+                            field == 3 ? event->RowKey :
+                                         event->Text,
+                            text,
+                            capacity);
             }
             catch (...)
             {

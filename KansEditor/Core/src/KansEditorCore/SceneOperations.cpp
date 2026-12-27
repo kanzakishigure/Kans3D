@@ -2222,7 +2222,7 @@ namespace Kans
 )ops") + R"ops(
 {"name":"strings_new","description":"Create a .kstrings table with entries keyed by text key then language.","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"locales":{"type":"array"},"defaultLocale":{"type":"string"},"entries":{"type":"object"}},"required":["name"],"additionalProperties":false}},
 {"name":"strings_get","description":"Read a .kstrings table.","access":"read","schema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"],"additionalProperties":false}},
-{"name":"strings_set","description":"Replace supplied fields of a table. Entries replace the whole key map.","access":"edit","schema":{"type":"object","properties":{"file":{"type":"string"},"locales":{"type":"array"},"defaultLocale":{"type":"string"},"entries":{"type":"object"}},"required":["file"],"additionalProperties":false}},
+{"name":"strings_set","description":"Merge entries by key and language. A null translation removes that language, a null key value removes the key. Set replaceEntries to true to replace all entries.","access":"edit","schema":{"type":"object","properties":{"file":{"type":"string"},"locales":{"type":"array"},"defaultLocale":{"type":"string"},"entries":{"type":"object"},"replaceEntries":{"type":"boolean"}},"required":["file"],"additionalProperties":false}},
 {"name":"strings_check","description":"Validate a .kstrings table.","access":"read","schema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"],"additionalProperties":false}},
 {"name":"strings_missing","description":"List missing translations in a .kstrings table.","access":"read","schema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"],"additionalProperties":false}},
 {"name":"ui_validate","description":"Check text keys and rich text in a .kui file and nested widgets.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"locale":{"type":"string"}},"required":["asset"],"additionalProperties":false}},
@@ -2232,7 +2232,7 @@ namespace Kans
 )ops" + R"ops(
 {"name":"ui_visual_get","description":"Read the five states, sources and material parameters of a widget by slash path in an asset-relative .kui file.","access":"read","schema":{"type":"object","properties":{"file":{"type":"string"},"widget":{"type":"string"}},"required":["file","widget"],"additionalProperties":false}},
 {"name":"ui_visual_set","description":"Edit material, style or blurRadius. Null removes an override. Empty material disables it. Only material takes state Normal, Hovered, Pressed, Selected or Disabled.","access":"edit","schema":{"type":"object","properties":{"file":{"type":"string"},"widget":{"type":"string"},"state":{"type":"string"},"material":{},"style":{},"blurRadius":{}},"required":["file","widget"],"additionalProperties":false}},
-{"name":"ui_new","description":"Create a .kui source file. Each widget needs name, type and center-relative rect [x,y,width,height] at 1920x1080. Types include Panel, Image, Text, UIInstance (ui asset ID), Button, Toggle, Slider, ScrollView, InputField and BackgroundBlur. Optional children, text, texture, material, style, states (each with material) and blurRadius. Use assets_import on the returned file then write UIScreenComponent.UI with the imported ID.","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"widgets":{"type":"array"}},"required":["name","widgets"],"additionalProperties":false}},
+{"name":"ui_new","description":"Create a .kui source file. Each widget needs name, type and center-relative rect [x,y,width,height] at 1920x1080. Types include Panel, Image, Text, UIInstance (ui asset ID), Button, Toggle, Slider, ScrollView, InputField, BackgroundBlur, ListView, Dropdown, ProgressBar and Tabs. Optional items, itemTemplate, itemCount, selectedIndex, rowHeight, tooltip, tooltipKey, tabTitle, tabKey, headerHeight, fillColor, direction, min, max, value, children, text, texture, material, style, states (each with material) and blurRadius. Use assets_import on the returned file then write UIScreenComponent.UI with the imported ID.","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"widgets":{"type":"array"}},"required":["name","widgets"],"additionalProperties":false}},
 {"name":"script_new","description":"Create a script from the project template","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},
 {"name":"test_run","description":"Run static [GameTest] Task methods in isolated Play sessions. Filter by name substring. Limit in frames.","access":"run","schema":{"type":"object","properties":{"filter":{"type":"string"},"limit":{"type":"integer"},"list":{"type":"boolean"},"exact":{"type":"boolean"}},"required":[],"additionalProperties":false}},
 {"name":"script_build","description":"Compile and load project scripts","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
@@ -2413,6 +2413,9 @@ namespace Kans
                                                      "icons",
                                                      "stringTable",
                                                      "blurRadius",
+                                                     "items", "itemTemplate", "itemCount", "rowHeight", "selectedIndex",
+                                                     "tooltip", "tooltipKey", "tabTitle", "tabKey", "headerHeight",
+                                                     "fillColor", "min", "max", "value", "direction",
                                                      "texture"};
             for (const auto& entry : item.items())
                 Require(keys.count(entry.key()), "Unknown widget field " + entry.key());
@@ -2421,10 +2424,28 @@ namespace Kans
             widget.Name = item.at("name").get<std::string>();
             const auto type  = item.at("type").get<std::string>();
             int        index = 0;
-            while (index <= int(UIWidgetType::BackgroundBlur) && type != UITypeName(UIWidgetType(index)))
+            while (index <= int(UIWidgetType::Tabs) && type != UITypeName(UIWidgetType(index)))
                 ++index;
-            Require(index <= int(UIWidgetType::BackgroundBlur), "Unknown widget type " + type);
+            Require(index <= int(UIWidgetType::Tabs), "Unknown widget type " + type);
             widget.Type = UIWidgetType(index);
+            for (std::string field : {"items", "itemTemplate", "itemCount", "rowHeight", "selectedIndex", "tooltip",
+                                      "tooltipKey", "tabTitle", "tabKey", "headerHeight", "fillColor", "min", "max", "value", "direction"})
+                if (item.contains(field))
+                {
+                    auto value = YAML::Load(item.at(field).dump());
+                    if (field == "items" && value.IsSequence())
+                        for (YAML::Node option : value)
+                            if (option.IsMap())
+                                for (const auto& [input, property] :
+                                     {std::pair {"text", "Text"}, std::pair {"textKey", "TextKey"}})
+                                    if (std::as_const(option)[input])
+                                    {
+                                        option[property] = YAML::Clone(option[input]);
+                                        option.remove(input);
+                                    }
+                    field.front()            = char(std::toupper(field.front()));
+                    widget.Properties[field] = value;
+                }
             Require(item.at("rect").is_array() && item.at("rect").size() == 4, "Give x, y, width and height");
             const auto rect = item.at("rect").get<std::array<float, 4>>();
             Require(rect[2] > 0 && rect[3] > 0, "Choose a positive widget size");
@@ -2918,8 +2939,29 @@ namespace Kans
                 if (createTable)
                     table.Locales = {table.DefaultLocale};
                 table.Locales = args.value("locales", table.Locales);
+                if (args.value("replaceEntries", false))
+                    table.Entries.clear();
                 if (args.contains("entries"))
-                    table.Entries = args.at("entries").get<std::map<std::string, StringTable::Row>>();
+                {
+                    Require(args.at("entries").is_object(), "Entries must be a key map");
+                    for (const auto& [key, row] : args.at("entries").items())
+                    {
+                        if (row.is_null())
+                            table.Entries.erase(key);
+                        else
+                        {
+                            Require(row.is_object(), "Expected translations for " + key);
+                            auto& translations = table.Entries[key];
+                            for (const auto& [language, value] : row.items())
+                                if (value.is_null())
+                                    translations.erase(language);
+                                else
+                                    translations[language] = value.get<std::string>();
+                            if (translations.empty())
+                                table.Entries.erase(key);
+                        }
+                    }
+                }
                 auto text = CheckedUI(SerializeStringTable(table));
                 table     = CheckedUI(ParseStringTable(reinterpret_cast<const std::byte*>(text.data()), text.size()));
                 StoreSource(path, text);

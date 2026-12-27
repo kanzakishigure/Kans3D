@@ -141,6 +141,34 @@ namespace Kans
             const auto overrides = [&](auto&& self, const std::vector<UIWidget>& nodes) -> void {
                 for (const auto& node : nodes)
                 {
+                    if (node.Type == UIWidgetType::ListView)
+                    {
+                        auto id = AssetID::FromString(UIProperty<std::string>(node, "ItemTemplate", ""));
+                        if (id.IsValid())
+                        {
+                            auto entry = nested.find(id);
+                            if (entry == nested.end())
+                                throw std::runtime_error("Missing UI item template for " + node.Name + ": " +
+                                                         id.ToString());
+                            UIInstance row(entry->second, [&](AssetID asset) -> Ref<const UIAsset> {
+                                auto found = nested.find(asset);
+                                return found == nested.end() ? nullptr : found->second;
+                            });
+                            auto       loaded = row.Refresh();
+                            if (auto error = std::get_if<AssetError>(&loaded))
+                                throw std::runtime_error("Item template for " + node.Name + ": " + error->Message);
+                            auto check = [&](auto&& visit, const std::vector<UIRuntimeWidget>& children) -> void {
+                                for (const auto& child : children)
+                                {
+                                    if (child.List)
+                                        throw std::runtime_error("Item template for " + node.Name +
+                                                                 " cannot contain another List View: " + child.Path);
+                                    visit(visit, child.Children);
+                                }
+                            };
+                            check(check, row.Widgets());
+                        }
+                    }
                     if (node.Type == UIWidgetType::UIInstance && node.Properties["Overrides"])
                     {
                         const auto child = AssetID::FromString(node.Properties["UI"].as<std::string>());

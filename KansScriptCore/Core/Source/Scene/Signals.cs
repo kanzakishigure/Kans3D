@@ -42,11 +42,14 @@ internal static class NextEvent
         finally { remove(Receive); }
     }
 
-    internal static async Task<(string, string)> Pair(Action<Action<string, string>> add,
-        Action<Action<string, string>> remove, CancellationToken token)
+    internal static Task<(string, string)> Pair(Action<Action<string, string>> add,
+        Action<Action<string, string>> remove, CancellationToken token) => Pair<string, string>(add, remove, token);
+
+    internal static async Task<(T, U)> Pair<T, U>(Action<Action<T, U>> add,
+        Action<Action<T, U>> remove, CancellationToken token)
     {
-        (string, string)? result = null;
-        void Receive(string a, string b) => result ??= (a, b);
+        (T, U)? result = null;
+        void Receive(T a, U b) => result ??= (a, b);
         Register(add, Receive);
         try { await Wait.Until(() => result.HasValue, token); return result!.Value; }
         finally { remove(Receive); }
@@ -79,6 +82,11 @@ internal sealed class Subscriptions<T>
         removals.Add(node, Remove);
         if (wait) (owner.WaitSubscriptions ??= new()).Add(Remove);
         else (owner.Subscriptions ??= new()).Add(Remove);
+    }
+    internal void RemoveWhere(Predicate<T> matches)
+    {
+        foreach (var node in Snapshot())
+            if (node.List != null && matches(node.Value)) removals[node]();
     }
     internal void Clear()
     {

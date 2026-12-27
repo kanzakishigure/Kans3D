@@ -41,7 +41,9 @@ namespace Kans
         Changed,
         Submitted,
         Cancelled,
-        LinkClicked
+        LinkClicked,
+        BindItem,
+        Scrolled
     };
     struct UIEvent
     {
@@ -50,6 +52,7 @@ namespace Kans
         UIEventType  Type;
         glm::vec2    Position {0}, Delta {0}; // Canvas pixels; scroll delta is wheel units.
         int          Button = 0;
+        std::string  RowPath, RowKey;
         YAML::Node   Value; // bool, float, vec2 or UTF-8 string, depending on widget type.
         UIWidgetType WidgetType =
             UIWidgetType::Panel; // Snapshot the payload type before listeners can rebuild/remove it.
@@ -86,8 +89,12 @@ namespace Kans
         const std::vector<UIEvent>& Events() const { return m_Events; } // Replaced on Process; payloads are snapshots.
         bool                        IsPointerOverUI() const { return m_PointerOverUI; }
         const UITarget&             Focus() const { return m_Focus; }
+        void                        Forget(const UITarget& root);
+        bool                        OpenDropdown(const UITarget&);
+        bool                        IsOpen(const UITarget& t) const { return m_Popup == t; }
+        void                        CloseDropdown(const UITarget& t);
         bool                        SetFocus(const UITarget&);
-        bool                        SetValue(const UITarget&, const YAML::Node&);
+        bool                        SetValue(const UITarget&, const YAML::Node&, const std::string& property = {});
         using Listener = std::function<void(const UIEvent&)>;
         uint64_t Subscribe(Listener listener)
         {
@@ -169,7 +176,13 @@ namespace Kans
         void                         PlaceCaret(const UITarget&, glm::vec2, bool extend);
         UITarget                     Ancestor(const UITarget&, UIWidgetType) const;
         std::vector<UIEvent>         m_Events;
+        UITarget                                m_Popup, m_Tip;
+        glm::vec2                               m_TipPointer {};
+        float                                   m_Rest = 0;
+        void                                    ClosePopup();
+        void                                    HideTooltip();
         UITarget                     m_Focus, m_Hover, m_Press;
+        std::string                             m_PressedRow;
         glm::vec2                    m_Down {0}, m_Last {0}, m_LastCanvas {0};
         bool                         m_Dragging = false, m_PointerOverUI = false;
         uint64_t                     m_NextEvent = 0;

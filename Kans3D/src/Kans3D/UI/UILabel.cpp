@@ -63,7 +63,20 @@ namespace Kans
         if (!m_Tables.empty())
             ResolveLabels(false);
     }
-    void UIInstance::ResolveLabels(bool rebuild)
+    std::string UIInstance::Translate(const UIRuntimeWidget& w, const std::string& key, std::string fallback) const
+    {
+        if (!key.empty())
+        {
+            auto table = m_Tables.find(w.TableID);
+            if (table != m_Tables.end() && table->second)
+                if (auto cell = table->second->Data.Lookup(key, m_LastLocale))
+                    return cell->second;
+            if (fallback.empty())
+                return key;
+        }
+        return fallback;
+    }
+    void UIInstance::ResolveLabels(bool rebuild, UIRuntimeWidget* target, bool subtree)
     {
         const auto& locale = m_PreviewLocale ? *m_PreviewLocale : UILocale();
         auto        load   = [&](AssetID id) -> Ref<const StringTableAsset> {
@@ -98,17 +111,23 @@ namespace Kans
             if (!changed)
                 return;
         }
-        else
+        else if (!target)
             m_Tables.clear();
         m_LastLocale = locale;
-        auto resolve = [&](auto&& self, std::vector<UIRuntimeWidget>& nodes, AssetID parent) -> bool {
+        auto resolve = [&](auto&& self, UIRuntimeWidget* nodes, size_t count, AssetID parent) -> bool {
             bool dirty = false;
-            for (auto& w : nodes)
+            for (size_t j = 0; j < count; ++j)
             {
+                auto& w  = nodes[j];
                 auto id = AssetID::FromString(UIProperty<std::string>(w.Data, "StringTable", ""));
                 if (!id.IsValid())
                     id = parent;
-                if (self(self, w.Children, id))
+                if (w.List && (!rebuild || w.TableID != id))
+                    w.List->First = -1;
+                w.TableID = id;
+                if (id.IsValid() && !m_Tables.count(id))
+                    m_Tables.emplace(id, load(id));
+                if (subtree && self(self, w.Children.data(), w.Children.size(), id))
                 {
                     w.MeasureDirty = true;
                     if (UIProperty<std::string>(w.Data, "Layout", "None") != "None" ||
@@ -169,7 +188,15 @@ namespace Kans
             return dirty;
         };
         auto root = AssetID::FromString(UIProperty<std::string>(m_CanvasRoot.Data, "StringTable", ""));
-        if (resolve(resolve, m_Widgets, root))
+        if (target)
+        {
+            if (!subtree)
+                root = target->TableID;
+            else if (auto slash = target->Path.rfind('/'); slash != std::string::npos)
+                if (auto parent = Find(target->Path.substr(0, slash)))
+                    root = parent->TableID;
+        }
+        if (resolve(resolve, target ? target : m_Widgets.data(), target ? 1 : m_Widgets.size(), root))
             ++m_RenderRevision;
     }
 } // namespace Kans

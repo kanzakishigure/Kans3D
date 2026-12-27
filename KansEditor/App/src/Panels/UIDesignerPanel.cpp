@@ -60,7 +60,11 @@ namespace Kans
                                         "Slider",
                                         "Scroll View",
                                         "Input Field",
-                                        "Background Blur"};
+                                        "Background Blur",
+                                        "List View",
+                                        "Dropdown",
+                                        "Progress Bar",
+                                        "Tabs"};
             return names[int(type)];
         }
         const char* TypeIcon(UIWidgetType type)
@@ -81,6 +85,13 @@ namespace Kans
                     return ICON_FA_SQUARE_CHECK;
                 case UIWidgetType::Slider:
                     return ICON_FA_SLIDERS;
+                case UIWidgetType::Dropdown:
+                    return ICON_FA_CARET_DOWN;
+                case UIWidgetType::ProgressBar:
+                    return ICON_FA_MINUS;
+                case UIWidgetType::Tabs:
+                    return ICON_FA_TABLE_COLUMNS;
+                case UIWidgetType::ListView:
                 case UIWidgetType::ScrollView:
                     return ICON_FA_LIST;
                 case UIWidgetType::InputField:
@@ -424,10 +435,29 @@ namespace Kans
 
     const UIInstance& UIDesignerPanel::Layout()
     {
-        if (!m_Layout || m_LayoutDirty)
+        if (!m_Layout || m_LayoutDirty || m_PreviewSelection != m_Selected)
         {
             auto preview = m_Data;
             preview.OnOpen.clear();
+            m_PreviewSelection = m_Selected;
+            auto reveal        = [&](auto&& self, UIWidget& node) -> bool {
+                if (node.ID == m_Selected)
+                    return true;
+                for (size_t j = 0; j < node.Children.size(); ++j)
+                    if (self(self, node.Children[j]))
+                    {
+                        if (node.Type == UIWidgetType::Tabs)
+                        {
+                            node.Properties.reset(YAML::Clone(node.Properties));
+                            node.Properties["SelectedIndex"] = int(j);
+                        }
+                        return true;
+                    }
+                return false;
+            };
+            for (auto& root : preview.Widgets)
+                if (reveal(reveal, root))
+                    break;
             m_Layout = std::make_shared<UIInstance>(CreateRef<const UIAsset>(std::move(preview)), m_UIResolver);
             m_Layout->SetStyles(m_StyleResolver);
             m_Layout->SetPreviewLocale(m_PreviewLocale);
@@ -508,6 +538,31 @@ namespace Kans
         UIWidget   w;
         switch (type)
         {
+            case UIWidgetType::ListView:
+            case UIWidgetType::Dropdown:
+                w = Make(type, named(UITypeName(type)), {260, type == UIWidgetType::ListView ? 160.f : 36.f});
+                for (auto title : {"First", "Second", "Third"})
+                    w.Properties["Items"].push_back(title);
+                w.Properties["SelectedIndex"] = 0;
+                w.Properties["Color"]         = UIEncode(NewPanelFill);
+                break;
+            case UIWidgetType::ProgressBar:
+                w                     = Make(type, named("Progress"), {280, 24});
+                w.Properties["Value"] = .6f;
+                w.Properties["Color"] = UIEncode(glm::vec4(.1f, .55f, .85f, 1));
+                break;
+            case UIWidgetType::Tabs:
+                w = Make(type, named("Tabs"), {400, 280});
+                for (int page = 1; page <= 2; ++page)
+                {
+                    auto child            = Make(UIWidgetType::Panel, "Page" + std::to_string(page), {400, 248});
+                    child.ID              = id + page;
+                    child.Rect.AnchorsMin = {};
+                    child.Rect.AnchorsMax = {1, 1};
+                    child.Properties["BackgroundColor"] = UIEncode(NewPanelFill);
+                    w.Children.push_back(std::move(child));
+                }
+                break;
             case UIWidgetType::BackgroundBlur:
                 w = Make(type, named("BackgroundBlur"), {400, 300});
                 break;
@@ -1097,6 +1152,10 @@ namespace Kans
                                     UIWidgetType::Toggle,
                                     UIWidgetType::Slider,
                                     UIWidgetType::ScrollView,
+                                    UIWidgetType::ListView,
+                                    UIWidgetType::Dropdown,
+                                    UIWidgetType::ProgressBar,
+                                    UIWidgetType::Tabs,
                                     UIWidgetType::InputField,
                                     UIWidgetType::UIInstance};
         const float        width = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x * 2) / 3;
@@ -1319,6 +1378,11 @@ namespace Kans
         if (m_PreviewState != UIVisualState::Normal && SelectionHasStates())
             if (const auto* w = RuntimeOf(m_Selected))
                 options.StateOverride = UIStateOverride {w->Path, m_PreviewState};
+        const auto* selected = RuntimeOf(m_Selected);
+        m_Layout->PreviewPopup(
+            m_ShowPopup && selected && selected->Data.Type == UIWidgetType::Dropdown ? selected->Path : "");
+        m_Layout->PreviewTooltip(m_ShowTip && selected ? selected->Path : "",
+                                 selected ? glm::vec2(selected->Bounds.x, selected->Bounds.w) : glm::vec2(0));
         m_Layout->SetGamepadPrompts(m_GamepadPreview);
         const auto result = m_Preview->Render(m_Layout, options);
         m_PreviewImage    = result.Texture;
@@ -1474,7 +1538,7 @@ namespace Kans
                 draw->AddRectFilled({c.x - handle, c.y - handle},
                                     {c.x + handle, c.y + handle},
                                     Color(c.x == b.x && c.y == b.y ? p.Accent : p.Text));
-            if (sel->Interactable)
+            if (sel->Interactable && !m_ShowTip && !m_ShowPopup)
             {
                 ViewUI view;
                 view.Instance = m_Layout;
@@ -1830,9 +1894,9 @@ namespace Kans
             if (edited)
                 props[name] = count == 2 ? UIEncode(glm::vec2(value)) : UIEncode(value), changed = true;
         };
-        const auto integer = [&](const char* name, int fallback, int lower, int upper) {
+        const auto integer = [&](const char* name, int fallback, int lower, int upper, const char* label = nullptr) {
             int value = UIProperty<int>(w, name, fallback);
-            if (PropertyGrid::Int(name, value, lower, upper, &fallback))
+            if (PropertyGrid::Int(label ? label : name, value, lower, upper, &fallback))
                 props[name] = value, changed = true;
         };
         const auto flag = [&](const char* name, bool fallback) {
@@ -1842,19 +1906,20 @@ namespace Kans
             if (PropertyGrid::Checkbox(name, value, &fallback))
                 props[name] = value, changed = true;
         };
-        const auto text = [&](const char* name, const char* fallback = "", const char* hint = nullptr) {
-            std::string value    = UIProperty<std::string>(w, name, fallback);
-            const bool  modified = value != fallback;
-            if (!PropertyGrid::Row(name, hint, modified))
-                return;
-            ImGui::PushID(name);
-            bool edited = ImGui::InputText("##value", &value);
-            if (PropertyGrid::RowReset(modified))
-                value = fallback, edited = true;
-            ImGui::PopID();
-            if (edited)
-                props[name] = value, changed = true;
-        };
+        const auto text =
+            [&](const char* name, const char* fallback = "", const char* hint = nullptr, const char* label = nullptr) {
+                std::string value    = UIProperty<std::string>(w, name, fallback);
+                const bool  modified = value != fallback;
+                if (!PropertyGrid::Row(label ? label : name, hint, modified))
+                    return;
+                ImGui::PushID(name);
+                bool edited = ImGui::InputText("##value", &value);
+                if (PropertyGrid::RowReset(modified))
+                    value = fallback, edited = true;
+                ImGui::PopID();
+                if (edited)
+                    props[name] = value, changed = true;
+            };
         // What the widget says: content, which has no default to go back to.
         const auto content = [&](bool multiline) {
             if (!PropertyGrid::Row("Text"))
@@ -1864,6 +1929,14 @@ namespace Kans
             if (multiline ? ImGui::InputTextMultiline("##Text", &value, {-FLT_MIN, ImGui::GetTextLineHeight() * 3.5f}) :
                             ImGui::InputText("##Text", &value))
                 props["Text"] = value, changed = true;
+            if (auto* state = ImGui::GetInputTextState(ImGui::GetID("##Text")); state && ImGui::IsItemActive())
+            {
+                m_TextWidget = w.ID;
+                m_TextStart  = std::min(state->GetSelectionStart(), state->GetSelectionEnd());
+                m_TextEnd    = std::max(state->GetSelectionStart(), state->GetSelectionEnd());
+                if (!state->HasSelection())
+                    m_TextStart = m_TextEnd = state->GetCursorPos();
+            }
         };
         const auto color = [&](const char* name, glm::vec4 fallback, std::optional<glm::vec4> reset = {}) {
             if (SelectedAnimation() && (std::string(name) == "Color" || std::string(name) == "BackgroundColor" ||
@@ -2035,6 +2108,16 @@ namespace Kans
         {
             asset("Style", AssetType::UIStyle);
             asset("StringTable", AssetType::StringTable, "String table");
+            text("Tooltip");
+            text("TooltipKey", "", nullptr, "Tooltip key");
+            PropertyGrid::Checkbox("Preview tooltip", m_ShowTip);
+            UIWidget* owner = nullptr;
+            Find(w.ID, nullptr, &owner);
+            if (owner && owner->Type == UIWidgetType::Tabs)
+            {
+                text("TabTitle", "", nullptr, "Tab title");
+                text("TabKey", "", nullptr, "Tab key");
+            }
             cursorRows();
             switch (w.Type)
             {
@@ -2098,14 +2181,31 @@ namespace Kans
                             Picker::Filter();
                             if (Picker::None("(none)", selected.empty()))
                                 props.remove("TextKey"), changed = true;
-                            for (const auto& [key, row] : table->Data.Entries)
+                            if (m_KeyTable.lock() != table || m_KeyFilter != Picker::Current().Text ||
+                                m_KeyLocale != m_PreviewLocale)
                             {
-                                auto cell  = table->Data.Lookup(key, m_PreviewLocale);
-                                auto label = key + "   " + (cell ? cell->second : "");
-                                std::replace(label.begin(), label.end(), '\n', ' ');
-                                if (Picker::Matches(label) && ImGui::Selectable(label.c_str(), key == selected))
-                                    props["TextKey"] = key, changed = true;
+                                m_KeyTable  = table;
+                                m_KeyFilter = Picker::Current().Text;
+                                m_KeyLocale = m_PreviewLocale;
+                                m_KeyRows.clear();
+                                for (const auto& [key, row] : table->Data.Entries)
+                                {
+                                    auto cell  = table->Data.Lookup(key, m_PreviewLocale);
+                                    auto label = key + "   " + (cell ? cell->second : "");
+                                    std::replace(label.begin(), label.end(), '\n', ' ');
+                                    if (Picker::Matches(label))
+                                        m_KeyRows.emplace_back(key, std::move(label));
+                                }
                             }
+                            ImGuiListClipper clip;
+                            clip.Begin(int(m_KeyRows.size()));
+                            while (clip.Step())
+                                for (int j = clip.DisplayStart; j < clip.DisplayEnd; ++j)
+                                {
+                                    const auto& [key, label] = m_KeyRows[j];
+                                    if (ImGui::Selectable(label.c_str(), key == selected))
+                                        props["TextKey"] = key, changed = true;
+                                }
                             ImGui::EndCombo();
                         }
                     }
@@ -2131,7 +2231,21 @@ namespace Kans
                                                       {ICON_FA_IMAGE, "<icon=name/>"}})
                             {
                                 if (ImGui::SmallButton(title))
-                                    props["Text"] = UIProperty<std::string>(w, "Text", "") + tag, changed = true;
+                                {
+                                    auto   value = UIProperty<std::string>(w, "Text", "");
+                                    size_t first =
+                                        m_TextWidget == w.ID ? std::min(value.size(), m_TextStart) : value.size();
+                                    size_t      last = m_TextWidget == w.ID ? std::min(value.size(), m_TextEnd) : first;
+                                    std::string markup = tag;
+                                    auto        slot   = markup.find("Text");
+                                    if (slot != std::string::npos && first != last)
+                                        markup.replace(slot, 4, value.substr(first, last - first));
+                                    value.replace(first, last - first, markup);
+                                    props["Text"] = value;
+                                    m_TextWidget  = w.ID;
+                                    m_TextStart = m_TextEnd = first + markup.size();
+                                    changed                 = true;
+                                }
                                 ImGui::SameLine();
                             }
                             ImGui::NewLine();
@@ -2176,6 +2290,99 @@ namespace Kans
                     flag("IsOn", false);
                     text("Group", "", "Of the toggles with the same group one is on");
                     part("Check");
+                    picture("Color", glm::vec4(1), DefaultFill(w.Type));
+                    break;
+                case UIWidgetType::ListView:
+                case UIWidgetType::Dropdown:
+                case UIWidgetType::Tabs: {
+                    integer("SelectedIndex", w.Type == UIWidgetType::ListView ? -1 : 0, -1, INT_MAX, "Selected index");
+                    asset("Font", AssetType::Font, "Font");
+                    number("Size", 16, 0.5f, 1, 500, "%.0f px");
+                    color("TextColor", {1, 1, 1, 1});
+                    if (w.Type == UIWidgetType::Tabs)
+                        number("HeaderHeight", 36, 1, 1, 10000, "%.2f", "Header height");
+                    else
+                        number("RowHeight", 32, 1, 1, 10000, "%.2f", "Row height");
+                    if (w.Type == UIWidgetType::ListView)
+                    {
+                        asset("ItemTemplate", AssetType::UI, "Item template");
+                        numbers("ScrollPosition", 2, glm::vec4(0), .005f, 0, 1, "%.2f", "Vertical scroll position");
+                        integer("ItemCount",
+                                std::as_const(props)["Items"] ? int(std::as_const(props)["Items"].size()) : 0,
+                                0,
+                                INT_MAX,
+                                "Item count");
+                        number("WheelSpeed", 32, 1, 0, 10000);
+                    }
+                    if (w.Type == UIWidgetType::Dropdown)
+                        PropertyGrid::Checkbox("Preview options", m_ShowPopup);
+                    if (w.Type != UIWidgetType::Tabs)
+                    {
+                        const YAML::Node items = std::as_const(props)["Items"];
+                        for (int j = 0; items && j < int(items.size()); ++j)
+                        {
+                            ImGui::PushID(j);
+                            bool key = items[j].IsMap() && items[j]["TextKey"] && !items[j]["TextKey"].Scalar().empty();
+                            std::string value = items[j].IsMap() ?
+                                                    items[j][key ? "TextKey" : "Text"].as<std::string>("") :
+                                                    items[j].Scalar();
+                            if (PropertyGrid::Row("Item") && ImGui::InputText("##item", &value))
+                            {
+                                if (key)
+                                    props["Items"][j]["TextKey"] = value;
+                                else
+                                    props["Items"][j] = value;
+                                changed = true;
+                            }
+                            bool action = false;
+                            if (PropertyGrid::Row("Key"))
+                            {
+                                if (ImGui::Checkbox("##key", &key))
+                                {
+                                    YAML::Node replacement;
+                                    if (key)
+                                        replacement["TextKey"] = value;
+                                    else
+                                        replacement = value;
+                                    props["Items"][j] = replacement;
+                                    changed           = true;
+                                }
+                                ImGui::SameLine();
+                                int dest = j;
+                                if (ImGui::SmallButton(ICON_FA_ARROW_UP) && j > 0)
+                                    --dest;
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton(ICON_FA_ARROW_DOWN) && j + 1 < int(items.size()))
+                                    ++dest;
+                                ImGui::SameLine();
+                                bool erase = ImGui::SmallButton(ICON_FA_TRASH);
+                                if (dest != j || erase)
+                                {
+                                    YAML::Node next(YAML::NodeType::Sequence);
+                                    for (int k = 0; k < int(items.size()); ++k)
+                                        if (!erase || k != j)
+                                            next.push_back(YAML::Clone(items[k == j ? dest : k == dest ? j : k]));
+                                    props["Items"] = next;
+                                    changed = action = true;
+                                }
+                            }
+                            ImGui::PopID();
+                            if (action)
+                                break;
+                        }
+                        if (PropertyGrid::Row("Items") && ImGui::SmallButton(ICON_FA_PLUS " Add item"))
+                            props["Items"].push_back("Item"), changed = true;
+                    }
+                    picture("Color", glm::vec4(1), DefaultFill(w.Type));
+                    break;
+                }
+                case UIWidgetType::ProgressBar:
+                    number("Min", 0, .01f, -1e6f, 1e6f);
+                    number("Max", 1, .01f, -1e6f, 1e6f);
+                    number("Value", 0, .01f, -1e6f, 1e6f);
+                    choice("Direction", {"LeftToRight", "RightToLeft", "BottomToTop", "TopToBottom"});
+                    color("FillColor", {.23f, .51f, .96f, 1});
+                    color("BackgroundColor", NewPanelFill);
                     picture("Color", glm::vec4(1), DefaultFill(w.Type));
                     break;
                 case UIWidgetType::Slider:
@@ -2228,8 +2435,8 @@ namespace Kans
                 flag("Interactable", UIInteractive(w.Type));
             PropertyGrid::EndGroup();
         }
-        const bool hasShape = w.Type == UIWidgetType::BackgroundBlur || w.Type == UIWidgetType::Panel ||
-                              w.Type == UIWidgetType::Image ||
+        const bool hasShape = w.Type == UIWidgetType::ProgressBar || w.Type == UIWidgetType::BackgroundBlur ||
+                              w.Type == UIWidgetType::Panel || w.Type == UIWidgetType::Image ||
                               (UIInteractive(w.Type) && w.Type != UIWidgetType::ScrollView);
         const auto shapeRows = [&](const char* state) {
             const YAML::Node base   = props;

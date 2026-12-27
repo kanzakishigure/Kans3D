@@ -62,9 +62,32 @@ namespace Kans
         Ref<InstanceMaterialParameters> Parameters;
         UIRect Rect;
     };
+    struct UIListState
+    {
+        double                                Offset = 0, Reported = 0;
+        std::optional<float>                  Position;
+        int                                   First = -1, Pending = -1, Count = 0;
+        float                                 RowHeight = 32;
+        AssetID                               Template;
+        bool                                  Rejected = false;
+        float                                 Height   = 0;
+        Ref<const UIAsset>                    Source;
+        std::map<AssetID, Ref<const UIAsset>> Dependencies;
+        bool                                  OverLimit = false;
+    };
     struct UIRuntimeWidget
     {
         UIWidget Data;
+        std::optional<UIListState>             List;
+        bool                                   InactivePage = false;
+        std::vector<UIRuntimeWidget>           Captions;
+        AssetID                                TableID;
+        int                                    RowIndex     = -1;
+        bool                                   NeedsBinding = false;
+        int                                    ItemCount() const;
+        int                                    Selection() const;
+        glm::vec2                              ListPosition() const;
+        std::string                            ItemText(int index) const;
         std::shared_ptr<const UILabel> Label;
         TextLayoutRequest TextRequest(glm::vec2 size, float scale) const;
         Ref<UIAnimationPose> Pose;
@@ -99,6 +122,9 @@ namespace Kans
         glm::vec2             MeasureAvailable {-1};
         glm::vec2             Preferred {0}, LayoutPosition {0}, LayoutSize {0};
         glm::vec4             Tint {1};
+        AssetID                               PictureID;
+        uint32_t                              DrawnCaret = 0, DrawnAnchor = 0;
+        bool                                  DrawnBlink = false;
         AssetID               VisualTexture, GamepadTexture, CursorTexture;
         bool                  HasVisualTexture = false;
         std::string           VisualState;
@@ -165,6 +191,12 @@ namespace Kans
         void                        ApplyStaticVisualState(const UIStateOverride*);
         bool                   SetValue(const std::string& path, const YAML::Node& value);
         YAML::Node             Value(const std::string& path) const;
+        std::string Translate(const UIRuntimeWidget&, const std::string& key, std::string fallback) const;
+        const std::vector<UIRuntimeWidget>& Overlay() const { return m_Overlay; }
+        void                                PreviewPopup(std::string path, int highlight = 0);
+        void                                PreviewTooltip(std::string path, glm::vec2 point);
+        bool                                ScrollTo(const std::string& path, int index);
+        void                                UpdateRows(UIRuntimeWidget&, float scale);
         bool                   AddChild(const std::string& parent, UIWidget);
         bool                   Remove(const std::string& path);
         bool                   SetText(const std::string& path, const std::string&);
@@ -226,7 +258,7 @@ namespace Kans
         void StateAnimation(const UIRuntimeWidget&);
         void Sample(Playback&, bool release = false);
         void ReleaseHeld(const UIRuntimeWidget&, const std::string&);
-        void ResolveLabels(bool rebuild);
+        void          ResolveLabels(bool rebuild, UIRuntimeWidget* target = nullptr, bool subtree = true);
         AssetManager* m_TableAssets = nullptr;
         std::optional<std::string> m_PreviewLocale;
         std::string m_LastLocale;
@@ -253,9 +285,21 @@ namespace Kans
         Ref<const UIAsset> m_Asset;
         UIAssetResolver    m_Resolver;
         std::map<AssetID, Ref<const UIAsset>>                    m_Sources;
+        std::vector<UIRuntimeWidget>                             m_Overlay;
+        std::string                                              m_PopupPath, m_TipPath;
+        glm::vec2                                                m_TipPoint {};
+        int                                                      m_Highlight = 0, m_FirstOption = 0;
         std::vector<UIRuntimeWidget>                             m_Widgets;
         UIRuntimeWidget                                          m_CanvasRoot;
         bool                                                     m_CustomCanvasRect = false;
+        struct Addition
+        {
+            std::string           Parent, Scope;
+            std::vector<UIWidget> Nodes;
+        };
+        std::map<uint64_t, Addition>                             m_Additions;
+        std::set<std::string>                                    m_Removed;
+        bool                                                     m_StructureDirty = false;
         std::map<std::string, std::map<std::string, YAML::Node>> m_Changes;
         glm::vec2                                                m_Canvas {-1};
         float                                                    m_PixelScale = 1;
