@@ -160,6 +160,7 @@ namespace Kans
             const auto& p = EditorTheme::Colors();
             switch (kind)
             {
+                case Browser::AssetKind::Prefab:
                 case Browser::AssetKind::Model:
                     return p.TypeModel;
                 case Browser::AssetKind::Texture:

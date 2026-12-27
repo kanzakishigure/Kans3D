@@ -130,6 +130,49 @@ namespace Kans
             if (node["Node"])
             {
                 field(field, node, "Materials.Material");
+                if (const YAML::Node edits = node["Fields"]; edits && edits.IsSequence())
+                    for (const YAML::Node edit : edits)
+                    {
+                        const YAML::Node path  = edit["Path"];
+                        const YAML::Node value = edit["Value"];
+                        if (!value || !path.IsSequence() || !path.size() || path.size() > 256)
+                            continue;
+                        const auto component = path[0].as<std::string>();
+                        if (component == "ScriptComponent")
+                        {
+                            const auto scan = [&](auto&& descend, const YAML::Node& item) -> void {
+                                if (item.IsScalar() && item.Scalar().find("$asset") != std::string::npos)
+                                {
+                                    const YAML::Node envelope = YAML::Load(item.Scalar());
+                                    ValidateSceneGraph(envelope);
+                                    field(field, envelope, "*");
+                                }
+                                else if (item.IsMap())
+                                    for (const auto& pair : item)
+                                        descend(descend, pair.second);
+                                else if (item.IsSequence())
+                                    for (const YAML::Node child : item)
+                                        descend(descend, child);
+                            };
+                            scan(scan, value);
+                        }
+                        else
+                        {
+                            // Rebuild just the changed branch for the ordinary schema visitor.
+                            YAML::Node branch = value;
+                            for (size_t i = path.size(); i > 0; --i)
+                            {
+                                YAML::Node parent;
+                                if (i > 1 && path[i - 2].Scalar() == "Materials")
+                                    parent.push_back(branch);
+                                else
+                                    parent[path[i - 1].Scalar()] = branch;
+                                branch.reset(parent);
+                            }
+                            if (component != "Node" && component != "PrefabInstanceComponent")
+                                self(self, branch);
+                        }
+                    }
                 deformation(node["Deformation"]);
                 self(self, node["Components"]);
                 if (const auto nested = node["Nested"]; nested && nested.IsSequence())

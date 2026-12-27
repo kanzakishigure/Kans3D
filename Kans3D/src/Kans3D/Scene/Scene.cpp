@@ -237,6 +237,7 @@ namespace Kans
         m_Registry.on_construct<PrefabInstanceComponent>().connect<&Scene::OnPrefabChanged>(this);
         m_Registry.on_update<PrefabInstanceComponent>().connect<&Scene::OnPrefabChanged>(this);
         m_Registry.on_destroy<PrefabInstanceComponent>().connect<&Scene::OnPrefabRemoved>(this);
+        m_Registry.on_update<TagComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         VisitPrefabComponents([&](const char*, auto member) {
             using Slot = std::decay_t<decltype(std::declval<EntitySnapshot>().*member)>;
             using T = typename Slot::value_type;
@@ -300,7 +301,8 @@ namespace Kans
             return;
         Entity entity {handle, this};
         DirtySubtree(entity);
-        if (!m_PhysicsWritingTransforms && !m_ReconcilingPrefab && entity.HasComponent<PrefabOwnedComponent>())
+        if (!m_PhysicsWritingTransforms && !m_ReconcilingPrefab && (entity.HasComponent<PrefabOwnedComponent>() ||
+            (entity.HasComponent<PrefabInstanceComponent>() && entity.GetComponent<PrefabInstanceComponent>().Authored)))
             m_CapturePrefabNodes.insert(handle);
     }
     void Scene::OnRenderComponentChanged(entt::registry&, entt::entity handle)
@@ -311,7 +313,8 @@ namespace Kans
         Entity entity {handle, this};
         if (entity.HasComponent<RelationshipComponent>())
             DirtyBounds(entity);
-        if (!m_ReconcilingPrefab && entity.HasComponent<PrefabOwnedComponent>())
+        if (!m_ReconcilingPrefab && (entity.HasComponent<PrefabOwnedComponent>() ||
+            (entity.HasComponent<PrefabInstanceComponent>() && entity.GetComponent<PrefabInstanceComponent>().Authored)))
             m_CapturePrefabNodes.insert(handle);
     }
     static std::optional<size_t> ShapeKey(const std::optional<ShapeDesc>& shape)
@@ -571,7 +574,7 @@ namespace Kans
                 instance && (instance->Prefab.IsValid() || instance->Source))
             {
                 if (const auto failure = m_PrefabLoadErrors.find(handle); failure != m_PrefabLoadErrors.end())
-                    state.Assets.Items.insert_or_assign(std::pair(instance->Prefab, PrefabAsset::GetStaticType()),
+                    state.Assets.Items.insert_or_assign(std::pair(instance->Prefab, instance->Authored ? AssetType::Prefab : AssetType::Model),
                                                         failure->second);
                 else
                     state.Prefabs.emplace_back(m_Registry.get<IDComponent>(handle).ID, instance->Prefab);
@@ -780,6 +783,9 @@ namespace Kans
             if (found != m_PrefabAssetUsers.end())
                 for (auto handle : found->second)
                 {
+                    const auto* link = m_Registry.try_get<PrefabInstanceComponent>(handle);
+                    if (m_PhysicsWorld && link && link->Authored && link->Expanded)
+                        continue;
                     m_DirtyPrefabs.insert(handle);
                     m_PendingPrefabs.insert(handle);
                 }
@@ -1350,6 +1356,114 @@ namespace Kans
         }
     } // namespace
 
+    void RemapEntityReferences(Entity clone, const std::function<uint64_t(uint64_t)>& reference,
+                               const ScriptSlotMap& slots, bool plugins = true)
+    {
+        auto components = [&](auto& object) {
+            RemapComponent(object, &EntitySnapshot::MaterialDrivers, [&](auto& drivers) {
+                for (auto& binding : drivers.Bindings)
+                    binding.SourceEntity = reference(binding.SourceEntity);
+            });
+            RemapComponent(object, &EntitySnapshot::Timeline, [&](auto& timeline) {
+                for (auto& [binding, id] : timeline.Bindings)
+                    id = reference(id);
+            });
+            RemapComponent(object, &EntitySnapshot::Video, [&](auto& video) {
+                video.ClockEntity = reference(video.ClockEntity);
+            });
+            RemapComponent(object, &EntitySnapshot::Animator, [&](auto& animator) {
+                animator.ClockEntity = reference(animator.ClockEntity);
+                for (auto& joint : animator.JointEntities)
+                    joint = reference(joint);
+                if (auto& controller = animator.InlineController)
+                {
+                    for (auto& ik : controller->TwoBoneConstraints)
+                    {
+                        ik.Target.Entity = reference(ik.Target.Entity);
+                        ik.PoleEntity = reference(ik.PoleEntity);
+                    }
+                    for (auto& ik : controller->LookAtConstraints)
+                        ik.Target.Entity = reference(ik.Target.Entity);
+                }
+            });
+            RemapComponent(object, &EntitySnapshot::Camera, [&](auto& component) {
+                auto& camera = component.SceneCamera;
+                if (auto post = camera.GetPostProcessOverride())
+                {
+                    post->DepthOfField.FocusTarget = reference(post->DepthOfField.FocusTarget);
+                    camera.SetPostProcessOverride(post);
+                }
+            });
+        };
+        auto deformation = [&](MeshDeformation& stack) {
+            for (auto& deformer : stack.Stack)
+                deformer.Entity = reference(deformer.Entity);
+        };
+        auto fields = [&](auto& object) {
+            auto update = [&](auto& value) { value.RemapEntities(reference); };
+            RemapComponent(object, &PrefabNodeOverride::IK, update);
+            RemapComponent(object, &PrefabNodeOverride::PoseDrivers, update);
+            RemapComponent(object, &PrefabNodeOverride::AimConstraint, update);
+            RemapComponent(object, &PrefabNodeOverride::MultiParentConstraint, update);
+            RemapComponent(object, &PrefabNodeOverride::SurfaceAnchor, update);
+            RemapComponent(object, &PrefabNodeOverride::Vehicle, update);
+            RemapComponent(object, &PrefabNodeOverride::Cloth, update);
+            RemapComponent(object, &PrefabNodeOverride::SpringBone, update);
+            RemapComponent(object, &PrefabNodeOverride::Joint, [&](auto& joint) {
+                joint.BodyA = reference(joint.BodyA);
+                joint.BodyB = reference(joint.BodyB);
+            });
+            RemapComponent(object, &PrefabNodeOverride::Scripts, [&](auto& scripts) {
+                scripts.RemapEntities(reference);
+                RemapScriptSlots(scripts, slots);
+            });
+        };
+        auto overrides = [&](auto&& self, auto& changes) -> void {
+            for (auto& [key, change] : changes)
+            {
+                fields(change);
+                if (change.Deformation)
+                    deformation(*change.Deformation);
+                if (change.Components)
+                {
+                    auto values = std::make_shared<EntitySnapshot>(*change.Components);
+                    components(*values);
+                    change.Components = std::move(values);
+                }
+                self(self, change.Nested);
+            }
+        };
+        components(clone);
+        fields(clone);
+        if (clone.HasComponent<MeshComponent>())
+            clone.PatchComponent<MeshComponent>([&](auto& mesh) { deformation(mesh.Deformation); });
+        if (clone.HasComponent<PrefabInstanceComponent>())
+        {
+            auto& instance = clone.GetComponent<PrefabInstanceComponent>();
+            overrides(overrides, instance.Overrides);
+            if (instance.Expanded)
+                instance.AppliedOverrides = instance.Overrides;
+        }
+        if (!plugins)
+            return;
+        for (const auto& entry : ComponentRegistry::Runtime().Entries())
+            if (entry.RemapEntities && entry.Has(clone))
+                entry.RemapEntities(clone, reference);
+    }
+
+    void VisitEntityReferences(Entity entity, const std::function<uint64_t(uint64_t)>& reference,
+                               bool plugins, bool attachments)
+    {
+        if (attachments && entity.HasComponent<PrefabAttachmentComponent>())
+        {
+            auto& link = entity.GetComponent<PrefabAttachmentComponent>();
+            link.Instance = reference(link.Instance);
+            for (auto& id : link.Ancestors)
+                id = reference(id);
+        }
+        RemapEntityReferences(entity, reference, {}, plugins);
+    }
+
     Entity Scene::CopyEntity(Entity source, Entity parent, Entity before)
     {
         Entity copy = CreateEntity(source.GetComponent<TagComponent>().Tag);
@@ -1466,11 +1580,28 @@ namespace Kans
 
     Entity Scene::DuplicateEntity(Entity entity)
     {
-        return DuplicateEntities({entity}).front();
+        const auto copies = DuplicateEntities({entity});
+        return copies.empty() ? Entity {} : copies.front();
     }
 
     std::vector<Entity> Scene::DuplicateEntities(const std::vector<Entity>& entities)
     {
+        const auto linked = [&](auto&& self, Entity item) -> bool {
+            if (item.HasComponent<PrefabInstanceComponent>() &&
+                item.GetComponent<PrefabInstanceComponent>().Authored)
+                return true;
+            for (auto child : GetChildren(item))
+                if (self(self, child))
+                    return true;
+            return false;
+        };
+        for (auto item : entities)
+            if (linked(linked, item))
+            {
+                if (Log::GetCoreLogger())
+                    CORE_WARN("Duplicating a user prefab is not supported yet.");
+                return {};
+            }
         CapturePrefabOverrides();
         std::vector<Entity> copies;
         std::unordered_map<UUID, UUID> remap;
@@ -1551,78 +1682,6 @@ namespace Kans
             const auto found = remap.find(UUID(id));
             return found == remap.end() ? id : uint64_t(found->second);
         };
-        auto components = [&](auto& object) {
-            RemapComponent(object, &EntitySnapshot::MaterialDrivers, [&](auto& drivers) {
-                for (auto& binding : drivers.Bindings)
-                    binding.SourceEntity = reference(binding.SourceEntity);
-            });
-            RemapComponent(object, &EntitySnapshot::Timeline, [&](auto& timeline) {
-                for (auto& [binding, id] : timeline.Bindings)
-                    id = reference(id);
-            });
-            RemapComponent(object, &EntitySnapshot::Video, [&](auto& video) {
-                video.ClockEntity = reference(video.ClockEntity);
-            });
-            RemapComponent(object, &EntitySnapshot::Animator, [&](auto& animator) {
-                animator.ClockEntity = reference(animator.ClockEntity);
-                if (auto& controller = animator.InlineController)
-                {
-                    for (auto& ik : controller->TwoBoneConstraints)
-                    {
-                        ik.Target.Entity = reference(ik.Target.Entity);
-                        ik.PoleEntity = reference(ik.PoleEntity);
-                    }
-                    for (auto& ik : controller->LookAtConstraints)
-                        ik.Target.Entity = reference(ik.Target.Entity);
-                }
-            });
-            RemapComponent(object, &EntitySnapshot::Camera, [&](auto& component) {
-                auto& camera = component.SceneCamera;
-                if (auto post = camera.GetPostProcessOverride())
-                {
-                    post->DepthOfField.FocusTarget = reference(post->DepthOfField.FocusTarget);
-                    camera.SetPostProcessOverride(post);
-                }
-            });
-        };
-        auto deformation = [&](MeshDeformation& stack) {
-            for (auto& deformer : stack.Stack)
-                deformer.Entity = reference(deformer.Entity);
-        };
-        auto fields = [&](auto& object) {
-            auto update = [&](auto& value) { value.RemapEntities(reference); };
-            RemapComponent(object, &PrefabNodeOverride::IK, update);
-            RemapComponent(object, &PrefabNodeOverride::PoseDrivers, update);
-            RemapComponent(object, &PrefabNodeOverride::AimConstraint, update);
-            RemapComponent(object, &PrefabNodeOverride::MultiParentConstraint, update);
-            RemapComponent(object, &PrefabNodeOverride::SurfaceAnchor, update);
-            RemapComponent(object, &PrefabNodeOverride::Vehicle, update);
-            RemapComponent(object, &PrefabNodeOverride::Cloth, update);
-            RemapComponent(object, &PrefabNodeOverride::SpringBone, update);
-            RemapComponent(object, &PrefabNodeOverride::Joint, [&](auto& joint) {
-                joint.BodyA = reference(joint.BodyA);
-                joint.BodyB = reference(joint.BodyB);
-            });
-            RemapComponent(object, &PrefabNodeOverride::Scripts, [&](auto& scripts) {
-                scripts.RemapEntities(reference);
-                RemapScriptSlots(scripts, slots);
-            });
-        };
-        auto overrides = [&](auto&& self, auto& changes) -> void {
-            for (auto& [key, change] : changes)
-            {
-                fields(change);
-                if (change.Deformation)
-                    deformation(*change.Deformation);
-                if (change.Components)
-                {
-                    auto values = std::make_shared<EntitySnapshot>(*change.Components);
-                    components(*values);
-                    change.Components = std::move(values);
-                }
-                self(self, change.Nested);
-            }
-        };
         for (const auto& [source, target] : live)
         {
             auto original = GetEntityByUUID(source);
@@ -1649,17 +1708,7 @@ namespace Kans
                         clone.AddComponent<PrefabAttachmentComponent>(link);
                 }
             }
-            components(clone);
-            fields(clone);
-            if (clone.HasComponent<MeshComponent>())
-                clone.PatchComponent<MeshComponent>([&](auto& mesh) { deformation(mesh.Deformation); });
-            if (clone.HasComponent<PrefabInstanceComponent>())
-            {
-                auto& instance = clone.GetComponent<PrefabInstanceComponent>();
-                overrides(overrides, instance.Overrides);
-                if (instance.Expanded)
-                    instance.AppliedOverrides = instance.Overrides;
-            }
+            RemapEntityReferences(clone, reference, slots);
             clone.QueuePrefabEdit();
         }
         CapturePrefabOverrides();
@@ -1779,6 +1828,9 @@ namespace Kans
         for (auto& p : players)
             p->Stop();
         StopAudio();
+        for (auto handle : m_Registry.view<PrefabInstanceComponent>())
+            if (m_Registry.get<PrefabInstanceComponent>(handle).Authored)
+                m_DirtyPrefabs.insert(handle);
         DestroyNativeScriptInstances();
         if (ScriptEngine::GetSceneContext() == this)
             ScriptEngine::OnRuntimeEnd();

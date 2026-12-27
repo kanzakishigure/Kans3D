@@ -118,7 +118,8 @@ namespace Kans
             {
                 if (auto it = names.find(id); it != names.end())
                     choice.Name = ProductChoiceLabel(it->second, found->second);
-                else if (choice.Type != AssetType::Model && choice.Type != AssetType::AudioClip &&
+                else if (choice.Type != AssetType::Model && choice.Type != AssetType::Prefab &&
+                         choice.Type != AssetType::AudioClip &&
                          choice.Type != AssetType::AudioEvent && choice.Type != AssetType::AudioAttenuation &&
                          choice.Type != AssetType::MusicSet)
                     choice.Name += " #" + std::to_string(id.GetLocalID());

@@ -133,6 +133,7 @@ namespace Kans
             {".ttc", &FontFileIcon},
             {".otc", &FontFileIcon},
             {".kui", &UIFileIcon},
+            {".prefab", &ModelFileIcon},
             {".kstrings", &UIFileIcon},
             {".kuistyle", &MaterialFileIcon},
             {".timeline", &TimelineFileIcon},

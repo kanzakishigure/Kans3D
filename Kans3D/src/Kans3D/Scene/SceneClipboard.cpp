@@ -8,6 +8,7 @@
 #include "SceneSerializer.h"
 #include "ComponentRegistry.h"
 #include "PrefabReferences.h"
+#include "AuthoredPrefab.h"
 #include "SceneAssetReferences.h"
 
 namespace Kans
@@ -200,6 +201,9 @@ namespace Kans::SceneClipboard
             Require(depth <= 256, "The selection is more than 256 levels deep.");
             Require(ordered.size() < 65536, "Select at most 65,536 entities.");
             Require(!entity.HasComponent<NativeScriptComponent>(), "Native scripts cannot be copied.");
+            Require(!entity.HasComponent<PrefabInstanceComponent>() ||
+                        !entity.GetComponent<PrefabInstanceComponent>().Authored,
+                    "Copying a user prefab is not supported yet.");
             ordered.push_back(entity);
             for (auto child : scene.GetChildren(entity))
                 self(self, child, depth + 1);
@@ -301,6 +305,9 @@ namespace Kans::SceneClipboard
             for (auto node : nodes)
             {
                 Require(node.IsMap() && node["Entity"], "Invalid clipboard entity");
+                if (const YAML::Node link = node["PrefabInstanceComponent"])
+                    Require(link["Kind"].as<std::string>("Model") != "Authored",
+                            "Pasting a user prefab is not supported yet.");
                 const auto id = node["Entity"].as<uint64_t>();
                 Require(id && byID.emplace(id, node).second, "Duplicate/zero clipboard identity");
             }
@@ -427,130 +434,6 @@ namespace Kans::SceneClipboard
                 const auto id = value.as<uint64_t>();
                 value         = remap.count(id) ? remap.at(id) : (scene.GetEntityByUUID(UUID(id)) ? id : 0);
             };
-            auto remapComponents = [&](auto&& self, const YAML::Node& node) -> void {
-                if (auto camera = node["CameraComponent"])
-                    if (auto post = camera["PostProcessOverride"])
-                        if (auto dof = post["DepthOfField"])
-                            reference(dof["FocusTarget"]);
-                auto jointReferences = [&](YAML::Node joint) {
-                    if (joint)
-                    {
-                        reference(joint["BodyA"]);
-                        reference(joint["BodyB"]);
-                    }
-                };
-                auto springReferences = [&](YAML::Node spring) {
-                    if (!spring)
-                        return;
-                    reference(spring["Center"]);
-                    for (auto id : spring["ColliderGroups"])
-                        reference(id);
-                    // Cloth shares center/groups, but has no chain field. Const lookup must not add it to YAML.
-                    for (auto chain : std::as_const(spring)["Chains"])
-                    {
-                        reference(chain["RootBone"]);
-                        reference(chain["EndBone"]);
-                        for (auto id : chain["ExcludedBones"])
-                            reference(id);
-                    }
-                };
-                auto aimReferences = [&](YAML::Node aim) {
-                    if (!aim)
-                        return;
-                    reference(aim["UpObject"]);
-                    for (auto source : aim["Sources"])
-                        reference(source["Entity"]);
-                };
-                auto deformerReferences = [&](const YAML::Node& settings) {
-                    if (settings)
-                        for (auto d : settings["Stack"])
-                            if (d["Entity"])
-                                reference(d["Entity"]);
-                };
-                if (node["MeshComponent"])
-                    deformerReferences(node["MeshComponent"]["Deformation"]);
-                springReferences(node["SpringBoneComponent"]);
-                springReferences(node["ClothComponent"]);
-                auto vehicleReferences = [&](YAML::Node vehicle) {
-                    if (vehicle)
-                        for (auto wheel : vehicle["Wheels"])
-                            reference(wheel["Visual"]);
-                };
-                vehicleReferences(node["VehicleComponent"]);
-                jointReferences(node["JointComponent"]);
-                deformerReferences(node["Deformation"]);
-                if (auto prefab = node["PrefabInstanceComponent"])
-                    for (const auto& change : prefab["Overrides"])
-                        self(self, change);
-                if (auto components = node["Components"])
-                    self(self, components);
-                if (auto nested = node["Nested"])
-                    for (const auto& change : nested)
-                        self(self, change);
-                if (auto drivers = node["MaterialParameterDriversComponent"])
-                    for (auto binding : drivers["Bindings"])
-                        reference(binding["SourceEntity"]);
-                if (auto anchor = node["SurfaceAnchorComponent"])
-                    reference(anchor["Mesh"]);
-                aimReferences(node["MultiParentConstraintComponent"]);
-                if (auto aim = node["AimConstraintComponent"])
-                {
-                    reference(aim["UpObject"]);
-                    for (auto source : aim["Sources"])
-                        reference(source["Entity"]);
-                }
-                auto ikReferences = [&](YAML::Node ik) {
-                    if (!ik)
-                        return;
-                    for (auto constraint : ik["Constraints"])
-                    {
-                        const auto type = constraint["Type"].as<std::string>();
-                        if (type == "TwoBone" || type == "LookAt")
-                            reference(constraint["Data"]["target"]["entity"]);
-                        if (type == "FullBody")
-                            for (auto effector : constraint["Data"]["Effectors"])
-                                reference(effector["Entity"]);
-                        if (type == "FootPlacement")
-                            for (auto leg : constraint["Data"]["Legs"])
-                                reference(leg["PoleEntity"]);
-                        if (constraint["Type"].as<std::string>() == "TwoBone")
-                            reference(constraint["Data"]["pole_entity"]);
-                    }
-                };
-                auto poseReferences = [&](YAML::Node drivers) {
-                    if (drivers)
-                        for (auto d : drivers)
-                            for (auto i : d["Inputs"])
-                            {
-                                reference(i["EntityA"]);
-                                reference(i["EntityB"]);
-                            }
-                };
-                poseReferences(node["PoseDriverComponent"]);
-                ikReferences(node["IKComponent"]);
-                if (auto timeline = node["TimelinePlayerComponent"])
-                    for (auto binding : timeline["Bindings"])
-                        reference(binding.second);
-                if (auto video = node["VideoPlayerComponent"])
-                    reference(video["ClockEntity"]);
-                if (auto animator = node["AnimatorComponent"])
-                {
-                    reference(animator["ClockEntity"]);
-                    if (auto joints = animator["JointEntities"])
-                        for (size_t i = 0; i < joints.size(); ++i)
-                            reference(joints[i]);
-                    if (auto controller = animator["InlineController"])
-                    {
-                        for (auto constraint : controller["two_bone_ik"])
-                        {
-                            reference(constraint["target"]["entity"]);
-                            reference(constraint["pole_entity"]);
-                        }
-                        for (auto constraint : controller["look_at_ik"])
-                            reference(constraint["target"]["entity"]);
-                    }
-                }
-            };
             for (auto node : nodes)
             {
                 node["Entity"] = remap.at(node["Entity"].as<uint64_t>());
@@ -570,7 +453,6 @@ namespace Kans::SceneClipboard
                     if (!attachment["Instance"].as<uint64_t>())
                         node.remove("PrefabParent");
                 }
-                remapComponents(remapComponents, node);
             }
             YAML::Node document;
             document["Version"]  = 1;
@@ -583,26 +465,11 @@ namespace Kans::SceneClipboard
                 return *error;
             auto candidate = std::get<Ref<Scene>>(decoded);
             auto ordered   = Ordered(*candidate);
-            const auto scriptTarget = [&](uint64_t id) {
+            const auto targetEntity = [&](uint64_t id) {
                 return remap.count(id) ? remap.at(id) : (scene.GetEntityByUUID(UUID(id)) ? id : uint64_t(0));
             };
             for (auto entity : ordered)
-            {
-                if (entity.HasComponent<ScriptComponent>())
-                    entity.GetComponent<ScriptComponent>().RemapEntities(scriptTarget);
-                if (entity.HasComponent<PrefabInstanceComponent>())
-                {
-                    auto fix = [&](auto&& self, auto& overrides) -> void {
-                        for (auto& [key, change] : overrides)
-                        {
-                            if (change.Scripts)
-                                change.Scripts->RemapEntities(scriptTarget);
-                            self(self, change.Nested);
-                        }
-                    };
-                    fix(fix, entity.GetComponent<PrefabInstanceComponent>().Overrides);
-                }
-            }
+                VisitEntityReferences(entity, targetEntity, true, false);
             return SceneClipboardAccess::Insert(scene, *candidate, ordered, parent);
         }
         catch (const std::exception& error)

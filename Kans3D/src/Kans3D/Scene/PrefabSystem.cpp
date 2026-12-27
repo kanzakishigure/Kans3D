@@ -8,6 +8,7 @@
 #include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
+#include "AuthoredPrefab.h"
 #include "Entity.h"
 #include "SceneSnapshot.h"
 
@@ -63,7 +64,7 @@ namespace Kans
             return false;
         auto x = a.begin(), y = b.begin();
         for (; x != a.end(); ++x, ++y)
-            if (x->first != y->first || x->second.Removed != y->second.Removed ||
+            if (x->first != y->first || x->second.Fields != y->second.Fields || x->second.Removed != y->second.Removed ||
                 x->second.RemovedScripts != y->second.RemovedScripts ||
                 x->second.RemovedComponents != y->second.RemovedComponents ||
                 bool(x->second.Components) != bool(y->second.Components) ||
@@ -254,6 +255,15 @@ namespace Kans
         for (size_t i = dirty.Begin(); i < dirty.End(); ++i)
         {
             const auto handle = dirty[i];
+            if (m_Registry.valid(handle))
+                if (auto* link = m_Registry.try_get<PrefabInstanceComponent>(handle);
+                    link && link->Definition && link->Expanded)
+                {
+                    Entity root {handle, this};
+                    CapturePrefabRow(root, root, "@");
+                    if (!root.HasComponent<PrefabOwnedComponent>())
+                        continue;
+                }
             if (!m_Registry.valid(handle) || !m_Registry.all_of<PrefabOwnedComponent, TransformComponent>(handle))
                 continue;
             ++m_RenderWorld->m_PendingStats.PrefabNodesVisited;
@@ -263,6 +273,11 @@ namespace Kans
             if (!root || !root.HasComponent<PrefabInstanceComponent>())
                 continue;
             auto& instance = root.GetComponent<PrefabInstanceComponent>();
+            if (instance.Definition)
+            {
+                CapturePrefabRow(root, part, owned.NodeKey);
+                continue;
+            }
             auto  found    = instance.Nodes.find(owned.NodeKey);
             if (found == instance.Nodes.end())
                 continue;
@@ -574,9 +589,14 @@ namespace Kans
             if (auto entity = GetEntityByUUID(id))
                 if (auto parent = GetParent(entity))
                     parents.insert(parent);
+        std::unordered_map<entt::entity, std::vector<size_t>> positions;
         for (auto handle : parents)
         {
             auto& siblings = m_Registry.get<RelationshipComponent>(handle).Children;
+            if (instance.Definition)
+                for (size_t i = 0; i < siblings.size(); ++i)
+                    if (!desired.count(siblings[i]))
+                        positions[handle].push_back(i);
             siblings.erase(std::remove_if(siblings.begin(), siblings.end(), [&](UUID id) { return desired.count(id); }),
                            siblings.end());
         }
@@ -615,19 +635,34 @@ namespace Kans
                 entity.GetComponent<PrefabOwnedComponent>().Order = i;
             }
             entity.GetComponent<TagComponent>().Tag = node.Name;
-            entities[i] = entity;
+            entities[i]                             = entity;
             if (node.Prefab.IsValid())
             {
                 if (!entity.HasComponent<PrefabInstanceComponent>())
                     entity.AddComponent<PrefabInstanceComponent>().GeneratedInstance = true;
-                auto& nested = entity.GetComponent<PrefabInstanceComponent>();
-                const auto saved = instance.Overrides.find(node.Key);
+                auto&                                           nested = entity.GetComponent<PrefabInstanceComponent>();
+                const auto                                      saved  = instance.Overrides.find(node.Key);
                 const std::map<std::string, PrefabNodeOverride> empty;
                 const auto& edits = saved == instance.Overrides.end() ? empty : saved->second.Nested;
-                if (nested.Prefab != node.Prefab || nested.SceneryMobility != instance.SceneryMobility ||
-                    !SameOverrides(nested.Overrides, edits))
+                if (instance.Definition || nested.Prefab != node.Prefab ||
+                    nested.SceneryMobility != instance.SceneryMobility || !SameOverrides(nested.Overrides, edits))
                     entity.PatchComponent<PrefabInstanceComponent>([&](auto& prefab) {
-                        prefab.Overrides       = edits;
+                        if (instance.Definition)
+                        {
+                            auto placement =
+                                instance.Definition->GetData().Defaults->GetEntityByUUID(node.SourceEntity);
+                            const auto& link = placement.GetComponent<PrefabInstanceComponent>();
+                            prefab.Authored  = link.Authored;
+                            prefab.Expanded  = false;
+                            if (!link.Authored)
+                                prefab.Overrides = link.Overrides;
+                            else
+                                prefab.Overrides.clear();
+                            for (const auto& entry : edits)
+                                prefab.Overrides[entry.first] = entry.second;
+                        }
+                        else
+                            prefab.Overrides = edits;
                         prefab.Prefab          = node.Prefab;
                         prefab.SceneryMobility = instance.SceneryMobility;
                     });
@@ -644,6 +679,8 @@ namespace Kans
                     }
                 entity.RemoveComponent<PrefabInstanceComponent>();
             }
+            if (instance.Definition)
+                continue;
             auto& state         = states[node.Key];
             state.BaseTransform = Transform(node.LocalTransform);
             state.BaseTransform.RenderMobility = instance.SceneryMobility;
@@ -1035,6 +1072,25 @@ namespace Kans
             state.AppliedMesh      = mesh;
         }
         m_BatchingPrefabNodes = false;
+        // A scene addition keeps its sibling index while the inherited siblings reorder.
+        for (const auto& [handle, slots] : positions)
+        {
+            auto& children = m_Registry.get<RelationshipComponent>(handle).Children;
+            std::vector<UUID> ordered;
+            ordered.reserve(children.size());
+            size_t user = 0, inherited = slots.size();
+            while (ordered.size() < children.size())
+                if (user < slots.size() && (ordered.size() >= slots[user] || inherited == children.size()))
+                    ordered.push_back(children[user++]);
+                else
+                    ordered.push_back(children[inherited++]);
+            children.swap(ordered);
+        }
+        if (instance.Definition && !ApplyPrefabRows(root))
+        {
+            m_ReconcilingPrefab = false;
+            return false;
+        }
         DirtyBounds(root);
         for (auto entity : entities)
             if (entity)
@@ -1047,7 +1103,8 @@ namespace Kans
                     if (!desired.count(id))
                         DirtySubtree(GetEntityByUUID(id));
             }
-        instance.Nodes = std::move(states);
+        if (!instance.Definition)
+            instance.Nodes = std::move(states);
         instance.LegacyPending.reset();
         PruneEmptyOverrides(instance.Overrides);
         instance.AppliedOverrides = instance.Overrides;
@@ -1064,7 +1121,11 @@ namespace Kans
                 if (Entity parent = GetEntityByUUID(PrefabEntityUUID(attachment.Instance, attachment.NodeKey)))
                 {
                     if (GetParent(child) != parent)
+                    {
+                        m_ReconcilingPrefab = child.HasComponent<PrefabOwnedComponent>();
                         SetParent(child, parent, {}, false);
+                        m_ReconcilingPrefab = false;
+                    }
                 }
                 else if (auto pending = PendingPrefabParent(attachment); pending && pending != root)
                 {
@@ -1137,15 +1198,52 @@ namespace Kans
                 }
                 if (m_PrefabAssets && instance.Prefab.IsValid())
                 {
-                    auto status = m_PrefabAssets->Request<PrefabAsset>(instance.Prefab);
-                    if (!status.IsReady())
+                    if (!instance.Source && !instance.Authored)
                     {
-                        TrackPrefabAssets(root);
-                        if (m_PrefabAssets->HandlesDamage(status.Error))
-                            m_PendingPrefabs.erase(handle);
-                        continue;
+                        auto registry = m_PrefabAssets->GetRegistry();
+                        if (auto record = registry->Find(instance.Prefab, m_PrefabAssets->GetTarget()))
+                            instance.Authored = record->Metadata.Type == AssetType::Prefab;
                     }
-                    instance.Source = status.Asset;
+                    if (instance.Authored)
+                    {
+                        auto status = m_PrefabAssets->Request<AuthoredPrefabAsset>(instance.Prefab);
+                        if (!status.IsReady())
+                        {
+                            TrackPrefabAssets(root);
+                            const bool absent =
+                                !m_PrefabAssets->GetRegistry()->Find(instance.Prefab, m_PrefabAssets->GetTarget());
+                            if (absent || status.Error)
+                            {
+                                if (!instance.Missing && Log::GetCoreLogger())
+                                    CORE_WARN("Could not load prefab {}: {}",
+                                              instance.Prefab.ToString(),
+                                              status.Error ? status.Error->Message : "File is missing");
+                                instance.Missing = true;
+                            }
+                            if (status.Error)
+                            {
+                                m_LoadRequests.Items.erase({instance.Prefab, AssetType::Prefab});
+                                m_PendingPrefabs.erase(handle);
+                            }
+                            continue;
+                        }
+                        instance.Missing    = false;
+                        instance.Definition = status.Asset;
+                        instance.Source     = status.Asset->GetData().Hierarchy;
+                    }
+                    else
+                    {
+                        auto status = m_PrefabAssets->Request<PrefabAsset>(instance.Prefab);
+                        if (!status.IsReady())
+                        {
+                            TrackPrefabAssets(root);
+                            if (m_PrefabAssets->HandlesDamage(status.Error))
+                                m_PendingPrefabs.erase(handle);
+                            continue;
+                        }
+                        instance.Definition.reset();
+                        instance.Source = status.Asset;
+                    }
                 }
                 TrackPrefabAssets(root);
                 if (ExpandPrefab(root))
@@ -1198,6 +1296,14 @@ namespace Kans
         CapturePrefabOverrides();
         auto&      instance = root.GetComponent<PrefabInstanceComponent>();
         const auto state    = instance.Nodes.find(key);
+        if (instance.Definition && state != instance.Nodes.end())
+        {
+            auto part = key == "@" ? root : GetEntityByUUID(PrefabEntityUUID(root.GetUUID(), key));
+            if (part)
+                part.SetComponent(transform);
+            CapturePrefabOverrides();
+            return;
+        }
         if (state != instance.Nodes.end() && Same(state->second.BaseTransform, transform))
             instance.Overrides[key].LocalTransform.reset();
         else
@@ -1217,6 +1323,18 @@ namespace Kans
         const auto state    = instance.Nodes.find(key);
         const bool reset    = !material.IsValid() || (state != instance.Nodes.end() &&
                                                       material == Material(state->second.BaseMesh.Materials, slot));
+        if (instance.Definition && state != instance.Nodes.end())
+        {
+            auto part = key == "@" ? root : GetEntityByUUID(PrefabEntityUUID(root.GetUUID(), key));
+            if (part && part.HasComponent<MeshComponent>() && slot < 65536)
+                part.PatchComponent<MeshComponent>([&](auto& mesh) {
+                    if (mesh.Materials.size() <= slot)
+                        mesh.Materials.resize(slot + 1);
+                    mesh.Materials[slot] = reset ? Material(state->second.BaseMesh.Materials, slot) : material;
+                });
+            CapturePrefabOverrides();
+            return;
+        }
         if (reset)
             instance.Overrides[key].Materials.erase(slot);
         else

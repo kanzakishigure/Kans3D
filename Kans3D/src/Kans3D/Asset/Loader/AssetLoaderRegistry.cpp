@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
 #include "AssetLoaderRegistry.h"
 #include "Kans3D/Animation/Retarget.h"
 #include "Kans3D/Asset/Runtime/AudioClipData.h"
@@ -114,6 +115,7 @@ namespace Kans
         registry.m_Decoders.emplace(AudioClipAsset::GetStaticType(), Decode<AudioClipAsset>);
         registry.m_Decoders.emplace(VideoClipAsset::GetStaticType(), Decode<VideoClipAsset>);
         registry.m_Decoders.emplace(UIAsset::GetStaticType(), Decode<UIAsset>);
+        registry.m_Decoders.emplace(AuthoredPrefabAsset::GetStaticType(), Decode<AuthoredPrefabAsset>);
         registry.m_Decoders.emplace(StringTableAsset::GetStaticType(), Decode<StringTableAsset>);
         registry.m_Decoders.emplace(UIStyle::GetStaticType(), Decode<UIStyle>);
         registry.m_Decoders.emplace(RagdollAsset::GetStaticType(), Decode<RagdollAsset>);

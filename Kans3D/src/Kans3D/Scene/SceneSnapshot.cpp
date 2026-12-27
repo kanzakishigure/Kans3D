@@ -217,6 +217,12 @@ namespace Kans
 
     bool operator==(const EntitySnapshot& a, const EntitySnapshot& b)
     {
+        // The rest of an authored root is a projection of its current product.
+        // Retain it for recovery, but compare only placement and persisted changes.
+        if (a.Prefab && b.Prefab && a.Prefab->Authored && b.Prefab->Authored)
+            return a.ID == b.ID && a.Transform.Position == b.Transform.Position &&
+                   a.Transform.Rotation == b.Transform.Rotation && Same(a.Relationship,b.Relationship) &&
+                   Same(a.PrefabParent,b.PrefabParent) && Same(a.Prefab,b.Prefab);
         return a.PluginComponents == b.PluginComponents && a.ID == b.ID && a.Tag == b.Tag &&
                Same(a.Transform, b.Transform) && Same(a.Relationship, b.Relationship) && Same(a.Camera, b.Camera) &&
                Same(a.Sprite, b.Sprite) && Same(a.Text, b.Text) && Same(a.UIScreen, b.UIScreen) &&

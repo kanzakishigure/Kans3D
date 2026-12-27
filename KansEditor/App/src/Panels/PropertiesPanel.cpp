@@ -136,7 +136,7 @@ namespace Kans
         label.copy(name, sizeof(name) - 1);
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::InputText("##Name", name, sizeof(name), key ? ImGuiInputTextFlags_ReadOnly : 0) && !key)
-            tag = name;
+            entity.PatchComponent<TagComponent>([&](auto& value) { value.Tag = name; });
         if (key && ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", tag.c_str());
         // With several entities selected, Properties edits the primary one (the last clicked).

@@ -594,6 +594,8 @@ namespace Kans
         bool                                          m_BatchingPrefabNodes = false;
         Entity CreateEntityInHierarchy(UUID uuid, const std::string& name, Entity parent);
         bool   ExpandPrefab(Entity root);
+        bool   ApplyPrefabRows(Entity root);
+        void   CapturePrefabRow(Entity root, Entity part, const std::string& key);
         friend class Vfx::VfxWorld;
         std::unique_ptr<Vfx::VfxWorld> m_VfxWorld;
         entt::registry                 m_Registry;

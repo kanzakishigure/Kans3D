@@ -50,6 +50,7 @@ namespace Kans
         GeometryCache               = 35,
         UIStyle                     = 36,
         StringTable                 = 37,
+        Prefab                      = 38,
         Count
     };
 
@@ -92,7 +93,8 @@ namespace Kans
                                                 "RetargetProfile",
                                                 "GeometryCache",
                                                 "UIStyle",
-                                                "StringTable"};
+                                                "StringTable",
+                                                "Prefab"};
         static_assert(std::size(names) == size_t(AssetType::Count));
         const auto                   index   = static_cast<size_t>(type);
         return index < std::size(names) ? names[index] : "Unknown";

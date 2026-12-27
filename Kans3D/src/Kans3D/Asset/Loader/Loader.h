@@ -144,6 +144,13 @@ namespace Kans
     public:
         std::variant<Ref<UIAsset>, AssetError> Load(const AssetLoadContext&) const;
     };
+    class AuthoredPrefabAsset;
+    template<>
+    class Loader<AuthoredPrefabAsset>
+    {
+    public:
+        std::variant<Ref<AuthoredPrefabAsset>, AssetError> Load(const AssetLoadContext&) const;
+    };
     class StringTableAsset;
     template<>
     class Loader<StringTableAsset>

@@ -20,6 +20,7 @@
 #include "ComponentRegistry.h"
 #include "SceneSnapshot.h"
 #include "SceneAssetReferences.h"
+#include "AuthoredPrefab.h"
 #include "Entity.h"
 namespace Kans
 {
@@ -1739,6 +1740,18 @@ namespace Kans
                 YAML::Node item;
                 item["Node"]    = key;
                 item["Removed"] = change.Removed;
+                for (const auto& field : change.Fields)
+                {
+                    YAML::Node edit;
+                    edit["Path"] = field.Path;
+                    if (field.Value.empty())
+                        edit["Erase"] = true;
+                    else
+                        edit["Value"] = YAML::Load(field.Value);
+                    if (field.Added)
+                        edit["Added"] = true;
+                    item["Fields"].push_back(edit);
+                }
                 if (change.Components)
                     item["Components"] = EncodePartComponents(*change.Components, scratch);
                 if (!change.RemovedComponents.empty())
@@ -1833,6 +1846,8 @@ namespace Kans
         YAML::Node EncodePrefab(const PrefabInstanceComponent& prefab, Ref<Scene>& scratch)
         {
             YAML::Node value;
+            if (prefab.Authored)
+                value["Kind"] = "Authored";
             value["Prefab"]    = IdentityText(prefab.Prefab);
             value["DrawOrder"] = prefab.SubmissionOrder;
             if (prefab.SceneryMobility == Mobility::Static)
@@ -1850,7 +1865,7 @@ namespace Kans
             {
                 Keys(item,
                      {"Node",
-                      "Removed", "Components", "RemovedComponents", "RemovedScripts", "Nested",
+                      "Removed", "Fields", "Components", "RemovedComponents", "RemovedScripts", "Nested",
                       "Transform",
                       "Materials",
                       "RenderCustomDepth",
@@ -1890,6 +1905,27 @@ namespace Kans
                 const auto key = Text(item["Node"]);
                 Require(!key.empty() && !result.count(key), "Duplicate/empty prefab override key");
                 auto& change = result[key];
+                if (const YAML::Node edits = item["Fields"])
+                {
+                    Require(edits.IsSequence() && edits.size() <= 65536, "Invalid prefab field list");
+                    std::set<std::vector<std::string>> seen;
+                    for (const YAML::Node edit : edits)
+                    {
+                        Keys(edit, {"Path", "Value", "Erase", "Added"});
+                        auto path = edit["Path"].as<std::vector<std::string>>();
+                        Require(!path.empty() && path.size() <= 256 && seen.insert(path).second,
+                                "Repeated or invalid prefab field path");
+                        const bool erase = edit["Erase"].as<bool>(false);
+                        const bool added = edit["Added"].as<bool>(false);
+                        Require(erase != bool(edit["Value"]) && !(erase && added), "Invalid prefab edit");
+                        Require(path.front() != "Entity" && path.front() != "Parent" &&
+                                    path.front() != "PrefabInstanceComponent" &&
+                                    path.front() != "PrefabOwnedComponent" && path.front() != "PrefabParent",
+                                "Cannot change prefab ownership");
+                        change.Fields.push_back(
+                            {std::move(path), erase ? std::string() : YAML::Dump(edit["Value"]), added});
+                    }
+                }
                 if (item["Components"])
                     change.Components = decodePart(item["Components"]);
                 if (item["RemovedComponents"])
@@ -2055,10 +2091,16 @@ namespace Kans
         }
         PrefabInstanceComponent DecodePrefab(const YAML::Node& value, const PartDecoder& decodePart)
         {
-            Keys(value, {"Prefab", "DrawOrder", "Overrides", "LegacyPending", "SceneryMobility"});
+            Keys(value, {"Kind", "Prefab", "DrawOrder", "Overrides", "LegacyPending", "SceneryMobility"});
             PrefabInstanceComponent prefab;
             prefab.Prefab    = Identity(value["Prefab"]);
             prefab.SceneryMobility = DecodeMobility(value["SceneryMobility"]);
+            if (value["Kind"])
+            {
+                const auto kind = Text(value["Kind"]);
+                Require(kind == "Model" || kind == "Authored", "Unknown prefab kind");
+                prefab.Authored = kind == "Authored";
+            }
             prefab.SubmissionOrder = UInt(value["DrawOrder"]);
             Require(prefab.SubmissionOrder < UINT64_MAX, "Invalid prefab draw order");
             prefab.Overrides = DecodeOverrides(value["Overrides"], 0, decodePart);
@@ -2992,7 +3034,11 @@ namespace Kans
         std::function<void(Entity)> write   = [&](Entity entity) {
             if (includeGenerated || !entity.HasComponent<PrefabOwnedComponent>())
             {
-                root["Entities"].push_back(EncodeEntity(entity, scratch));
+                auto row = EncodeEntity(entity, scratch);
+                if (!includeGenerated && entity.HasComponent<PrefabInstanceComponent>() &&
+                    entity.GetComponent<PrefabInstanceComponent>().Authored)
+                    row.reset(PrefabPlacement(row));
+                root["Entities"].push_back(row);
                 ++encoded;
             }
             for (Entity child : scene.GetChildren(entity))
@@ -4082,7 +4128,7 @@ namespace Kans
             candidate->m_ReconcilingPrefab = false;
             if (!clipboard)
                 candidate->UpdatePrefabs();
-            if (renumbered)
+            if (renumbered && !clipboard && Log::GetCoreLogger())
                 CORE_WARN("Renumbered {0} prefab submission orders in scene {1}", renumbered, candidate->GetName());
             return candidate;
         }

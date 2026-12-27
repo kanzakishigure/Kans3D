@@ -59,6 +59,7 @@ namespace Kans::Browser
             {".ttc", AssetKind::Font},
             {".otc", AssetKind::Font},
             {".kui", AssetKind::UI},
+            {".prefab", AssetKind::Prefab},
             {".kstrings", AssetKind::StringTable},
             {".kuistyle", AssetKind::UIStyle},
             {".timeline", AssetKind::Timeline},
@@ -117,6 +118,8 @@ namespace Kans::Browser
                 return "VFX";
             case AssetKind::Font:
                 return "Font";
+            case AssetKind::Prefab:
+                return "Prefab";
             case AssetKind::StringTable:
                 return "String Table";
             case AssetKind::UIStyle:

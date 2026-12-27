@@ -698,6 +698,7 @@ namespace Kans::Benchmark
                 const auto source = project.GetSourceAssetDatabase().FindByID(id.GetSourceID());
                 const auto product = registry->Find(id, EditorAssetTarget);
                 if (source.Exists && (!product || product->Metadata.Type == AssetType::Model ||
+                                      product->Metadata.Type == AssetType::Prefab ||
                                       product->Metadata.Type == AssetType::StaticMesh))
                     pending.insert(id.GetSourceID());
             }

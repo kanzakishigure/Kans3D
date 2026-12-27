@@ -383,8 +383,20 @@ namespace Kans
     };
 
     struct EntitySnapshot;
+    struct PrefabField
+    {
+        std::vector<std::string> Path;
+        std::string Value; // YAML, empty for deletion.
+        bool Added = false;
+        bool operator==(const PrefabField& other) const
+        {
+            return Path == other.Path && Value == other.Value && Added == other.Added;
+        }
+    };
+
     struct PrefabNodeOverride
     {
+        std::vector<PrefabField> Fields;
         // Immutable so history and live instances can share sparse edits safely.
         std::shared_ptr<const EntitySnapshot> Components;
         std::vector<std::string> RemovedComponents;
@@ -429,7 +441,7 @@ namespace Kans
         std::optional<MeshDeformation> Deformation;
         bool                                        Empty() const
         {
-            return !Components && RemovedComponents.empty() && Nested.empty() &&
+            return Fields.empty() && !Components && RemovedComponents.empty() && Nested.empty() &&
                    !LocalTransform && Materials.empty() && !Removed && !RenderCustomDepth && !CustomStencil &&
                    !Deformation && !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
                    !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
@@ -441,11 +453,13 @@ namespace Kans
     };
     struct PrefabNodeState
     {
+        std::shared_ptr<const struct PrefabRows> Rows;
         TransformComponent BaseTransform, AppliedTransform;
         MeshComponent      BaseMesh, AppliedMesh;
         ScriptComponent    BaseScripts;
         std::shared_ptr<const EntitySnapshot> BaseComponents;
     };
+    class AuthoredPrefabAsset;
     struct PrefabInstanceComponent
     {
         AssetID                                   Prefab;
@@ -454,6 +468,9 @@ namespace Kans
         std::map<std::string, PrefabNodeOverride> Overrides;
         std::optional<ProductModelComponent>      LegacyPending;
         // Runtime state; serializers omit it, snapshots use it to rebuild atomically.
+        bool                                      Authored = false;
+        bool                                      Missing = false;
+        Ref<const AuthoredPrefabAsset>            Definition;
         Ref<const PrefabAsset>                    Source;
         AssetID                                   GeneratedAnimatorSkeleton;
         std::map<std::string, PrefabNodeState>    Nodes;

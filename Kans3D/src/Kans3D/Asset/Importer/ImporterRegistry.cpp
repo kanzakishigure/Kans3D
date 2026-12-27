@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
 #include "ImporterRegistry.h"
 #include <algorithm>
 #include "Kans3D/Animation/Import/ActionImporter.h"
@@ -148,6 +149,7 @@ namespace Kans
                 {"TimelineImporter", {{".timeline"}, std::make_shared<TimelineImporter>()}},
                 {"ExpressionImporter", {{".expression"}, std::make_shared<ExpressionImporter>()}},
                 {"UIImporter", {{".kui"}, std::make_shared<UIImporter>()}},
+                {"PrefabImporter", {{".prefab"}, std::make_shared<PrefabImporter>()}},
                 {"StringTableImporter", {{".kstrings"}, std::make_shared<StringTableImporter>()}},
                 {"UIStyleImporter", {{".kuistyle"}, std::make_shared<UIStyleImporter>()}},
                 {"FontImporter", {{".ttf", ".otf", ".ttc", ".otc"}, std::make_shared<FontImporter>()}},

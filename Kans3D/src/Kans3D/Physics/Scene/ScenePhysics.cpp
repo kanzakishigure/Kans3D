@@ -45,7 +45,9 @@ namespace Kans
     void Scene::OnPhysicsPrefabChanged(entt::registry&, entt::entity handle)
     {
         if (!m_SuppressNotifications && !m_PhysicsWritingTransforms && !m_ReconcilingPrefab &&
-            m_Registry.all_of<PrefabOwnedComponent>(handle))
+            (m_Registry.all_of<PrefabOwnedComponent>(handle) ||
+             (m_Registry.all_of<PrefabInstanceComponent>(handle) &&
+              m_Registry.get<PrefabInstanceComponent>(handle).Authored)))
             m_CapturePrefabNodes.insert(handle);
     }
     void Scene::OnPhysicsJointRemoved(entt::registry&, entt::entity handle)

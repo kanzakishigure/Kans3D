@@ -122,6 +122,7 @@ namespace Kans
         // Plugin persistence also supplies snapshots and undo. Text is owned, deterministic YAML or JSON.
         std::function<std::string(Entity)>              Serialize;
         std::function<void(Entity, const std::string&)> Deserialize;
+        std::function<void(Entity, const std::function<uint64_t(uint64_t)>&)> RemapEntities;
         std::type_index                                 Type = typeid(void);
         std::string                                     Name;
         const char*                                     Icon = nullptr;

@@ -888,7 +888,7 @@ namespace Kans
         if (!m_Renaming)
             return;
         if (Entity entity = m_Scene->GetEntityByUUID(m_Renaming); entity && m_RenameBuffer[0])
-            entity.GetComponent<TagComponent>().Tag = m_RenameBuffer.data();
+            entity.PatchComponent<TagComponent>([&](auto& value) { value.Tag = m_RenameBuffer.data(); });
         m_Renaming = 0;
     }
 
