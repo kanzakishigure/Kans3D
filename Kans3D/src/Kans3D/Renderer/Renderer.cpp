@@ -9,20 +9,21 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
-#include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/RHI/DeviceLost.h"
+#include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/Renderer/2D/SpriteBatch.h"
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/2D/UIRenderer.h"
 #include "Kans3D/Renderer/Passes/AutoExposurePass.h"
+#include "Kans3D/Renderer/Passes/Fsr3Upscaler.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/SceneShaders.h"
 #include "Features/ParticleRenderFeature.h"
 #include "Lighting/ShadowMaps.h"
 #include "MeshLodSettings.h"
+#include "RayTracing/RayTracingScene.h"
 #include "RenderFeature.h"
 #include "RenderFrame.h"
-#include "RayTracing/RayTracingScene.h"
 #include "RenderPipeline.h"
 #include "Resource/MeshFactory.h"
 namespace Kans
@@ -770,8 +771,12 @@ namespace Kans
             view.EffectiveAA = EffectiveAntiAliasing(requestedAA, supportedAA);
             // FSR3 reconstructs perspective depth. Resolve parallel projections at native size.
             if (view.EffectiveAA == AntiAliasing::TAA &&
-                view.Scene.sceneCamera.camera.GetProjectionMatrix()[2][3] == 0.f)
-                view.EffectiveAA = AntiAliasing::FXAA;
+                (view.Scene.sceneCamera.camera.GetProjectionMatrix()[2][3] == 0.f ||
+                 (!target.GetFsr3Upscaler() && !Fsr3Upscaler::Supported(*m_Device))))
+            {
+                view.EffectiveAA    = AntiAliasing::FXAA;
+                view.TemporalJitter = false;
+            }
             frame.Samples    = AntiAliasingSamples(view.EffectiveAA);
             // Upscaling is meaningful only for TAA; every other AA mode ignores this camera/view setting.
             float ratio = view.EffectiveAA == AntiAliasing::TAA ?

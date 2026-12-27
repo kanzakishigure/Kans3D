@@ -164,14 +164,15 @@ namespace Kans
             const bool minimized = m_Minimized ||
                 (m_Specification.Player &&
                  glfwGetWindowAttrib(static_cast<GLFWwindow*>(m_Window->GetNativeWindow()), GLFW_ICONIFIED));
-            if (minimized)
+            const bool visible = ImGuiLayer::ShouldRunFrame(!minimized);
+            if (!visible)
             {
                 for (Layer* layer : m_LayerStack)
                     layer->OnMinimized();
                 std::this_thread::sleep_for(std::chrono::milliseconds(8));
             }
             RunApplicationFrame(
-                !minimized,
+                visible,
                 [&] {
                     for (auto& [layer, state] : m_LayerFailures)
                         state.Failure = {};

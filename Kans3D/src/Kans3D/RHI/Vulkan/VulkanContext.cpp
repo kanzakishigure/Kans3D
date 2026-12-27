@@ -329,7 +329,9 @@ namespace Kans::RenderHardware::VulkanDetail
             graphics.fragmentStoresAndAtomics          = supportedFeatures.fragmentStoresAndAtomics;
             graphics.multiDrawIndirect                 = supportedFeatures.multiDrawIndirect;
             graphics.drawIndirectFirstInstance         = supportedFeatures.drawIndirectFirstInstance;
-            graphics.shaderStorageImageExtendedFormats = supportedFeatures.shaderStorageImageExtendedFormats;
+            ExtendedStorageFormats =
+                supportedFeatures.shaderStorageImageExtendedFormats && !Options.DisableExtendedStorageFormats;
+            graphics.shaderStorageImageExtendedFormats    = ExtendedStorageFormats;
             graphics.shaderStorageImageReadWithoutFormat  = supportedFeatures.shaderStorageImageReadWithoutFormat;
             graphics.shaderStorageImageWriteWithoutFormat = supportedFeatures.shaderStorageImageWriteWithoutFormat;
             VkPhysicalDeviceVulkan12Features f12 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};

@@ -26,6 +26,7 @@ namespace Kans
         void Clear();
         void Want(AssetID id, float projectedPixels, float uvSpan);
         Ref<Texture2D>        Get(AssetID id) const;
+        bool                  Replacing(AssetID id) const;
         TextureStreamingStats GetStats() const;
 
     private:
@@ -35,7 +36,7 @@ namespace Kans
             Ref<const TextureAsset>  Source;
             std::optional<TextureData> Decoded;
             const TextureData&         Data() const { return Decoded ? *Decoded : Source->GetData(); }
-            Ref<Texture2D>           Texture;
+            Ref<Texture2D>             Texture, Previous;
             Image                    Upload;
             uint32_t                 Tail = 0, First = 0, UploadFirst = 0, UploadMip = 0, FinestWanted = 0;
             size_t                   UploadedBlocks = 0;

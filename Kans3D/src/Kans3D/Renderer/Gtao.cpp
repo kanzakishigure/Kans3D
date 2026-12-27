@@ -49,10 +49,13 @@ namespace Kans
             d.PixelFormat = format;
             d.Usage       = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::Storage |
                             RenderHardware::TextureUsage::CopySource;
-            state.AOFiltered.reset();
-            state.AORaw = device->CreateTexture(d);
-            for (auto& image : state.AOHistory)
+            auto                      raw = device->CreateTexture(d);
+            decltype(state.AOHistory) history;
+            for (auto& image : history)
                 image = device->CreateTexture(d);
+            state.AOFiltered.reset();
+            state.AORaw = std::move(raw);
+            std::swap(state.AOHistory, history);
             state.AOValid = false;
         }
         if (!state.AOSampler)

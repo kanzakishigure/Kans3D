@@ -104,12 +104,9 @@ namespace Kans
             return text;
         }
 
-        std::string SettingsKey(const CaptureDisplaySettings& s)
+        auto SettingsKey(const CaptureDisplaySettings& s)
         {
-            char text[160];
-            std::snprintf(text, sizeof(text), "%u|%d|%.3f|%.4f|%.4f|%d|%d", unsigned(s.ChannelMask), s.Solo, s.Exposure,
-                          s.RangeMin, s.RangeMax, int(s.SRGB), int(s.LinearDepth));
-            return text;
+            return std::tie(s.ChannelMask, s.Solo, s.Exposure, s.RangeMin, s.RangeMax, s.SRGB, s.LinearDepth);
         }
 
         float ThumbnailHeight(const CompiledGraphResource& resource)
@@ -119,6 +116,17 @@ namespace Kans
         }
         float VersionHeight(const CompiledGraphResource& resource) { return 40.0f + ThumbnailHeight(resource) + 6.0f; }
     } // namespace
+
+    void FrameGraphPanel::SetClient(ViewportClient* client)
+    {
+        if (client != m_Client)
+        {
+            ResetProbe();
+            m_DisplayCache.clear();
+            m_Captures.reset();
+            m_Client = client;
+        }
+    }
 
     GraphCaptureSettings FrameGraphPanel::CaptureSettings() const
     {
@@ -275,13 +283,14 @@ namespace Kans
     {
         if (!image.Texture || !image.Unavailable.empty() || !m_Client)
             return 0;
-        auto&      cached = m_DisplayCache[{image.Selection.Pass, image.Selection.Resource, image.FullResolution,
-                                            SettingsKey(settings)}];
-        auto       capture = m_Client->GetGraphCapture();
-        if (!cached.Texture || cached.Frame != image.Frame)
+        auto& cached = m_DisplayCache[{image.Selection.Pass, image.Selection.Resource, image.FullResolution}];
+        if (!cached.Texture || cached.Frame != image.Frame || cached.Source.lock() != image.Texture ||
+            SettingsKey(cached.Settings) != SettingsKey(settings))
         {
-            cached.Texture = capture->Display(image, settings);
-            cached.Frame   = image.Frame;
+            cached.Texture  = m_Client->GetGraphCapture()->Display(image, settings);
+            cached.Source   = image.Texture;
+            cached.Settings = settings;
+            cached.Frame    = image.Frame;
         }
         return cached.Texture ? m_Client->GetRenderer()->GetDevice()->GetImGuiTextureID(cached.Texture) : 0;
     }
@@ -472,7 +481,7 @@ namespace Kans
                     if (const auto* image = m_Captures->Find({node.Writer, resource.ID, {0, 0}}))
                         id = Display(*image, ThumbnailSettings(resource));
                 if (id)
-                    draw->AddImage(static_cast<ImTextureID>(id), imageMin, imageMax, {0, 0}, {1, 1});
+                    draw->AddImage(static_cast<ImTextureID>(id), imageMin, imageMax, {0, 1}, {1, 0});
                 else
                     draw->AddRectFilled(imageMin, imageMax, IM_COL32(35, 35, 38, 255));
                 draw->AddRect(imageMin, imageMax, IM_COL32(70, 70, 80, 255));
@@ -500,11 +509,13 @@ namespace Kans
                         m_SelectedResource = m_Resources.at(node.Resource).ID;
                         m_SelectedPass     = node.Writer;
                     }
-            m_Probe.reset();
-            m_ProbeResult.reset();
+            ResetProbe();
         }
         else if (hovered && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && !ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+        {
+            ResetProbe();
             m_SelectedPass = m_SelectedResource = m_SelectedVersion = 0;
+        }
     }
 
     void FrameGraphPanel::DrawInspector()
@@ -545,7 +556,10 @@ namespace Kans
                         ImGui::PushID(int(use.Texture));
                         if (ImGui::Selectable((r.Name + "  (" + AccessName(use.Access) + ")").c_str(),
                                               r.ID == m_SelectedResource))
+                        {
+                            ResetProbe();
                             m_SelectedResource = r.ID;
+                        }
                         ImGui::PopID();
                     }
                 ImGui::TreePop();
@@ -595,6 +609,53 @@ namespace Kans
         }
     }
 
+    void FrameGraphPanel::SetRange(float lower, float upper)
+    {
+        m_InvalidRange = !std::isfinite(lower) || !std::isfinite(upper) || !(lower < upper);
+        if (m_InvalidRange)
+            return;
+        m_Display.RangeMin = lower;
+        m_Display.RangeMax = upper;
+    }
+
+    void FrameGraphPanel::ResetProbe()
+    {
+        if (m_Probe)
+            if (auto owner = m_ProbeOwner.lock())
+                owner->CancelPixel(*m_Probe);
+        m_Probe.reset();
+        m_ProbeOwner.reset();
+        m_ProbeResult.reset();
+    }
+
+    void FrameGraphPanel::UpdateProbe(const CapturedImage& image, std::optional<glm::uvec2> pixel)
+    {
+        auto capture = m_Client->GetGraphCapture();
+        if (m_ProbeOwner.lock() != capture)
+            ResetProbe();
+        if (m_Probe)
+            if (auto result = capture->PollPixel(*m_Probe))
+            {
+                m_ProbeResult = std::move(result);
+                m_Probe.reset();
+            }
+        if (m_ProbeResult)
+        {
+            const auto& selection = m_ProbeResult->Selection;
+            if (selection.Pass != image.Selection.Pass || selection.Resource != image.Selection.Resource ||
+                selection.Subresource.Mip != image.Selection.Subresource.Mip ||
+                selection.Subresource.Face != image.Selection.Subresource.Face ||
+                (pixel && m_ProbeResult->Pixel != *pixel))
+                m_ProbeResult.reset();
+        }
+        // Let a live readback finish even when a newer frame is already on screen.
+        if (pixel && !m_Probe && (!m_ProbeResult || m_ProbeResult->Frame != image.Frame))
+        {
+            m_ProbeOwner = capture;
+            m_Probe      = capture->RequestPixel(image, *pixel);
+        }
+    }
+
     void FrameGraphPanel::DrawImageInspector(const CompiledGraphPass& pass, const CompiledGraphResource& resource)
     {
         if (resource.IsBuffer)
@@ -623,21 +684,38 @@ namespace Kans
             m_Display.Solo = index - 1;
         ImGui::SetNextItemWidth(160);
         ImGui::SliderFloat("Exposure", &m_Display.Exposure, -10.0f, 10.0f, "%.1f stops");
+        ImGui::TextUnformatted("Range");
+        ImGui::SameLine();
         ImGui::SetNextItemWidth(160);
-        ImGui::DragFloatRange2("Range", &m_Display.RangeMin, &m_Display.RangeMax, 0.01f, -100.0f, 1000.0f);
+        float lower = m_Display.RangeMin, upper = m_Display.RangeMax;
+        if (ImGui::DragFloatRange2("##Range", &lower, &upper, 0.01f, -100.0f, 1000.0f))
+            SetRange(lower, upper);
         ImGui::Checkbox("sRGB", &m_Display.SRGB);
         if (depth)
         {
             ImGui::SameLine();
-            ImGui::Checkbox("Linear depth", &m_Display.LinearDepth);
+            if (ImGui::Checkbox("Linear depth", &m_Display.LinearDepth) && m_Display.LinearDepth)
+                SetRange(m_Display.RangeMin, m_DepthFar);
             if (m_Display.LinearDepth)
             {
+                ImGui::TextUnformatted("Far (m)");
+                ImGui::SameLine();
                 ImGui::SetNextItemWidth(120);
-                ImGui::DragFloat("Far (m)", &m_DepthFar, 0.5f, 0.1f, 10000.0f);
-                m_Display.RangeMax = m_DepthFar;
+                float distance = m_Display.RangeMax;
+                if (ImGui::DragFloat("##Far", &distance, 0.5f, 0.1f, 10000.0f, "%.1f", ImGuiSliderFlags_AlwaysClamp))
+                {
+                    SetRange(m_Display.RangeMin, distance);
+                    if (!m_InvalidRange)
+                        m_DepthFar = distance;
+                }
             }
         }
-        if (d.MipLevels > 1 || d.ArrayLayers > 1)
+        if (m_InvalidRange)
+            ImGui::TextDisabled("Keep the lower value below the upper value.");
+        const auto layers = d.Dimension == RenderHardware::TextureDimension::Cube ? 6u : d.ArrayLayers;
+        m_Mip             = std::min(m_Mip, d.MipLevels - 1);
+        m_Face            = std::min(m_Face, layers - 1);
+        if (d.MipLevels > 1 || layers > 1)
         {
             int mip = int(m_Mip), face = int(m_Face);
             ImGui::SetNextItemWidth(100);
@@ -645,11 +723,12 @@ namespace Kans
                 m_Mip = uint32_t(mip);
             ImGui::SameLine();
             ImGui::SetNextItemWidth(100);
-            if (ImGui::SliderInt("Layer", &face, 0, int(d.ArrayLayers) - 1))
+            if (ImGui::SliderInt("Layer", &face, 0, int(layers) - 1))
                 m_Face = uint32_t(face);
         }
         if (ImGui::SmallButton("Reset view"))
         {
+            m_InvalidRange = false;
             m_Display = {};
             if (depth)
             {
@@ -679,25 +758,17 @@ namespace Kans
         const float  scale  = width / float(std::max(1u, image->Texture->GetDesc().Width));
         const ImVec2 extent = {width, float(image->Texture->GetDesc().Height) * scale};
         const ImVec2 at     = ImGui::GetCursorScreenPos();
-        ImGui::Image(static_cast<ImTextureID>(id), extent);
+        ImGui::Image(static_cast<ImTextureID>(id), extent, {0, 1}, {1, 0});
         // Pixel probe: the stored value under the cursor, read back without stalling.
         if (ImGui::IsItemHovered())
         {
             const ImVec2     mouse = ImGui::GetIO().MousePos;
             const glm::uvec2 pixel(uint32_t(std::clamp((mouse.x - at.x) / scale, 0.0f, float(image->Texture->GetDesc().Width - 1))),
                                    uint32_t(std::clamp((mouse.y - at.y) / scale, 0.0f, float(image->Texture->GetDesc().Height - 1))));
-            if (!m_Probe && pixel != m_ProbePixel)
-            {
-                m_Probe      = m_Client->GetGraphCapture()->RequestPixel(*image, pixel);
-                m_ProbePixel = pixel;
-            }
+            UpdateProbe(*image, pixel);
         }
-        if (m_Probe)
-            if (auto result = m_Client->GetGraphCapture()->PollPixel(*m_Probe))
-            {
-                m_ProbeResult = std::move(result);
-                m_Probe.reset();
-            }
+        else
+            UpdateProbe(*image, std::nullopt);
         if (m_ProbeResult)
         {
             const auto& v = m_ProbeResult->Value;

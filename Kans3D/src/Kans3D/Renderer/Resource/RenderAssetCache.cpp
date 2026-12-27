@@ -802,8 +802,7 @@ namespace Kans
         auto status         = m_Assets.Request<T>(id);
         if (status.State == AssetLoadState::Ready && status.Asset != entry.Source)
         {
-            entry.Source = status.Asset;
-            auto built   = [&] {
+            auto built = [&] {
                 if constexpr (std::is_invocable_v<Build, const Ref<const T>&>)
                     return build(status.Asset);
                 else
@@ -814,6 +813,7 @@ namespace Kans
             else
             {
                 entry.Value = CreateScope<Resource>(std::get<Resource>(std::move(built)));
+                entry.Source = status.Asset;
                 entry.ReportedError.reset();
             }
         }
@@ -1307,12 +1307,12 @@ namespace Kans
 
     Ref<Texture2D> RenderAssetCache::GetTexture(AssetID id, bool projectedDemand)
     {
-        auto* texture = Resolve(m_Textures, id, [&](const TextureAsset& asset) {
+        auto* texture = Resolve(m_Textures, id, [&](const Ref<const TextureAsset>& source) {
             KANS_PROFILE_SCOPE("Complete and upload texture asset");
+            const auto&                              asset = *source;
             std::variant<Ref<Texture2D>, AssetError> uploaded;
             if (asset.GetData().RenderTexture)
             {
-                m_TextureStreaming.Remove(id);
                 const auto& spec = *asset.GetData().RenderTexture;
                 using namespace RenderHardware;
                 TextureDesc desc;
@@ -1339,6 +1339,7 @@ namespace Kans
                 if (desc.MipLevels > 1)
                     commands->GenerateMips(image);
                 device->Submit(commands);
+                m_TextureStreaming.Remove(id);
                 m_RenderTextures.erase(id);
                 m_VideoTextures.erase(id);
                 uploaded = texture;
@@ -1347,12 +1348,11 @@ namespace Kans
             {
                 try
                 {
-                    m_TextureStreaming.Load(m_Textures.at(id).Source, GetDevice());
+                    m_TextureStreaming.Load(source, GetDevice());
                     uploaded = Ref<Texture2D>();
                 }
                 catch (const std::exception& error)
                 {
-                    m_TextureStreaming.Remove(id);
                     uploaded = AssetError {AssetErrorCode::InvalidData, error.what()};
                 }
             }
@@ -1360,6 +1360,8 @@ namespace Kans
             {
                 const auto start = std::chrono::steady_clock::now();
                 uploaded         = Texture2D::CreateFromProduct(asset.GetData(), GetDevice(), AsyncMaterialPipelines());
+                if (std::holds_alternative<Ref<Texture2D>>(uploaded))
+                    m_TextureStreaming.Remove(id);
                 m_FullTextureUploadMilliseconds +=
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             }
@@ -1577,8 +1579,8 @@ namespace Kans
                         sampler = found->second;
                     const auto& entry = m_Textures.at(id);
                     // A failed replacement upload may retain the previous GPU texture.
-                    complete &=
-                        status.IsReady() && bool(texture) && !entry.ReportedError && entry.Source == status.Asset;
+                    complete &= status.IsReady() && bool(texture) && !entry.ReportedError &&
+                                entry.Source == status.Asset && !m_TextureStreaming.Replacing(id);
                 }
             if (!texture)
             {
@@ -1655,6 +1657,16 @@ namespace Kans
         };
         if (mipBias != 0)
         {
+            // Keep the native group and the current scaled view. Commands own earlier rows and groups.
+            for (auto it = bindings.BiasedGroups.begin(); it != bindings.BiasedGroups.end();)
+                if (it->first != mipBias)
+                {
+                    bindings.Bindless.erase(it->first);
+                    RetireMaterialGroup(bindings, it->second.Group);
+                    it = bindings.BiasedGroups.erase(it);
+                }
+                else
+                    ++it;
             auto&                                                        cached = bindings.BiasedGroups[mipBias];
             std::vector<RenderHardware::Handle<RenderHardware::Sampler>> samplers;
             for (const auto& entry : group.Entries)
@@ -1896,6 +1908,8 @@ namespace Kans
     void RenderAssetCache::BeginFrame(uint64_t unusedFrames)
     {
         KANS_PROFILE_SCOPE("Render asset cache frame maintenance");
+        for (auto it = m_BiasedSamplers.begin(); it != m_BiasedSamplers.end();)
+            it = it->second.use_count() == 1 ? m_BiasedSamplers.erase(it) : std::next(it);
         m_FullTextureUploadMilliseconds = 0;
         for (auto it = m_InstanceBindings.begin(); it != m_InstanceBindings.end();)
             if (it->second.Source.expired() || it->second.Base.expired() ||

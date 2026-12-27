@@ -343,7 +343,9 @@ namespace Kans
     {
         const bool reference = view.DebugMode == SceneViewMode::PathTraced;
         auto& scene = reference ? world.ReferenceScene : world.RayTracing;
-        if (scene && scene->m_Device != device)
+        // A preparation which never reached its TLAS build may contain unbuilt BLAS handles.
+        // Drop that scene before looking up any rigid, deformed or compacted geometry again.
+        if (scene && (scene->m_Device != device || (scene->m_Preparation && !scene->m_Serial)))
             scene.reset();
         const auto caps = device->GetRayTracingCapabilities();
         if (!shadows && (view.DebugMode != SceneViewMode::RayTracedInstances || !caps.RayQuery ||
@@ -387,6 +389,9 @@ namespace Kans
         {
             scene->m_Selection = std::move(selection);
             scene->m_HiddenHierarchy = view.HiddenHierarchy;
+            if (serial != scene->m_Serial)
+                scene->m_ViewIndex = 0;
+            scene->m_Serial = 0;
             scene->Prepare(graph, world, view, serial);
         }
         // The instance table represents the TLAS and its matching custom indices as one graph resource.
@@ -914,8 +919,6 @@ namespace Kans
         m_Stats.Instances = m_Instances.size();
         if (m_Frames.empty())
             m_Frames.resize(m_Device->GetDesc().FramesInFlight + 1);
-        if (serial != m_Serial)
-            m_ViewIndex = 0;
         // Grow every frame slot together, but only write the current slot.
         // A steady view must not allocate on subsequent frames in flight.
         auto ensureTable = [&](auto& buffer, const auto& rows) {

@@ -319,9 +319,10 @@ void main(){
             storage->Atlas->GetDesc().ArrayLayers < capacity * 6 ||
             storage->Atlas->GetDesc().ArrayLayers > settings.MaxProbes * 6)
         {
-            storage        = std::make_shared<ProbeStorage>();
-            storage->Owner = m_Device;
-            storage->Atlas = Cube(*m_Device, size, capacity);
+            auto replacement   = std::make_shared<ProbeStorage>();
+            replacement->Owner = m_Device;
+            replacement->Atlas = Cube(*m_Device, size, capacity);
+            storage            = std::move(replacement);
         }
         const uint32_t slices = storage->Atlas->GetDesc().ArrayLayers / 6;
         auto& slots = storage->Slots;
@@ -368,10 +369,12 @@ void main(){
                 }
                 if (asset == slot.Asset)
                     continue;
-                slot.Ready = false;
-                slot.Asset = asset;
                 if (!asset)
+                {
+                    slot.Ready = false;
+                    slot.Asset.reset();
                     continue;
+                }
                 const auto& data = asset->GetData();
                 if (data.Kind != TextureKind::Cube || data.Mips.empty())
                     continue;
@@ -407,6 +410,7 @@ void main(){
                 }
                 m_Device->Submit(copy);
                 FilterReflectionProbe(source, storage->Atlas, slot.Slice, data.Mips.size() > 1);
+                slot.Asset = asset;
                 slot.Ready = true;
                 ++stats.Filtered;
             }
@@ -426,8 +430,8 @@ void main(){
                                     (slot.Ready || p.RefreshMode == ProbeRefreshMode::ViaScripting) &&
                                     !world.ProbeRefreshRequests.count(probe.Id)))
                         continue;
-                    world.ProbeRefreshRequests.erase(probe.Id);
                     slot.Pending = Cube(*m_Device, (std::min)(size, p.Resolution));
+                    world.ProbeRefreshRequests.erase(probe.Id);
                 }
                 if (slot.Face < 6)
                 {

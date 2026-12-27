@@ -58,12 +58,21 @@ namespace Kans
             decoded = std::get<TextureData>(std::move(result));
         }
         m_Device = device;
-        Remove(source->assetID);
-        auto& entry        = m_Entries[source->assetID];
+        Entry entry;
         entry.Source       = source;
         entry.Decoded      = std::move(decoded);
         entry.FinestWanted = entry.First = entry.Tail = TailMip(entry.Data());
         Advance(entry, *device, entry.Tail);
+        // A replacement tail may take several frames. Keep charging and showing the
+        // last complete image until the new source has a sampleable texture.
+        if (!entry.Texture)
+            if (auto found = m_Entries.find(source->assetID); found != m_Entries.end())
+            {
+                auto& old      = found->second;
+                entry.Previous = std::move(old.Texture ? old.Texture : old.Previous);
+            }
+        Remove(source->assetID);
+        m_Entries.emplace(source->assetID, std::move(entry));
     }
 
     void TextureStreaming::Remove(AssetID id)
@@ -71,13 +80,14 @@ namespace Kans
         const auto found = m_Entries.find(id);
         if (found == m_Entries.end())
             return;
-        if (const auto& texture = found->second.Texture)
+        if (const auto& texture = Get(id))
         {
             const auto& image = texture->GetResource();
             m_ResidentBytes -= ImageBytes(image);
             Retire(image);
             m_Changed = true;
         }
+        m_ResidentBytes -= found->second.UpgradeBytes;
         Retire(std::move(found->second.Upload));
         m_Entries.erase(found);
     }
@@ -104,7 +114,15 @@ namespace Kans
     Ref<Texture2D> TextureStreaming::Get(AssetID id) const
     {
         const auto entry = m_Entries.find(id);
-        return entry == m_Entries.end() ? nullptr : entry->second.Texture;
+        if (entry == m_Entries.end())
+            return {};
+        return entry->second.Texture ? entry->second.Texture : entry->second.Previous;
+    }
+
+    bool TextureStreaming::Replacing(AssetID id) const
+    {
+        const auto entry = m_Entries.find(id);
+        return entry != m_Entries.end() && entry->second.Previous;
     }
 
     uint32_t TextureStreaming::Wanted(const Entry& entry) const
@@ -140,6 +158,13 @@ namespace Kans
         for (auto& [id, entry] : m_Entries)
             if (!entry.Texture)
                 Advance(entry, device, entry.Tail);
+        // Release obsolete reservations before spending this frame's upload allowance or evicting live mips.
+        for (auto& [id, entry] : m_Entries)
+            if (entry.Texture && entry.Upload && (Wanted(entry) > entry.UploadFirst || m_ResidentBytes > m_Budget))
+            {
+                m_ResidentBytes -= std::exchange(entry.UpgradeBytes, 0);
+                Retire(std::move(entry.Upload));
+            }
         while (m_ResidentBytes > m_Budget && Evict(device, false))
         {
         }
@@ -149,14 +174,11 @@ namespace Kans
                 continue;
             if (entry.Upload)
             {
-                if (m_ResidentBytes + entry.UpgradeBytes <= m_Budget)
-                    Advance(entry, device, entry.UploadFirst);
-                else
-                    Retire(std::move(entry.Upload));
+                Advance(entry, device, entry.UploadFirst);
                 continue;
             }
             const uint32_t wanted = Wanted(entry);
-            if (wanted >= entry.First)
+            if (wanted >= entry.First || m_UploadBudget - m_Uploaded < TexturePixelBlockBytes(entry.Data().Format))
                 continue;
             const auto& mips = entry.Data().Mips;
             while (m_ResidentBytes + mips[entry.First - 1].Pixels.size() > m_Budget && Evict(device, true, &entry))
@@ -181,7 +203,8 @@ namespace Kans
     void TextureStreaming::Advance(Entry& entry, RenderHardware::Device& device, uint32_t first)
     {
         const auto& data = entry.Data();
-        if (m_Uploaded == m_UploadBudget)
+        const auto  blockBytes = TexturePixelBlockBytes(data.Format);
+        if (m_UploadBudget - m_Uploaded < blockBytes)
             return;
         const auto start = std::chrono::steady_clock::now();
         if (m_AsyncUpload && !entry.Texture && !entry.Upload)
@@ -200,46 +223,43 @@ namespace Kans
                 return;
             }
         }
-        const bool newImage = !entry.Upload;
-        if (newImage)
+        // Nothing recorded on this list is usable until submission succeeds.
+        auto image    = entry.Upload;
+        auto growth   = entry.UpgradeBytes;
+        auto mip      = image ? entry.UploadMip : first;
+        auto blocks   = image ? entry.UploadedBlocks : size_t(0);
+        auto uploaded = m_Uploaded;
+        if (!image)
         {
-            auto image = device.CreateTexture(Texture2D::ProductDescription(data, first));
+            image = device.CreateTexture(Texture2D::ProductDescription(data, first));
             if (entry.Texture)
             {
                 const auto current = ImageBytes(entry.Texture->GetResource());
-                entry.UpgradeBytes = (std::max)(current, ImageBytes(image)) - current;
-                if (m_ResidentBytes + entry.UpgradeBytes > m_Budget)
+                growth             = (std::max)(current, ImageBytes(image)) - current;
+                if (m_ResidentBytes + growth > m_Budget)
                     return;
             }
-            entry.Upload         = std::move(image);
-            entry.UploadFirst    = first;
-            entry.UploadMip      = first;
-            entry.UploadedBlocks = 0;
         }
         const uint32_t end      = entry.Texture ? entry.First : uint32_t(data.Mips.size());
         auto           commands = device.CreateCommandList();
-        bool           recorded = false;
-        if (newImage && entry.Texture)
+        if (!entry.Upload && entry.Texture)
         {
             // Initialize the retained tail before streaming finer block regions.
-            for (uint32_t mip = end; mip < data.Mips.size(); ++mip)
-                commands->CopyTexture(entry.Texture->GetResource(), {mip - end, 0}, entry.Upload, {mip - first, 0});
-            recorded = true;
+            for (uint32_t level = end; level < data.Mips.size(); ++level)
+                commands->CopyTexture(entry.Texture->GetResource(), {level - end, 0}, image, {level - first, 0});
         }
         const auto block      = IsBlockCompressed(data.Format) ? 4u : 1u;
-        const auto blockBytes = TexturePixelBlockBytes(data.Format);
-        while (entry.UploadMip < end)
+        while (mip < end)
         {
-            const auto mip             = entry.UploadMip;
             const auto width           = (std::max)(1u, data.Width >> mip);
             const auto height          = (std::max)(1u, data.Height >> mip);
             const auto blockWidth      = RenderHardware::TextureBlockCount(width, block);
             const auto blockHeight     = RenderHardware::TextureBlockCount(height, block);
-            const auto availableBlocks = (m_UploadBudget - m_Uploaded) / blockBytes;
+            const auto availableBlocks = (m_UploadBudget - uploaded) / blockBytes;
             if (!availableBlocks)
                 break;
-            const auto blockX  = uint32_t(entry.UploadedBlocks % blockWidth);
-            const auto blockY  = uint32_t(entry.UploadedBlocks / blockWidth);
+            const auto blockX  = uint32_t(blocks % blockWidth);
+            const auto blockY  = uint32_t(blocks / blockWidth);
             const auto columns = uint32_t((std::min)(availableBlocks, uint64_t(blockWidth - blockX)));
             const auto rows = columns == blockWidth ?
                                   uint32_t((std::min)(availableBlocks / blockWidth, uint64_t(blockHeight - blockY))) :
@@ -248,7 +268,7 @@ namespace Kans
             const auto y    = blockY * block;
             Texture2D::RecordProductRegion(device,
                                            *commands,
-                                           entry.Upload,
+                                           image,
                                            data,
                                            mip,
                                            mip - first,
@@ -256,26 +276,38 @@ namespace Kans
                                            y,
                                            (std::min)(columns * block, width - x),
                                            (std::min)(rows * block, height - y));
-            recorded = true;
-            entry.UploadedBlocks += size_t(columns) * rows;
-            m_Uploaded += size_t(columns) * rows * blockBytes;
-            if (entry.UploadedBlocks == size_t(blockWidth) * blockHeight)
+            blocks += size_t(columns) * rows;
+            uploaded += size_t(columns) * rows * blockBytes;
+            if (blocks == size_t(blockWidth) * blockHeight)
             {
-                ++entry.UploadMip;
-                entry.UploadedBlocks = 0;
+                ++mip;
+                blocks = 0;
             }
         }
-        const bool complete = entry.UploadMip == end;
-        if (recorded || complete)
-            device.Submit(commands);
-        if (complete)
-            Publish(entry, std::move(entry.Upload), first);
+        device.Submit(commands);
+        m_Uploaded = uploaded;
+        if (mip == end)
+        {
+            Publish(entry, std::move(image), first);
+            entry.Upload.reset();
+        }
+        else
+        {
+            if (!entry.Upload)
+                m_ResidentBytes += growth;
+            entry.UpgradeBytes   = growth;
+            entry.Upload         = std::move(image);
+            entry.UploadFirst    = first;
+            entry.UploadMip      = mip;
+            entry.UploadedBlocks = blocks;
+        }
         m_UploadMilliseconds +=
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     }
 
     void TextureStreaming::Publish(Entry& entry, Image image, uint32_t first)
     {
+        m_ResidentBytes -= entry.UpgradeBytes;
         m_ResidentBytes += ImageBytes(image);
         if (entry.Texture)
         {
@@ -291,6 +323,14 @@ namespace Kans
             entry.Texture->assetID = entry.Source->assetID;
             entry.Texture->m_Width = data.Width;
             entry.Texture->m_Height = data.Height;
+            if (entry.Previous)
+            {
+                const auto& previous = entry.Previous->GetResource();
+                m_ResidentBytes -= ImageBytes(previous);
+                Retire(previous);
+                entry.Previous.reset();
+                m_Changed = true;
+            }
         }
         entry.First        = first;
         entry.UpgradeBytes = 0;
@@ -338,6 +378,7 @@ namespace Kans
         {
             stats.PendingUploads += !entry.Texture || Wanted(entry) < entry.First || bool(entry.Upload);
             stats.PendingBytes += ImageBytes(entry.Upload);
+            stats.ResidentBytes -= entry.UpgradeBytes;
             ++stats.TextureCount;
             const auto levels = uint32_t(entry.Source->GetData().Mips.size());
             stats.TotalMips += levels;

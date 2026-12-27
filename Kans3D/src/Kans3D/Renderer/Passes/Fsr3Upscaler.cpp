@@ -57,6 +57,23 @@ namespace Kans
             }
         }
     } // namespace
+    bool Fsr3Upscaler::Supported(const RenderHardware::Device& device)
+    {
+        using namespace RenderHardware;
+        // The FP32 passes use typed storage images, including the extended r8, r16f and rg16f formats.
+        for (auto format : {Format::R8Unorm,
+                            Format::R16Float,
+                            Format::RG16Float,
+                            Format::RGBA8Unorm,
+                            Format::RGBA16Float,
+                            Format::RGBA32Float,
+                            Format::R32Uint,
+                            Format::R32Float})
+            if (!(device.GetSupportedSampleCounts(Description({1, 1}, format)) & 1u))
+                return false;
+        return true;
+    }
+
     Fsr3Constants MakeFsr3Constants(glm::uvec2           renderSize,
                                     glm::uvec2           displaySize,
                                     const glm::mat4&     projection,
@@ -199,31 +216,32 @@ imageStore(rw_transparency_and_composition_mask,p,vec4(material.g)); }
     {
         using namespace RenderHardware;
         const bool resized = m_RenderSize != in.RenderSize || m_DisplaySize != in.DisplaySize;
-        m_Constants        = MakeFsr3Constants(
-            in.RenderSize, in.DisplaySize, in.Projection, in.Jitter, in.FrameTimeDelta, in.Reset, m_Constants);
-        const bool reset = m_Constants.FrameIndex == 0;
         if (resized)
         {
-            m_Resources.clear();
-            m_RenderSize  = in.RenderSize;
-            m_DisplaySize = in.DisplaySize;
+            decltype(m_Resources) resources;
             for (int i = 0; i < 2; ++i)
             {
-                const auto suffix             = std::to_string(i);
-                m_Resources["accum" + suffix] = m_Device.CreateTexture(Description(in.RenderSize, Format::R8Unorm));
-                m_Resources["luma" + suffix]  = m_Device.CreateTexture(Description(in.RenderSize, Format::R16Float));
+                const auto suffix           = std::to_string(i);
+                resources["accum" + suffix] = m_Device.CreateTexture(Description(in.RenderSize, Format::R8Unorm));
+                resources["luma" + suffix]  = m_Device.CreateTexture(Description(in.RenderSize, Format::R16Float));
                 // The vendored GLSL callback explicitly declares rgba8, unlike the HLSL
                 // host resource table's rgba16f. Match the GLSL image format exactly.
-                m_Resources["lumaHistory" + suffix] =
+                resources["lumaHistory" + suffix] =
                     m_Device.CreateTexture(Description(in.RenderSize, Format::RGBA8Unorm));
-                m_Resources["history" + suffix] =
+                resources["history" + suffix] =
                     m_Device.CreateTexture(Description(in.DisplaySize, Format::RGBA16Float));
             }
-            m_Resources["frameInfo"] = m_Device.CreateTexture(Description({1, 1}, Format::RGBA32Float));
-            m_Resources["atomic"]    = m_Device.CreateTexture(Description({1, 1}, Format::R32Uint));
-            m_Resources["black"]     = m_Device.CreateTexture(Description(in.RenderSize, Format::R8Unorm));
-            m_Resources["exposure"]  = m_Device.CreateTexture(Description({1, 1}, Format::R32Float));
+            resources["frameInfo"] = m_Device.CreateTexture(Description({1, 1}, Format::RGBA32Float));
+            resources["atomic"]    = m_Device.CreateTexture(Description({1, 1}, Format::R32Uint));
+            resources["black"]     = m_Device.CreateTexture(Description(in.RenderSize, Format::R8Unorm));
+            resources["exposure"]  = m_Device.CreateTexture(Description({1, 1}, Format::R32Float));
+            m_Resources            = std::move(resources);
+            m_RenderSize           = in.RenderSize;
+            m_DisplaySize          = in.DisplaySize;
         }
+        m_Constants = MakeFsr3Constants(
+            in.RenderSize, in.DisplaySize, in.Projection, in.Jitter, in.FrameTimeDelta, in.Reset, m_Constants);
+        const bool  reset     = m_Constants.FrameIndex == 0;
         const auto& uniform   = m_Uniforms.at(m_Frame % m_Uniforms.size());
         const auto  constants = uniform.Constants;
         // ffxSpdSetup: ceil(render/64) groups, floor(log2(max(render))) mips, capped at 12.

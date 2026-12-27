@@ -22,6 +22,7 @@ namespace Kans::RenderHardware
         bool                                    DisableBlockCompression   = false;
         bool                                    DisableBindlessMaterial    = false;
         bool                                    DisableCubeArrays         = false;
+        bool                                    DisableExtendedStorageFormats = false;
     };
     struct VulkanDeviceIdentity
     {

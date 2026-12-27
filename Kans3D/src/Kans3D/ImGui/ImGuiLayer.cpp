@@ -67,6 +67,25 @@ namespace Kans
         ImGui::DestroyContext();
     }
 
+    bool ImGuiLayer::ShouldRunFrame(bool mainVisible)
+    {
+        if (mainVisible)
+            return true;
+        auto& platform = ImGui::GetPlatformIO();
+        for (int i = 1; i < platform.Viewports.Size; ++i)
+        {
+            auto* viewport = platform.Viewports[i];
+            // Query the native state even when every window was minimized last frame.
+            // ImGui refreshes its cached flag only when we start another frame.
+            if (viewport->PlatformRequestClose ||
+                (viewport->PlatformWindowCreated &&
+                 !(platform.Platform_GetWindowMinimized ? platform.Platform_GetWindowMinimized(viewport) :
+                                                          (viewport->Flags & ImGuiViewportFlags_IsMinimized) != 0)))
+                return true;
+        }
+        return false;
+    }
+
     void ImGuiLayer::Begin()
     {
         KANS_PROFILE_SCOPE("ImGui begin frame");

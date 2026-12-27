@@ -42,6 +42,7 @@ namespace Kans
     class Fsr3Upscaler
     {
     public:
+        static bool Supported(const RenderHardware::Device& device);
         struct Inputs
         {
             glm::uvec2                                      RenderSize {}, DisplaySize {};

@@ -698,7 +698,13 @@ namespace Kans::RenderHardware
             auto              f     = Info(desc.PixelFormat);
             VkImageUsageFlags usage = 0;
             if (Has(desc.Usage, TextureUsage::Storage))
+            {
+                if (!context.ExtendedStorageFormats &&
+                    (desc.PixelFormat == Format::RG16Float || desc.PixelFormat == Format::R16Float ||
+                     desc.PixelFormat == Format::R8Unorm))
+                    return 0;
                 usage |= VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            }
             if (Has(desc.Usage, TextureUsage::Sampled))
                 usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
             if (Has(desc.Usage, TextureUsage::RenderTarget))
@@ -721,7 +727,7 @@ namespace Kans::RenderHardware
                     (desc.Dimension == TextureDimension::Cube || desc.Dimension == TextureDimension::CubeArray) ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
                     &properties) != VK_SUCCESS)
                 return 0;
-            uint32_t counts = properties.sampleCounts & 15u;
+            uint32_t counts = properties.sampleCounts & (Has(desc.Usage, TextureUsage::Storage) ? 1u : 15u);
             if (desc.MipLevels != 1 || desc.Dimension != TextureDimension::Texture2D)
                 return counts & 1u;
             const auto& limits = context.Properties.limits;
@@ -821,12 +827,6 @@ namespace Kans::RenderHardware
                 auto f = Info(desc.PixelFormat);
                 if (Has(desc.Usage, TextureUsage::Storage))
                 {
-                    VkPhysicalDeviceFeatures features {};
-                    vkGetPhysicalDeviceFeatures(Memory.Owner->Native.Physical, &features);
-                    Require((desc.PixelFormat != Format::RG16Float && desc.PixelFormat != Format::R16Float &&
-                             desc.PixelFormat != Format::R8Unorm) ||
-                                features.shaderStorageImageExtendedFormats,
-                            "Storage format needs shaderStorageImageExtendedFormats");
                     VkFormatProperties properties {};
                     vkGetPhysicalDeviceFormatProperties(Memory.Owner->Native.Physical, f.Native, &properties);
                     Require(!f.Depth() && desc.Samples == 1 &&

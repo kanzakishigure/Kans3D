@@ -58,9 +58,15 @@ namespace Kans
     }
     ViewTarget& ViewTarget::ConfigureRenderTarget(glm::uvec2 size, float ratio)
     {
-        if (ratio != m_RenderRatio || (m_RenderTarget && m_RenderTarget->GetSize() != size))
+        if (ratio != m_RenderRatio || (ratio != 1.f && (!m_RenderTarget || m_RenderTarget->GetSize() != size)))
         {
-            m_RenderTarget.reset();
+            std::shared_ptr<ViewTarget> replacement;
+            if (ratio != 1.f)
+            {
+                replacement = std::make_shared<ViewTarget>(m_Device, m_OutputCount, true);
+                replacement->Resize(size);
+            }
+            m_RenderTarget = std::move(replacement);
             if (ratio == 1.f)
                 ReleaseFsr3Upscaler();
             InvalidateTemporalHistory();
@@ -69,12 +75,7 @@ namespace Kans
             m_Pool = {};
         }
         m_RenderRatio = ratio;
-        if (ratio == 1.f)
-            return *this;
-        if (!m_RenderTarget)
-            m_RenderTarget = std::make_shared<ViewTarget>(m_Device, m_OutputCount, true);
-        m_RenderTarget->Resize(size);
-        return *m_RenderTarget;
+        return m_RenderTarget ? *m_RenderTarget : *this;
     }
     void ViewTarget::EnsureSampledDepth()
     {

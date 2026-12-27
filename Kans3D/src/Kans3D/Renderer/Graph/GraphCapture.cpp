@@ -201,7 +201,8 @@ namespace Kans
                                                                          RenderHardware::TextureUsage::RenderTarget);
                             image.Texture = Acquire(output);
                             if (canCopy)
-                                commands->CopyTexture(source, sub, image.Texture);
+                                commands->CopyTextureRegion(
+                                    source, sub, image.Texture, {}, {0, 0, 0, 0, output.Width, output.Height});
                             else
                                 Convert(*commands, source, sub, image.Texture, false, true, m_InverseProjection);
                             recorded = true;
@@ -379,6 +380,16 @@ void main() { vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2); gl_Position=v
         result.StoredFormat = desc.PixelFormat;
         m_Probes.push_back({result, buffer});
         return result.Request;
+    }
+    void GraphCapture::CancelPixel(uint64_t request)
+    {
+        // Submitted copies retain their buffers until execution finishes.
+        for (auto it = m_Probes.begin(); it != m_Probes.end(); ++it)
+            if (it->Result.Request == request)
+            {
+                m_Probes.erase(it);
+                return;
+            }
     }
     std::optional<PixelProbeResult> GraphCapture::PollPixel(uint64_t request)
     {

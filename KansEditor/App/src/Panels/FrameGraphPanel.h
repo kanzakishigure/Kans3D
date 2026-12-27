@@ -20,12 +20,14 @@ namespace Kans
     class FrameGraphPanel
     {
     public:
-        void SetClient(ViewportClient* client) { m_Client = client; }
+        ~FrameGraphPanel() { ResetProbe(); }
+        void SetClient(ViewportClient* client);
         // What the editor view should capture next frame (nothing while the panel is closed).
         GraphCaptureSettings CaptureSettings() const;
         void                 Draw();
 
     private:
+        friend struct FrameGraphPanelTestAccess;
         // A pass, or one version of a texture: the texture's content after one write
         // (version 0 is what it held before its first write in this frame).
         struct Node
@@ -39,6 +41,9 @@ namespace Kans
             bool         Read     = false; // Some later pass reads this version.
         };
         void Snapshot();
+        void SetRange(float lower, float upper);
+        void UpdateProbe(const CapturedImage& image, std::optional<glm::uvec2> pixel);
+        void ResetProbe();
         void Layout();
         void DrawCanvas();
         void DrawInspector();
@@ -71,17 +76,20 @@ namespace Kans
         CaptureDisplaySettings m_Display;
         uint32_t               m_Mip = 0, m_Face = 0;
         float                  m_DepthFar = 50.0f;
+        bool                   m_InvalidRange = false;
 
         struct CachedDisplay
         {
             uint64_t                                        Frame = 0;
+            CaptureDisplaySettings                          Settings;
+            std::weak_ptr<RenderHardware::Texture>          Source;
             RenderHardware::Handle<RenderHardware::Texture> Texture;
         };
-        // (pass, resource, full resolution, settings) -> display texture of a captured frame.
-        std::map<std::tuple<GraphDebugID, GraphDebugID, bool, std::string>, CachedDisplay> m_DisplayCache;
+        // Each thumbnail and full image retains only its current display settings.
+        std::map<std::tuple<GraphDebugID, GraphDebugID, bool>, CachedDisplay> m_DisplayCache;
 
         std::optional<uint64_t>         m_Probe;
-        glm::uvec2                      m_ProbePixel {0};
+        std::weak_ptr<GraphCapture>     m_ProbeOwner;
         std::optional<PixelProbeResult> m_ProbeResult;
     };
 } // namespace Kans

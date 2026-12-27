@@ -142,7 +142,7 @@ struct VKShader final : Shader
                         Require(capability != spv::CapabilityPhysicalStorageBufferAddresses ||
                                     Memory.Owner->Native.Rays.AccelerationStructures, "Device addresses unavailable");
                         Require(capability != spv::CapabilityStorageImageExtendedFormats ||
-                                    features.shaderStorageImageExtendedFormats,
+                                    Memory.Owner->Native.ExtendedStorageFormats,
                                 "Shader requires shaderStorageImageExtendedFormats");
                         Require(capability != spv::CapabilityStorageImageReadWithoutFormat ||
                                     features.shaderStorageImageReadWithoutFormat,

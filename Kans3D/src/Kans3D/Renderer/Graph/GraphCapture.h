@@ -81,6 +81,7 @@ namespace Kans
         // Full-resolution inspector images give original texel coordinates and native stored values.
         // Returns no request if unsupported or the bounded probe queue is full.
         std::optional<uint64_t> RequestPixel(const CapturedImage& image, glm::uvec2 pixel);
+        void                    CancelPixel(uint64_t request);
         // Empty until readback retires. A result is consumed by this call. No WaitIdle.
         std::optional<PixelProbeResult> PollPixel(uint64_t request);
 

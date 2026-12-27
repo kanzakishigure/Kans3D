@@ -630,7 +630,7 @@ namespace Kans
         m_Frame.Complete &= RecordBoundMaterialDraw(*m_Frame.Assets(), m_Commands, *m_Shader, canonicalMesh, m_Data);
         // Cluster draws bypass the camera cull readback that accounts for other GPU batches.
         if (m_Data.ClusterIndices)
-            ++m_Frame.Stats.DrawCalls;
+            ++(m_Data.DepthPrepass ? m_Frame.Stats.PrepassDrawCalls : m_Frame.Stats.DrawCalls);
         m_Shader = nullptr;
     }
 
@@ -658,7 +658,7 @@ namespace Kans
                 data.Lod, mesh.SectionMeshlets(data.Section, data.Lod)));
             m_Frame.Complete &= RecordBoundMaterialDraw(*m_Frame.Assets(), m_Commands, shader, mesh, data);
             if (data.ClusterIndices)
-                ++m_Frame.Stats.DrawCalls;
+                ++(data.DepthPrepass ? m_Frame.Stats.PrepassDrawCalls : m_Frame.Stats.DrawCalls);
             return;
         }
         const bool bindless = bool(data.BindlessGroup);

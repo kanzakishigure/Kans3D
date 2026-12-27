@@ -18,6 +18,7 @@ namespace Kans
         virtual void OnEvent(Event& event) override;
 
         void BlockEvents(bool block) { m_BlokEvents = block; }
+        static bool ShouldRunFrame(bool mainVisible);
         void Begin();
         void End();
 
