@@ -37,16 +37,11 @@ namespace Kans
         {
             unsigned spvVersion = 0, spvRevision = 0;
             shaderc_get_spv_version(&spvVersion, &spvRevision);
-            std::vector<std::byte> key;
+            ContentHasher          key;
             const auto             append = [&](std::string_view value) {
                 const auto  length = std::to_string(value.size()) + ":";
-                const auto* header = reinterpret_cast<const std::byte*>(length.data());
-                key.insert(key.end(), header, header + length.size());
-                if (!value.empty())
-                {
-                    const auto* bytes = reinterpret_cast<const std::byte*>(value.data());
-                    key.insert(key.end(), bytes, bytes + value.size());
-                }
+                key.Update(length.data(), length.size());
+                key.Update(value.data(), value.size());
             };
             append("shaderc-glsl-spirv-v1");
             append(std::to_string(spvVersion));
@@ -57,7 +52,7 @@ namespace Kans
             append(optionsKey);
             append(includesKey);
             append(source);
-            entry = directory / "spirv" / (ComputeContentDigest(key) + ".bin");
+            entry = directory / "spirv" / (key.Finish() + ".bin");
             if (const auto cached = ReadUserCacheEntry(entry, MaximumShaderBytes);
                 cached && cached->size() >= 5 * sizeof(uint32_t) && cached->size() % sizeof(uint32_t) == 0)
             {

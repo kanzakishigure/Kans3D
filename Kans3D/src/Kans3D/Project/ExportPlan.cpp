@@ -12,6 +12,7 @@
 #include "Kans3D/Scene/SceneAssetReferences.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "Kans3D/Text/ScopedFontSystem.h"
+#include "ExportCache.h"
 
 namespace Kans
 {
@@ -38,6 +39,7 @@ namespace Kans
         {
             Project&                                             Game;
             Path                                                 Root, Resources, Fonts;
+            ExportCache&                                         Cache = ExportCache::For(Game);
             ExportPlan                                           Plan;
             std::map<Path, PublishedDigest>                      Inputs;
             std::map<Path, SourceAssetID>                        Sources;
@@ -55,14 +57,13 @@ namespace Kans
                     throw std::runtime_error("Export plan cancelled");
                 if (Inputs.count(file))
                     return;
-                FileDigestCache cache;
-                Checked(cache.Digest(file));
-                Inputs.emplace(file, cache.Describe(file));
+                Checked(Cache.Digests.Digest(file));
+                Inputs.emplace(file, Cache.Digests.Describe(file));
             }
 
             void Verify()
             {
-                FileDigestCache cache;
+                auto& cache = Cache.Digests;
                 for (const auto& [file, before] : Inputs)
                 {
                     if (Cancel && Cancel())
@@ -132,11 +133,15 @@ namespace Kans
                 if (!Files.insert(file).second)
                     return;
                 File(file, "Environment", path, reason);
+                const auto& digest = Inputs.at(file).Digest;
+                if (Cache.Skies[file] == digest)
+                    return;
                 TextureImportSettings settings;
                 settings.FlipY        = true;
                 settings.GenerateMips = false;
                 if (Checked(ParseTextureSource(file, settings)).Format != TexturePixelFormat::RGBA32Float)
                     throw std::runtime_error(path + " must be a floating-point HDR image");
+                Cache.Skies[file] = digest;
             }
 
             ExportDispatch        Dispatch;
@@ -172,6 +177,15 @@ namespace Kans
                         "Only saved script fields were checked. Load the project scripts to check defaults.");
             }
 
+            Ref<const YAML::Node> Document(const Path& file)
+            {
+                const auto& digest = Inputs.at(file).Digest;
+                auto&       entry  = Cache.Documents[file];
+                if (entry.first != digest)
+                    entry = {digest, Checked(SceneSerializer::ReadChecked(file))};
+                return entry.second;
+            }
+
             void SceneFile(const Path& file, const std::string& from)
             {
                 if (!Files.insert(file).second)
@@ -180,7 +194,7 @@ namespace Kans
                 const auto reason = from + " > " + path;
                 Attempt(reason, [&] {
                     File(file, "Scene", path, from);
-                    auto document = Checked(SceneSerializer::ReadChecked(file));
+                    auto document = Document(file);
                     References(*document, reason, true);
                     const YAML::Node environment = (*document)["Environment"];
                     if (!environment)
@@ -274,15 +288,23 @@ namespace Kans
                 {
                     if (product.Metadata.Type != AssetType::Model)
                         continue;
-                    const auto bytes = Checked(ReadRegisteredProduct(Game.GetProductDirectory(), product));
-                    const auto model = Checked(DecodeModelProduct(bytes.data(), bytes.size()));
-                    for (const auto& section : model.SectionIdentities)
-                        if (section.OldMesh == id && section.Mesh != id)
-                        {
-                            Include(product.Metadata.assetID, reason + " > Model for mesh part");
-                            Include(section.Mesh, reason + " > Mesh for part", AssetType::StaticMesh);
-                            return true;
-                        }
+                    auto& [digest, parts] = Cache.MeshParts[product.Metadata.assetID];
+                    if (digest != product.Location.ContentDigest)
+                    {
+                        const auto bytes = Checked(ReadRegisteredProduct(Game.GetProductDirectory(), product));
+                        const auto model = Checked(DecodeModelProduct(bytes.data(), bytes.size()));
+                        parts.clear();
+                        for (const auto& section : model.SectionIdentities)
+                            if (section.OldMesh != section.Mesh)
+                                parts.emplace(section.OldMesh, section.Mesh);
+                        digest = product.Location.ContentDigest;
+                    }
+                    if (auto part = parts.find(id); part != parts.end())
+                    {
+                        Include(product.Metadata.assetID, reason + " > Model for mesh part");
+                        Include(part->second, reason + " > Mesh for part", AssetType::StaticMesh);
+                        return true;
+                    }
                 }
                 return false;
             }
@@ -298,8 +320,7 @@ namespace Kans
                         const auto source = Sources.at(file);
                         const auto name   = Game.GetSourceAssetDatabase().FindByID(source).Path.ToString();
                         const auto from   = Build.find(source);
-                        References(*Checked(SceneSerializer::ReadChecked(file)),
-                                   from == Build.end() ? name : from->second + " > " + name);
+                        References(*Document(file), from == Build.end() ? name : from->second + " > " + name);
                     }
                 };
                 std::set<SourceAssetID> done;
@@ -362,7 +383,7 @@ namespace Kans
                     for (auto dependency : record->Metadata.Dependencies)
                         Include(dependency, reason + " > " + path);
                     Attempt(reason + " > " + path,
-                            [&] { Checked(ReadRegisteredProduct(Game.GetProductDirectory(), *record)); });
+                            [&] { Checked(Cache.Digests.VerifyProduct(Game.GetProductDirectory(), *record)); });
                 }
                 for (const auto& [key, reason] : Expected)
                 {
@@ -391,11 +412,19 @@ namespace Kans
     {
         ScopedFontSystem sceneFonts(fonts);
         Collector        collector {project, project.GetConfig().RootDirectory, resources, fonts};
+        auto&            cache   = collector.Cache;
+        const auto       initial = cache.Digests.BytesRead();
         collector.Dispatch = dispatch;
         collector.Cancel   = cancel;
         collector.Attempt("Export", [&] {
             collector.Track(projectFile);
-            auto settings = Checked(LoadProjectFile(projectFile));
+            const auto& digest = collector.Inputs.at(projectFile).Digest;
+            if (cache.ProjectPath != projectFile || cache.Settings.first != digest)
+            {
+                cache.Settings    = {digest, Checked(LoadProjectFile(projectFile))};
+                cache.ProjectPath = projectFile;
+            }
+            const auto& settings = cache.Settings.second;
             Checked(project.RefreshAssets());
             auto importers = Checked(project.GetPluginHost().CreateImporters());
             collector.Roots(settings, importers);
@@ -423,6 +452,15 @@ namespace Kans
         {
             std::sort(messages->begin(), messages->end());
             messages->erase(std::unique(messages->begin(), messages->end()), messages->end());
+        }
+        plan.DigestBytesRead = cache.Digests.BytesRead() - initial;
+        // Only retain parsed results if every observed file survived final verification.
+        if (!plan.Errors.empty())
+        {
+            cache.Documents.clear();
+            cache.Skies.clear();
+            cache.Discoveries.clear();
+            cache.Settings.first.clear();
         }
         return std::move(plan);
     }

@@ -18,6 +18,7 @@ namespace Kans
         std::vector<ExportEntry> Entries;
         std::vector<std::string> Errors, Warnings;
         Ref<const AssetRegistry> Registry;
+        uint64_t                 DigestBytesRead = 0; // Content read for input and product integrity checks.
     };
 
     // Dispatch runs one scene's script and plugin callbacks on the editor thread and waits for them.

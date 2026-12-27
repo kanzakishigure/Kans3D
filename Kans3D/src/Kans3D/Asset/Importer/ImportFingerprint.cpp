@@ -26,23 +26,19 @@ namespace Kans
         public:
             void Number(uint64_t value)
             {
-                if (!Valid)
-                    return;
-                for (unsigned shift = 0; shift < 64; shift += 8)
-                    Byte(static_cast<std::byte>((value >> shift) & 255));
+                uint8_t bytes[8];
+                for (unsigned i = 0; i < 8; ++i)
+                    bytes[i] = static_cast<uint8_t>(value >> (8 * i));
+                Append(bytes, sizeof(bytes));
             }
             void String(const std::string& value)
             {
                 if (!Valid)
                     return;
                 Number(value.size());
-                if (value.size() > MaximumString || value.size() > MaximumBytes - Bytes.size())
-                {
+                if (value.size() > MaximumString)
                     Valid = false;
-                    return;
-                }
-                for (unsigned char valueByte : value)
-                    Byte(static_cast<std::byte>(valueByte));
+                Append(value.data(), value.size());
             }
             void Source(const SourceFingerprintInput& source)
             {
@@ -51,14 +47,18 @@ namespace Kans
                 Number(source.ID.GetUUID());
                 String(source.ContentDigest);
             }
-            void Byte(std::byte value)
+            void Append(const void* data, size_t size)
             {
-                if (Bytes.size() == MaximumBytes)
+                if (!Valid || size > MaximumBytes - Size)
+                {
                     Valid = false;
-                else
-                    Bytes.push_back(value);
+                    return;
+                }
+                Hash.Update(data, size);
+                Size += size;
             }
-            std::vector<std::byte> Bytes;
+            ContentHasher          Hash;
+            size_t                 Size  = 0;
             bool                   Valid = true;
         };
     } // namespace
@@ -155,6 +155,6 @@ namespace Kans
         if (!key.Valid)
             return AssetError {AssetErrorCode::InvalidArgument,
                                "Import fingerprint encoding exceeds byte/string limit"};
-        return ComputeContentDigest(key.Bytes);
+        return key.Hash.Finish();
     }
 } // namespace Kans

@@ -939,9 +939,12 @@ namespace Kans
 
     std::string AssetDocument::Revision() const
     {
-        std::string bytes = std::to_string(Generation) + "." + std::to_string(Disk.size()) + "." + Disk + Current;
-        const auto* first = reinterpret_cast<const std::byte*>(bytes.data());
-        return ComputeContentDigest({first, first + bytes.size()});
+        const auto    prefix = std::to_string(Generation) + "." + std::to_string(Disk.size()) + ".";
+        ContentHasher hash;
+        hash.Update(prefix.data(), prefix.size());
+        hash.Update(Disk.data(), Disk.size());
+        hash.Update(Current.data(), Current.size());
+        return hash.Finish();
     }
     MaterialSource DeclaredValues(MaterialSource source, const MaterialSchema& schema)
     {

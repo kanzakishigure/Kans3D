@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <condition_variable>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -176,6 +177,7 @@ namespace Kans
             AssetSourceProgress             Progress;
             std::optional<PublicationPhase> Phase;
             std::optional<AssetError>       FirstError;
+            std::condition_variable         InspectionReady;
             std::packaged_task<void()> Inspect;
             std::shared_ptr<nlohmann::json> Report, Reply;
         };

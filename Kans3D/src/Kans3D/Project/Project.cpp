@@ -9,6 +9,7 @@
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/PathResolution.h"
 #include "Kans3D/UI/Import/UIImporter.h"
+#include "ExportCache.h"
 #include "ProjectFile.h"
 #include "SourceTransaction.h"
 
@@ -107,6 +108,8 @@ namespace Kans
             if (target == source->Targets.end())
                 return {};
             const auto& build = target->second;
+            if (Options.TrackInput && !build.Bindings)
+                return {};
             auto path = [&](SourceAssetID input) {
                 const auto metadata = project.m_SourceAssetDatabase.FindByID(input);
                 return metadata.Exists ? project.SourceFile(metadata) : fs::path {};
@@ -114,7 +117,8 @@ namespace Kans
             const auto registry     = project.m_ProductStore->Snapshot();
             inputs.PreviousLocalIDs = inputs.Source.LocalIDs;
             inputs.PreviousLocalIDs.insert(source->LocalIDs.begin(), source->LocalIDs.end());
-            if (!CurrentModelBuild(inputs, build, path, Options, *registry, project.m_Digests))
+            auto& digests = Options.TrackInput ? ExportCache::For(project).Digests : project.m_Digests;
+            if (!CurrentModelBuild(inputs, build, path, Options, *registry, digests))
                 return {};
             ImportInputs found;
             for (auto product : build.ProductInputs)
@@ -165,7 +169,7 @@ namespace Kans
                 if (metadata.Path.ToString().rfind(prefix + "/", 0) == 0)
                     inputs.AssetRoot = directory;
             inputs.Importer = std::get<RegisteredImporter>(std::move(selected));
-            if (inputs.Importer.Name == "ModelImporter" && !Options.Force && !Options.TrackInput)
+            if (inputs.Importer.Name == "ModelImporter" && !Options.Force)
                 if (auto cached = CachedModel(project, inputs))
                     return Prepared {std::move(inputs), std::move(*cached)};
             ImportContext discovery;
@@ -176,20 +180,83 @@ namespace Kans
             discovery.Target             = Options.Target;
             discovery.Settings           = metadata.Import.Settings;
             const auto* ui               = dynamic_cast<const UIImporter*>(inputs.Importer.Importer.get());
-            auto        discovered       = ui ? ui->DiscoverInputs(discovery,
-                                                                   [&](SourceAssetID source) {
-                                                          auto child = project.m_SourceAssetDatabase.FindByID(source);
-                                                          if (!child.IsValid() || !child.Exists)
-                                                              return fs::path();
-                                                          auto path = project.SourceFile(child);
-                                                          if (Options.TrackInput)
-                                                              Options.TrackInput(path);
-                                                          return path;
-                                                                   }) :
-                                                inputs.Importer.Importer->DiscoverInputs(discovery);
+            // Resolve product edges again even when the importer has no new source text to parse.
+            auto* cache =
+                Options.TrackInput && inputs.Importer.Name != "ModelImporter" ? &ExportCache::For(project) : nullptr;
+            const auto& importer   = *inputs.Importer.Importer;
+            auto        nestedPath = [&](SourceAssetID source) {
+                auto child = project.m_SourceAssetDatabase.FindByID(source);
+                return child.IsValid() && child.Exists ? project.SourceFile(child) : fs::path {};
+            };
+            auto current = [&](const ExportCache::Discovery& old) {
+                if (old.ID != id || old.Importer != inputs.Importer.Name || old.Settings != discovery.Settings ||
+                    old.Version != importer.GetVersion() || old.Environment != importer.GetEnvironmentFingerprint() ||
+                    old.Root != discovery.AssetRoot || old.ShaderRoots != discovery.ShaderIncludeRoots ||
+                    old.Digest != cache->Digests.Describe(file).Digest)
+                    return false;
+                for (const auto& [child, path] : old.Nested)
+                    if (nestedPath(child) != path)
+                        return false;
+                for (const auto& [path, digest] : old.Files)
+                {
+                    auto result = cache->Digests.Digest(path);
+                    auto value  = std::get_if<std::string>(&result);
+                    if (!value || *value != digest)
+                        return false;
+                    Options.TrackInput(path);
+                }
+                return true;
+            };
+            if (cache)
+            {
+                auto it = cache->Discoveries.find(file);
+                if (it != cache->Discoveries.end() && current(it->second))
+                    return Prepared {std::move(inputs), it->second.Inputs};
+            }
+            std::map<SourceAssetID, fs::path> nested;
+            auto                              resolve = [&](SourceAssetID source) {
+                auto path = nestedPath(source);
+                if (Options.TrackInput && !path.empty())
+                {
+                    Options.TrackInput(path);
+                    nested[source] = path;
+                }
+                return path;
+            };
+            auto discovered = ui ? ui->DiscoverInputs(discovery, resolve) : importer.DiscoverInputs(discovery);
             if (auto* error = std::get_if<AssetError>(&discovered))
                 return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
-            return Prepared {std::move(inputs), std::get<ImportInputs>(std::move(discovered))};
+            auto found = std::get<ImportInputs>(std::move(discovered));
+            if (cache && found.ProductSources.empty() && found.Warnings.empty())
+            {
+                ExportCache::Discovery entry {id,
+                                              cache->Digests.Describe(file).Digest,
+                                              inputs.Importer.Name,
+                                              importer.GetEnvironmentFingerprint(),
+                                              importer.GetVersion(),
+                                              discovery.Settings,
+                                              found,
+                                              std::move(nested),
+                                              {},
+                                              discovery.ShaderIncludeRoots,
+                                              discovery.AssetRoot};
+                for (const auto& [child, path] : entry.Nested)
+                    entry.Files[path] = cache->Digests.Describe(path).Digest;
+                for (const auto& path : found.SourceFiles)
+                {
+                    if (std::holds_alternative<AssetError>(project.FindSourceByFile(path)))
+                        return Prepared {std::move(inputs), std::move(found)};
+                    Options.TrackInput(path);
+                    entry.Files[path] = cache->Digests.Describe(path).Digest;
+                }
+                for (const auto& [path, source] : found.BuiltinSourceFiles)
+                {
+                    Options.TrackInput(path);
+                    entry.Files[path] = cache->Digests.Describe(path).Digest;
+                }
+                cache->Discoveries.insert_or_assign(file, std::move(entry));
+            }
+            return Prepared {std::move(inputs), std::move(found)};
         }
 
         // A later consumer can suggest import settings for an earlier root. Discover
@@ -1072,11 +1139,10 @@ namespace Kans
                 bindings.TextureSettings.emplace(
                     file.lexically_relative(inputs.SourceFile.parent_path()).generic_u8string(), settings);
         }
-        FileDigestCache fresh;
-        auto            built = AssetBuildService::Build(inputs,
+        auto built = AssetBuildService::Build(inputs,
                                               options,
                                               *m_ProductStore,
-                                              options.TrackInput ? fresh : m_Digests,
+                                              options.TrackInput ? ExportCache::For(*this).Digests : m_Digests,
                                               m_Config.CacheDirectory / "ImportWork",
                                               &session.UpdatedFiles);
         if (auto* error = std::get_if<AssetError>(&built))

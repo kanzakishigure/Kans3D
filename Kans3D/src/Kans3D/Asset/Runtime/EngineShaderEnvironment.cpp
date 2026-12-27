@@ -64,15 +64,16 @@ namespace Kans
 
     std::string ComputeEngineShaderDigest(const std::map<std::string, std::string>& texts, uint32_t contractVersion)
     {
-        std::vector<std::byte> bytes;
-        const auto             appendNumber = [&](uint64_t value) {
+        ContentHasher hash;
+        const auto    appendNumber = [&](uint64_t value) {
+            uint8_t bytes[8];
             for (unsigned i = 0; i < 8; ++i)
-                bytes.push_back(std::byte((value >> (i * 8)) & 255));
+                bytes[i] = static_cast<uint8_t>(value >> (i * 8));
+            hash.Update(bytes, sizeof(bytes));
         };
         const auto append = [&](const std::string& text) {
             appendNumber(text.size());
-            for (unsigned char c : text)
-                bytes.push_back(std::byte(c));
+            hash.Update(text.data(), text.size());
         };
         append("Kans3D.EngineShaderTexts.1");
         appendNumber(contractVersion);
@@ -81,7 +82,7 @@ namespace Kans
             append(name);
             append(text);
         }
-        return ComputeContentDigest(bytes);
+        return hash.Finish();
     }
 
     const std::string& GetEngineShaderDigest()

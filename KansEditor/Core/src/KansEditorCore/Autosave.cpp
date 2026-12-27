@@ -17,11 +17,7 @@ namespace Kans
         namespace fs = std::filesystem;
         using Json   = nlohmann::json;
 
-        std::string DigestOf(const std::string& text)
-        {
-            const auto* bytes = reinterpret_cast<const std::byte*>(text.data());
-            return ComputeContentDigest({bytes, bytes + text.size()});
-        }
+        std::string DigestOf(const std::string& text) { return ComputeContentDigest(text.data(), text.size()); }
 
         Json Original(fs::path file, const std::string& kind)
         {

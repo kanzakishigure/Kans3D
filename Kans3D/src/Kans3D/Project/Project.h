@@ -103,6 +103,8 @@ namespace Kans
         std::optional<AssetError>           Error;
     };
 
+    struct ExportCache;
+
     // Owns a project's source database and Product store. Operations on one
     // project must be called from one thread at a time; the project directory is
     // locked against other processes while it is open.
@@ -205,6 +207,8 @@ namespace Kans
         const std::map<std::string, AssetError>& GetScanFailures() const { return m_ScanFailures; }
 
     private:
+        friend struct ExportCache;
+        Scope<ExportCache> m_ExportCache;
         struct BuildSession;
 
         Project() = default;

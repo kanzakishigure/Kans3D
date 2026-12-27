@@ -976,8 +976,7 @@ namespace Kans
             if (previous.count(key))
                 continue;
             const auto  identity = context.SourceID.ToString() + ":" + key;
-            const auto* begin    = reinterpret_cast<const std::byte*>(identity.data());
-            auto        digest   = ComputeContentDigest({begin, begin + identity.size()});
+            auto        digest   = ComputeContentDigest(identity.data(), identity.size());
             uint64_t    local    = std::stoull(digest.substr(0, 15), nullptr, 16);
             while (!local || reserved.count(local))
                 ++local;

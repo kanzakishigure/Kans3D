@@ -103,7 +103,8 @@ namespace Kans
                     }
                     if (current == before)
                         continue;
-                    if (!current || ComputeContentDigest(Bytes(*current)) != entry["digest"].as<std::string>())
+                    if (!current ||
+                        ComputeContentDigest(current->data(), current->size()) != entry["digest"].as<std::string>())
                     {
                         kept += " " + relative.generic_u8string();
                         continue;
@@ -163,7 +164,7 @@ namespace Kans
             YAML::Node entry;
             entry["file"]      = RelativePathWithin(change.File, directory).generic_u8string();
             entry["temporary"] = SourceAssetID::Generate().ToString();
-            entry["digest"]    = ComputeContentDigest(Bytes(change.After));
+            entry["digest"]    = ComputeContentDigest(change.After.data(), change.After.size());
             if (change.Before)
                 entry["before"] =
                     YAML::Binary(reinterpret_cast<const unsigned char*>(change.Before->data()), change.Before->size());

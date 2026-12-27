@@ -1,12 +1,13 @@
 #pragma once
 #include <mutex>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include "Kans3D/Asset/SourceAssetMetaData.h"
 #include "Kans3D/Asset/Storage/ProductStore.h"
 #include "Kans3D/Core/Debug/Profiler.h"
-#include "ImporterRegistry.h"
 #include "ImportFingerprint.h"
+#include "ImporterRegistry.h"
 
 namespace Kans
 {
@@ -65,12 +66,18 @@ namespace Kans
     public:
         [[nodiscard]] std::variant<std::string, AssetError> Digest(const std::filesystem::path& file);
 
+        [[nodiscard]] std::variant<std::monostate, AssetError> VerifyProduct(const std::filesystem::path& root,
+                                                                             const ProductRecord&         product);
+        uint64_t                                               BytesRead();
+
         PublishedDigest Describe(const std::filesystem::path& file);
         void            Seed(const std::filesystem::path& file, const PublishedDigest& value);
 
     private:
         KANS_PROFILE_LOCKABLE(std::mutex, m_Mutex, "Asset file digest cache");
         std::unordered_map<std::string, PublishedDigest> m_Entries;
+        std::set<std::string>                            m_ValidShaders;
+        uint64_t                                         m_BytesRead = 0;
     };
 
     // One source build with all inputs already resolved by the coordinator.

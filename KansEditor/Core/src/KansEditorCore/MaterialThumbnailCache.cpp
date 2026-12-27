@@ -102,7 +102,7 @@ namespace Kans
         std::string ThumbnailDigest(const std::string& value)
         {
             auto bytes = reinterpret_cast<const std::byte*>(value.data());
-            return ComputeContentDigest({bytes, bytes + value.size()});
+            return ComputeContentDigest(bytes, value.size());
         }
 
         std::string Version(const AssetRegistry& registry, AssetID root, const std::string& target)

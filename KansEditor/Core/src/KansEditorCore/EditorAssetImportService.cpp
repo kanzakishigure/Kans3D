@@ -196,8 +196,7 @@ namespace Kans
                                              source.Import.Importer,
                                              source.Import.Settings})
                                     .dump();
-            const auto* begin = reinterpret_cast<const std::byte*>(data.data());
-            return ComputeContentDigest({begin, begin + data.size()});
+            return ComputeContentDigest(data.data(), data.size());
         }
 
         ImportSettingsDraft SettingsFor(const ImporterRegistry& registry, const SourceAssetMetadata& source)
@@ -1116,6 +1115,7 @@ namespace Kans
                                         throw std::runtime_error("Export plan cancelled");
                                     job->Inspect = std::move(task);
                                 }
+                                job->InspectionReady.notify_one();
                                 while (done.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
                                 {
                                     if (job->Cancel.load())
@@ -1196,13 +1196,23 @@ namespace Kans
             }
             return false;
         }
-        std::packaged_task<void()> inspect;
+        // Once a document arrives, give the worker the rest of this slice to
+        // hand off more. Never wait for the first document or run callbacks locked.
+        const auto       deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
+        std::unique_lock lock(m_Job->Mutex);
+        while (m_Job->Inspect.valid() && !m_Job->Cancel.load())
         {
-            std::lock_guard lock(m_Job->Mutex);
-            inspect = std::move(m_Job->Inspect);
-        }
-        if (inspect.valid())
+            auto inspect = std::move(m_Job->Inspect);
+            lock.unlock();
             inspect();
+            if (std::chrono::steady_clock::now() >= deadline)
+                break;
+            lock.lock();
+            m_Job->InspectionReady.wait_until(
+                lock, deadline, [&] { return m_Job->Inspect.valid() || m_Job->Cancel.load(); });
+        }
+        if (lock.owns_lock())
+            lock.unlock();
         if (m_Future.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
             return false;
         auto result = m_Future.get();

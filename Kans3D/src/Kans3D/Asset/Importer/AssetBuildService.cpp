@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "AssetBuildService.h"
+#include <fstream>
 #include "Kans3D/Asset/Loader/Loader.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "ImportFingerprint.h"
@@ -66,6 +67,8 @@ namespace Kans
                 return stamp;
             }
 #endif
+            // Size and write time alone cannot distinguish a replacement or a restored timestamp.
+            stamp.Racy = true;
             stamp.Size = fs::file_size(file, error);
             if (!error)
                 stamp.WriteTicks = fs::last_write_time(file, error).time_since_epoch().count();
@@ -95,17 +98,95 @@ namespace Kans
             if (found != m_Entries.end() && found->second.CanReuse(stamp))
                 return found->second.Digest;
         }
-        auto bytes = ReadProductFile(file, 1024ull * 1024 * 1024);
-        if (auto* failure = std::get_if<AssetError>(&bytes))
-            return std::move(*failure);
-        stamp.Digest     = ComputeContentDigest(std::get<std::vector<std::byte>>(bytes));
+        std::ifstream input(file, std::ios::binary);
+        if (!input)
+            return AssetError {AssetErrorCode::IoError, "Cannot open " + file.u8string()};
+        ContentHasher     hash;
+        std::vector<char> buffer(static_cast<size_t>((std::min)(stamp.Size, uintmax_t(256 * 1024))));
+        for (auto remaining = stamp.Size; remaining;)
+        {
+            const auto part = static_cast<size_t>((std::min)(remaining, uintmax_t(buffer.size())));
+            if (!input.read(buffer.data(), part))
+                return AssetError {AssetErrorCode::IoError, "Cannot read " + file.u8string()};
+            hash.Update(buffer.data(), part);
+            remaining -= part;
+        }
+        if (input.peek() != std::char_traits<char>::eof() || input.bad())
+            return AssetError {AssetErrorCode::IoError, file.u8string() + ": File changed while reading"};
+        stamp.Digest     = hash.Finish();
         const auto after = Inspect(file, error);
         if (error || !after.SameVersion(stamp))
             return AssetError {AssetErrorCode::IoError,
                                file.u8string() + ": " + (error ? error.message() : "File changed while reading")};
         std::lock_guard lock(m_Mutex);
+        m_BytesRead += stamp.Size;
         m_Entries[key] = stamp;
         return stamp.Digest;
+    }
+
+    uint64_t FileDigestCache::BytesRead()
+    {
+        std::lock_guard lock(m_Mutex);
+        return m_BytesRead;
+    }
+
+    std::variant<std::monostate, AssetError> FileDigestCache::VerifyProduct(const fs::path&      root,
+                                                                            const ProductRecord& product)
+    {
+        const auto& location = product.Location;
+        auto        resolved = ResolveProductFile(root, location.RelativeFile);
+        if (auto error = std::get_if<AssetError>(&resolved))
+            return *error;
+        const auto&     file = std::get<fs::path>(resolved);
+        const auto      key  = file.lexically_normal().u8string();
+        std::error_code error;
+        auto            before = Inspect(file, error);
+        if (error)
+            return AssetError {AssetErrorCode::IoError, file.u8string() + ": " + error.message()};
+        const bool shader = product.Metadata.Type == AssetType::Shader;
+        {
+            std::lock_guard lock(m_Mutex);
+            auto            found = m_Entries.find(key);
+            if (found != m_Entries.end() && found->second.CanReuse(before) && before.Size == location.ByteSize &&
+                found->second.Digest == location.ContentDigest &&
+                (!shader || m_ValidShaders.count(location.ContentDigest)))
+                return std::monostate {};
+        }
+        // Stream products that need no decoding. Keep ReadRegisteredProduct's
+        // size bound and shader contract validation on the other path.
+        if (!shader && location.ByteSize && location.ByteSize <= 512ull * 1024 * 1024 &&
+            before.Size == location.ByteSize)
+        {
+            auto digest = Digest(file);
+            if (auto failure = std::get_if<AssetError>(&digest))
+                return *failure;
+            if (std::get<std::string>(digest) != location.ContentDigest || !Describe(file).SameVersion(before))
+                return AssetError {AssetErrorCode::DamagedProduct,
+                                   location.RelativeFile.ToString() + ": product is damaged or changed while reading"};
+            return std::monostate {};
+        }
+        auto bytes = ReadRegisteredProduct(root, product);
+        if (auto failure = std::get_if<AssetError>(&bytes))
+            return *failure;
+        const auto& data = std::get<std::vector<std::byte>>(bytes);
+        if (shader)
+        {
+            auto loaded =
+                Loader<ShaderDataAsset>().Load({product.Metadata.assetID, AssetType::Shader, data.data(), data.size()});
+            if (auto failure = std::get_if<AssetError>(&loaded))
+                return *failure;
+        }
+        const auto after = Inspect(file, error);
+        if (error || !before.SameVersion(after))
+            return AssetError {AssetErrorCode::IoError,
+                               file.u8string() + ": " + (error ? error.message() : "Product changed while reading")};
+        before.Digest = location.ContentDigest;
+        std::lock_guard lock(m_Mutex);
+        m_BytesRead += data.size();
+        m_Entries[key] = std::move(before);
+        if (shader)
+            m_ValidShaders.insert(location.ContentDigest);
+        return std::monostate {};
     }
 
     PublishedDigest FileDigestCache::Describe(const fs::path& file)
@@ -194,8 +275,9 @@ namespace Kans
         if (build.Bindings && (build.Bindings->Products.size() != inputs.ProductsBySource.size() ||
                                build.Bindings->Sources.size() != inputs.SourceInputs.size()))
             return false;
-        for (const auto& [id, stamp] : build.Files)
-            digests.Seed(sourcePath(id), stamp);
+        if (!options.TrackInput)
+            for (const auto& [id, stamp] : build.Files)
+                digests.Seed(sourcePath(id), stamp);
         inputs.ProductInputs = build.ProductInputs;
         auto  prepared       = PrepareImportKey(inputs, options, registry, digests);
         auto* key            = std::get_if<ImportFingerprintInput>(&prepared);
@@ -305,6 +387,12 @@ namespace Kans
                 {
                     const auto& location = product.Location;
                     const auto  file     = store.GetRoot() / location.RelativeFile.GetPath();
+                    if (options.TrackInput)
+                    {
+                        if (std::holds_alternative<AssetError>(digests.VerifyProduct(store.GetRoot(), product)))
+                            return false;
+                        continue;
+                    }
                     if (!options.VerifyProducts)
                     {
                         std::error_code error;
@@ -392,8 +480,7 @@ namespace Kans
                 }
 
             // Publishing Products of a half-edited source would mix versions.
-            FileDigestCache verification;
-            auto            after = DigestSources(inputs, options.TrackInput ? verification : digests);
+            auto after = DigestSources(inputs, digests);
             if (auto* error = std::get_if<AssetError>(&after))
                 return std::move(*error);
             const auto& afterDigests = std::get<std::vector<SourceFingerprintInput>>(after);
