@@ -100,7 +100,7 @@ namespace Kans::RenderHardware
                 uint64_t Allocations = 0, Creations = 0, CreationNanoseconds = 0;
             };
             std::array<Descriptors, MaxGraphRecordingWorkers + 1> DescriptorLanes;
-            std::atomic<uint64_t>                                 PipelineCreations {0}, PipelineAttempts {0};
+            std::atomic<uint64_t> PipelineCreations {0}, PipelineAttempts {0}, InlinePipelineAttempts {0};
             std::mutex                                            PipelineDiagnostics;
             std::string     FailPipeline;
             uint64_t        WaitIdleCalls = 0;
@@ -4403,11 +4403,17 @@ namespace Kans::RenderHardware::VulkanTestProbes
                 pools,
                 creationTime,
                 state.WaitIdleCalls,
-                state.BufferCreations, state.TextureCreations,
+                state.BufferCreations,
+                state.TextureCreations,
                 state.PipelineAttempts,
+                state.InlinePipelineAttempts,
                 creations,
                 state.CommandBufferAllocations,
-                state.FrameSlotWaits, state.RayLibraryCompiles, state.RayCacheHits, state.LiveRayPipelines, state.LiveShaderTables};
+                state.FrameSlotWaits,
+                state.RayLibraryCompiles,
+                state.RayCacheHits,
+                state.LiveRayPipelines,
+                state.LiveShaderTables};
     }
     PipelineCacheInfo InspectPipelineCache(const Device& device)
     {

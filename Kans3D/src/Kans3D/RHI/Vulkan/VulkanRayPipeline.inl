@@ -145,6 +145,8 @@ struct VKRayPipeline final : RayTracingPipeline
         try
         {
             ++owner->PipelineAttempts;
+            if (!s_PipelineDevice)
+                ++owner->InlinePipelineAttempts;
             // Acceleration structures require KHR_deferred_host_operations.
             VkDeferredOperationKHR operation = VK_NULL_HANDLE;
             // Mesa llvmpipe 26.3.1 returns VK_SUCCESS for a non-null deferred

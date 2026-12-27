@@ -220,7 +220,8 @@ namespace Kans
         // asset cache is bound when the project's assets are (RefreshProductAssets).
         m_MaterialPreview =
             CreateScope<MaterialPreviewRenderer>(m_Viewport->GetRenderer(), nullptr, m_Viewport->GetEnvironment());
-        m_MaterialThumbnails = CreateScope<MaterialThumbnailCache>(m_ProjectConfig.RootDirectory / m_ProjectConfig.CacheDirectory);
+        m_MaterialThumbnails = CreateScope<MaterialThumbnailCache>(
+            m_ProjectConfig.RootDirectory / m_ProjectConfig.CacheDirectory, m_Viewport->GetEnvironment());
         m_ThumbnailRenderer =
             CreateScope<MaterialPreviewRenderer>(m_Viewport->GetRenderer(), nullptr, m_Viewport->GetEnvironment());
         m_MaterialEditor.SetPreviewRenderer(m_MaterialPreview.get());
@@ -281,7 +282,7 @@ namespace Kans
         if (!m_ViewState)
             return;
         // While the scene plays the saved Edit camera is kept (see EditorViewStateStore::Track).
-        m_ViewState->Track(m_ViewportPanel.GetCameraState(),
+        m_ViewState->Track(m_EditingPrefab ? m_Level.Camera : m_ViewportPanel.GetCameraState(),
                            m_ViewportPanel.GetViewOptions(),
                            m_Play.IsActive(),
                            ImGui::GetTime(),

@@ -47,6 +47,7 @@ namespace Kans
 
     // Render thread only. Owns a dedicated world, target and background feature;
     // independent of any viewport.
+    class PreviewBackgroundFeature;
     class MaterialPreviewRenderer
     {
     public:
@@ -70,6 +71,12 @@ namespace Kans
         MaterialPreviewResult
         Render(const MaterialData& material, const ShaderData* shader, const MaterialPreviewOptions& options = {});
         MaterialPreviewResult Render(AssetID material, const MaterialPreviewOptions& options = {});
+        // CPU preparation may run alongside a frame. Mesh previews use the same target and checker as materials.
+        static void                                            PrepareMeshShaders();
+        static void                                            SetPreviewLight(RenderWorld& world);
+        static constexpr float                                 PreviewExposure = 0.8f;
+        void                                                   SetMeshes(std::vector<RenderWorld::DrawProxy> draws);
+        MaterialPreviewImageResult                             RenderMeshes(RenderCamera camera, glm::uvec2 size);
         const RenderWorld&    GetWorld() const { return m_World; }
         const ViewTarget&     GetViewTarget() const { return *m_Target; }
         const RenderHardware::Handle<RenderHardware::Texture>& GetHDRTarget() const { return m_Target->GetHDR(); }
@@ -94,6 +101,7 @@ namespace Kans
         std::shared_ptr<EnvironmentLighting>             m_Environment;
         RenderWorld                                      m_World;
         RenderFeatureSet                                 m_Features;
+        PreviewBackgroundFeature*                        m_Background = nullptr;
         glm::uvec2                            m_Size {};
         std::shared_ptr<RenderHardware::Device>          m_Device;
         std::shared_ptr<Renderer>                        m_Renderer;

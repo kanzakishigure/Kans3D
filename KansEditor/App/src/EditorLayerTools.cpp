@@ -131,7 +131,7 @@ namespace Kans
                        m_Activity[end].Client == row.Client)
                     ++end;
             bool group = end > i + 1;
-            int  count = row.Stamp ? m_History.StepsThrough(row.Stamp) : 0;
+            int  count = row.Stamp && !m_EditingPrefab ? m_History.StepsThrough(row.Stamp) : 0;
             ImGui::PushID(&row);
             const auto pos     = ImGui::GetCursorScreenPos();
             float      w       = ImGui::GetContentRegionAvail().x;
@@ -628,18 +628,27 @@ namespace Kans
                     if (std::get<EditorAssetImportSnapshot>(snapshot).State == EditorAssetImportState::Building)
                         return J(J::value_t::discarded);
                 }
-                // Level operations keep their meaning even with a prefab in the foreground.
-                // Perform the switch before resolving an entity, camera or undo history.
-                if (m_EditingPrefab && op != "open_asset" && op != "list" && op != "panels" &&
-                    op != "capture" && op != "project_info" && op != "assets_list" && op != "play_state")
+                const bool showScene =
+                    (op == "open" && !assetEdit) || op == "select" || op == "focus" || op == "camera" ||
+                    op == "set_camera" || op == "viewport" || op == "set_viewport" ||
+                    (op == "capture" &&
+                     (args.value("panel", "") == PanelID::Viewport || args.contains("size") || args.contains("out"))) ||
+                    op == "play_start" || (m_Play.IsActive() && op != "play_state" && op.rfind("play_", 0) == 0);
+                if (m_EditingPrefab && showScene)
                 {
                     if (ImGui::IsAnyItemActive() || m_ViewportPanel.IsGizmoDragging())
                         throw std::runtime_error("Finish the current prefab edit first");
                     if (!ShowLevel())
                         throw std::runtime_error(m_SceneFileError);
+                    (*user.Pending)["sceneTabActivated"] = true;
+                    if (op == "capture")
+                        return J(J::value_t::discarded);
                 }
                 auto& scene = *LevelScene();
-                auto selected = m_HierarchyPanel.GetSelected();
+                auto  selected =
+                    m_EditingPrefab ?
+                        (m_Level.Selection.empty() ? Entity {} : scene.GetEntityByUUID(m_Level.Selection.back())) :
+                        m_HierarchyPanel.GetSelected();
                 auto entity   = [&](const J& input) {
                     auto key = input.at("entity").get<std::string>();
                     if (!key.empty() && key.find_first_not_of("0123456789") == std::string::npos)
@@ -683,7 +692,7 @@ namespace Kans
                     // History refreshes the entire entity, including unfinished manual changes.
                     return active == target;
                 };
-                if (!read && edit.Frame == ImGui::GetFrameCount() && edit.Entity)
+                if (!m_EditingPrefab && !read && edit.Frame == ImGui::GetFrameCount() && edit.Entity)
                 {
                     bool busy = code || conflicts(op, args);
                     if (op == "batch")
@@ -704,7 +713,7 @@ namespace Kans
                 std::string critical;
                 if (op == "open" && !assetEdit)
                     CommitSceneEdits();
-                if (op == "open" && !assetEdit && m_History.IsModified())
+                if (op == "open" && !assetEdit && LevelHistory().IsModified())
                 {
                     if (!args.value("discard", false))
                         throw std::runtime_error("Unsaved changes. Set discard to open another scene.");
@@ -768,7 +777,7 @@ namespace Kans
                 }
                 if (m_Question == user.Request)
                     m_Question = 0;
-                auto before = m_History.UndoStamp();
+                auto before = LevelHistory().UndoStamp();
                 J    result = J::object();
                 if (op == "export_plan")
                 {
@@ -786,7 +795,7 @@ namespace Kans
                         auto documents = DirtyDocuments();
                         // Declining a save cancels the plan and leaves the working copy open.
                         for (auto& document : documents)
-                            document.Discard = [] { return false; };
+                            document.RequireSave = true;
                         ConfirmListed(
                             std::move(documents), "planning an export", [request = std::weak_ptr<J>(user.Pending)] {
                                 if (auto reply = request.lock())
@@ -833,7 +842,7 @@ namespace Kans
                             auto read = ReadProductFile(m_ScenePath);
                             if (auto* error = std::get_if<AssetError>(&read))
                                 throw std::runtime_error(error->Message);
-                            auto encoded = SceneSerializer(m_ActiveScene).EncodeChecked();
+                            auto encoded = SceneSerializer(LevelScene()).EncodeChecked();
                             if (auto* error = std::get_if<AssetError>(&encoded))
                                 throw std::runtime_error(error->Message);
                             const auto& bytes = std::get<std::vector<std::byte>>(read);
@@ -844,9 +853,10 @@ namespace Kans
                         documents.SceneBatch = [this](const J&                     batch,
                                                       const std::function<J()>&    rows,
                                                       const std::function<void()>& publish) {
-                            CommitSceneEdits();
-                            auto reply = SceneOperations::Apply(*m_ActiveScene,
-                                                                m_History,
+                            if (!m_EditingPrefab)
+                                CommitSceneEdits();
+                            auto reply = SceneOperations::Apply(*LevelScene(),
+                                                                LevelHistory(),
                                                                 "batch",
                                                                 batch,
                                                                 OperationAccess::Edit,
@@ -856,7 +866,7 @@ namespace Kans
                             if (batch.at("save") == true)
                             {
                                 m_SceneDiskTime = fs::last_write_time(m_ScenePath);
-                                m_History.MarkSaved();
+                                LevelHistory().MarkSaved();
                             }
                             return reply;
                         };
@@ -920,16 +930,17 @@ namespace Kans
                         };
                         if (code)
                         {
-                            CommitSceneEdits();
+                            if (!m_EditingPrefab)
+                                CommitSceneEdits();
                             result = documents.RunCode(m_AssetImports->GetConfig().AssetDirectory,
                                                        &scene,
-                                                       &m_History,
+                                                       &LevelHistory(),
                                                        op,
                                                        args,
                                                        user.FullAccess,
                                                        m_Play.IsActive());
-                            if (before != m_History.UndoStamp() && m_History.CanUndo())
-                                row.Stamp = *m_History.UndoStamp();
+                            if (before != LevelHistory().UndoStamp() && LevelHistory().CanUndo())
+                                row.Stamp = *LevelHistory().UndoStamp();
                         }
                         else if (SceneOperations::IsUIFile(op))
                         {
@@ -1334,9 +1345,9 @@ namespace Kans
                     if ((op == "undo" || op == "redo") && m_Play.IsActive())
                         throw std::runtime_error("Undo unavailable during Play");
                     if ((op == "undo" &&
-                         UndoRouting::NextUndo(m_History, ViewportVfxDocument()) == UndoRouting::Target::Asset) ||
+                         UndoRouting::NextUndo(LevelHistory(), ViewportVfxDocument()) == UndoRouting::Target::Asset) ||
                         (op == "redo" &&
-                         UndoRouting::NextRedo(m_History, ViewportVfxDocument()) == UndoRouting::Target::Asset))
+                         UndoRouting::NextRedo(LevelHistory(), ViewportVfxDocument()) == UndoRouting::Target::Asset))
                         throw std::runtime_error("Next step belongs to an asset");
                     SceneHistory transient;
                     m_AssetTools.Imports = m_AssetImports.get();
@@ -1345,9 +1356,9 @@ namespace Kans
                             return SourcePanel(file, editing);
                         };
                     const auto registry = m_Assets ? m_Assets->GetRegistry() : nullptr;
-                    result = SceneOperations::Apply(
+                    result              = SceneOperations::Apply(
                         scene,
-                        m_Play.IsActive() ? transient : m_History,
+                        m_Play.IsActive() ? transient : LevelHistory(),
                         op,
                         args,
                         user.Access ? OperationAccess::Edit : OperationAccess::Read,
@@ -1362,16 +1373,16 @@ namespace Kans
                         Record(RefreshProductAssets());
                     if (m_Play.IsActive() && op == "write")
                         result["saved"] = false;
-                    if (before != m_History.UndoStamp() && op != "undo" && m_History.CanUndo())
+                    if (before != LevelHistory().UndoStamp() && op != "undo" && LevelHistory().CanUndo())
                     {
-                        row.Stamp = *m_History.UndoStamp();
-                        row.Label = m_History.UndoLabels().front();
+                        row.Stamp = *LevelHistory().UndoStamp();
+                        row.Label = LevelHistory().UndoLabels().front();
                     }
                     auto mark = [&](const J& value) {
                         try
                         {
                             row.Entity = std::stoull(value.get<std::string>());
-                            if (!read)
+                            if (!read && !m_EditingPrefab)
                                 m_HierarchyPanel.ToolHighlights[row.Entity] = ImGui::GetTime() + 1;
                         }
                         catch (const std::exception&)
@@ -1467,6 +1478,8 @@ namespace Kans
                         result["timing_ms"] = {{"since_previous_pump", gap}, {"asset_import_poll", m_ImportMs},
                                                {"script_build_poll_and_reload", m_ReloadMs}, {"read", work}};
                 }
+                if (showScene && user.Pending->contains("sceneTabActivated"))
+                    result["sceneTabActivated"] = true;
                 log();
                 return result;
             }

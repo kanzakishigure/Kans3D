@@ -25,7 +25,8 @@ namespace Kans
     ViewportClient::~ViewportClient()
     {
         m_Last     = {};
-        m_Snapshot = {};
+        EndSceneRenderPreparation();
+        m_Readback = {};
         m_Target.reset();
         RenderHardware::WaitForShutdown(*m_Renderer->GetDevice());
     }
@@ -35,9 +36,8 @@ namespace Kans
         if (scene != m_Scene)
         {
             m_Surroundings.clear();
-            m_OpeningScene = false;
-            if (m_Assets)
-                m_Assets->SetAsyncMaterialPipelines(false);
+            if (!resumeTab || !scene)
+                EndSceneRenderPreparation();
         }
         if (!resumeTab && m_Scene && scene && scene != m_Scene)
         {
@@ -61,14 +61,22 @@ namespace Kans
 
     void ViewportClient::BeginSceneRenderPreparation()
     {
-        m_OpeningScene         = true;
+        EndSceneRenderPreparation();
+        m_Preparing            = m_Scene;
         m_RenderedOpeningFrame = false;
-        if (m_Assets)
-            m_Assets->SetAsyncMaterialPipelines(true);
+        if (m_Assets && m_Scene)
+            m_Preparation = m_Assets->PrepareAsyncMaterials();
+    }
+
+    void ViewportClient::EndSceneRenderPreparation()
+    {
+        m_Preparation.reset();
+        m_Preparing.reset();
     }
 
     void ViewportClient::SetAssetManager(AssetManager* assets)
     {
+        EndSceneRenderPreparation();
         // Results and views hold cache leases; drop them before the cache.
         m_Last   = {};
         m_Assets = assets ? m_Renderer->AcquireAssetCache(*assets) : nullptr;
@@ -115,6 +123,7 @@ namespace Kans
             view.Scene.sceneCamera.Position   = camera.GetPosition();
             view.Scene.sceneCamera.viewMatrix = camera.GetViewMatrix();
             view.Scene.sceneCamera.camera     = camera;
+            view.Exposure                     = PreviewExposure;
             view.DebugMode                    = m_ViewMode;
             view.ShadowMaskSlice = ShadowMaskSlice;
             view.PathTracer = PathTracer;
@@ -276,38 +285,45 @@ namespace Kans
         auto renderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - renderStart);
         if (renderMs.count() > 250 && Log::GetCoreLogger())
             CORE_INFO("Viewport render took {} ms", renderMs.count());
-        if (m_OpeningScene)
+        if (IsOpeningScene())
         {
             if (!std::exchange(m_RenderedOpeningFrame, true))
                 KANS_PROFILE_MESSAGE("First scene viewport frame");
             if (m_Last.Complete)
             {
                 KANS_PROFILE_MESSAGE("Scene viewport ready");
-                m_OpeningScene = false;
-                if (m_Assets)
-                    m_Assets->SetAsyncMaterialPipelines(false);
+                EndSceneRenderPreparation();
             }
         }
     }
 
     bool ViewportClient::RequestSnapshot()
     {
+        return m_Scene && m_Size.x && m_Size.y && m_Readback.Request(*m_Renderer->GetDevice(), GetOutputTexture());
+    }
+
+    std::optional<ViewportClient::Snapshot> ViewportClient::PollSnapshot()
+    {
+        return m_Readback.Poll(*m_Renderer->GetDevice());
+    }
+
+    bool ViewportReadback::Request(RenderHardware::Device&                                device,
+                                   const RenderHardware::Handle<RenderHardware::Texture>& color)
+    {
         using namespace RenderHardware;
-        const auto& colors = m_Target->GetColors();
-        if (!m_Scene || colors.empty() || !colors[0] || m_Size.x == 0 || m_Size.y == 0 ||
-            colors[0]->GetDesc().PixelFormat != Format::RGBA8Unorm)
+        if (!color || color->GetDesc().PixelFormat != Format::RGBA8Unorm)
             return false;
-        const auto& device = m_Renderer->GetDevice();
-        const auto  size   = glm::uvec2(colors[0]->GetDesc().Width, colors[0]->GetDesc().Height);
-        m_Snapshot = device->CreateBuffer({size_t(size.x) * size.y * 4, BufferUsage::CopyDestination, MemoryUsage::Readback});
-        auto commands = device->CreateCommandList();
-        commands->CopyTextureToBuffer(colors[0], {}, m_Snapshot);
-        device->Submit(commands);
+        const auto size = glm::uvec2(color->GetDesc().Width, color->GetDesc().Height);
+        m_Snapshot =
+            device.CreateBuffer({size_t(size.x) * size.y * 4, BufferUsage::CopyDestination, MemoryUsage::Readback});
+        auto commands = device.CreateCommandList();
+        commands->CopyTextureToBuffer(color, {}, m_Snapshot);
+        device.Submit(commands);
         m_SnapshotSize = size;
         return true;
     }
 
-    std::optional<ViewportClient::Snapshot> ViewportClient::PollSnapshot()
+    std::optional<ViewportReadback::Snapshot> ViewportReadback::Poll(RenderHardware::Device& device)
     {
         if (!m_Snapshot || !m_Snapshot->IsReadbackReady())
             return std::nullopt;
@@ -317,7 +333,7 @@ namespace Kans
         shot.Pixels = m_Snapshot->Read(0, size_t(shot.Width) * shot.Height * 4);
         m_Snapshot  = {};
         const size_t row = size_t(shot.Width) * 4;
-        if (m_Renderer->GetDevice()->GetCoordinateConventions().Origin == RenderHardware::FramebufferOrigin::LowerLeft)
+        if (device.GetCoordinateConventions().Origin == RenderHardware::FramebufferOrigin::LowerLeft)
             for (size_t y = 0; y < shot.Height / 2; ++y)
                 std::swap_ranges(shot.Pixels.begin() + y * row,
                                  shot.Pixels.begin() + (y + 1) * row,

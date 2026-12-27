@@ -11,31 +11,40 @@ namespace Kans
     const InternalShaderData&
     GetInternalShaderData(const std::string& name, const std::string& vertex, const std::string& fragment)
     {
-        static std::mutex                                                                      mutex;
-        static std::map<std::tuple<std::string, std::string, std::string>, InternalShaderData> cache;
-        const std::lock_guard<std::mutex>                                                      lock(mutex);
-        const auto key = std::make_tuple(name, vertex, fragment);
-        if (auto found = cache.find(key); found != cache.end())
-            return found->second;
-        InternalShaderData result;
-        try
+        struct Entry
         {
-            result = CompileEmbeddedShaderProgram("KansShaderProgram 1\nvertex=Internal.vert\nfragment=Internal.frag\n",
-                                                  {{"Internal.vert", vertex}, {"Internal.frag", fragment}},
-                                                  name);
-        }
-        catch (const std::exception& error)
-        {
-            result = AssetError {AssetErrorCode::InvalidData, error.what()};
-        }
-        if (auto* error = std::get_if<AssetError>(&result))
-            error->Message = "Internal shader '" + name + "': " + error->Message;
-        if (auto* data = std::get_if<ShaderData>(&result))
-        {
-            data->DebugName    = name;
-            data->DebugSources = {{ShaderProductStage::Vertex, vertex}, {ShaderProductStage::Fragment, fragment}};
-        }
-        return cache.emplace(key, std::move(result)).first->second;
+            std::once_flag     Once;
+            InternalShaderData Product;
+        };
+        static std::mutex                                                         mutex;
+        static std::map<std::tuple<std::string, std::string, std::string>, Entry> cache;
+        // A preview can compile on a worker while a view asks for a different shader.
+        auto& entry = [&]() -> Entry& {
+            const std::lock_guard<std::mutex> lock(mutex);
+            return cache[std::make_tuple(name, vertex, fragment)];
+        }();
+        std::call_once(entry.Once, [&] {
+            auto& result = entry.Product;
+            try
+            {
+                result =
+                    CompileEmbeddedShaderProgram("KansShaderProgram 1\nvertex=Internal.vert\nfragment=Internal.frag\n",
+                                                 {{"Internal.vert", vertex}, {"Internal.frag", fragment}},
+                                                 name);
+            }
+            catch (const std::exception& error)
+            {
+                result = AssetError {AssetErrorCode::InvalidData, error.what()};
+            }
+            if (auto* error = std::get_if<AssetError>(&result))
+                error->Message = "Internal shader '" + name + "': " + error->Message;
+            if (auto* data = std::get_if<ShaderData>(&result))
+            {
+                data->DebugName    = name;
+                data->DebugSources = {{ShaderProductStage::Vertex, vertex}, {ShaderProductStage::Fragment, fragment}};
+            }
+        });
+        return entry.Product;
     }
 
     std::variant<RenderHardware::Handle<RenderHardware::Shader>, AssetError>

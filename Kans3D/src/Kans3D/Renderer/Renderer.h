@@ -109,7 +109,7 @@ namespace Kans
                                                                EnvironmentPrecomputeSizes   sizes = {});
         uint64_t GetEnvironmentPrecomputeCount() const { return m_EnvironmentPrecomputeCount; }
         std::array<RenderHardware::Handle<RenderHardware::Texture>, 3>
-        GetMaterialEnvironment(const EnvironmentLighting& lighting);
+        GetMaterialEnvironment(const EnvironmentLighting& lighting, bool asynchronous = false);
         const RenderHardware::Handle<RenderHardware::Sampler>& GetMaterialEnvironmentSampler() const
         {
             return m_IBLSampler;
@@ -158,6 +158,7 @@ namespace Kans
         std::array<PipelineShard, 16>                                                     m_InternalPipelines;
         RenderHardware::Handle<RenderHardware::ComputePipeline>                           m_ParticleLightingPipeline;
         RenderHardware::Handle<RenderHardware::Sampler>                                   m_IBLSampler;
+        std::shared_future<RenderHardware::Handle<RenderHardware::Pipeline>>              m_BrdfPipeline;
         std::array<RenderHardware::Handle<RenderHardware::Texture>, 3>                    m_BlackEnvironment;
         std::optional<GpuMesh>                                                            m_Cube;
         EntityPicker                                                                      m_Picker;

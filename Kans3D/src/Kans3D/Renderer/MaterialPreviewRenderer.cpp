@@ -9,6 +9,7 @@
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
 #include "RenderFrame.h"
 #include "Renderer.h"
+#include "Shading/SceneShaders.h"
 
 namespace Kans
 {
@@ -105,6 +106,36 @@ void main() {
     class PreviewBackgroundFeature final : public RenderFeature
     {
     public:
+        RenderHardware::PipelineDesc Description(Renderer& renderer)
+        {
+            using namespace RenderHardware;
+            auto built = renderer.GetInternalProgram("MaterialChecker", CheckerVertex, CheckerFragment);
+            if (!built)
+                throw std::runtime_error("Preview checker shader unavailable");
+            PipelineDesc desc;
+            desc.Program      = std::move(built);
+            desc.GroupLayouts = {renderer.GetDevice()->CreateBindGroupLayout({0, {{0, BindingType::UniformBuffer}}})};
+            desc.Rasterizer.Cull = CullMode::None;
+            desc.ColorFormats    = {Format::RGBA8Unorm};
+            desc.Blends.resize(1);
+            desc.HasDepthStencil    = true;
+            desc.DepthStencilFormat = Format::Depth24Stencil8;
+            return desc;
+        }
+
+        bool Prepare(Renderer& renderer)
+        {
+            if (m_Checker)
+                return true;
+            if (!m_Pending.valid())
+                m_Pending = renderer.GetDevice()->CompilePipeline(Description(renderer));
+            if (m_Pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                return false;
+            auto pending = std::move(m_Pending);
+            m_Checker    = pending.get();
+            return true;
+        }
+
         bool RunsAt(RenderExtensionPoint point) const override { return point == RenderExtensionPoint::BeforeOpaque; }
         void AddPasses(RenderExtensionPoint, const RenderFeatureContext& context) override
         {
@@ -112,21 +143,7 @@ void main() {
             context.Graph.AddPass("Preview checker", context.Target, [this, &frame](auto& context) {
                 using namespace RenderHardware;
                 if (!m_Checker)
-                {
-                    auto built = frame.Services.GetInternalProgram("MaterialChecker", CheckerVertex, CheckerFragment);
-                    if (!built)
-                        throw std::runtime_error("Preview checker shader unavailable");
-                    PipelineDesc desc;
-                    desc.Program      = std::move(built);
-                    desc.GroupLayouts = {
-                        frame.GetDevice()->CreateBindGroupLayout({0, {{0, BindingType::UniformBuffer}}})};
-                    desc.Rasterizer.Cull = CullMode::None;
-                    desc.ColorFormats    = {Format::RGBA8Unorm};
-                    desc.Blends.resize(1);
-                    desc.HasDepthStencil    = true;
-                    desc.DepthStencilFormat = Format::Depth24Stencil8;
-                    m_Checker               = frame.Services.CachedPipeline(desc);
-                }
+                    m_Checker = frame.Services.CachedPipeline(Description(frame.Services));
                 auto*         commands = &context.Commands;
                 RenderingDesc target;
                 target.Colors         = {{frame.Output.GetColors()[0]}};
@@ -154,6 +171,7 @@ void main() {
 
     private:
         RenderHardware::Handle<RenderHardware::Pipeline> m_Checker;
+        std::shared_future<RenderHardware::Handle<RenderHardware::Pipeline>> m_Pending;
     };
 
     MaterialPreviewRenderer::MaterialPreviewRenderer(std::shared_ptr<Renderer>            renderer,
@@ -165,9 +183,91 @@ void main() {
         m_World.Settings.Piplinestate.EnableGridShader = false;
         // A thumbnail must be reproducible regardless of how many times the preview was drawn.
         m_World.Settings.RayTracing.Enabled = false;
-        m_Features.Register("PreviewBackground", std::make_unique<PreviewBackgroundFeature>());
+        auto background                     = std::make_unique<PreviewBackgroundFeature>();
+        m_Background                        = background.get();
+        m_Features.Register("PreviewBackground", std::move(background));
     }
     MaterialPreviewRenderer::~MaterialPreviewRenderer() = default;
+
+    void MaterialPreviewRenderer::PrepareMeshShaders()
+    {
+        (void)GetStandardShaderAsset();
+        ToneMappingPass::PreparePreviewShader();
+        GetInternalShaderData("MaterialChecker", CheckerVertex, CheckerFragment);
+        GetInternalShaderData("brdf", SceneShaders::BrdfVertex, SceneShaders::BrdfFragment);
+    }
+
+    void MaterialPreviewRenderer::SetPreviewLight(RenderWorld& world)
+    {
+        DirLight sun;
+        sun.Color        = glm::vec3(1);
+        sun.Intensity    = 7.5f;
+        sun.DiffuseScale = .32f;
+        sun.Dirction     = glm::normalize(glm::vec3(-0.35f, -1.f, -0.62f));
+        world.SetProceduralLights({}, sun);
+        auto& environment              = world.Environment.emplace();
+        environment.ShowSkybox         = false;
+        environment.DiffuseIntensity   = .09f;
+        environment.SpecularIntensity  = .4f;
+        environment.BackgroundColor    = glm::vec3(.065f);
+        environment.Reflections.Method = ReflectionMethod::None;
+    }
+
+    void MaterialPreviewRenderer::SetMeshes(std::vector<RenderWorld::DrawProxy> draws)
+    {
+        SetPreviewLight(m_World);
+        m_World.Environment->BackgroundColor = {};
+        m_World.SetProceduralDraws(std::move(draws));
+    }
+
+    MaterialPreviewImageResult MaterialPreviewRenderer::RenderMeshes(RenderCamera camera, glm::uvec2 size)
+    {
+        MaterialPreviewImageResult image;
+        m_Target->TryRender("Prefab thumbnail", [&] {
+            // Keep initial uploads, shader module creation and the first draw in separate frames.
+            if (size != m_Size)
+            {
+                if (!Resize(size))
+                    throw std::runtime_error("Invalid preview size");
+                return;
+            }
+            if (!m_Background->Prepare(*m_Renderer) || !m_Renderer->GetToneMapping().PreparePreview(*m_Device))
+                return;
+            const EnvironmentLighting none;
+            const auto images = m_Renderer->GetMaterialEnvironment(m_Environment ? *m_Environment : none, true);
+            if (!images[2])
+                return;
+            // An incomplete draw can enqueue an instanced variant. Poll it without replaying the view.
+            if (auto shader = m_Assets->GetShader(StandardShaderID()))
+                for (const auto& [key, pipeline] : shader->PendingPipelines)
+                    if (pipeline.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                        return;
+            RenderView view;
+            view.Assets            = m_Assets;
+            view.Features          = &m_Features;
+            view.Viewport          = size;
+            view.DrawEnvironment   = false;
+            view.UseWorldEnvironment = false;
+            view.Environment         = m_World.Environment.value_or(EnvironmentSettings {});
+            view.EnvironmentMaps     = {images[0], images[1]};
+            view.BrdfLUT             = images[2];
+            view.UseVolumes        = false;
+            view.DepthPrepass      = false;
+            view.GpuCulling        = false;
+            view.ClusterCulling    = ClusterMode::Off;
+            view.BatchStaticMeshes = false;
+            view.AntiAliasing      = AntiAliasing::None;
+            view.Exposure          = PreviewExposure;
+            view.Scene.sceneCamera = std::move(camera);
+            auto       preparing   = m_Assets->PrepareAsyncMaterials();
+            const auto result      = m_Renderer->Render(m_World, view, *m_Target);
+            for (const auto& [id, error] : result.MissingAssets.Items)
+                if (error)
+                    throw std::runtime_error(error->Message);
+            image = {m_Target->GetColors()[0], result.Complete};
+        });
+        return image;
+    }
 
     bool MaterialPreviewRenderer::Resize(glm::uvec2 size)
     {

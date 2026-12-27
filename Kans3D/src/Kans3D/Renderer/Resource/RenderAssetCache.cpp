@@ -1484,6 +1484,65 @@ namespace Kans
         return view ? view->GetResource() : nullptr;
     }
 
+    static const std::variant<MaterialData, AssetError>& DefaultStandardMaterial()
+    {
+        static const auto resolved = ResolveStandardMaterial(MaterialData {});
+        return resolved;
+    }
+
+    bool RenderAssetCache::PrepareStandardShader()
+    {
+        const auto id    = StandardShaderID();
+        auto&      entry = m_Shaders[id];
+        if (entry.Value)
+        {
+            entry.LastUsedFrame = m_Frame;
+            // Draw preparation asks for the instanced variant even for a single section.
+            auto  program   = entry.Value->Program;
+            auto& instances = m_InstancedPrograms[program.get()];
+            if (!instances.Source.expired())
+                return true;
+            if (!m_StandardInstances.valid())
+            {
+                auto device = GetDevice();
+                auto job    = std::make_shared<std::packaged_task<InstancedProgram()>>([owner = device.get(), program] {
+                    return InstancedProgram {program, MakeInstancedMaterialProgram(*owner, *program)};
+                });
+                device->QueueRayCompilation([job] { (*job)(); });
+                m_StandardInstances = job->get_future();
+            }
+            if (m_StandardInstances.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                return false;
+            auto result = m_StandardInstances.get();
+            if (result.Source.lock() != program)
+                return false;
+            instances = std::move(result);
+            GetShadowFallback();
+            return false;
+        }
+        if (entry.ReportedError && entry.ReportedError->Code != AssetErrorCode::ResourceUnavailable)
+            throw std::runtime_error(entry.ReportedError->Message);
+        if (!m_StandardProgram.valid())
+        {
+            // Stage the shared fallback uploads alongside shader preparation.
+            GetWhiteAO();
+            auto device = GetDevice();
+            auto job =
+                std::make_shared<std::packaged_task<std::variant<GpuShader, AssetError>()>>([owner = device.get()] {
+                    DefaultStandardMaterial();
+                    return GpuShader::Compile(GetStandardShaderAsset()->GetData(), *owner);
+                });
+            device->QueueRayCompilation([job] { (*job)(); });
+            m_StandardProgram = job->get_future();
+        }
+        if (m_StandardProgram.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return false;
+        if (!GetShader(id))
+            throw std::runtime_error(entry.ReportedError->Message);
+        GetAreaLightFallback();
+        return false;
+    }
+
     const GpuShader* RenderAssetCache::GetShader(AssetID id)
     {
         if (IsStandardShader(id) || id == SixWaySmokeShaderID())
@@ -1496,7 +1555,12 @@ namespace Kans
             if (!entry.Value &&
                 (!entry.ReportedError || entry.ReportedError->Code == AssetErrorCode::ResourceUnavailable))
             {
-                auto built = TryGpuBuild([&] { return GpuShader::Create(entry.Source->GetData(), GetDevice()); });
+                auto built = TryGpuBuild([&] {
+                    if (standard && m_StandardProgram.valid() &&
+                        m_StandardProgram.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                        return GpuShader::Finish(m_StandardProgram.get(), GetDevice());
+                    return GpuShader::Create(entry.Source->GetData(), GetDevice());
+                });
                 if (auto* error = std::get_if<AssetError>(&built))
                 {
                     entry.ReportedError = *error;
@@ -1576,7 +1640,7 @@ namespace Kans
                     data = MaterialData {};
                     data.Render       = render;
                 }
-                auto resolved = ResolveStandardMaterial(data);
+                auto resolved = materialSource ? ResolveStandardMaterial(data) : DefaultStandardMaterial();
                 if (auto* error = std::get_if<AssetError>(&resolved))
                 {
                     if (Log::GetCoreLogger())

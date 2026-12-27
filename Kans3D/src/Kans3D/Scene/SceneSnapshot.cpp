@@ -378,7 +378,7 @@ namespace Kans
         m_PhysicsWorld.reset();
         StopAudio();
         DestroyNativeScriptInstances();
-        if (ScriptEngine::IsInitialized() && ScriptEngine::GetSceneContext() == this)
+        if (ScriptEngine::GetSceneContext() == this && ScriptEngine::IsInitialized())
             ScriptEngine::OnRuntimeEnd();
         for (const auto& [handle, record] : m_RenderWorld->m_Records)
             m_RenderWorld->Dirty(handle);

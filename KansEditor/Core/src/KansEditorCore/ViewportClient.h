@@ -19,6 +19,23 @@ namespace Kans
 {
     class AssetManager;
 
+    class ViewportReadback
+    {
+    public:
+        struct Snapshot
+        {
+            uint32_t             Width = 0, Height = 0;
+            std::vector<uint8_t> Pixels; // RGBA8, top row first, opaque.
+        };
+        bool Request(RenderHardware::Device&, const RenderHardware::Handle<RenderHardware::Texture>&);
+        bool Pending() const { return bool(m_Snapshot); }
+        std::optional<Snapshot> Poll(RenderHardware::Device&);
+
+    private:
+        RenderHardware::Handle<RenderHardware::Buffer> m_Snapshot;
+        glm::uvec2                                     m_SnapshotSize {0, 0};
+    };
+
     // One editor viewport: its render target, its feature set (editor overlays
     // plus authored material passes), its asset and environment leases, and the
     // per-frame intents (highlight, drag preview, view mode). Each frame builds a
@@ -46,6 +63,7 @@ namespace Kans
         const std::shared_ptr<EnvironmentLighting>& GetEnvironment() const { return m_Lighting; }
         const std::shared_ptr<Renderer>&            GetRenderer() const { return m_Renderer; }
 
+        std::optional<float> PreviewExposure;
         void       Resize(glm::uvec2 size);
         glm::uvec2 GetSize() const { return m_Size; }
         uintptr_t  GetOutput() const { return m_Target->GetColors().empty() ? 0 : m_Target->GetOutput(0); }
@@ -101,14 +119,9 @@ namespace Kans
 
         // A copy of the image the viewport last rendered, read back without waiting: Request
         // records the copy, Poll returns it once the GPU has finished (then forgets it).
-        struct Snapshot
-        {
-            uint32_t             Width = 0, Height = 0;
-            std::vector<uint8_t> Pixels; // RGBA8, top row first, opaque.
-        };
-        // False when nothing has been rendered yet. Replaces a pending request.
+        using Snapshot = ViewportReadback::Snapshot;
         bool                    RequestSnapshot();
-        bool                    HasPendingSnapshot() const { return bool(m_Snapshot); }
+        bool                    HasPendingSnapshot() const { return m_Readback.Pending(); }
         std::optional<Snapshot> PollSnapshot();
 
         EditorVisibilityStore& Visibility() { return m_Visibility; }
@@ -117,7 +130,7 @@ namespace Kans
 
         ScenePickHit        Pick(const glm::mat4& viewProjection, glm::uvec2 pixel);
         const RenderResult& GetLastResult() const { return m_Last; }
-        bool                IsOpeningScene() const { return m_OpeningScene; }
+        bool                IsOpeningScene() const { return m_Scene && m_Preparing.lock() == m_Scene; }
         void                BeginSceneRenderPreparation();
 
     private:
@@ -131,7 +144,10 @@ namespace Kans
         std::unique_ptr<ViewTarget>          m_Target;
         RenderFeatureSet                     m_Features;
         Ref<Scene>                           m_Scene;
-        bool                                           m_OpeningScene = false, m_RenderedOpeningFrame = false;
+        std::weak_ptr<Scene>                            m_Preparing;
+        bool                                            m_RenderedOpeningFrame = false;
+        std::shared_ptr<void>                           m_Preparation;
+        void                                            EndSceneRenderPreparation();
         EditorVisibilityStore                          m_Visibility;
         bool                                           m_LastWasEditor = true;
         std::shared_ptr<RenderAssetCache>    m_Assets;
@@ -150,9 +166,8 @@ namespace Kans
         std::vector<ViewShaderDraw>          m_Surroundings;
         std::vector<GizmoDraw>               m_Gizmo;
         RenderResult                         m_Last;
-        RenderHardware::Handle<RenderHardware::Buffer> m_Snapshot;
         RenderHardware::Handle<RenderHardware::Texture> m_Backdrop;
-        glm::uvec2                                     m_SnapshotSize {0, 0};
+        ViewportReadback                                m_Readback;
 
         std::chrono::steady_clock::time_point m_StartTime = std::chrono::steady_clock::now();
     };

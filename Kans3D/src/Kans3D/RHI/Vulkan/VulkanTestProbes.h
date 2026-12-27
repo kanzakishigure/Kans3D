@@ -15,7 +15,7 @@ namespace Kans::RenderHardware::VulkanTestProbes
         uint64_t             WaitIdleCalls;
         // Monotonic native buffer allocation count, including buffers already retired.
         uint64_t BufferCreations, TextureCreations;
-        uint64_t PipelineAttempts;
+        uint64_t PipelineAttempts, InlinePipelineAttempts;
         uint64_t GroupCreations;
         uint64_t CommandBufferAllocations;
         uint64_t FrameSlotWaits;

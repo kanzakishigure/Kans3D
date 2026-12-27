@@ -23,16 +23,6 @@ namespace Kans
             std::string        Base;
         };
 
-        std::string ChangeLabel(const std::string& path)
-        {
-            auto name = path.substr(path.find_last_of('.') + 1);
-            if (path.find(".Materials.") != std::string::npos)
-                return "Material " + name;
-            if (name.size() > 9 && name.compare(name.size() - 9, 9, "Component") == 0)
-                name.resize(name.size() - 9);
-            return name;
-        }
-
         bool ChangeColor(const std::string& value, ImVec4& color)
         {
             if (value.empty())
@@ -82,7 +72,7 @@ namespace Kans
                 }
             const ImVec2 size {EditorTheme::Px(64), ImGui::GetFrameHeight()};
             ImGui::BeginGroup();
-            ImGui::TextUnformatted(ChangeLabel(row.Path.substr(0, row.Path.find(".Keys"))).c_str());
+            ImGui::TextUnformatted(PrefabFieldLabel(row.Path.substr(0, row.Path.find(".Keys"))).c_str());
             ImGui::SameLine();
             ImGui::PlotLines("##Before", before.data(), int(before.size()), 0, nullptr, bottom, top, size);
             ImGui::SameLine();

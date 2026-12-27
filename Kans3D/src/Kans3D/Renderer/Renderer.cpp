@@ -223,7 +223,7 @@ namespace Kans
     }
 
     std::array<RenderHardware::Handle<RenderHardware::Texture>, 3>
-    Renderer::GetMaterialEnvironment(const EnvironmentLighting& lighting)
+    Renderer::GetMaterialEnvironment(const EnvironmentLighting& lighting, bool asynchronous)
     {
         using namespace RenderHardware;
         if (!m_IBLSampler)
@@ -255,7 +255,6 @@ namespace Kans
                     desc.Width = desc.Height = size;
                     desc.PixelFormat = Format::RGBA16Float;
                     desc.Usage = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::RenderTarget;
-                    auto lut = m_Device->CreateTexture(desc);
                     PipelineDesc pass;
                     pass.Program = GetInternalProgram("brdf", SceneShaders::BrdfVertex, SceneShaders::BrdfFragment);
                     pass.GroupLayouts = {m_Device->CreateBindGroupLayout({0, {{0, BindingType::UniformBuffer}}})};
@@ -263,7 +262,13 @@ namespace Kans
                     pass.Blends.resize(1);
                     pass.Rasterizer.Cull = CullMode::None;
                     pass.Primitive = Topology::TriangleStrip;
-                    auto pipeline = CachedPipeline(pass);
+                    if (asynchronous && !m_BrdfPipeline.valid())
+                        m_BrdfPipeline = m_Device->CompilePipeline(pass);
+                    if (asynchronous && m_BrdfPipeline.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                        return {};
+                    auto        pending  = std::move(m_BrdfPipeline);
+                    auto        pipeline = pending.valid() ? pending.get() : CachedPipeline(pass);
+                    auto        lut      = m_Device->CreateTexture(desc);
                     CaptureData data;
                     data.Projection = DeviceTextureProjection(glm::mat4(1), m_Device->GetCoordinateConventions());
                     auto commands = m_Device->CreateCommandList();

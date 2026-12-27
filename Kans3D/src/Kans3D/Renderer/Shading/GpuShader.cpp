@@ -52,6 +52,11 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidArgument, "Shader upload requires a current context"};
             }
         }
+        return Finish(Compile(data, *device), device);
+    }
+
+    std::variant<GpuShader, AssetError> GpuShader::Compile(const ShaderData& data, RenderHardware::Device& device)
+    {
         if ((data.Domain == ShaderDomain::UI &&
              (uint32_t(data.PostStage) || data.HasSurface || data.OutputSpace != ShaderOutputSpace::Display ||
               !data.RenderTextureCode.Modules.empty())) ||
@@ -83,17 +88,16 @@ namespace Kans
         source.Reflection        = reflection;
         MakeSurfacePositionInvariant(source);
         shader.m_Source          = std::make_shared<const ShaderData>(std::move(source));
-        shader.m_Device          = std::move(device);
         try
         {
-            shader.Program = shader.m_Device->CreateShader(*shader.m_Source);
+            shader.Program = device.CreateShader(*shader.m_Source);
             for (const auto& pass : shader.m_Source->Passes)
             {
                 ShaderData passData;
                 passData.Code = pass.Code;
                 passData.DebugName    = shader.Program->DebugName + "/Pass/" + pass.Name;
                 passData.DebugSources = pass.DebugSources;
-                shader.Passes.push_back({pass.Name, pass.Tag, pass.State, shader.m_Device->CreateShader(passData), {}});
+                shader.Passes.push_back({pass.Name, pass.Tag, pass.State, device.CreateShader(passData), {}});
                 auto passReflection = InspectShaderProgram(pass.Code);
                 if (auto* error = std::get_if<AssetError>(&passReflection))
                     return *error;
@@ -105,6 +109,19 @@ namespace Kans
         {
             return GpuBuildError(e);
         }
+        return shader;
+    }
+
+    std::variant<GpuShader, AssetError> GpuShader::Finish(std::variant<GpuShader, AssetError>     compiled,
+                                                          std::shared_ptr<RenderHardware::Device> device)
+    {
+        if (auto* error = std::get_if<AssetError>(&compiled))
+            return *error;
+        auto& shader                                   = std::get<GpuShader>(compiled);
+        shader.m_Device                                = std::move(device);
+        const auto&                         data       = *shader.m_Source;
+        const auto&                         reflection = data.Reflection;
+        const auto                          resources  = MaterialShaderResources(reflection);
         RenderHardware::BindGroupLayoutDesc engine, material;
         engine.Group   = 0;
         material.Group = 1;
@@ -153,7 +170,7 @@ namespace Kans
             }
         }
 
-        return shader;
+        return compiled;
     }
     bool GpuShader::PrepareParticleSprite() const
     {

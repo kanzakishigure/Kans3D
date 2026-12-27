@@ -261,7 +261,15 @@ namespace Kans
         {
             uint32_t Requested = 0, Specialized = 0, Fallback = 0;
         } StandardVariants;
-        bool                  AsyncMaterialPipelines() const { return m_AsyncMaterialPipelines; }
+        bool AsyncMaterialPipelines() const { return m_AsyncMaterialPipelines || !m_Preparing.expired(); }
+        // Concurrent views keep preparation enabled until the last view finishes.
+        std::shared_ptr<void> PrepareAsyncMaterials()
+        {
+            auto lease = m_Preparing.lock();
+            if (!lease)
+                m_Preparing = lease = std::make_shared<bool>(true);
+            return lease;
+        }
         void                  SetAsyncMaterialPipelines(bool value) { m_AsyncMaterialPipelines = value; }
         void                  SetHeadlessTextureWarmup(bool value) { m_HeadlessTextureWarmup = value; }
         void WantMaterialTextures(const GpuMaterialBindings& bindings, float projectedPixels, float uvSpan);
@@ -285,6 +293,7 @@ namespace Kans
                                                                           const GpuMesh* mesh = nullptr);
         const GpuMaterial*    GetMaterial(AssetID id);
         Ref<Texture2D>                                 GetTexture(AssetID id, bool projectedDemand = false);
+        bool                                           PrepareStandardShader();
         const GpuShader*      GetShader(AssetID id);
         // Model-space bounds of a model's meshes; empty until the model and its
         // meshes are uploaded.
@@ -444,12 +453,15 @@ namespace Kans
         std::unordered_map<AssetID, Entry<MaterialDataAsset, GpuMaterial>> m_Materials;
         std::unordered_map<AssetID, Entry<TextureAsset, Ref<Texture2D>>>   m_Textures;
         TextureStreaming                                                    m_TextureStreaming;
+        std::weak_ptr<void>                                                 m_Preparing;
         bool                                                                m_AsyncMaterialPipelines        = false;
         bool                                                                m_HeadlessTextureWarmup         = false;
         uint64_t                                                            m_AutomaticTextureBudget        = 0;
         uint64_t                                                            m_TextureBudgetFrame            = 0;
         double                                                              m_FullTextureUploadMilliseconds = 0;
         std::vector<std::weak_ptr<const std::set<AssetID>>>                 m_ResidentShaderSets;
+        std::future<InstancedProgram>                                       m_StandardInstances;
+        std::future<std::variant<GpuShader, AssetError>>                    m_StandardProgram;
         std::unordered_map<AssetID, Entry<ShaderDataAsset, GpuShader>>     m_Shaders;
         std::unordered_map<AssetID, BindingsEntry>                         m_Bindings;
         std::unordered_map<AssetID, BindingsEntry>                         m_StandardBindings;

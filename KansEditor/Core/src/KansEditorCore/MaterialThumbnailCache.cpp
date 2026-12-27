@@ -1,20 +1,23 @@
 #include "KansEditorCore/MaterialThumbnailCache.h"
-#include "KansEditorCore/ViewportClient.h"
-#include "Kans3D/Scene/AuthoredPrefab.h"
-#include "Kans3D/Scene/Entity.h"
-#include "Kans3D/Renderer/RenderWorld.h"
 #include <stb_image.h>
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
 #include <fstream>
 #include <future>
+#include <set>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include "Kans3D/Asset/AssetRegistry.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/Renderer/MaterialPreviewRenderer.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
+#include "Kans3D/Scene/Entity.h"
+#include "KansEditorCore/ViewportClient.h"
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "../../../../Kans3D/vendor/GLFW/deps/stb_image_write.h"
@@ -31,6 +34,70 @@ namespace Kans
             uint32_t             Size = 0;
             std::vector<uint8_t> Pixels;
         };
+
+        struct PrefabPicture
+        {
+            Bounds                              Frame;
+            std::vector<RenderWorld::DrawProxy> Draws;
+            std::string                         Error;
+        };
+
+        PrefabPicture PreparePicture(AssetManager& assets, AssetID id)
+        {
+            PrefabPicture picture;
+            try
+            {
+                Scene scene;
+                scene.SetPrefabAssetManager(&assets);
+                auto result = InstantiatePrefabChecked(scene, id, 0);
+                if (auto error = std::get_if<AssetError>(&result))
+                {
+                    picture.Error = error->Message;
+                    return picture;
+                }
+                scene.UpdateBounds();
+                picture.Frame = scene.GetWorldBounds(std::get<Entity>(result));
+                if (picture.Frame.IsValid())
+                {
+                    auto& world = scene.GetRenderWorld();
+                    world.Synchronize(false);
+                    picture.Draws = world.CollectDraws();
+                    // Text can give a meshless prefab valid bounds. Cache its icon without preparing shaders.
+                    if (picture.Draws.empty())
+                        return picture;
+                    std::set<AssetID> materials;
+                    for (auto& draw : picture.Draws)
+                    {
+                        draw.RenderCustomDepth = false;
+                        if (draw.Material.IsValid())
+                            materials.insert(draw.Material);
+                    }
+                    // Adjacent opaque sections can share one instanced draw even when their bounds touch.
+                    bool opaque = true;
+                    for (auto material : materials)
+                    {
+                        auto source = assets.Load<MaterialDataAsset>(material);
+                        if (auto error = std::get_if<AssetError>(&source))
+                        {
+                            picture.Error = error->Message;
+                            return picture;
+                        }
+                        const auto& data = std::get<Ref<const MaterialDataAsset>>(source)->GetData();
+                        opaque &= IsStandardShader(data.Shader) && data.Render.AlphaMode == MaterialAlphaMode::Opaque;
+                    }
+                    if (opaque)
+                        std::stable_sort(picture.Draws.begin(), picture.Draws.end(), [](const auto& a, const auto& b) {
+                            return std::tie(a.Mesh, a.Section, a.Material) < std::tie(b.Mesh, b.Section, b.Material);
+                        });
+                    MaterialPreviewRenderer::PrepareMeshShaders();
+                }
+            }
+            catch (const std::exception& error)
+            {
+                picture.Error = error.what();
+            }
+            return picture;
+        }
 
         std::string ThumbnailDigest(const std::string& value)
         {
@@ -229,7 +296,14 @@ namespace Kans
         std::deque<Entry*>                    Preload, Visible;
         bool                                  Prune = false;
         Disk                                  Files;
-        Scope<ViewportClient>                 Client;
+        std::shared_ptr<Renderer>             RendererModule;
+        std::shared_ptr<RenderAssetCache>     Assets;
+        std::shared_ptr<EnvironmentLighting>  Environment;
+        Scope<MaterialPreviewRenderer>        Preview;
+        ViewportReadback                      Readback;
+        std::future<PrefabPicture>            Preparing;
+        PrefabPicture                         Picture;
+        size_t                                Uploaded = 0;
         EditorCamera                          Camera;
         AssetID                               Pending;
         bool                                  AllowPrefab = true;
@@ -311,8 +385,11 @@ namespace Kans
         }
     };
 
-    MaterialThumbnailCache::MaterialThumbnailCache(fs::path cacheDirectory) : m_State(CreateScope<State>())
+    MaterialThumbnailCache::MaterialThumbnailCache(fs::path                             cacheDirectory,
+                                                   std::shared_ptr<EnvironmentLighting> environment) :
+        m_State(CreateScope<State>())
     {
+        m_State->Environment = std::move(environment);
         m_State->Root = cacheDirectory / "Thumbnails" / "Materials";
     }
     MaterialThumbnailCache::~MaterialThumbnailCache() = default;
@@ -339,6 +416,8 @@ namespace Kans
             entry.Prefab    = choice.Type == AssetType::Prefab;
             entry.Directory = state.Root / ThumbnailDigest(choice.ID.ToString());
             entry.Version   = Version(registry, choice.ID, target);
+            if (entry.Prefab)
+                entry.Version = ThumbnailDigest("prefab-v3/" + entry.Version);
             auto old        = previous.find(choice.ID);
             if (old != previous.end() && old->second.Version == entry.Version)
                 entry = std::move(old->second);
@@ -452,7 +531,6 @@ namespace Kans
     std::vector<uint8_t> MaterialThumbnailCache::RenderPrefab(AssetManager& assets, AssetID id, uint32_t size)
     {
         auto& state  = *m_State;
-        auto& client = state.Client;
         auto  fail   = [&](const std::string& reason) {
             state.Pending = {};
             auto& entry   = state.Entries.at(id);
@@ -462,59 +540,85 @@ namespace Kans
                 CORE_WARN("Prefab thumbnail {}: {}", id.ToString(), reason);
             return std::vector<uint8_t> {};
         };
-        if (state.Pending != id)
+        try
         {
-            if (client && client->HasPendingSnapshot() && !client->PollSnapshot())
-                return {};
-            auto scene = CreateRef<Scene>();
-            scene->SetPrefabAssetManager(&assets);
-            scene->GetRenderWorld().SetAssetManager(&assets);
-            auto result = InstantiatePrefabChecked(*scene, id, 0);
-            if (auto error = std::get_if<AssetError>(&result))
-                return fail(error->Message);
-            scene->UpdateBounds();
-            const auto bounds = scene->GetWorldBounds(std::get<Entity>(result));
-            if (!bounds.IsValid() || scene->GetMeshEntities().empty())
-                return fail({});
-            if (!client)
+            if (!state.Preview)
             {
-                client = CreateScope<ViewportClient>();
-                client->SetAssetManager(&assets);
-                GridSettings grid;
-                grid.Enabled = false;
-                client->SetGrid(grid);
-                client->UseProjectSpotShadows = false;
-                client->SetQuality(ScalabilityTier::Low);
+                state.RendererModule = Renderer::Acquire();
+                state.Assets         = state.RendererModule->AcquireAssetCache(assets);
+                state.Preview =
+                    CreateScope<MaterialPreviewRenderer>(state.RendererModule, state.Assets, state.Environment);
             }
-            DirLight sun;
-            sun.Color     = glm::vec3(1);
-            sun.Intensity = 3;
-            sun.Dirction  = glm::normalize(glm::vec3(-0.6f, -1.f, -0.45f));
-            scene->GetRenderWorld().SetProceduralLights({}, sun);
-            scene->GetRenderWorld().Environment.emplace().Map.clear();
-            client->SetScene(scene, {}, true);
-            client->Resize({size, size});
-            state.Camera.SetViewportSize(size, size);
-            state.Camera.SetRotation(0.65f, -0.35f);
-            state.Camera.Focus(bounds.Center(), bounds.Radius());
-            state.Pending = id;
-        }
-        if (client->HasPendingSnapshot())
-        {
-            auto shot = client->PollSnapshot();
-            if (!shot)
+            auto& device = *state.RendererModule->GetDevice();
+            if (state.Readback.Pending())
+            {
+                auto shot = state.Readback.Poll(device);
+                if (!shot)
+                    return {};
+                if (state.Pending == id && shot->Width == size && shot->Height == size)
+                {
+                    state.Pending = {};
+                    return std::move(shot->Pixels);
+                }
+                state.Pending = {};
+            }
+            if (state.Preparing.valid())
+            {
+                if (state.Preparing.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                    return {};
+                auto picture = state.Preparing.get();
+                if (state.Pending == id)
+                {
+                    if (!picture.Error.empty() || picture.Draws.empty())
+                        return fail(picture.Error);
+                    state.Picture  = std::move(picture);
+                    state.Uploaded = 0;
+                }
+            }
+            if (state.Pending != id)
+            {
+                state.Preparing = std::async(std::launch::async, PreparePicture, std::ref(assets), id);
+                state.Pending   = id;
                 return {};
-            state.Pending = {};
-            if (shot->Width == size && shot->Height == size)
-                return std::move(shot->Pixels);
+            }
+            if (!state.Assets->PrepareStandardShader())
+                return {};
+            auto& picture = state.Picture;
+            if (!picture.Draws.empty())
+            {
+                auto preparations = state.Assets->PrepareAsyncMaterials();
+                // Bound upload work independently of picture count. Continue with the next section next frame.
+                for (int budget = 8; budget && state.Uploaded < picture.Draws.size(); --budget)
+                {
+                    const auto& draw = picture.Draws[state.Uploaded++];
+                    state.Assets->GetMesh(draw.Mesh);
+                    if (auto bindings = state.Assets->GetMaterialBindings(draw.Material))
+                        if (auto shader = state.Assets->GetShader(bindings->Shader))
+                            state.Assets->GetMaterialGroup(*shader, *bindings, nullptr, 0, nullptr, true);
+                }
+                if (state.Uploaded < picture.Draws.size())
+                    return {};
+                state.Preview->SetMeshes(std::move(picture.Draws));
+                state.Camera.SetViewportSize(size, size);
+                state.Camera.SetRotation(0.65f, -0.35f);
+                state.Camera.Focus(picture.Frame.Center(), picture.Frame.Radius());
+            }
+            RenderCamera camera;
+            camera.camera     = state.Camera;
+            camera.viewMatrix = state.Camera.GetViewMatrix();
+            camera.Position   = state.Camera.GetPosition();
+            auto        image = state.Preview->RenderMeshes(camera, {size, size});
+            const auto& error = state.Preview->GetViewTarget().GetError().Message();
+            if (!error.empty())
+                return fail(error);
+            if (image.Complete && !state.Readback.Request(device, image.Target))
+                return fail("Cannot read the preview image");
             return {};
         }
-        client->RenderEditor(state.Camera, "Prefab thumbnail");
-        if (!client->GetRenderError().Message().empty())
-            return fail(client->GetRenderError().Message());
-        if (!client->IsWaitingForAssets() && !client->RequestSnapshot())
-            return fail("Cannot read the preview image");
-        return {};
+        catch (const std::exception& error)
+        {
+            return fail(error.what());
+        }
     }
 
     MaterialThumbnailCache::Statistics MaterialThumbnailCache::Stats() const { return m_State->Counts; }

@@ -42,18 +42,38 @@ namespace Kans
         auto next         = std::make_shared<SceneTabState>();
         next->Root        = data.Root;
         next->ActiveScene = scene;
-        next->Selection.push_back(data.Root);
         next->Visibility.Load(*scene, EditorVisibilityStore::ProjectKey(File, KansFileSystem::GetProjectRoot()));
         next->History.Reset(*scene);
         if (recovered)
             next->History.MarkRecovered();
-        EditorCamera camera;
-        camera.SetRotation(0.65f, -0.35f);
-        scene->UpdateBounds();
-        auto bounds = scene->GetWorldBounds(root);
-        camera.Focus(bounds.IsValid() ? bounds.Center() : glm::vec3 {},
-                     bounds.IsValid() ? std::max(0.5f, bounds.Radius()) : 1.f);
-        next->Camera = {camera.GetState()};
+        if (State)
+        {
+            next->PreviewLight = State->PreviewLight;
+            next->Camera       = Active() ? Owner.m_ViewportPanel.GetCameraState() : State->Camera;
+            auto keep          = [&](UUID id) {
+                if (scene->GetEntityByUUID(id))
+                    next->Selection.push_back(id);
+            };
+            if (Active())
+            {
+                for (auto entity : Owner.m_HierarchyPanel.GetSelection())
+                    keep(entity.GetUUID());
+            }
+            else
+                for (auto id : State->Selection)
+                    keep(id);
+        }
+        else
+        {
+            next->Selection.push_back(data.Root);
+            EditorCamera camera;
+            camera.SetRotation(0.65f, -0.35f);
+            scene->UpdateBounds();
+            auto bounds = scene->GetWorldBounds(root);
+            camera.Focus(bounds.IsValid() ? bounds.Center() : glm::vec3 {},
+                         bounds.IsValid() ? std::max(0.5f, bounds.Radius()) : 1.f);
+            next->Camera = {camera.GetState()};
+        }
         if (State && Active() && !Owner.SwitchSceneTab(next))
             return false;
         Disk  = std::move(disk);
@@ -135,18 +155,18 @@ namespace Kans
 
     void EditorLayer::ApplyPreviewLight()
     {
+        m_Viewport->PreviewExposure.reset();
         if (!m_EditingPrefab)
             return;
         auto& world           = m_ActiveScene->GetRenderWorld();
         world.EnvironmentPath = KansFileSystem::GetResoucesFolder() / "Environment/sea_of_clouds_2k.hdr";
         if (m_EditingPrefab->PreviewLight)
         {
-            world.Environment.reset();
-            DirLight sun;
-            sun.Color     = glm::vec3(1);
-            sun.Intensity = 3;
-            sun.Dirction  = glm::normalize(glm::vec3(-0.6f, -1.f, -0.45f));
-            world.SetProceduralLights({}, sun);
+            MaterialPreviewRenderer::SetPreviewLight(world);
+            // Match ConfigureWorldView's prepared maps. Never request a bake for an unlit viewport.
+            if (m_Viewport->GetEnvironment()->Maps.IrradianceMap)
+                world.Environment->Map = world.EnvironmentPath;
+            m_Viewport->PreviewExposure = MaterialPreviewRenderer::PreviewExposure;
         }
         else
         {
@@ -213,11 +233,13 @@ namespace Kans
 
     AutosaveSource EditorLayer::PrefabDocument::CaptureAutosave()
     {
-        auto encoded = EncodePrefabSource(*World(), World()->GetEntityByUUID(State->Root));
-        return {File, "Prefab", [encoded = std::move(encoded)] {
+        return {File, "Prefab", [restore = History().EditedScene(), root = State->Root] {
+                    Scene scene;
+                    restore(scene);
+                    auto encoded = EncodePrefabSource(scene, scene.GetEntityByUUID(root));
                     if (auto error = std::get_if<AssetError>(&encoded))
                         throw std::runtime_error(error->Message);
-                    return std::get<std::string>(encoded);
+                    return std::get<std::string>(std::move(encoded));
                 }};
     }
 

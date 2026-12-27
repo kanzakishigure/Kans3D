@@ -9,4 +9,5 @@ namespace Kans
     // number, all others keep it. Every other name stays as it is. References always use the stored name.
     std::string EntityLabel(const std::string& stored);
     std::string EntityLabel(Entity entity);
+    std::string PrefabFieldLabel(const std::string& path);
 } // namespace Kans

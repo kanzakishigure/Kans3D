@@ -175,7 +175,12 @@ namespace Kans
         if (entity.HasComponent<IDComponent>())
         {
             const auto id = std::to_string(static_cast<uint64_t>(entity.GetUUID()));
-            ImGui::TextDisabled("ID %s", id.c_str());
+            const float room  = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("ID " ICON_FA_COPY).x -
+                                2 * ImGui::GetStyle().FramePadding.x - ImGui::GetStyle().ItemSpacing.x;
+            const auto  shown = FileCard::Ellipsis(id, room);
+            ImGui::TextDisabled("ID %s", shown.c_str());
+            if (shown != id && ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", id.c_str());
             ImGui::SameLine();
             if (ImGui::SmallButton(ICON_FA_COPY "##CopyID"))
                 ImGui::SetClipboardText(id.c_str());
@@ -618,10 +623,15 @@ namespace Kans
             if (row.Field && applyAllReason.empty() && !row.Lost)
                 applyAllReason = ApplyReason(scene, root, *row.Field);
             auto group = row.Lost ? "Lost targets" : row.Part ? EntityLabel(row.Part) : row.Key;
-            auto label = ChangeLabel(row.Path) + "  " + row.Value;
+            auto label = PrefabFieldLabel(row.Path) + "  " + row.Value;
             if (m_ChangeSearch[0] && !ImStristr((group + " " + label).c_str(), nullptr, m_ChangeSearch.data(), nullptr))
                 continue;
-            if (previous != group)
+            if (row.Key.empty())
+            {
+                label = "+ " + group;
+                previous.clear();
+            }
+            else if (previous != group)
                 visible.emplace_back(previous = group, nullptr);
             visible.emplace_back(label, &row);
         }
@@ -649,7 +659,7 @@ namespace Kans
                             ChangeColor(row->Base, colors.Before) && ChangeColor(row->Field->Value, colors.After))
                         {
                             ImGui::BeginGroup();
-                            ImGui::TextUnformatted(ChangeLabel(row->Path).c_str());
+                            ImGui::TextUnformatted(PrefabFieldLabel(row->Path).c_str());
                             ImGui::SameLine();
                             ImGui::ColorButton("##Before", colors.Before, ImGuiColorEditFlags_NoDragDrop);
                             ImGui::SameLine();

@@ -956,10 +956,11 @@ namespace Kans::PropertyGrid
         ImGui::PushID(label);
         const ImU32 axisColors[3] = {IM_COL32(222, 82, 74, 255), IM_COL32(104, 186, 92, 255), IM_COL32(72, 132, 232, 255)};
         const float height  = ImGui::GetFrameHeight();
-        const float spacing = Px(4.0f);
+        const float spacing       = std::min(Px(4.f), ImGui::GetContentRegionAvail().x * .025f);
         const float link    = linked ? height + spacing : 0.0f;
         const float avail   = ImGui::GetContentRegionAvail().x - ResetReserve(modified) - link;
-        const float field   = std::max(Px(24.0f), (avail - 2.0f * spacing) / 3.0f);
+        const float field         = std::max(1.f, (avail - 2.f * spacing) / 3.f);
+        const bool  compact       = field < ImGui::CalcTextSize("0.000").x + 2 * ImGui::GetStyle().FramePadding.x;
         bool        changed = false;
         for (int axis = 0; axis < 3; ++axis)
         {
@@ -969,7 +970,9 @@ namespace Kans::PropertyGrid
             ImGui::SetNextItemWidth(field);
             const float before = value[axis];
             float display = std::abs(before) < .0005f ? 0.f : before;
-            if (ImGui::DragFloat("##axis", &display, speed, 0.0f, 0.0f, "%.3f"))
+            // Trim trailing zeros at rest without changing the precision used by a drag.
+            const bool shortValue = compact && ImGui::GetActiveID() != ImGui::GetID("##axis");
+            if (ImGui::DragFloat("##axis", &display, speed, 0.0f, 0.0f, shortValue ? "%.7g" : "%.3f"))
             {
                 value[axis] = display;
                 changed = true;

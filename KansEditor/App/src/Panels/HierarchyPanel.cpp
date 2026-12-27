@@ -882,7 +882,9 @@ namespace Kans
             {
                 auto reason =
                     single ? SceneOperations::UnpackReason(*m_Scene, entity, complete) : "Select one instance.";
-                if (ImGui::MenuItem(complete ? "Unpack Completely" : "Unpack", nullptr, false, reason.empty()))
+                const auto action = complete ? "Unpack Completely" : "Unpack";
+                CaptureControls::Record(action);
+                if (ImGui::MenuItem(action, nullptr, false, reason.empty()))
                 {
                     PrefabCommand("prefab_unpack",
                                   {{"entity", std::to_string(uint64_t(entity.GetUUID()))}, {"complete", complete}});

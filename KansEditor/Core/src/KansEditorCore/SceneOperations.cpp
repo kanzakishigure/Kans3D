@@ -4259,7 +4259,8 @@ namespace Kans
                      bool                         editorReply = false,
                      const std::function<J()>&    assetRows   = {},
                      const std::function<void()>& publish     = {},
-                     const AssetDocuments*        documents   = nullptr)
+                     const AssetDocuments*        documents   = nullptr,
+                     const std::string&           undoLabel   = {})
     {
         auto             definition = Check(name, inputArgs, level);
         Require(publish || !AssetDocuments::Handles(name, inputArgs), "Use the asset document for asset edits");
@@ -4441,15 +4442,19 @@ namespace Kans
                 publish();
             if (!granular || !changes.empty())
             {
-                auto label = "AI " + name;
-                if (name == "rename" || name == "create")
-                    label += " " + args.at("name").get<std::string>().substr(0, 80);
-                else if (name == "delete" || name == "duplicate" || name == "move")
-                    label += " " + args.at("entity").get<std::string>().substr(0, 80);
-                if (name == "batch")
-                    label += " (" + std::to_string(args.at("steps").size()) + " edits)";
-                else if (name != "rename" && !fields.empty() && fields.front() != name)
-                    label += " " + fields.front();
+                auto label = undoLabel;
+                if (label.empty())
+                {
+                    label = "AI " + name;
+                    if (name == "rename" || name == "create")
+                        label += " " + args.at("name").get<std::string>().substr(0, 80);
+                    else if (name == "delete" || name == "duplicate" || name == "move")
+                        label += " " + args.at("entity").get<std::string>().substr(0, 80);
+                    if (name == "batch")
+                        label += " (" + std::to_string(args.at("steps").size()) + " edits)";
+                    else if (name != "rename" && !fields.empty() && fields.front() != name)
+                        label += " " + fields.front();
+                }
                 history.RecordTool(
                     scene, label, fields, changes, ids, before, structural, PrefabFileHistory(documents, writes));
             }
@@ -4488,10 +4493,20 @@ namespace Kans
                              OperationAccess              level,
                              const std::function<J()>&    assetRows,
                              const std::function<void()>& publish,
-                             const AssetDocuments*        documents)
+                             const AssetDocuments*        documents,
+                             const std::string&           undoLabel)
     {
-        return ApplyAt(
-            KansFileSystem::GetProjectRoot(), scene, history, name, args, level, true, assetRows, publish, documents);
+        return ApplyAt(KansFileSystem::GetProjectRoot(),
+                       scene,
+                       history,
+                       name,
+                       args,
+                       level,
+                       true,
+                       assetRows,
+                       publish,
+                       documents,
+                       undoLabel);
     }
 
     J SceneOperations::RunTests(Scene& source, const fs::path& root, const fs::path& file, const J& args)

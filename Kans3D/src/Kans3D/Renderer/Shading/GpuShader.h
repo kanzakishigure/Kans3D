@@ -72,6 +72,11 @@ namespace Kans
     class GpuShader
     {
         std::shared_ptr<RenderHardware::Device> m_Device;
+        friend class RenderAssetCache;
+        // Module creation may run on the compiler pool. Layouts belong to the render thread.
+        static std::variant<GpuShader, AssetError> Compile(const ShaderData&, RenderHardware::Device&);
+        static std::variant<GpuShader, AssetError> Finish(std::variant<GpuShader, AssetError>,
+                                                          std::shared_ptr<RenderHardware::Device>);
 
     public:
         // Validates the material contract; the owning device must be current.

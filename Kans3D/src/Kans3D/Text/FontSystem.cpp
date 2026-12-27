@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "FontSystem.h"
 #include <set>
+#include <thread>
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Project/GamePackage.h"
@@ -13,6 +14,7 @@ namespace Kans
     {}
     namespace
     {
+        const auto               ApplicationThread = std::this_thread::get_id();
         thread_local FontSystem* ActiveFonts = nullptr;
     }
 
@@ -27,7 +29,7 @@ namespace Kans
     {
         if (ActiveFonts)
             return *ActiveFonts;
-        static FontSystem system;
+        static thread_local FontSystem system;
         return system;
     }
     std::string FontSystem::Region(const std::string& language)
@@ -161,6 +163,28 @@ namespace Kans
                 }
         };
         add(primary);
+        // AssetManager shares project fonts, including fallbacks. Only the application thread
+        // uses their mutable atlases. Worker copies share the immutable font file bytes.
+        if (!chain.empty() && std::this_thread::get_id() != ApplicationThread)
+        {
+            using WeakFont = WeakRef<const FontAsset>;
+            static thread_local std::map<WeakFont, WeakFont, std::owner_less<WeakFont>> copies;
+            for (auto it = copies.begin(); it != copies.end();)
+                if (it->first.expired() || it->second.expired())
+                    it = copies.erase(it);
+                else
+                    ++it;
+            for (auto& font : chain)
+            {
+                if (font == m_Latin)
+                    continue;
+                auto& copy  = copies[font];
+                auto  local = copy.lock();
+                if (!local)
+                    copy = local = CreateRef<FontAsset>(font->GetData());
+                font = std::move(local);
+            }
+        }
         add(Latin());
         add(CJK(language));
         for (const auto& f : chain)

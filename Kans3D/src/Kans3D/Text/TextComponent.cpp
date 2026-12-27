@@ -5,7 +5,9 @@ namespace Kans
 {
     bool TextLayoutCache::Update(const TextComponent& c, Ref<const FontAsset> font, FontSystem* fonts)
     {
-        if (m_Style && *m_Style == c && m_Font == font && m_Layout.IsAtlasCurrent() && m_Layout.FallbacksCurrent(fonts))
+        // A scene prepared on a loader thread must reacquire glyphs from the rendering thread.
+        if (m_LayoutThread == std::this_thread::get_id() && m_Style && *m_Style == c && m_Font == font &&
+            m_Layout.IsAtlasCurrent() && m_Layout.FallbacksCurrent(fonts))
         {
             m_Layout.TouchGlyphs();
             return false;
@@ -43,6 +45,7 @@ namespace Kans
         m_Layout.Bounds = {b.x - x, y - b.w, b.z - x, y - b.y};
         m_Style         = c;
         m_Font          = std::move(font);
+        m_LayoutThread  = std::this_thread::get_id();
         ++m_Revision;
         return true;
     }

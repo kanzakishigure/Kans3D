@@ -868,6 +868,8 @@ void CheckPipeline(VkResult result, const std::string& name, const VKShader& sha
 bool InjectPipelineFailure(State& state, const std::string& name)
 {
     ++state.PipelineAttempts;
+    if (!s_PipelineDevice)
+        ++state.InlinePipelineAttempts;
     std::lock_guard lock(state.PipelineDiagnostics);
     return !state.FailPipeline.empty() && name.find(state.FailPipeline) != std::string::npos;
 }

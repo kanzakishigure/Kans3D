@@ -7,6 +7,7 @@ namespace Kans
 {
     class AssetRegistry;
     class AssetManager;
+    struct EnvironmentLighting;
 
     // Rendered pictures of materials, particle systems and emitters.
     class MaterialThumbnailCache
@@ -17,7 +18,8 @@ namespace Kans
             return type == AssetType::Prefab || type == AssetType::Material || type == AssetType::VfxSystem || type == AssetType::VfxEmitter;
         }
         using Render = std::function<std::vector<uint8_t>(AssetID, uint32_t)>;
-        explicit MaterialThumbnailCache(std::filesystem::path cacheDirectory);
+        explicit MaterialThumbnailCache(std::filesystem::path                cacheDirectory,
+                                        std::shared_ptr<EnvironmentLighting> environment = {});
         ~MaterialThumbnailCache();
 
         // Choices already contain canonical physical paths, including mounted sources.

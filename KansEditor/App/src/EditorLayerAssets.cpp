@@ -25,7 +25,9 @@
 #include "EditorLayer.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Scene/AuthoredPrefab.h"
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/SceneOperations.h"
+#include "KansEditorCore/TimelineEditing.h"
 #include "PrefabDocument.inl"
 #include "KansEditorCore/Animation/ActionMarkerEditing.h"
 #include "KansEditorCore/AssetChoiceNames.h"
@@ -65,6 +67,27 @@ namespace Kans
         }, id);
     }
 
+    static std::string PrefabUndoLabel(Scene& scene, const std::string& command, const nlohmann::json& args)
+    {
+        const bool  batch = command == "batch";
+        const auto& step  = batch ? args.at("steps").at(0) : args;
+        const auto  op    = batch ? step.at("op").get<std::string>() : command;
+        const auto  id    = step.value("target", step.at("entity").get<std::string>());
+        const auto  name  = EntityLabel(ResolveToolEntity(scene, id));
+        if (op == "prefab_create")
+            return "Create Prefab " + name;
+        if (op == "prefab_unpack")
+            return "Unpack " + name;
+        if (op == "delete")
+            return "Revert addition of " + name;
+        if (batch && args.at("steps").size() > 1)
+            return op == "prefab_apply" ? "Apply prefab changes" : "Revert prefab changes";
+        auto field = PrefabFieldLabel(step.value("field", ""));
+        if (field.empty())
+            field = step.contains("addition") ? "added object" : "changes";
+        return op == "prefab_apply" ? "Apply " + field + " to " + name : "Revert " + field + " of " + name;
+    }
+
     void EditorLayer::BindPrefabCommands()
     {
         m_HierarchyPanel.PrefabCommand = [this](const std::string& op, const nlohmann::json& args) {
@@ -80,7 +103,15 @@ namespace Kans
                         return SourcePanel(file, editing);
                     };
                 const auto registry = m_Assets ? m_Assets->GetRegistry() : nullptr;
-                SceneOperations::Apply(*scene, m_History, op, args, OperationAccess::Edit, {}, {}, &m_AssetTools);
+                SceneOperations::Apply(*scene,
+                                       m_History,
+                                       op,
+                                       args,
+                                       OperationAccess::Edit,
+                                       {},
+                                       {},
+                                       &m_AssetTools,
+                                       PrefabUndoLabel(*scene, op, args));
                 if (m_Assets && registry != m_Assets->GetRegistry())
                     Record(RefreshProductAssets());
                 return true;
@@ -2363,9 +2394,8 @@ namespace Kans
             return AssetError {AssetErrorCode::InvalidArgument, "Plugin content is read-only"};
         if (m_Play.IsActive())
             return AssetError {AssetErrorCode::InvalidArgument, "Stop play mode before saving the scene"};
-        if (m_EditingPrefab && !ShowLevel())
-            return AssetError {AssetErrorCode::InvalidArgument, "Finish editing the prefab first"};
-        CommitSceneEdits();
+        if (!m_EditingPrefab)
+            CommitSceneEdits();
         auto resolved = SceneFilePath(m_AssetImports.get(), path);
         if (const auto* error = std::get_if<AssetError>(&resolved))
             return *error;
@@ -2391,8 +2421,9 @@ namespace Kans
         const auto sceneKey = EditorVisibilityStore::ProjectKey(m_ScenePath, KansFileSystem::GetProjectRoot());
         if (m_Viewport)
         {
-            m_Viewport->Visibility().SetSceneKey(sceneKey);
-            m_Viewport->Visibility().Save();
+            auto& visibility = m_EditingPrefab ? m_Level.Visibility : m_Viewport->Visibility();
+            visibility.SetSceneKey(sceneKey);
+            visibility.Save();
         }
         if (m_ViewState)
         {
@@ -2402,7 +2433,7 @@ namespace Kans
         }
         LevelHistory().MarkSaved();
         // The launcher shows the project with the view it was saved from.
-        if (m_Viewport && m_Viewport->RequestSnapshot())
+        if (!m_EditingPrefab && m_Viewport && m_Viewport->RequestSnapshot())
             m_ThumbnailPending = true;
         return std::monostate {};
     }
@@ -2846,7 +2877,9 @@ namespace Kans
         const auto scene = m_ScenePath.empty() ? std::string("the untitled scene") : m_ScenePath.filename().u8string();
         const auto& name = m_PromptDocument.Save ? m_PromptDocument.Name : scene;
         ImGui::Text("Save changes to %s before %s?", name.c_str(), m_Unsaved.What().c_str());
-        if (!m_PromptDocument.Save || m_PromptDocument.Discard)
+        if (m_PromptDocument.RequireSave)
+            ImGui::TextDisabled("Cancel to keep editing without saving.");
+        else if (!m_PromptDocument.Save || m_PromptDocument.Discard)
             ImGui::TextDisabled("Your changes will be lost if you don't save them.");
         ImGui::Dummy({0, EditorTheme::Px(8.0f)});
         std::optional<UnsavedChanges::Choice> choice;
@@ -2857,9 +2890,12 @@ namespace Kans
         if (ImGui::Button("Save", button) || ImGui::IsKeyPressed(ImGuiKey_Enter, false))
             choice = UnsavedChanges::Choice::Save;
         ImGui::PopStyleColor(3);
-        ImGui::SameLine();
-        if (ImGui::Button("Don't Save", button))
-            choice = UnsavedChanges::Choice::Discard;
+        if (!m_PromptDocument.RequireSave)
+        {
+            ImGui::SameLine();
+            if (ImGui::Button("Don't Save", button))
+                choice = UnsavedChanges::Choice::Discard;
+        }
         ImGui::SameLine();
         if (ImGui::Button("Cancel", button) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
             choice = UnsavedChanges::Choice::Cancel;
@@ -2874,7 +2910,8 @@ namespace Kans
     void EditorLayer::ResolveUnsaved(UnsavedChanges::Choice choice)
     {
         auto document = std::exchange(m_PromptDocument, {});
-        if (choice == UnsavedChanges::Choice::Discard && document.Discard && !document.Discard())
+        if (choice == UnsavedChanges::Choice::Discard &&
+            (document.RequireSave || (document.Discard && !document.Discard())))
             choice = UnsavedChanges::Choice::Cancel;
         const bool saveLevel = std::exchange(m_SaveLevelAfterDocuments, false);
         m_Unsaved.Resolve(choice, [this, &document, saveLevel] {
@@ -2885,8 +2922,7 @@ namespace Kans
                 if (!saveLevel)
                     return UnsavedChanges::SaveResult::Saved;
             }
-            if (m_EditingPrefab && !ShowLevel())
-                return UnsavedChanges::SaveResult::Failed;
+            // SaveScene uses the level's own history and view even when a prefab is in front.
             if (m_ScenePath.empty())
             {
                 // An untitled scene needs a name first; the action waits for that save.

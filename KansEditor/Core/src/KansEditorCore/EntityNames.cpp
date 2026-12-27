@@ -69,4 +69,14 @@ namespace Kans
     }
 
     std::string EntityLabel(Entity entity) { return EntityLabel(entity.GetComponent<TagComponent>().Tag); }
+
+    std::string PrefabFieldLabel(const std::string& path)
+    {
+        auto name = path.substr(path.find_last_of('.') + 1);
+        if (path.find(".Materials.") != std::string::npos)
+            return "Material " + name;
+        if (name.size() > 9 && name.compare(name.size() - 9, 9, "Component") == 0)
+            name.resize(name.size() - 9);
+        return name;
+    }
 } // namespace Kans

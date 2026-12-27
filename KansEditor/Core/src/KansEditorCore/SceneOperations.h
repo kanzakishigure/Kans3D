@@ -94,7 +94,8 @@ namespace Kans
                           OperationAccess              level,
                           const std::function<Json()>& assetRows = {},
                           const std::function<void()>& publish   = {},
-                          const AssetDocuments*        documents = nullptr);
+                          const AssetDocuments*        documents = nullptr,
+                          const std::string&           undoLabel = {});
         Ref<Scene> Preview() const;
         Ref<Scene> RunningScene() const;
 

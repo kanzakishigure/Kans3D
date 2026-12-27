@@ -596,8 +596,12 @@ namespace Kans
                 auto status = assets->Request<FontAsset>(id);
                 return status.IsReady() ? status.Asset : Ref<const FontAsset>();
             });
+        struct ResetFontResolver
+        {
+            FontSystem& Fonts;
+            ~ResetFontResolver() { Fonts.SetResolver({}); }
+        } resetResolver {fonts};
         record.Layout->Update(c, font);
-        fonts.SetResolver({});
         return record.Layout;
     }
     std::vector<ViewTextDraw> RenderWorld::CollectTexts(const std::unordered_set<UUID>& hidden) const

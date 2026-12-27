@@ -66,8 +66,12 @@ namespace Kans::ComponentEditors
         auto* panel = dynamic_cast<PropertiesPanel*>(&ui);
         if (panel && panel->OpenSceneSettings && PropertyGrid::Begin("##SceneLink"))
         {
-            if (PropertyGrid::Row("Scene") && ImGui::Button("Scene Settings"))
-                panel->OpenSceneSettings();
+            if (PropertyGrid::Row("Scene"))
+            {
+                const float width = ImGui::CalcTextSize("Scene Settings").x + 2 * ImGui::GetStyle().FramePadding.x;
+                if (ImGui::Button(width <= ImGui::GetContentRegionAvail().x ? "Scene Settings" : "Settings"))
+                    panel->OpenSceneSettings();
+            }
             PropertyGrid::End();
         }
     }

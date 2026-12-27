@@ -38,8 +38,16 @@ namespace Kans
                                           const RenderHardware::Handle<RenderHardware::Texture>& userLut,
                                           const RenderHardware::Handle<RenderHardware::Texture>& autoExposure);
         static float EffectiveExposure(float exposure);
+        static void  PreparePreviewShader();
+        bool         PreparePreview(RenderHardware::Device& device);
 
     private:
+        RenderHardware::Handle<RenderHardware::Pipeline> PipelineFor(RenderHardware::Device&,
+                                                                     const std::vector<RenderHardware::Format>& formats,
+                                                                     uint32_t                                   samples,
+                                                                     bool                                       graded,
+                                                                     bool autoExposure,
+                                                                     bool asynchronous);
         void RecordExtent(RenderHardware::Device&                                             device,
                           RenderHardware::CommandList&                                        commands,
                           const RenderHardware::Handle<RenderHardware::Texture>&              source,
@@ -67,8 +75,11 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::BindGroupLayout>                           m_Layouts[2][2];
         ColorGradingPass                                                                  m_Grading;
         RenderHardware::Handle<RenderHardware::Sampler>                                   m_Sampler;
-        std::map<std::pair<std::vector<RenderHardware::Format>, uint32_t>,
-                 RenderHardware::Handle<RenderHardware::Pipeline>>
-            m_Pipelines;
+        struct PipelineState
+        {
+            RenderHardware::Handle<RenderHardware::Pipeline>                     Ready;
+            std::shared_future<RenderHardware::Handle<RenderHardware::Pipeline>> Pending;
+        };
+        std::map<std::pair<std::vector<RenderHardware::Format>, uint32_t>, PipelineState> m_Pipelines;
     };
 } // namespace Kans

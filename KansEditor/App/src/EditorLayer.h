@@ -436,6 +436,7 @@ namespace Kans
             std::string           Name;
             std::function<bool()> Save;
             std::function<bool()> Discard;
+            bool                  RequireSave = false;
         };
         struct DirtyDocument : SavePrompt
         {

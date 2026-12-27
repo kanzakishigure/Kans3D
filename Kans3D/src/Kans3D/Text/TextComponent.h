@@ -1,5 +1,6 @@
 #pragma once
 #include <optional>
+#include <thread>
 #include "Kans3D/Core/Math/Bounds.h"
 #include "TextLayout.h"
 
@@ -69,6 +70,7 @@ namespace Kans
         std::optional<TextComponent> m_Style;
         Ref<const FontAsset>         m_Font;
         TextLayout                   m_Layout;
+        std::thread::id              m_LayoutThread;
         uint64_t                     m_Revision = 0;
     };
     glm::mat4
