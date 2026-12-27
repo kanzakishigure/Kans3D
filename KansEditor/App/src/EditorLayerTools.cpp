@@ -749,21 +749,24 @@ namespace Kans
                     row.Label = op == "watch" ? "Recorded " + std::to_string(result.at("rows").size()) + " samples" :
                                 result.at("timeout") == true ? "Wait timed out" : "Wait condition met";
                 }
-
-                else if (op == "ui_new" || op == "ui_visual_get" || op == "ui_visual_set" || op == "ui_animations" ||
+                else if (op.rfind("strings_", 0) == 0 || op == "ui_validate" || op == "ui_new" ||
+                         op == "ui_visual_get" || op == "ui_visual_set" || op == "ui_animations" ||
                          op == "ui_animation_sample" || op == "ui_animation_set")
                 {
-                    if ((m_Play.IsActive() && op != "ui_visual_get" && op != "ui_animations" &&
+                    if ((m_Play.IsActive() && op != "ui_validate" && op != "strings_get" && op != "strings_check" &&
+                         op != "strings_missing" && op != "ui_visual_get" && op != "ui_animations" &&
                          op != "ui_animation_sample") ||
                         !m_AssetImports)
                         throw std::runtime_error("Open a project and stop Play before editing UI");
-                    UIDesignerPanel* document = nullptr;
-                    result                    = SceneOperations::UIFile(m_AssetImports->GetConfig().AssetDirectory,
+                    AssetEditorDocument* document = nullptr;
+                    result                        = SceneOperations::UIFile(m_AssetImports->GetConfig().AssetDirectory,
                                                      op,
                                                      args,
                                                      m_Assets.get(),
                                                      [&](const std::filesystem::path& file) {
-                                                         document = m_UIDesigner.Find(file);
+                                                         document = file.extension() == ".kstrings" ?
+                                                                                               m_UIDesigner.Tables().Find(file) :
+                                                                                               m_UIDesigner.Find(file);
                                                          return document && document->IsDirty();
                                                      });
                     if (document && result.at("changed") == true)

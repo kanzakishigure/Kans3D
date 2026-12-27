@@ -18,6 +18,7 @@
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
+#include "Kans3D/UI/StringTable.h"
 #include "CaptureControls.h"
 #include "Components/ComponentEditors.h"
 #include "Components/ReflectionProbeBake.h"
@@ -205,6 +206,8 @@ namespace Kans
                 OpenClothFile(path);
             else if (path.extension() == ".ragdoll")
                 OpenRagdollFile(path, m_HierarchyPanel.GetSelected());
+            else if (path.extension() == ".kstrings")
+                m_UIDesigner.OpenTable(path);
             else if (path.extension() == ".kuistyle")
                 m_UIDesigner.OpenStyle(path);
             else if (path.extension() == ".kui")
@@ -284,6 +287,7 @@ namespace Kans
             editor.SetStartActions(std::move(actions));
         };
         start(m_MaterialEditor.Window(), ".material", [this] { m_ContentBrowserPanel.CreateHere(".material"); });
+        start(m_UIDesigner.Tables(), ".kstrings", [this] { m_ContentBrowserPanel.CreateHere(".kstrings"); });
         start(m_UIDesigner.Styles(), ".kuistyle", [this] { m_ContentBrowserPanel.CreateHere(".kuistyle"); });
         start(m_UIDesigner.Window(), ".kui", [this] { m_ContentBrowserPanel.CreateHere(".kui"); });
         start(m_VfxModules.Window(), ".vfxmodule", [this] { m_VfxModuleCreate.Open(m_ContentBrowserPanel.GetCurrentFolder()); });
@@ -572,6 +576,9 @@ namespace Kans
             [writeSource](Folder folder, Stem stem) {
                 return writeSource(folder, stem, ".matparams", SerializeMaterialParameterCollection({stem, {}}));
             });
+        add(ICON_FA_LIST, "String Table", "NewStringTable", ".kstrings", [writeSource](Folder folder, Stem stem) {
+            return writeSource(folder, stem, ".kstrings", SerializeStringTable({"en", {"en"}, {}}));
+        });
         add(ICON_FA_PAINTBRUSH, "UI Style", "NewUIStyle", ".kuistyle", [writeSource](Folder folder, Stem stem) {
             YAML::Node source;
             source["WidgetTypes"].push_back("Button");

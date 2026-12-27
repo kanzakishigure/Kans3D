@@ -96,7 +96,7 @@ namespace Kans
         }
         if (w.Data.Type == UIWidgetType::Text || w.Data.Type == UIWidgetType::InputField)
         {
-            auto req          = UITextRequest(w.Data, size, s);
+            auto req          = w.TextRequest(size, s);
             req.BoxHeight     = 0;
             req.Fonts         = fonts;
             req.FontLookup    = resolver;
@@ -138,7 +138,16 @@ namespace Kans
         w.GroupDirty = false;
         auto group   = Group(w);
         if (group == "None")
+        {
+            for (auto& child : w.Children)
+                if (child.Driven)
+                {
+                    child.Driven = false;
+                    child.ResolveAnimatedRect();
+                    child.RectDirty = child.GroupDirty = child.LayoutDirty = true;
+                }
             return;
+        }
         ++m_Stats.LayoutPasses;
         auto s     = m_PixelScale;
         auto p     = UIVec4(w.Data.Properties["Padding"]) * s;

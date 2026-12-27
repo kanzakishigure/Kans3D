@@ -148,6 +148,7 @@ namespace Kans
                 {"TimelineImporter", {{".timeline"}, std::make_shared<TimelineImporter>()}},
                 {"ExpressionImporter", {{".expression"}, std::make_shared<ExpressionImporter>()}},
                 {"UIImporter", {{".kui"}, std::make_shared<UIImporter>()}},
+                {"StringTableImporter", {{".kstrings"}, std::make_shared<StringTableImporter>()}},
                 {"UIStyleImporter", {{".kuistyle"}, std::make_shared<UIStyleImporter>()}},
                 {"FontImporter", {{".ttf", ".otf", ".ttc", ".otc"}, std::make_shared<FontImporter>()}},
                 {"VideoImporter", {{".mp4", ".mov", ".mkv", ".webm"}, std::make_shared<VideoImporter>()}},

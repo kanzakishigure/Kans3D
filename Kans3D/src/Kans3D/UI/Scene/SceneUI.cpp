@@ -143,6 +143,8 @@ namespace Kans
             surfaces.erase(std::remove_if(surfaces.begin(), surfaces.end(), [](auto& ui) { return !ui.Screen; }),
                            surfaces.end());
         auto assets = GetRenderWorld().GetAssetManager();
+        for (const auto& surface : surfaces)
+            surface.Instance->SetTableAssets(assets);
         m_UI.CursorPicture = [assets](AssetID id) -> std::optional<Ref<const TextureAsset>> {
             if (!assets)
                 return {};

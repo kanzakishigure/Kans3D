@@ -179,6 +179,7 @@ namespace Kans
                     return p.TypeAudio;
                 case Browser::AssetKind::Font:
                     return p.TypeFont;
+                case Browser::AssetKind::StringTable:
                 case Browser::AssetKind::UIStyle:
                 case Browser::AssetKind::UI:
                     return p.TypeUI;

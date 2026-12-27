@@ -327,6 +327,8 @@ namespace Kans
         m_Stats = {};
         if (!m_Asset || canvas.x <= 0 || canvas.y <= 0)
             return;
+        if (!m_Tables.empty())
+            ResolveLabels(false);
         const bool canvasChanged = canvas != m_Canvas;
         m_Dirty |= canvasChanged;
         m_Canvas      = canvas;
@@ -456,7 +458,7 @@ namespace Kans
                     auto font = fontsByID && id.IsValid() ? fontsByID(id) : Ref<const FontAsset>();
                     if (w.LayoutDirty || rectDirty || font != w.Font || !AtlasGeometryCurrent(w.Text))
                     {
-                        auto req       = UITextRequest(w.Data, w.Size, scale);
+                        auto req       = w.TextRequest(w.Size, scale);
                         req.Font       = font;
                         req.Fonts      = fonts;
                         req.FontLookup = fontsByID;
@@ -627,6 +629,9 @@ namespace Kans
         auto w = MutableFind(path);
         if (!w)
             return false;
+        if (p == "Text" && w->Label && v.IsScalar() &&
+            !UIProperty<std::string>(w->Data, "TextKey", "").empty() && !SetProperty(path, "TextKey", YAML::Node("")))
+            return false;
         if (p == "Text" && w->Composition)
         {
             w->Composition.reset();
@@ -736,6 +741,8 @@ namespace Kans
         }
         else
             m_Changes[w->Key][p] = YAML::Clone(v);
+        if (p == "TextKey" || p == "StringTable" || p == "RichText" || (p == "Text" && w->Label))
+            ResolveLabels(true);
         const bool layoutProperty =
             p == "Rect" || p == "Visible" || p == "Text" || p == "Font" || p == "Size" || p == "MinimumSize" ||
             p == "Language" || p == "Overflow" || p == "HorizontalAlignment" || p == "VerticalAlignment" ||

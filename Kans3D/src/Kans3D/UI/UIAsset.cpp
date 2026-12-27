@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include "StringTable.h"
 namespace Kans
 {
     UIWidget::UIWidget(const UIWidget& w) :
@@ -246,7 +247,33 @@ namespace Kans
                     if (!s.empty() && s != AssetID().ToString() && !AssetID::FromString(s).IsValid())
                         throw std::runtime_error("Invalid asset reference: " + p);
                 };
-                add({"Texture", "GamepadTexture", "CursorTexture", "Font", "UI", "Style"}, reference);
+                add({"Texture", "GamepadTexture", "CursorTexture", "Font", "UI", "Style", "StringTable"}, reference);
+                add({"TextKey", "RichText", "Icons"},
+                    [reference](const UIWidget& w, const std::string& p, const YAML::Node& v) {
+                        if (w.Type != UIWidgetType::Text)
+                            throw std::runtime_error(p + " requires a text widget");
+                        if (p == "RichText")
+                            (void)v.as<bool>();
+                        else if (p == "TextKey")
+                        {
+                            auto key = v.as<std::string>();
+                            if (!key.empty() && !ValidStringKey(key))
+                                throw std::runtime_error("Invalid text key");
+                        }
+                        else
+                        {
+                            if (!v.IsMap())
+                                throw std::runtime_error("Icons must be a map");
+                            std::set<std::string> names;
+                            for (const auto& icon : v)
+                            {
+                                auto name = icon.first.as<std::string>();
+                                if (!ValidStringKey(name) || !names.insert(name).second)
+                                    throw std::runtime_error("Invalid or duplicate icon name");
+                                reference(w, name, icon.second);
+                            }
+                        }
+                    });
                 add({"Material"}, [reference](const UIWidget& w, const std::string& key, const YAML::Node& value) {
                     if (!value.IsScalar() || w.Type == UIWidgetType::Text || w.Type == UIWidgetType::UIInstance)
                         throw std::runtime_error("Invalid widget Material");
@@ -746,18 +773,27 @@ namespace Kans
                                           {"CursorTexture", AssetType::Texture},
                                           {"Material", AssetType::Material},
                                           {"Style", AssetType::UIStyle},
+                                          {"StringTable", AssetType::StringTable},
                                           {"UI", AssetType::UI}})
                 {
                     auto id = AssetID::FromString(UIProperty<std::string>(w, entry.first, ""));
                     AddReference(out, id, entry.second);
                 }
+                if (const YAML::Node icons = w.Properties["Icons"])
+                    for (const auto& icon : icons)
+                        AddReference(out, AssetID::FromString(icon.second.Scalar()), AssetType::Texture);
                 CollectStates(out, w.Properties["States"]);
                 // Asset-valued overrides are dependencies too; exact target types are validated during expansion.
                 if (w.Type == UIWidgetType::UIInstance && w.Properties["Overrides"])
                     for (auto p : w.Properties["Overrides"])
                     {
                         if (p.second.IsMap())
+                        {
                             CollectStates(out, p.second);
+                            for (const auto& icon : p.second)
+                                if (icon.second.IsScalar())
+                                    AddReference(out, AssetID::FromString(icon.second.Scalar()), AssetType::Texture);
+                        }
                         else if (p.second.IsScalar())
                         {
                             auto id = AssetID::FromString(p.second.Scalar());

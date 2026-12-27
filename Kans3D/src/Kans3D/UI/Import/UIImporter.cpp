@@ -6,6 +6,7 @@
 #include "Kans3D/Asset/Product/UIProduct.h"
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/UI/StringTable.h"
 #include "Kans3D/UI/UIInstance.h"
 namespace Kans
 {
@@ -152,6 +153,15 @@ namespace Kans
                             const auto id = AssetID::FromString(value.Scalar());
                             if (!id.IsValid())
                                 continue;
+                            if (exposed.Property == "StringTable")
+                            {
+                                const auto& bytes = c.ProductBytes.at(id);
+                                if (std::holds_alternative<AssetError>(
+                                        DecodeStringTableProduct(bytes.data(), bytes.size())))
+                                    throw std::runtime_error(node.Name + "." + exposed.Name +
+                                                             " requires a string table");
+                                dependencies[id] = AssetType::StringTable;
+                            }
                             if (exposed.Property == "Material")
                                 dependencies[id] = AssetType::Material;
                             if (exposed.Property == "Texture" || exposed.Property == "GamepadTexture" ||

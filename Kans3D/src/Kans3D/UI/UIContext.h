@@ -15,11 +15,13 @@ namespace Kans
         std::string               Path, Key;
         UUID                      Entity = 0;
         bool                      Screen = true;
+        uint32_t LinkIndex = 0;
+        std::string LinkName;
         explicit                  operator bool() const { return !Path.empty() && !Instance.expired(); }
         bool                      operator==(const UITarget& b) const
         {
             return Instance.lock() == b.Instance.lock() && Path == b.Path && Key == b.Key && Entity == b.Entity &&
-                   Screen == b.Screen;
+                   Screen == b.Screen && LinkIndex == b.LinkIndex && LinkName == b.LinkName;
         }
         bool operator!=(const UITarget& b) const { return !(*this == b); }
     };
@@ -38,7 +40,8 @@ namespace Kans
         Blurred,
         Changed,
         Submitted,
-        Cancelled
+        Cancelled,
+        LinkClicked
     };
     struct UIEvent
     {

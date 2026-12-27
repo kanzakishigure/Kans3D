@@ -167,6 +167,11 @@ namespace Kans
             return result.Integer != 0;
         }
         public void ClearMaterialParameter(string name) => Parameter("MaterialClear." + name, true, default);
+        public StringTableAsset? StringTable
+        {
+            get => AssetHandle.TryParse(ReadText("StringTable"), out var handle) ? new StringTableAsset(handle) : null;
+            set => WriteText("StringTable", value?.Handle.ToString() ?? "");
+        }
         public UIStyle? Style
         {
             get => AssetHandle.TryParse(ReadText("Style"), out var handle) ? new UIStyle(handle) : null;
@@ -273,6 +278,11 @@ namespace Kans
     public sealed class UIText : UIWidget
     {
         internal override int ExpectedType => 2;
+        public string TextKey { get => ReadText("TextKey"); set => WriteText("TextKey", value); }
+        public event Action<string> LinkClicked { add => Subscribe(UIEventType.LinkClicked, value); remove => Unsubscribe(UIEventType.LinkClicked, value); }
+        public string ResolvedText => ReadText("ResolvedText");
+        public bool RichText { get => Read("RichText").Integer != 0; set => Write("RichText", new() { Integer = value ? 1 : 0 }); }
+        public void SetIcon(string name, TextureAsset texture) => WriteText("Icon." + name, texture.Handle.ToString());
         public string Text { get => ReadText("Text"); set => WriteText("Text", value); }
         public Vector4 Color { get => Properties.V4(Read("Color")); set => Write("Color", Properties.Value(value)); }
         public float FontSize { get => Read("FontSize").X; set => Write("FontSize", new() { X = value }); }

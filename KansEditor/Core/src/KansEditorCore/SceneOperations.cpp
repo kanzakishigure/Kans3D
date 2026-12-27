@@ -29,6 +29,7 @@
 #include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Text/FontAsset.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
+#include "Kans3D/UI/StringTable.h"
 #include "Kans3D/UI/UIAsset.h"
 #include "Kans3D/UI/UIInstance.h"
 #include "ColliderFields.h"
@@ -2219,6 +2220,12 @@ namespace Kans
 {"name":"wait","description":"Step until a field compares true, exists changes, scene loads or seconds pass","access":"run","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"compare":{"type":"string"},"value":{},"exists":{"type":"boolean"},"scene":{"type":"string"},"log":{"type":"string"},"since":{"type":"integer"},"seconds":{"type":"number"},"timeout":{"type":"number"}},"required":[],"additionalProperties":false}},
 {"name":"watch","description":"Sample 1 to 16 entity and path pairs every interval seconds","access":"run","schema":{"type":"object","properties":{"values":{"type":"array"},"seconds":{"type":"number"},"interval":{"type":"number"}},"required":["values","seconds"],"additionalProperties":false}},
 )ops") + R"ops(
+{"name":"strings_new","description":"Create a .kstrings table with entries keyed by text key then language.","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"locales":{"type":"array"},"defaultLocale":{"type":"string"},"entries":{"type":"object"}},"required":["name"],"additionalProperties":false}},
+{"name":"strings_get","description":"Read a .kstrings table.","access":"read","schema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"],"additionalProperties":false}},
+{"name":"strings_set","description":"Replace supplied fields of a table. Entries replace the whole key map.","access":"edit","schema":{"type":"object","properties":{"file":{"type":"string"},"locales":{"type":"array"},"defaultLocale":{"type":"string"},"entries":{"type":"object"}},"required":["file"],"additionalProperties":false}},
+{"name":"strings_check","description":"Validate a .kstrings table.","access":"read","schema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"],"additionalProperties":false}},
+{"name":"strings_missing","description":"List missing translations in a .kstrings table.","access":"read","schema":{"type":"object","properties":{"file":{"type":"string"}},"required":["file"],"additionalProperties":false}},
+{"name":"ui_validate","description":"Check text keys and rich text in a .kui file and nested widgets.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"locale":{"type":"string"}},"required":["asset"],"additionalProperties":false}},
 {"name":"ui_animations","description":"List animations, keys and triggers in an asset-relative .kui file.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"file":{"type":"string"}},"required":[],"additionalProperties":false}},
 {"name":"ui_animation_sample","description":"Sample a named animation in seconds. Returns four lanes per keyed channel.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"file":{"type":"string"},"name":{"type":"string"},"seconds":{"type":"number"}},"required":["name","seconds"],"additionalProperties":false}},
 {"name":"ui_animation_set","description":"Create or replace one animation using source fields Name, Length, FrameRate, Tracks. Or remove by name. Assign onOpen, onClose and states [{widgetID,state,animation}]. Empty names clear triggers.","access":"edit","schema":{"type":"object","properties":{"asset":{"type":"string"},"file":{"type":"string"},"revision":{"type":"string"},"animation":{"type":"object"},"remove":{"type":"string"},"onOpen":{"type":"string"},"onClose":{"type":"string"},"states":{"type":"array"}},"required":[],"additionalProperties":false}},
@@ -2401,6 +2408,10 @@ namespace Kans
                                                      "material",
                                                      "style",
                                                      "states",
+                                                     "textKey",
+                                                     "richText",
+                                                     "icons",
+                                                     "stringTable",
                                                      "blurRadius",
                                                      "texture"};
             for (const auto& entry : item.items())
@@ -2445,6 +2456,18 @@ namespace Kans
             {
                 Require(type == "Text" || type == "InputField", "Use a Text child for a caption");
                 widget.Properties["Text"] = item.at("text").get<std::string>();
+            }
+            if (item.contains("stringTable"))
+                widget.Properties["StringTable"] = item.at("stringTable").get<std::string>();
+            if (item.contains("textKey"))
+                widget.Properties["TextKey"] = item.at("textKey").get<std::string>();
+            if (item.contains("richText"))
+                widget.Properties["RichText"] = item.at("richText").get<bool>();
+            if (item.contains("icons"))
+            {
+                Require(item.at("icons").is_object(), "Icons must be a map");
+                for (const auto& entry : item.at("icons").items())
+                    widget.Properties["Icons"][entry.key()] = entry.value().get<std::string>();
             }
             SetLook(widget, item, {});
             if (item.contains("states"))
@@ -2517,6 +2540,8 @@ namespace Kans
                         UIProduct<TextureAsset>(Assets, id);
                     else if (type == AssetType::Font)
                         UIProduct<FontAsset>(Assets, id);
+                    else if (type == AssetType::StringTable)
+                        UIProduct<StringTableAsset>(Assets, id);
                     else if (type == AssetType::UI)
                         UIProduct<UIAsset>(Assets, id);
                 }
@@ -2853,6 +2878,71 @@ namespace Kans
     {
         Check(op, args, OperationAccess::Edit);
         Require(!directory.empty(), "Open a project first");
+        if (op.rfind("strings_", 0) == 0)
+        {
+            bool        createTable = op == "strings_new";
+            StringTable table {"en", {"en"}, {}};
+            fs::path    path;
+            if (createTable)
+            {
+                auto name = args.at("name").get<std::string>();
+                Require(!name.empty() && name.size() <= 100 &&
+                            name.find_first_not_of(
+                                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == name.npos,
+                        "Choose a file name using letters, digits, - or _");
+                path = directory / (name + ".kstrings");
+                Require(!fs::exists(fs::symlink_status(path)), "String table already exists");
+            }
+            else
+            {
+                auto name     = args.at("file").get<std::string>();
+                auto relative = fs::u8path(name);
+                Require(!relative.has_root_path() && relative.extension() == ".kstrings" &&
+                            name.find('\0') == name.npos && name.find(':') == name.npos &&
+                            std::find(relative.begin(), relative.end(), "..") == relative.end(),
+                        "Choose an asset-relative .kstrings file");
+                auto root  = fs::canonical(directory);
+                path       = fs::canonical(root / relative);
+                auto local = path.lexically_relative(root);
+                Require(!local.empty() && *local.begin() != ".." && path.extension() == ".kstrings" &&
+                            fs::is_regular_file(path),
+                        "Choose a string table inside the asset folder");
+                Require(!dirty || !dirty(path), "Save or revert unsaved changes first");
+                auto bytes = CheckedUI(ReadProductFile(path, 16 * 1024 * 1024));
+                table      = CheckedUI(ParseStringTable(bytes.data(), bytes.size()));
+            }
+            const bool write = createTable || op == "strings_set";
+            if (write)
+            {
+                table.DefaultLocale = args.value("defaultLocale", table.DefaultLocale);
+                if (createTable)
+                    table.Locales = {table.DefaultLocale};
+                table.Locales = args.value("locales", table.Locales);
+                if (args.contains("entries"))
+                    table.Entries = args.at("entries").get<std::map<std::string, StringTable::Row>>();
+                auto text = CheckedUI(SerializeStringTable(table));
+                table     = CheckedUI(ParseStringTable(reinterpret_cast<const std::byte*>(text.data()), text.size()));
+                StoreSource(path, text);
+            }
+            J result = {{"file", path.generic_u8string()},
+                        {"source_path", path.lexically_relative(fs::canonical(directory)).generic_u8string()},
+                        {"changed", write},
+                        {"valid", true},
+                        {"locales", table.Locales},
+                        {"defaultLocale", table.DefaultLocale}};
+            if (op == "strings_get")
+                result["entries"] = table.Entries;
+            if (op == "strings_missing" || op == "strings_check")
+            {
+                J missing = J::array();
+                for (const auto& [key, row] : table.Entries)
+                    for (const auto& tag : table.Locales)
+                        if (!row.count(tag))
+                            missing.push_back({{"key", key}, {"locale", tag}});
+                result["missing"] = std::move(missing);
+            }
+            return result;
+        }
         const bool      create = op == "ui_new";
         const bool      edit   = op == "ui_visual_set";
         UIData          data;
@@ -2893,6 +2983,61 @@ namespace Kans
             Require(!dirty || !dirty(file), "Save or revert unsaved changes to " + path + " first");
             auto bytes            = CheckedUI(ReadProductFile(file, 16 * 1024 * 1024));
             data                  = CheckedUI(ParseUISource(bytes.data(), bytes.size()));
+            if (op == "ui_validate")
+            {
+                UIInstance expanded(CreateRef<UIAsset>(data),
+                                    [assets](AssetID id) { return UIProduct<UIAsset>(assets, id); });
+                CheckedUI(expanded.Refresh());
+                J      errors = J::array(), missing = J::array(), dependencies = J::array();
+                size_t count = 0;
+                std::map<AssetID, Ref<const StringTableAsset>> tables;
+                for (const auto& [id, type] : UIDependencies(data))
+                    dependencies.push_back(id.ToString());
+                auto visit = [&](auto&& self, const std::vector<UIRuntimeWidget>& nodes, AssetID parent) -> void {
+                    for (const auto& node : nodes)
+                    {
+                        ++count;
+                        auto id = AssetID::FromString(UIProperty<std::string>(node.Data, "StringTable", ""));
+                        if (!id.IsValid())
+                            id = parent;
+                        if (node.Data.Type == UIWidgetType::Text)
+                        {
+                            auto key   = UIProperty<std::string>(node.Data, "TextKey", "");
+                            bool rich  = UIProperty<bool>(node.Data, "RichText", false);
+                            auto check = [&](const std::string& value, const std::string& field) {
+                                if (rich && !ParseRichText(value))
+                                    errors.push_back(node.Path + " " + field + ": invalid markup");
+                            };
+                            check(UIProperty<std::string>(node.Data, "Text", ""), "Text");
+                            if (!key.empty())
+                            {
+                                if (id.IsValid() && !tables.count(id))
+                                    tables[id] = UIProduct<StringTableAsset>(assets, id);
+                                auto table = tables[id];
+                                if (!table || !table->Data.Entries.count(key))
+                                {
+                                    missing.push_back(key);
+                                    errors.push_back(node.Path + " TextKey: unknown key " + key);
+                                }
+                                else if (args.contains("locale"))
+                                    check(table->Data.Lookup(key, args.at("locale").get<std::string>())->second, key);
+                                else
+                                    for (const auto& [tag, value] : table->Data.Entries.at(key))
+                                        check(value, key + " " + tag);
+                            }
+                        }
+                        self(self, node.Children, id);
+                    }
+                };
+                visit(visit, expanded.Widgets(), {});
+                return {{"valid", errors.empty()},
+                        {"errors", errors},
+                        {"warnings", J::array()},
+                        {"dependencies", dependencies},
+                        {"widgetCount", count},
+                        {"missingKeys", missing},
+                        {"changed", false}};
+            }
             if (animations)
                 return AnimationFile(file, op, args, data, bytes, assets);
             const auto widgetPath = args.at("widget").get<std::string>();
@@ -4191,11 +4336,12 @@ namespace Kans
             return Stats(Play, args);
         if (name == "log_read")
             return LogRead(args);
-
-        if (name == "ui_new" || name == "ui_visual_get" || name == "ui_visual_set" || name == "ui_animations" ||
-            name == "ui_animation_sample" || name == "ui_animation_set")
+        if (name.rfind("strings_", 0) == 0 || name == "ui_validate" || name == "ui_new" || name == "ui_visual_get" ||
+            name == "ui_visual_set" || name == "ui_animations" || name == "ui_animation_sample" ||
+            name == "ui_animation_set")
         {
-            Require(!Play.IsActive() || name == "ui_visual_get" || name == "ui_animations" ||
+            Require(!Play.IsActive() || name == "ui_validate" || name == "strings_check" || name == "strings_get" ||
+                        name == "strings_missing" || name == "ui_visual_get" || name == "ui_animations" ||
                         name == "ui_animation_sample",
                     "Stop Play before editing UI");
             return UIFile(AssetDirectory, name, args, GameAssets ? GameAssets() : nullptr);

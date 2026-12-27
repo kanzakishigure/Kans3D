@@ -246,6 +246,7 @@ namespace Kans
             }
         };
         bind(bind, m_Widgets);
+        ResolveLabels(true);
         UpdateInteraction(0, {}, {}, {}, true, nullptr);
     }
 

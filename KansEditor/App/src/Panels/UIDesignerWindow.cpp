@@ -1,6 +1,7 @@
 #include "UIDesignerWindow.h"
-#include "UIStyleDocument.h"
+#include "StringTableDocument.h"
 #include "UI/EditorIcons.h"
+#include "UIStyleDocument.h"
 
 namespace Kans
 {
@@ -28,12 +29,35 @@ namespace Kans
     }
 
     UIDesignerWindow::UIDesignerWindow() :
-        m_Window(WindowConfig()),
-        m_Styles({"UIStyle", "UI Style", ICON_FA_PAINTBRUSH,
-                  {{"UIStyle.States", "States", ICON_FA_LIST, PanelDock::Left},
-                   {"UIStyle.Preview", "Preview", ICON_FA_DESKTOP, PanelDock::Center, false},
-                   {"UIStyle.Values", "Values", ICON_FA_SLIDERS, PanelDock::Right}},
-                  .16f, .33f, 0.f}) {}
+        m_Window(WindowConfig()), m_Styles({"UIStyle",
+                                            "UI Style",
+                                            ICON_FA_PAINTBRUSH,
+                                            {{"UIStyle.States", "States", ICON_FA_LIST, PanelDock::Left},
+                                             {"UIStyle.Preview", "Preview", ICON_FA_DESKTOP, PanelDock::Center, false},
+                                             {"UIStyle.Values", "Values", ICON_FA_SLIDERS, PanelDock::Right}},
+                                            .16f,
+                                            .33f,
+                                            0.f}),
+        m_Tables({"StringTable",
+                  "String Table",
+                  ICON_FA_LIST,
+                  {{"StringTable.Keys", "Keys", ICON_FA_LIST, PanelDock::Left},
+                   {"StringTable.Text", "Translations", ICON_FA_SLIDERS, PanelDock::Center, false}},
+                  .3f,
+                  .3f,
+                  0.f})
+    {}
+
+    void UIDesignerWindow::OpenTable(const std::filesystem::path& file)
+    {
+        if (m_Tables.Focus(file))
+            return;
+        auto document     = std::make_unique<StringTableDocument>(file);
+        document->Service = m_Service;
+        document->BindID(m_Choices);
+        document->Revert();
+        m_Tables.Open(std::move(document));
+    }
 
     void UIDesignerWindow::OpenStyle(const std::filesystem::path& file)
     {
@@ -65,6 +89,8 @@ namespace Kans
     void UIDesignerWindow::Bind(EditorAssetImportService* service)
     {
         m_Service = service;
+        for (auto* table : m_Tables.FileDocuments<StringTableDocument>())
+            table->Service = service;
         for (auto* style : m_Styles.FileDocuments<UIStyleDocument>())
             style->Service = service;
         for (UIDesignerPanel* document : Documents())
@@ -73,6 +99,8 @@ namespace Kans
     void UIDesignerWindow::SetAssetChoices(std::vector<EditorAssetChoice> choices)
     {
         m_Choices = std::move(choices);
+        for (auto* table : m_Tables.FileDocuments<StringTableDocument>())
+            table->BindID(m_Choices);
         for (auto* style : m_Styles.FileDocuments<UIStyleDocument>())
         {
             style->Choices = m_Choices;

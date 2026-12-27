@@ -3,6 +3,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/UI/StringTable.h"
 #include "Kans3D/UI/UICaret.h"
 namespace Kans
 {
@@ -132,6 +133,8 @@ void main() {
                 complete = false;
                 continue;
             }
+            if (assets)
+                ui.Instance->SetTableAssets(&assets->GetAssetManager());
             if (!preview && std::holds_alternative<AssetError>(ui.Instance->Refresh()))
                 complete = false;
             if (!ui.Instance->Data())
@@ -144,6 +147,16 @@ void main() {
                 ui.Instance->Update(ui.Screen ? glm::vec2(viewport) : ui.Instance->Data()->ReferenceResolution, &fonts, fontsByID);
             }
             Walk(ui.Instance->Widgets(), [&](const auto& w) {
+                if (preview && assets)
+                {
+                    auto table = AssetID::FromString(UIProperty<std::string>(w.Data, "StringTable", ""));
+                    if (table.IsValid())
+                    {
+                        preview->Dependencies.insert(table);
+                        if (!EditedStringTable(table))
+                            complete &= assets->GetAssetManager().Request<StringTableAsset>(table).IsReady();
+                    }
+                }
                 if (w.Visible && Pictured(w.Data.Type) && assets && !preview)
                 {
                     auto id = w.HasVisualTexture ? w.VisualTexture :
@@ -554,8 +567,40 @@ void main() {
                              {});
                     }
                 }
-                for (auto& q : w.Text.Glyphs)
+                const auto* rich      = w.Text.Rich.get();
+                size_t      iconIndex = 0;
+                for (size_t index = 0; index <= w.Text.Glyphs.size(); ++index)
                 {
+                    while (rich && iconIndex < rich->Icons.size() && rich->Icons[iconIndex].BeforeGlyph == index)
+                    {
+                        const auto&      icon  = rich->Icons[iconIndex++];
+                        const YAML::Node icons = p["Icons"];
+                        AssetID          id;
+                        if (icons && icons[icon.Name])
+                            id = AssetID::FromString(icons[icon.Name].Scalar());
+                        auto image = assets && id.IsValid() ? assets->GetTexture(id) : Ref<Texture2D>();
+                        if (id.IsValid() && assets)
+                        {
+                            auto status = assets->GetAssetManager().Request<TextureAsset>(id);
+                            complete &= status.State != AssetLoadState::Loading;
+                            if (preview)
+                            {
+                                preview->Dependencies.insert(id);
+                                if (status.IsReady() && assets->IsStreamingTextures())
+                                    preview->StreamedTextures[id] = assets->GetStreamedTextureResource(id);
+                            }
+                        }
+                        quad(w,
+                             icon.Box,
+                             {0, 1, 1, 0},
+                             image ? glm::vec4(1) : glm::vec4(1, 0, 1, 1),
+                             image ? image->GetResource() : m_White,
+                             image ? m_Samplers.Get(*m_Renderer.GetDevice(), image->GetSampling()) : m_WhiteSampler,
+                             {0, 1, 1, 0});
+                    }
+                    if (index == w.Text.Glyphs.size())
+                        break;
+                    const auto& q = w.Text.Glyphs[index];
                     if (!q.Ready || q.Position.x == q.Position.z || q.Position.y == q.Position.w)
                         continue;
                     auto found = m_Atlases.find(q.Font.get());
@@ -563,21 +608,35 @@ void main() {
                         continue;
                     auto& atlas = *found->second;
                     auto  size  = w.Text.SizeUsed;
-                    auto  shadow = style.Shadow.Color.a > 0 ? glm::abs(style.Shadow.Offset) + glm::vec2(style.Shadow.Softness) :
-                                                              glm::vec2(0);
-                    auto  extra  = (shadow + glm::vec2(style.Outline.Width)) * size;
+                    auto  color = style.Color;
+                    bool  bold  = false;
+                    if (rich && w.Label && w.Label->Rich)
+                    {
+                        const auto& span = w.Label->Rich->Spans[rich->GlyphSpans[index]];
+                        if (span.Size && style.Size > 0)
+                            size *= span.Size * ui.Instance->PixelScale() / style.Size;
+                        if (span.Color)
+                            color = *span.Color;
+                        bold = span.Bold;
+                    }
+                    auto        shadow   = style.Shadow.Color.a > 0 ?
+                                               glm::abs(style.Shadow.Offset) + glm::vec2(style.Shadow.Softness) :
+                                               glm::vec2(0);
+                    const auto& settings = q.Font->GetData().Settings;
+                    const float weight   = bold ? std::min(.035f, .5f * settings.PixelRange / settings.GlyphSize) : 0.f;
+                    auto        extra    = (shadow + glm::vec2(style.Outline.Width + weight)) * size;
                     float emUV     = float(q.Font->GetData().Settings.GlyphSize) / GlyphAtlas::PageSize;
                     auto  texExtra = extra / std::max(.001f, size) * emUV;
                     quad(w,
                          q.Position + glm::vec4(-extra, extra) - glm::vec4(w.TextScroll, w.TextScroll),
                          q.UV + glm::vec4(-texExtra.x, texExtra.y, texExtra.x, -texExtra.y),
-                         style.Color,
+                         color,
                          atlas.Pages()[q.Page],
                          atlas.Sampler(),
                          {q.UV.x, q.UV.w, q.UV.z, q.UV.y},
                          {float(q.Font->GetData().Settings.PixelRange),
                           float(q.Font->GetData().Settings.GlyphSize),
-                          1,
+                          1.f + weight * settings.GlyphSize / settings.PixelRange,
                           0},
                          style.Outline.Color,
                          style.Shadow.Color,

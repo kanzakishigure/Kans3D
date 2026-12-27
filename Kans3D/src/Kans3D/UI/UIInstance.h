@@ -1,10 +1,20 @@
 #pragma once
 #include <functional>
+#include <set>
 #include <unordered_map>
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "UIAsset.h"
 namespace Kans
 {
+    class AssetManager;
+    class StringTableAsset;
+    const std::string& UILocale();
+    bool SetUILocale(std::string locale);
+    struct UILabel
+    {
+        std::string Text, Language;
+        std::optional<RichText> Rich;
+    };
     using UIAssetResolver = std::function<Ref<const UIAsset>(AssetID)>;
     enum class UIVisualState
     {
@@ -55,6 +65,8 @@ namespace Kans
     struct UIRuntimeWidget
     {
         UIWidget Data;
+        std::shared_ptr<const UILabel> Label;
+        TextLayoutRequest TextRequest(glm::vec2 size, float scale) const;
         Ref<UIAnimationPose> Pose;
         void ResolveAnimatedRect();
         const UIRect& EffectiveRect() const { return Pose ? Pose->Rect : Data.Rect; }
@@ -113,6 +125,8 @@ namespace Kans
         UIInstance(AssetID asset, UIAssetResolver resolver);
         // Transactional rebuild on root/nested pointer changes. Last good tree remains usable on failure/loading.
         std::variant<bool, AssetError> Refresh();
+        void SetTableAssets(AssetManager* assets);
+        void SetPreviewLocale(std::string locale);
         void SetStyles(UIStyleResolver resolver, std::map<UIWidgetType, AssetID> defaults = {});
         using FontResolver = std::function<Ref<const FontAsset>(AssetID)>;
         void                   Update(glm::vec2 canvasSize, FontSystem* fonts = nullptr, FontResolver fontsByID = {});
@@ -212,6 +226,12 @@ namespace Kans
         void StateAnimation(const UIRuntimeWidget&);
         void Sample(Playback&, bool release = false);
         void ReleaseHeld(const UIRuntimeWidget&, const std::string&);
+        void ResolveLabels(bool rebuild);
+        AssetManager* m_TableAssets = nullptr;
+        std::optional<std::string> m_PreviewLocale;
+        std::string m_LastLocale;
+        std::map<AssetID, Ref<const StringTableAsset>> m_Tables;
+        std::set<std::pair<AssetID,std::string>> m_MissingKeys;
         void BindStyles();
         bool RefreshStyles();
         UIStyleResolver m_StyleResolver;

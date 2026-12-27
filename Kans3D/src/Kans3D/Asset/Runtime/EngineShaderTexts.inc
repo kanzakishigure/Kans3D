@@ -1477,7 +1477,8 @@ float kansUISdf(vec2 p)
 {
     vec4 r=kansUIInner();
     vec2 q=clamp(p,r.xy,r.zw);
-    return textureLod(kansUIImage,q,0).a-length((p-q)*vec2(textureSize(kansUIImage,0)))/kansUIMetrics.x;
+    float weight=kansUIMetrics.z-1.;
+    return textureLod(kansUIImage,q,0).a+weight-length((p-q)*vec2(textureSize(kansUIImage,0)))/kansUIMetrics.x;
 }
 // The shadow at a point of the picture; the softness is in em.
 float kansUIShadowAt(vec2 p, float range, float softness)
@@ -1551,7 +1552,8 @@ void main() {
         float range=msdfScreenPixelRange(kansUIUv,vec2(textureSize(kansUIImage,0)),kansUIMetrics.x);
         float pixelsPerEm=range*kansUIMetrics.y/kansUIMetrics.x;
         vec4 distance=texture(kansUIImage,clamp(kansUIUv,kansUIInner().xy,kansUIInner().zw));
-        float fill=msdfCoverage(distance,range);
+        float weight=kansUIMetrics.z-1.;
+        float fill=msdfCoverage(distance+vec4(weight),range);
         if(any(lessThan(kansUIUv,kansUIRect.xy)) || any(greaterThan(kansUIUv,kansUIRect.zw))) fill=0;
         distance.a=kansUISdf(kansUIUv);
         float edge=kansUIEffects.x>0 ? msdfOutline(distance,range,kansUIEffects.x*pixelsPerEm) : 0;

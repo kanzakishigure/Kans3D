@@ -6,7 +6,7 @@ namespace Kans
     {
     public:
         inline static constexpr const char*       RootObjectKey = "ui:root";
-        uint32_t                                  GetVersion() const override { return 3; }
+        uint32_t                                  GetVersion() const override { return 4; }
         std::optional<RootProduct> GetRootProduct(const std::filesystem::path&) const override
         {
             return RootProduct {RootObjectKey, AssetType::UI};
@@ -15,6 +15,18 @@ namespace Kans
         std::variant<SourceInventory, AssetError> Inspect(const ImportContext&) const override;
         std::variant<ImportInputs, AssetError>    DiscoverInputs(const ImportContext&) const override;
         std::variant<ImportResult, AssetError>    Import(const ImportContext&) const override;
+    };
+    class StringTableImporter final : public AssetImporterBase
+    {
+    public:
+        inline static constexpr const char* RootObjectKey = "strings:root";
+        uint32_t GetVersion() const override { return 1; }
+        std::optional<RootProduct> GetRootProduct(const std::filesystem::path&) const override
+        {
+            return RootProduct {RootObjectKey, AssetType::StringTable};
+        }
+        std::variant<SourceInventory, AssetError> Inspect(const ImportContext&) const override;
+        std::variant<ImportResult, AssetError> Import(const ImportContext&) const override;
     };
     class UIStyleImporter final : public AssetImporterBase
     {

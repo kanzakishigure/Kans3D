@@ -6,6 +6,7 @@
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
+#include "Kans3D/UI/StringTable.h"
 #include "ScriptEngine.h"
 #include "ScriptInput.h"
 
@@ -278,6 +279,8 @@ namespace Kans::ScriptUI
         {
             try
             {
+                if (!id && !type && property && std::string_view(property) == "UI.Locale")
+                    return write ? (text && SetUILocale(text) ? 1 : -1) : Copy(UILocale(), text, capacity);
                 auto e = Resolve(id);
                 if (!e || !v || !property)
                     return 0;
@@ -799,11 +802,28 @@ namespace Kans::ScriptUI
                     }
                     return MaterialParameterProperty(*i, *w, p, v, text, capacity);
                 }
+                if (p == "ResolvedText" && !write)
+                {
+                    i->SetTableAssets(SceneContext()->GetAssetManager());
+                    return Copy(
+                        w->Label ? w->Label->Text : UIProperty<std::string>(w->Data, "Text", ""), text, capacity);
+                }
+                if (write && p.rfind("Icon.", 0) == 0 && text && ValidStringKey(p.substr(5)))
+                {
+                    const YAML::Node props = w->Data.Properties;
+                    auto icons = props["Icons"] ? YAML::Clone(props["Icons"]) : YAML::Node(YAML::NodeType::Map);
+                    if (*text)
+                        icons[p.substr(5)] = text;
+                    else
+                        icons.remove(p.substr(5));
+                    return i->SetProperty(path, "Icons", icons) ? 1 : -1;
+                }
                 const std::string nativeName = p == "FontSize" ? "Size" : p;
-                const bool str = p == "Text" || p == "Texture" || p == "GamepadTexture" || p == "CursorTexture" ||
-                                 p == "Style" || p == "CornerMode" || p == "NavUp" || p == "NavDown" ||
-                                 p == "NavLeft" || p == "NavRight";
-                const bool        flag       = p == "Visible" || p == "Enabled" || p == "Interactable" || p == "IsOn";
+                const bool        str        = p == "TextKey" || p == "StringTable" || p == "Text" || p == "Texture" ||
+                                 p == "GamepadTexture" || p == "CursorTexture" || p == "Style" || p == "CornerMode" ||
+                                 p == "NavUp" || p == "NavDown" || p == "NavLeft" || p == "NavRight";
+                const bool flag =
+                    p == "RichText" || p == "Visible" || p == "Enabled" || p == "Interactable" || p == "IsOn";
                 const bool        integer    = p == "CharacterLimit" || p == "BlurRadius";
                 const bool        vector4    = p == "Color" || p == "UVRect" || p == "CornerRadius" || p == "BorderColor";
                 const bool        vector2    = p == "ScrollPosition" || p == "CursorHotspot";

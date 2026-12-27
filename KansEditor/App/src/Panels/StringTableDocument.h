@@ -1,0 +1,293 @@
+#pragma once
+#include <imgui_internal.h>
+#include <misc/cpp/imgui_stdlib.h>
+#include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/UI/StringTable.h"
+#include "KansEditorCore/EditorAssetChoice.h"
+#include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/UI/SourceBuild.h"
+#include "UI/AssetEditorWindow.h"
+#include "UI/PropertyGrid.h"
+
+namespace Kans
+{
+    class StringTableDocument final : public AssetEditorDocument
+    {
+        std::filesystem::path m_File;
+        StringTable           m_Data;
+        std::string           m_Key, m_Query, m_NewKey, m_NewLocale, m_Status;
+        bool                  m_Loaded = false;
+        AssetID               m_ID;
+        void                  Publish()
+        {
+            if (m_ID.IsValid())
+                PublishStringTableEdit(m_ID, IsDirty() ? CreateRef<StringTableAsset>(m_Data) : nullptr);
+        }
+        struct Change
+        {
+            std::string                        Key, Locale;
+            std::optional<std::string>         Before, After;
+            std::map<std::string, std::string> Column;
+        };
+        std::vector<Change>   m_History;
+        size_t                m_Index = 0;
+        std::optional<size_t> m_Saved = 0;
+        ImGuiID               m_Edit  = 0;
+
+        void Apply(const Change& change, bool forward)
+        {
+            const auto& value = forward ? change.After : change.Before;
+            if (change.Key.empty())
+            {
+                if (change.Locale.empty())
+                    m_Data.DefaultLocale = *value;
+                else if (value)
+                {
+                    m_Data.Locales.insert(m_Data.Locales.begin() + std::stoul(*value), change.Locale);
+                    for (const auto& [key, text] : change.Column)
+                        m_Data.Entries.at(key)[change.Locale] = text;
+                }
+                else
+                {
+                    m_Data.Locales.erase(std::find(m_Data.Locales.begin(), m_Data.Locales.end(), change.Locale));
+                    for (const auto& [key, text] : change.Column)
+                        m_Data.Entries.at(key).erase(change.Locale);
+                }
+            }
+            else
+            {
+                auto& row = m_Data.Entries[change.Key];
+                if (value)
+                    row[change.Locale] = *value;
+                else
+                    row.erase(change.Locale);
+                if (row.empty())
+                    m_Data.Entries.erase(change.Key);
+                m_Key = change.Key;
+            }
+        }
+        void Record(Change change, ImGuiID edit = 0)
+        {
+            if (m_Saved && *m_Saved > m_Index)
+                m_Saved.reset();
+            m_History.resize(m_Index);
+            Apply(change, true);
+            if (edit && edit == m_Edit && m_Index && m_History.back().Key == change.Key &&
+                m_History.back().Locale == change.Locale)
+                m_History.back().After = change.After;
+            else
+            {
+                m_History.push_back(std::move(change));
+                ++m_Index;
+            }
+            m_Edit = edit;
+            Publish();
+        }
+
+    public:
+        EditorAssetImportService* Service = nullptr;
+        explicit StringTableDocument(std::filesystem::path path) : m_File(std::move(path)) {}
+        void BindID(const std::vector<EditorAssetChoice>& choices)
+        {
+            for (const auto& choice : choices)
+                if (choice.Type == AssetType::StringTable && SameEditorSource(choice.SourcePath, m_File))
+                {
+                    if (m_ID != choice.ID)
+                    {
+                        Closed();
+                        m_ID = choice.ID;
+                        Publish();
+                    }
+                    return;
+                }
+        }
+        void                         Closed() override { PublishStringTableEdit(m_ID, {}); }
+        const std::filesystem::path& GetFile() const override { return m_File; }
+        void                         SetFile(const std::filesystem::path& file) override { m_File = file; }
+        bool                         IsDirty() const override { return m_Saved != m_Index; }
+        bool                         CanUndo() const override { return m_Index > 0; }
+        bool                         CanRedo() const override { return m_Index < m_History.size(); }
+        void                         Undo() override
+        {
+            if (CanUndo())
+            {
+                m_Edit = 0;
+                Apply(m_History[--m_Index], false);
+                Publish();
+            }
+        }
+        void Redo() override
+        {
+            if (CanRedo())
+            {
+                m_Edit = 0;
+                Apply(m_History[m_Index++], true);
+                Publish();
+            }
+        }
+        void Revert() override
+        {
+            auto bytes = ReadProductFile(m_File, 16 * 1024 * 1024);
+            if (auto error = std::get_if<AssetError>(&bytes))
+            {
+                m_Status = error->Message;
+                return;
+            }
+            auto& buffer = std::get<std::vector<std::byte>>(bytes);
+            auto  parsed = ParseStringTable(buffer.data(), buffer.size());
+            if (auto error = std::get_if<AssetError>(&parsed))
+            {
+                m_Status = error->Message;
+                return;
+            }
+            m_Data   = std::get<StringTable>(std::move(parsed));
+            m_Loaded = true;
+            m_Index  = 0;
+            m_Saved  = 0;
+            m_History.clear();
+            m_Status.clear();
+            Publish();
+            m_Key = m_Data.Entries.empty() ? "" : m_Data.Entries.begin()->first;
+        }
+        bool Save() override
+        {
+            if (!m_Loaded || !IsDirty())
+                return m_Loaded;
+            if (Service && Service->IsReadOnly(m_File))
+            {
+                m_Status = "Plugin content is read-only.";
+                return false;
+            }
+            auto encoded = SerializeStringTable(m_Data);
+            if (auto error = std::get_if<AssetError>(&encoded))
+            {
+                m_Status = error->Message;
+                return false;
+            }
+            if (auto error = WriteEditorSource(m_File, std::get<std::string>(encoded)))
+            {
+                m_Status = error->Message;
+                return false;
+            }
+            m_Saved  = m_Index;
+            m_Edit   = 0;
+            m_Status = BuildSavedSource(Service, m_File);
+            if (!Service)
+                Publish();
+            return true;
+        }
+        void SetTranslation(const std::string& key, const std::string& tag, std::string value, ImGuiID edit = 0)
+        {
+            auto& row = m_Data.Entries[key];
+            Record(
+                {key, tag, row.count(tag) ? std::optional<std::string>(row.at(tag)) : std::nullopt, std::move(value)},
+                edit);
+        }
+        void Update() override
+        {
+            if (ImGui::GetActiveID() != m_Edit)
+                m_Edit = 0;
+        }
+        void DrawPanel(const std::string& panel) override
+        {
+            if (panel == "StringTable.Keys")
+            {
+                auto previous = m_Status;
+                UpdateSavedStatus(Service, m_File, m_Status);
+                if (previous != m_Status && !IsDirty())
+                    Publish();
+                if (!m_Status.empty())
+                    ImGui::TextWrapped("%s", m_Status.c_str());
+                if (!m_Loaded)
+                    return;
+                ImGui::InputTextWithHint("##search", "Search keys", &m_Query);
+                ImGui::InputTextWithHint("##key", "New key", &m_NewKey);
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!ValidStringKey(m_NewKey) || m_Data.Entries.count(m_NewKey) ||
+                                     m_Data.Entries.size() >= 100000);
+                if (ImGui::Button("Add"))
+                {
+                    SetTranslation(m_NewKey, m_Data.DefaultLocale, "");
+                    m_NewKey.clear();
+                    m_Query.clear();
+                }
+                ImGui::EndDisabled();
+                for (const auto& [key, row] : m_Data.Entries)
+                    if (key.find(m_Query) != std::string::npos &&
+                        ImGui::Selectable((key + (row.size() < m_Data.Locales.size() ? "  (missing)" : "")).c_str(),
+                                          key == m_Key))
+                        m_Key = key;
+                return;
+            }
+            if (!m_Loaded || !PropertyGrid::BeginGroup("Languages"))
+                return;
+            if (PropertyGrid::Row("Default") && ImGui::BeginCombo("##default", m_Data.DefaultLocale.c_str()))
+            {
+                for (const auto& tag : m_Data.Locales)
+                {
+                    const bool complete = std::all_of(m_Data.Entries.begin(),
+                                                      m_Data.Entries.end(),
+                                                      [&](const auto& row) { return row.second.count(tag); });
+                    ImGui::BeginDisabled(!complete);
+                    if (ImGui::Selectable(tag.c_str(), tag == m_Data.DefaultLocale) && tag != m_Data.DefaultLocale)
+                        Record({{}, {}, m_Data.DefaultLocale, tag});
+                    ImGui::EndDisabled();
+                }
+                ImGui::EndCombo();
+            }
+            if (PropertyGrid::Row("Add language"))
+            {
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * .65f);
+                ImGui::InputTextWithHint("##language", "ja", &m_NewLocale);
+                ImGui::SameLine();
+                auto tag = CanonicalLocale(m_NewLocale);
+                ImGui::BeginDisabled(tag.empty() || m_Data.Locales.size() >= 64 ||
+                                     std::find(m_Data.Locales.begin(), m_Data.Locales.end(), tag) !=
+                                         m_Data.Locales.end());
+                if (ImGui::Button("Add"))
+                {
+                    Record({{}, tag, {}, std::to_string(m_Data.Locales.size())});
+                    m_NewLocale.clear();
+                }
+                ImGui::EndDisabled();
+            }
+            for (size_t i = 0; i < m_Data.Locales.size(); ++i)
+            {
+                auto tag = m_Data.Locales[i];
+                ImGui::PushID(tag.c_str());
+                bool remove = false;
+                if (PropertyGrid::Row(tag.c_str()))
+                {
+                    ImGui::BeginGroup();
+                    if (m_Data.Entries.count(m_Key))
+                    {
+                        auto&       row     = m_Data.Entries.at(m_Key);
+                        bool        missing = !row.count(tag);
+                        std::string value   = missing ? "" : row.at(tag);
+                        if (missing)
+                            ImGui::TextDisabled("Missing translation");
+                        if (ImGui::InputTextMultiline(
+                                "##value", &value, {-FLT_MIN, ImGui::GetTextLineHeightWithSpacing() * 5}))
+                            SetTranslation(m_Key, tag, value, ImGui::GetActiveID());
+                        if (missing && ImGui::SmallButton("Use empty text"))
+                            SetTranslation(m_Key, tag, "");
+                    }
+                    if (tag != m_Data.DefaultLocale)
+                        remove = ImGui::SmallButton("Remove language");
+                    ImGui::EndGroup();
+                }
+                ImGui::PopID();
+                if (remove)
+                {
+                    Change change {{}, tag, std::to_string(i), {}};
+                    for (const auto& [key, row] : m_Data.Entries)
+                        if (row.count(tag))
+                            change.Column[key] = row.at(tag);
+                    Record(std::move(change));
+                    break;
+                }
+            }
+            PropertyGrid::EndGroup();
+        }
+    };
+} // namespace Kans

@@ -255,6 +255,7 @@ namespace Kans
         std::shared_ptr<Renderer>                       m_Renderer;
         std::shared_ptr<RenderAssetCache>               m_PreviewAssets;
         UIStyleResolver m_StyleResolver;
+        std::string m_PreviewLocale, m_IconName;
         UIAssetResolver                                 m_UIResolver;
         UIInstance::FontResolver                        m_FontResolver;
         std::string                                     m_LayoutError;

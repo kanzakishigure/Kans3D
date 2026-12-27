@@ -1,6 +1,5 @@
 #include "kspch.h"
 #include "ScenePlaySession.h"
-#include "Kans3D/Renderer/RenderStatistics.h"
 #include <algorithm>
 #include <condition_variable>
 #include <future>
@@ -15,10 +14,12 @@
 #include "Kans3D/Physics/PhysicsWorld.h"
 #include "Kans3D/Renderer/DebugDraw.h"
 #include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
+#include "Kans3D/Renderer/RenderStatistics.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Script/ScriptInput.h"
 #include "Kans3D/Script/ScriptTimeline.h"
+#include "Kans3D/UI/UIInstance.h"
 #include "Kans3D/VFX/VfxWorld.h"
 #include "ComponentRegistry.h"
 #include "Entity.h"
@@ -81,6 +82,7 @@ namespace Kans
         m_SceneLoads = 0;
         m_Times      = {};
         m_LastPointer.reset();
+        SetUILocale({});
         ScriptInput::Reset();
         scene.UI().Reset();
         SceneRuntimeOptions options;
@@ -885,6 +887,7 @@ namespace Kans
         m_SceneLoads = 0;
         m_Times      = {};
         m_LastPointer.reset();
+        SetUILocale({});
         ScriptInput::Reset();
         m_State = State::Edit;
         m_Scene = nullptr;

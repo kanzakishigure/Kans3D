@@ -1,6 +1,7 @@
 #pragma once
 #include <glm/glm.hpp>
 #include "FontSystem.h"
+#include "RichText.h"
 #include "GlyphAtlas.h"
 namespace Kans
 {
@@ -37,6 +38,8 @@ namespace Kans
         TextOverflow            Overflow    = TextOverflow::Wrap;
         float                   MinimumSize = 4;
         FontSystem::Resolver    FontLookup;
+        const RichText* Rich = nullptr;
+        float PixelScale = 1;
     };
     struct TextGlyphQuad
     {
@@ -57,6 +60,24 @@ namespace Kans
         uint32_t  Byte = 0, Line = 0;
         glm::vec2 Position {};
     };
+    struct TextLink
+    {
+        std::string Name;
+        uint32_t Index;
+        glm::vec4 Box;
+    };
+    struct InlineIcon
+    {
+        size_t BeforeGlyph;
+        std::string Name;
+        glm::vec4 Box;
+    };
+    struct RichLayout
+    {
+        std::vector<TextLink> Links;
+        std::vector<InlineIcon> Icons;
+        std::vector<uint32_t> GlyphSpans;
+    };
     struct TextLayout
     {
         std::vector<TextGlyphQuad> Glyphs;
@@ -65,6 +86,7 @@ namespace Kans
         glm::vec4                  Bounds {};
         float                      SizeUsed = 0;
         FontSystem::Fallbacks      Fallbacks;
+        std::shared_ptr<RichLayout> Rich;
         bool                       FallbacksCurrent(FontSystem* fonts, const FontSystem::Resolver& lookup = {}) const;
         glm::vec2                  CaretPosition(uint32_t byteOffset) const;
         uint32_t                   NearestByteOffset(glm::vec2 point) const;

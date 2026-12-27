@@ -10,6 +10,7 @@ namespace Kans
             const ViewUI*          Surface;
             const UIRuntimeWidget* Widget;
             glm::vec2              Center;
+            const TextLink* Link = nullptr;
         };
         std::vector<Choice> Collect(const std::vector<const ViewUI*>& surfaces, glm::vec2 pixels, const glm::mat4& vp);
         const Choice*

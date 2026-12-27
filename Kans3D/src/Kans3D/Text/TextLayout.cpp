@@ -44,6 +44,8 @@ namespace Kans
             float               Advance = 0;
             bool                Newline = false, Space = false;
             std::vector<Shaped> Glyphs;
+            uint32_t            Span  = 0;
+            float               Scale = 1;
         };
         std::string Infer(const std::vector<TextCodepoint>& text)
         {
@@ -255,22 +257,35 @@ namespace Kans
                 return 0.f;
             };
             TextLayout out;
+            if (r.Rich)
+                out.Rich = std::make_shared<RichLayout>();
             out.SizeUsed = size;
             float y      = 0;
             for (auto range : ranges)
             {
                 const auto sourceEnd = range.End;
+                float      ellipsisScale = 1;
+                uint32_t   ellipsisSpan  = 0;
                 range.End            = visibleEnd(range);
                 if (r.Overflow == TextOverflow::Ellipsis && r.WrapWidth > 0 &&
                     Width(clusters, range.Begin, range.End, size, r.LetterSpacing) > r.WrapWidth)
                 {
                     range.Ellipsis = true;
                     float ew       = Width(ellipsis, 0, ellipsis.size(), size, r.LetterSpacing);
-                    while (range.End > range.Begin && Width(clusters, range.Begin, range.End, size, r.LetterSpacing) +
-                                                              ew +
-                                                              (range.End > range.Begin ? r.LetterSpacing * size : 0) >
-                                                          r.WrapWidth)
-                        --range.End;
+                    // Preserve Width's accumulation order, including negative letter spacing.
+                    float prefix   = 0;
+                    auto  retained = range.Begin;
+                    for (auto i = range.Begin; i < range.End; ++i)
+                    {
+                        prefix += (clusters[i].Advance + r.LetterSpacing) * size;
+                        if (prefix - r.LetterSpacing * size + ew * clusters[i].Scale + r.LetterSpacing * size <=
+                            r.WrapWidth)
+                            retained = i + 1;
+                    }
+                    range.End     = retained;
+                    auto& last    = clusters[retained > range.Begin ? retained - 1 : range.Begin];
+                    ellipsisScale = last.Scale;
+                    ellipsisSpan  = last.Span;
                 }
                 TextLine line;
                 line.StartCluster =
@@ -278,33 +293,39 @@ namespace Kans
                 line.EndCluster = range.End > range.Begin ? clusters[range.End - 1].End : line.StartCluster;
                 line.Width      = Width(clusters, range.Begin, range.End, size, r.LetterSpacing);
                 if (range.Ellipsis)
-                    line.Width += Width(ellipsis, 0, ellipsis.size(), size, r.LetterSpacing) +
+                    line.Width += Width(ellipsis, 0, ellipsis.size(), size, r.LetterSpacing) * ellipsisScale +
                                   (range.End > range.Begin ? r.LetterSpacing * size : 0);
-                auto metric = [&](const Ref<const FontAsset>& f) {
+                auto metric = [&](const Ref<const FontAsset>& f, float emSize) {
                     if (!f)
                         return;
                     const auto& m = f->GetData().Metrics;
-                    line.Ascent   = std::max(line.Ascent, m.Ascender * size);
-                    line.Descent  = std::max(line.Descent, -m.Descender * size);
+                    line.Ascent   = std::max(line.Ascent, m.Ascender * emSize);
+                    line.Descent  = std::max(line.Descent, -m.Descender * emSize);
                 };
-                metric(defaultFont);
+                if (!r.Rich || range.Begin == range.End)
+                    metric(defaultFont, size);
                 float gap = 0;
                 for (size_t i = range.Begin; i < range.End; ++i)
+                {
+                    float emSize = size * clusters[i].Scale;
+                    if (clusters[i].Glyphs.empty())
+                        line.Ascent = std::max(line.Ascent, emSize);
                     for (const auto& g : clusters[i].Glyphs)
                     {
-                        metric(g.Font);
-                        gap = std::max(gap, g.Font->GetData().Metrics.LineGap * size);
+                        metric(g.Font, emSize);
+                        gap = std::max(gap, g.Font->GetData().Metrics.LineGap * emSize);
                     }
+                }
                 if (range.Ellipsis)
                     for (const auto& c : ellipsis)
                         for (const auto& g : c.Glyphs)
-                            metric(g.Font);
+                            metric(g.Font, size * ellipsisScale);
                 line.BaselineY = y + line.Ascent;
                 float x        = lineLeft(line.Width);
                 auto  caret    = [&](uint32_t byte) {
                     out.Carets.push_back({byte, uint32_t(out.Lines.size()), {x, line.BaselineY}});
                 };
-                auto emit = [&](const Cluster& c, uint32_t source) {
+                auto emit = [&](const Cluster& c, uint32_t source, uint32_t span, float emSize) {
                     for (const auto& g : c.Glyphs)
                     {
                         auto& atlas = g.Font->Atlas();
@@ -347,19 +368,43 @@ namespace Kans
                                         (e.x_bearing + e.width) / em,
                                         e.y_bearing / em};
                         }
-                        q.Position = {x + (g.X + b.Left) * size,
-                                      line.BaselineY - (g.Y + b.Top) * size,
-                                      x + (g.X + b.Right) * size,
-                                      line.BaselineY - (g.Y + b.Bottom) * size};
+                        q.Position = {x + (g.X + b.Left) * emSize,
+                                      line.BaselineY - (g.Y + b.Top) * emSize,
+                                      x + (g.X + b.Right) * emSize,
+                                      line.BaselineY - (g.Y + b.Bottom) * emSize};
+                        if (out.Rich)
+                            out.Rich->GlyphSpans.push_back(span);
                         out.Glyphs.push_back(std::move(q));
-                        x += g.Advance * size;
+                        x += g.Advance * emSize;
                     }
                     x += r.LetterSpacing * size;
                 };
                 for (size_t i = range.Begin; i < range.End; ++i)
                 {
                     caret(clusters[i].Byte);
-                    emit(clusters[i], clusters[i].Byte);
+                    const auto& c      = clusters[i];
+                    float       start  = x;
+                    float       emSize = size * c.Scale;
+                    if (r.Rich && !r.Rich->Spans[c.Span].Icon.empty())
+                    {
+                        out.Rich->Icons.push_back({out.Glyphs.size(),
+                                                   r.Rich->Spans[c.Span].Icon,
+                                                   {x, line.BaselineY - emSize, x + emSize, line.BaselineY}});
+                        x += emSize + r.LetterSpacing * size;
+                    }
+                    else
+                        emit(c, c.Byte, c.Span, emSize);
+                    if (r.Rich && r.Rich->Spans[c.Span].LinkIndex)
+                    {
+                        const auto& span  = r.Rich->Spans[c.Span];
+                        auto&       links = out.Rich->Links;
+                        float       right = x - r.LetterSpacing * size;
+                        if (i != range.Begin && !links.empty() && links.back().Index == span.LinkIndex)
+                            links.back().Box.z = right;
+                        else
+                            links.push_back(
+                                {span.Link, span.LinkIndex, {start, y, right, line.BaselineY + line.Descent}});
+                    }
                 }
                 if (!range.Ellipsis && range.End > range.Begin)
                     x -= r.LetterSpacing * size;
@@ -369,7 +414,7 @@ namespace Kans
                 if (range.Ellipsis)
                 {
                     for (const auto& c : ellipsis)
-                        emit(c, line.EndCluster);
+                        emit(c, line.EndCluster, ellipsisSpan, size * ellipsisScale);
                     x -= r.LetterSpacing * size;
                 }
                 caret(sourceEnd > range.Begin ? clusters[sourceEnd - 1].End : line.StartCluster);
@@ -399,6 +444,13 @@ namespace Kans
                 q.Position.y += shift;
                 q.Position.w += shift;
             }
+            if (out.Rich)
+            {
+                for (auto& link : out.Rich->Links)
+                    link.Box += glm::vec4(0, shift, 0, shift);
+                for (auto& icon : out.Rich->Icons)
+                    icon.Box += glm::vec4(0, shift, 0, shift);
+            }
             for (auto& c : out.Carets)
                 c.Position.y += shift;
             out.Bounds = {minX, shift, maxX, out.Bounds.w + shift};
@@ -418,7 +470,26 @@ namespace Kans
         auto                  chain = fonts.Chain(r.Font, language, &fallbacks, r.FontLookup);
         if (chain.empty())
             return {};
-        auto        shaped = Shape(r.Text, cps, chain, language);
+        auto shaped = Shape(r.Text, cps, chain, language);
+        if (r.Rich && !r.Rich->Spans.empty())
+        {
+            uint32_t index = 0;
+            for (auto& cluster : shaped)
+            {
+                while (index + 1 < r.Rich->Spans.size() && r.Rich->Spans[index + 1].Begin <= cluster.Byte)
+                    ++index;
+                cluster.Span     = index;
+                const auto& span = r.Rich->Spans[index];
+                if (span.Size)
+                    cluster.Scale = span.Size * r.PixelScale / r.Size;
+                if (!span.Icon.empty())
+                {
+                    cluster.Glyphs.clear();
+                    cluster.Advance = 1;
+                }
+                cluster.Advance *= cluster.Scale;
+            }
+        }
         std::string ell    = u8"…";
         bool        has    = false;
         for (auto& f : chain)

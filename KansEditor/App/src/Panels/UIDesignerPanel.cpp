@@ -15,6 +15,7 @@
 #include "Kans3D/Scene/SceneFields.h"
 #include "Kans3D/Text/FontSystem.h"
 #include "Kans3D/UI/Import/UIImporter.h"
+#include "Kans3D/UI/StringTable.h"
 #include "Kans3D/UI/UICursor.h"
 #include "Kans3D/UI/UINavigation.h"
 #include "Kans3D/UI/UIStyleEdits.h"
@@ -429,9 +430,11 @@ namespace Kans
             preview.OnOpen.clear();
             m_Layout = std::make_shared<UIInstance>(CreateRef<const UIAsset>(std::move(preview)), m_UIResolver);
             m_Layout->SetStyles(m_StyleResolver);
+            m_Layout->SetPreviewLocale(m_PreviewLocale);
             m_LayoutDirty = false;
         }
         // Builds the widget tree, and again once nested UI assets are ready; a failure keeps the last tree.
+        m_Layout->SetTableAssets(m_PreviewAssets ? &m_PreviewAssets->GetAssetManager() : nullptr);
         const auto refreshed = m_Layout->Refresh();
         const auto* error    = std::get_if<AssetError>(&refreshed);
         m_LayoutError        = error ? error->Message : std::string();
@@ -2031,6 +2034,7 @@ namespace Kans
         if (PropertyGrid::BeginGroup(TypeName(w.Type)))
         {
             asset("Style", AssetType::UIStyle);
+            asset("StringTable", AssetType::StringTable, "String table");
             cursorRows();
             switch (w.Type)
             {
@@ -2055,8 +2059,113 @@ namespace Kans
                 case UIWidgetType::Image:
                     picture("Color", glm::vec4(1));
                     break;
-                case UIWidgetType::Text:
+                case UIWidgetType::Text: {
                     content(true);
+                    Ref<const StringTableAsset> table;
+                    for (auto* node = &w; node && m_PreviewAssets;)
+                    {
+                        auto id = AssetID::FromString(UIProperty<std::string>(*node, "StringTable", ""));
+                        if (id.IsValid())
+                        {
+                            table = EditedStringTable(id);
+                            if (!table)
+                                table = m_PreviewAssets->GetAssetManager().Request<StringTableAsset>(id).Asset;
+                            break;
+                        }
+                        UIWidget* parent = nullptr;
+                        Find(node->ID, nullptr, &parent);
+                        node = parent;
+                    }
+                    if (table)
+                    {
+                        if (PropertyGrid::Row("Preview language") &&
+                            ImGui::BeginCombo("##previewLocale",
+                                              m_PreviewLocale.empty() ? "Default" : m_PreviewLocale.c_str()))
+                        {
+                            if (ImGui::Selectable("Default", m_PreviewLocale.empty()))
+                                m_PreviewLocale.clear();
+                            for (const auto& tag : table->Data.Locales)
+                                if (ImGui::Selectable(tag.c_str(), tag == m_PreviewLocale))
+                                    m_PreviewLocale = tag;
+                            ImGui::EndCombo();
+                            if (m_Layout)
+                                m_Layout->SetPreviewLocale(m_PreviewLocale);
+                        }
+                        auto selected = UIProperty<std::string>(w, "TextKey", "");
+                        if (PropertyGrid::Row("Text key") &&
+                            ImGui::BeginCombo("##key", selected.empty() ? "(none)" : selected.c_str()))
+                        {
+                            Picker::Filter();
+                            if (Picker::None("(none)", selected.empty()))
+                                props.remove("TextKey"), changed = true;
+                            for (const auto& [key, row] : table->Data.Entries)
+                            {
+                                auto cell  = table->Data.Lookup(key, m_PreviewLocale);
+                                auto label = key + "   " + (cell ? cell->second : "");
+                                std::replace(label.begin(), label.end(), '\n', ' ');
+                                if (Picker::Matches(label) && ImGui::Selectable(label.c_str(), key == selected))
+                                    props["TextKey"] = key, changed = true;
+                            }
+                            ImGui::EndCombo();
+                        }
+                    }
+                    else
+                    {
+                        auto value = UIProperty<std::string>(w, "TextKey", "");
+                        if (PropertyGrid::Row("Text key") && ImGui::InputText("##key", &value) &&
+                            (value.empty() || ValidStringKey(value)))
+                            props["TextKey"] = value, changed = true;
+                    }
+                    bool enabled = UIProperty<bool>(w, "RichText", false);
+                    const bool disabled = false;
+                    if (PropertyGrid::Checkbox("Rich text", enabled, &disabled))
+                        props["RichText"] = enabled, changed = true;
+                    if (UIProperty<bool>(w, "RichText", false))
+                    {
+                        if (PropertyGrid::Row("Tags"))
+                        {
+                            for (auto [title, tag] : {std::pair {"B", "<b>Text</b>"},
+                                                      {ICON_FA_PALETTE, "<color=#FFFFFF>Text</color>"},
+                                                      {ICON_FA_FONT, "<size=24>Text</size>"},
+                                                      {ICON_FA_LINK, "<link=name>Text</link>"},
+                                                      {ICON_FA_IMAGE, "<icon=name/>"}})
+                            {
+                                if (ImGui::SmallButton(title))
+                                    props["Text"] = UIProperty<std::string>(w, "Text", "") + tag, changed = true;
+                                ImGui::SameLine();
+                            }
+                            ImGui::NewLine();
+                        }
+                        if (PropertyGrid::Row("Icons"))
+                            ImGui::InputText("##iconName", &m_IconName);
+                        if (ValidStringKey(m_IconName))
+                        {
+                            std::string value;
+                            if (AssetCombo("Picture", AssetType::Texture, value, false) && !value.empty())
+                            {
+                                props["Icons"][m_IconName] = value;
+                                m_IconName.clear();
+                                changed = true;
+                            }
+                        }
+                        if (const YAML::Node icons = std::as_const(props)["Icons"])
+                            for (const auto& icon : icons)
+                            {
+                                auto name  = icon.first.Scalar();
+                                auto value = icon.second.Scalar();
+                                if (AssetCombo(name.c_str(), AssetType::Texture, value, true))
+                                {
+                                    if (value.empty())
+                                        props["Icons"].remove(name);
+                                    else
+                                        props["Icons"][name] = value;
+                                    changed = true;
+                                    break;
+                                }
+                            }
+                    }
+                }
+
                     color("Color", {1, 1, 1, 1});
                     textStyle();
                     break;

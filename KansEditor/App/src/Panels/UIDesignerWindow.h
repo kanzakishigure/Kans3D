@@ -16,6 +16,8 @@ namespace Kans
     {
     public:
         UIDesignerWindow();
+        AssetEditorWindow& Tables() { return m_Tables; }
+        void OpenTable(const std::filesystem::path& file);
         AssetEditorWindow& Styles() { return m_Styles; }
         void OpenStyle(const std::filesystem::path& file);
 
@@ -34,7 +36,7 @@ namespace Kans
         const std::string& LastError() const { return m_LastError; }
         UIDesignerPanel*   Find(const std::filesystem::path& file) const;
 
-        void                     Draw() { m_Window.Draw(); m_Styles.Draw(); }
+        void                     Draw() { m_Window.Draw(); m_Styles.Draw(); m_Tables.Draw(); }
         bool                     HasFocus() const { return m_Window.HasFocus(); }
         AssetEditorWindow&       Window() { return m_Window; }
         const AssetEditorWindow& Window() const { return m_Window; }
@@ -46,7 +48,7 @@ namespace Kans
         // Each open document, in either host.
         std::vector<UIDesignerPanel*> Documents() const;
 
-        AssetEditorWindow                               m_Window, m_Styles;
+        AssetEditorWindow                               m_Window, m_Styles, m_Tables;
         EditorAssetImportService*                       m_Service = nullptr;
         std::vector<EditorAssetChoice>                  m_Choices;
         std::shared_ptr<Renderer>                       m_Renderer;

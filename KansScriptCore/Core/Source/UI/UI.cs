@@ -10,7 +10,7 @@ namespace Kans
         KeyboardMouse,
         Gamepad
     }
-    public enum UIEventType { PointerEnter, PointerExit, PointerDown, PointerUp, Clicked, DragBegin, Drag, DragEnd, Scroll, Focused, Blurred, Changed, Submitted, Cancelled }
+    public enum UIEventType { PointerEnter, PointerExit, PointerDown, PointerUp, Clicked, DragBegin, Drag, DragEnd, Scroll, Focused, Blurred, Changed, Submitted, Cancelled, LinkClicked }
     public sealed class UIEvent
     {
         public UIWidget Widget { get; }
@@ -30,6 +30,16 @@ namespace Kans
     public static unsafe class UI
     {
         internal static bool Playing;
+        public static string Locale
+        {
+            get { Scheduler.RequireMainThread(); return Properties.ReadString(0, 0, null, "UI.Locale"); }
+            set
+            {
+                Scheduler.RequireMainThread();
+                PropertyValue data = default;
+                Properties.Check(Properties.Call(0, 0, null, "UI.Locale", true, ref data, Properties.Utf8(value)), "UI.Locale");
+            }
+        }
         internal static int Generation;
         internal static ulong Owner;
         private sealed class Subscription

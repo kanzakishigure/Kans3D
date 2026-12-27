@@ -11,23 +11,53 @@ namespace Kans
     namespace
     {
         bool      Inside(glm::vec2 p, glm::vec4 r) { return p.x >= r.x && p.y >= r.y && p.x < r.z && p.y < r.w; }
-        bool      Selectable(const UIRuntimeWidget& w) { return w.Visible && w.Enabled && w.Interactable; }
+        bool      HasLinks(const UIRuntimeWidget& w)
+        {
+            return w.Text.Rich && !w.Text.Rich->Links.empty() && UIProperty<bool>(w.Data, "Interactable", true);
+        }
+        bool Selectable(const UIRuntimeWidget& w) { return w.Visible && w.Enabled && (w.Interactable || HasLinks(w)); }
         glm::vec2 Local(const UIRuntimeWidget& w, glm::vec2 p)
         {
             return glm::vec2(glm::inverse(w.Transform) * glm::vec4(p, 0, 1));
         }
-        UITarget Target(const ViewUI& ui, const UIRuntimeWidget& w)
+        UITarget Target(const ViewUI& ui, const UIRuntimeWidget& w, const TextLink* link = nullptr)
         {
-            return {ui.Instance, w.Path, w.Key, ui.EntityID, ui.Screen};
+            UITarget result {ui.Instance, w.Path, w.Key, ui.EntityID, ui.Screen};
+            if (link)
+            {
+                result.LinkIndex = link->Index;
+                result.LinkName  = link->Name;
+            }
+            return result;
         }
     } // namespace
-    static bool
-    Center(const ViewUI& ui, const UIRuntimeWidget& w, glm::vec2& result, glm::vec2 pixels, const glm::mat4& vp)
+    static bool Center(const ViewUI&          ui,
+                       const UIRuntimeWidget& w,
+                       glm::vec2&             result,
+                       glm::vec2              pixels,
+                       const glm::mat4&       vp,
+                       const TextLink*        link = nullptr)
     {
         if (!Selectable(w) || w.Size.x <= 0 || w.Size.y <= 0 || std::abs(glm::determinant(w.Transform)) < 1e-10f)
             return false;
         glm::vec2 lo = glm::max(glm::vec2(w.Bounds), glm::vec2(w.Clip));
         glm::vec2 hi = glm::min(glm::vec2(w.Bounds.z, w.Bounds.w), glm::vec2(w.Clip.z, w.Clip.w));
+        if (link)
+        {
+            auto a = glm::max(glm::vec2(0), glm::vec2(link->Box));
+            auto b = glm::min(w.Size, glm::vec2(link->Box.z, link->Box.w));
+            if (a.x >= b.x || a.y >= b.y)
+                return false;
+            auto lower = hi, upper = lo;
+            for (auto p : {a, b, glm::vec2(a.x, b.y), glm::vec2(b.x, a.y)})
+            {
+                auto canvas = glm::vec2(w.Transform * glm::vec4(p, 0, 1));
+                lower       = glm::min(lower, canvas);
+                upper       = glm::max(upper, canvas);
+            }
+            lo = glm::max(lo, lower);
+            hi = glm::min(hi, upper);
+        }
         if (!(hi.x > lo.x && hi.y > lo.y))
             return false;
         if (!ui.Screen)
@@ -67,7 +97,20 @@ namespace Kans
                 auto      w = tree[i];
                 glm::vec2 point;
                 if (Center(ui, *w, point, pixels, vp))
-                    choices.push_back({&ui, w, point});
+                {
+                    if (HasLinks(*w))
+                    {
+                        uint32_t previous = 0;
+                        for (const auto& link : w->Text.Rich->Links)
+                            if (previous != link.Index && Center(ui, *w, point, pixels, vp, &link))
+                            {
+                                choices.push_back({&ui, w, point, &link});
+                                previous = link.Index;
+                            }
+                    }
+                    else
+                        choices.push_back({&ui, w, point});
+                }
                 self(self, ui, w->Children);
             }
             tree.resize(start);
@@ -123,7 +166,7 @@ namespace Kans
         UIEvent e {++m_NextEvent, t, type, p, delta};
         if (auto i = t.Instance.lock())
         {
-            e.Value = i->Value(t.Path);
+            e.Value = type == UIEventType::LinkClicked ? YAML::Node(t.LinkName) : i->Value(t.Path);
             if (auto w = i->Find(t.Path))
                 e.WidgetType = w->Data.Type;
         }
@@ -296,6 +339,17 @@ namespace Kans
         auto w = Resolve(t);
         if (!w || !Selectable(*w))
             return;
+        if (t.LinkIndex)
+        {
+            if (HasLinks(*w))
+                for (const auto& link : w->Text.Rich->Links)
+                    if (link.Index == t.LinkIndex && link.Name == t.LinkName)
+                    {
+                        Emit(t, UIEventType::LinkClicked);
+                        break;
+                    }
+            return;
+        }
         Emit(t, UIEventType::Clicked, glm::vec2(w->Transform * glm::vec4(w->Size * .5f, 0, 1)));
         if (w->Data.Type == UIWidgetType::Toggle)
         {
@@ -526,6 +580,17 @@ namespace Kans
                         cursor = shape;
                     if (w.Data.Type == UIWidgetType::BackgroundBlur)
                         continue;
+                    if (HasLinks(w))
+                    {
+                        auto point = Local(w, c.Point);
+                        for (const auto& link : w.Text.Rich->Links)
+                            if (Inside(point, link.Box))
+                            {
+                                hit = Target(*c.UI, w, &link);
+                                return true;
+                            }
+                        continue;
+                    }
                     if (Selectable(w))
                     {
                         hit = Target(*c.UI, w);
@@ -644,8 +709,16 @@ namespace Kans
         auto      eligible = [&](const UITarget& t) {
             auto widget = Resolve(t);
             return widget && std::any_of(order.begin(), order.end(), [&](const ViewUI* ui) {
-                       return ui->EntityID == t.Entity && ui->Screen == t.Screen && ui->Instance == t.Instance.lock() &&
-                              Center(*ui, *widget, originCenter, pixels, vp);
+                       if (ui->EntityID != t.Entity || ui->Screen != t.Screen || ui->Instance != t.Instance.lock())
+                           return false;
+                       if (!t.LinkIndex)
+                           return Center(*ui, *widget, originCenter, pixels, vp);
+                       if (HasLinks(*widget))
+                           for (const auto& link : widget->Text.Rich->Links)
+                               if (link.Index == t.LinkIndex && link.Name == t.LinkName &&
+                                   Center(*ui, *widget, originCenter, pixels, vp, &link))
+                                   return true;
+                       return false;
                    });
         };
         if (m_Focus && !eligible(m_Focus))
@@ -657,7 +730,7 @@ namespace Kans
         std::vector<Choice> choices;
         if (m_Entering || tab || direction || (submit && !m_Focus))
             choices = UINavigation::Collect(order, pixels, vp);
-        auto choose  = [&](const Choice& choice) { SetFocus(Target(*choice.Surface, *choice.Widget)); };
+        auto choose  = [&](const Choice& choice) { SetFocus(Target(*choice.Surface, *choice.Widget, choice.Link)); };
         auto initial = [&] {
             auto at = std::find_if(
                 choices.begin(), choices.end(), [&](const Choice& item) { return item.Widget->Path == m_Initial; });
@@ -708,7 +781,9 @@ namespace Kans
         }
         else if (cancel)
         {
-            if (field && w->Editing)
+            if (m_Focus.LinkIndex)
+                SetFocus({});
+            else if (field && w->Editing)
             {
                 UIInputState escape;
                 escape.Cancel = true;
@@ -724,7 +799,9 @@ namespace Kans
         }
         else if (tab && !choices.empty())
         {
-            auto at    = std::find_if(choices.begin(), choices.end(), [&](const Choice& c) { return c.Widget == w; });
+            auto at    = std::find_if(choices.begin(), choices.end(), [&](const Choice& c) {
+                return c.Widget == w && (!c.Link || c.Link->Index == m_Focus.LinkIndex);
+            });
             int  count = int(choices.size());
             int  index = at == choices.end() ? (input.Shift ? 0 : -1) : int(at - choices.begin());
             choose(choices[(index + (input.Shift ? -1 : 1) + count) % count]);
