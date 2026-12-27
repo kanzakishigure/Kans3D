@@ -20,7 +20,8 @@ namespace Kans
     {
         Read,
         Edit,
-        Run
+        Run,
+        All
     };
     struct SceneDocument
     {
@@ -73,6 +74,8 @@ namespace Kans
         static Json           ToJson(const YAML::Node& node, const std::string& path);
         static std::string    ComponentKey(std::type_index type);
         static const Json&    Catalog();
+        static Json           Discover(const Json& catalog, const std::string& name, const Json& args, bool fullAccess);
+        static Json           Guide(const Json& catalog, const Json& args, bool fullAccess);
         Json                  Call(const std::string& name, const Json& args);
         static Json                    Uses(const std::filesystem::path&         root,
                                             const std::filesystem::path&         assets,

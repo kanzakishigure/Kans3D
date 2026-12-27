@@ -2,6 +2,7 @@
 #include <cstring>
 #include <set>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Asset/Importer/ShaderProgramSource.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
@@ -13,12 +14,15 @@
 #include "Kans3D/Project/ModelMaterialOperations.h"
 #include "Kans3D/Project/SourceTransaction.h"
 #include "Kans3D/Scene/Scene.h"
+#include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Timeline/Import/TimelineImporter.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
 #include "AssetFields.h"
 #include "Components/MaterialAssignment.h"
 #include "ControllerEditing.h"
+#include "EditorLink.h"
 #include "Panels/ContentBrowser/AssetFileOperations.h"
+#include "SceneOperations.h"
 #include "SourceEditing.h"
 #include "TimelineEditing.h"
 #include "UI/SourceBuild.h"
@@ -64,8 +68,8 @@ namespace Kans
             const auto ext = file.extension();
             if (ext == ".kui" || ext == ".kuistyle" || ext == ".kstrings")
                 return 16 * 1024 * 1024;
-            return (ext == ".vfxmodule" || ext == ".vfxemitter" || ext == ".vfxsystem" || ext == ".cloth" ||
-                    ext == ".ragdoll") ?
+            return (ext == ".vfxmodule" || ext == ".vfxemitter" || ext == ".vfxsystem" || ext == ".vfxfield" ||
+                    ext == ".cloth" || ext == ".ragdoll") ?
                        128 * 1024 * 1024 :
                        1024 * 1024;
         }
@@ -288,11 +292,14 @@ namespace Kans
                 const auto count = field.value("count", size_t(1));
                 Require((value.is_number() && count == 1) ||
                             (value.is_array() && value.size() == count && field.contains("count")),
-                        path + " needs " + std::to_string(count) + " numbers");
+                        path +
+                            (count == 1 ? " needs one number" :
+                                          " needs an array of " + std::to_string(count) + " numbers") +
+                            ". Use describe with kind material for the field type");
                 for (const auto& number : value)
                     Require(number.is_number() && (!field.contains("minimum") || number >= field.at("minimum")) &&
                                 (!field.contains("maximum") || number <= field.at("maximum")),
-                            path + " requires " + field.dump());
+                            path + " cannot use " + number.dump() + ". Expected " + field.dump());
             }
             else if (field.is_array())
                 Require(std::find(field.begin(), field.end(), value) != field.end(), path + " allows " + field.dump());
@@ -654,7 +661,63 @@ namespace Kans
                     }};
         }
 
+        template<EditableSource Kind>
+        AssetAdapter ShaderAdapter(const char* name)
+        {
+            return {name,
+                    SourceExtensions[size_t(Kind)],
+                    [](const std::string& text) { return text; },
+                    []() -> J {
+                        return {{"extension", SourceExtensions[size_t(Kind)]},
+                                {"fields", {{"source", "string"}}},
+                                {"description", "Pass shader text in value. Save to compile with project includes."}};
+                    },
+                    [](const AssetContext&, const std::string& op, const J& args, const std::string& current, J& result)
+                        -> std::optional<std::string> {
+                        if (op == "describe")
+                        {
+                            result["fields"] = {{"source", "string"}};
+                            return {};
+                        }
+                        Require(op == "create" || args.value("path", "source") == "source", "Choose path source");
+                        if (op == "read")
+                        {
+                            result["value"] = current;
+                            return {};
+                        }
+                        Require(op == "create" || op == "write" || op == "save" || op == "validate",
+                                "Use write with path source to edit shader text");
+                        const auto text = op == "write" || op == "create" ? StringField(args, "value") : current;
+                        Require(!text.empty() && text.find('\0') == text.npos, "Expected nonempty shader text");
+                        if constexpr (Kind == EditableSource::ShaderProgram)
+                        {
+                            Checked(ParseShaderProgramSource(text));
+                            Checked(ParseShaderProgramDomain(text));
+                            Checked(ParseShaderOutputSpace(text));
+                            Checked(ParseShaderProgramPasses(text));
+                            Checked(ParseShaderProgramDefaults(text));
+                            Checked(ParseShaderProgramHints(text));
+                            Checked(ParseShaderProgramGroups(text));
+                            Checked(ParseShaderProgramTextureFallbacks(text));
+                        }
+                        if (op == "validate")
+                        {
+                            result["compiled"] = false;
+                            result["message"]  = "Save and import to check compilation";
+                            return {};
+                        }
+                        if (op == "save")
+                            return {};
+                        return text;
+                    }};
+        }
+
         const AssetAdapter Adapters[] = {
+            ShaderAdapter<EditableSource::ShaderProgram>("shaderprog"),
+            ShaderAdapter<EditableSource::VertexShader>("vert"),
+            ShaderAdapter<EditableSource::FragmentShader>("frag"),
+            ShaderAdapter<EditableSource::ComputeShader>("comp"),
+            SourceAdapter<EditableSource::VectorField>("vfxfield"),
             SourceAdapter<EditableSource::UI>("kui"),
             SourceAdapter<EditableSource::UIStyle>("kuistyle"),
             SourceAdapter<EditableSource::Strings>("kstrings"),
@@ -1104,6 +1167,145 @@ namespace Kans
         size_t                          SceneSteps = 0;
         std::optional<ImporterRegistry> Importers;
     };
+
+    AssetDocuments::Json AssetDocuments::RunCode(const Path&        root,
+                                                 Scene*             scene,
+                                                 SceneHistory*      history,
+                                                 const std::string& name,
+                                                 const Json&        args,
+                                                 bool               fullAccess,
+                                                 bool               playing)
+    {
+        Require(fullAccess, "Running code requires --access all");
+        Require(!playing, "Stop Play before running editor code");
+        Require(args.is_object(), "Expected an object of named arguments");
+        SceneSnapshot before;
+        if (scene)
+            before = scene->Capture();
+        SceneHistory scratch;
+        Batch        drafts;
+        J            changes   = J::array();
+        auto         operation = [&](const std::string& text) -> std::string {
+            try
+            {
+                auto                               request = J::parse(text);
+                const auto                         op      = request.at("name").get<std::string>();
+                auto&                              input   = request.at("args");
+                static const std::set<std::string> reads {
+                    "read", "find", "fields", "components", "overrides", "validate"};
+                static const std::set<std::string> edits {"write",
+                                                          "create",
+                                                          "delete",
+                                                          "add",
+                                                          "remove",
+                                                          "reset",
+                                                          "rename",
+                                                          "active",
+                                                          "insert",
+                                                          "erase",
+                                                          "reorder",
+                                                          "move",
+                                                          "duplicate",
+                                                          "place",
+                                                          "attach_script",
+                                                          "add_sound"};
+                Require((reads.count(op) || edits.count(op)) && input.value("path", "").rfind("Project.", 0) != 0,
+                        "Editor code can only read and edit scenes and asset drafts. Cannot call " + op);
+                Require((scene && history) || (reads.count(op) && Handles(op, input)),
+                        "Open a scene before editing or reading scene objects");
+                J row;
+                if (Handles(op, input))
+                {
+                    Require(reads.count(op) || op == "write" || op == "add" || op == "remove" || op == "reorder",
+                            "Edit an existing asset draft. Create or move files separately");
+                    CheckArguments(op, input);
+                    row = Apply(root, scene, op, input, &drafts);
+                }
+                else
+                    row = SceneOperations::Apply(*scene, scratch, op, input, OperationAccess::Edit, Rows, {}, this);
+                if (edits.count(op))
+                    changes.push_back({{"op", op}, {"args", input}, {"result", row}});
+                return row.dump();
+            }
+            catch (const std::exception& error)
+            {
+                return J {{"error", error.what()}}.dump();
+            }
+        };
+        try
+        {
+            J request = {{"name", name}, {"args", args}};
+            if (name == "cs_run")
+            {
+                auto sdk = ScriptBuild::Arguments(root.parent_path() / "Scripts/GameScripts.csproj",
+                                                  ScriptBuild::Config::Release);
+                Require(!sdk.empty(), "Install the .NET SDK to run C#");
+                request["sdk"] = sdk.front();
+            }
+            auto raw = ScriptEngine::AgentCommand(request.dump(), operation);
+            Require(!raw.empty(), "No managed reply. Build scripts first and keep results below 8 MiB");
+            auto result = J::parse(raw);
+            if (result.contains("error"))
+            {
+                if (scene && !(before == scene->Capture()))
+                    scene->Restore(before);
+                result["changes"] = J::array();
+                return result;
+            }
+            result["changes"] = changes;
+            EditorLink::EncodeResult(result);
+            if (changes.empty())
+                return result;
+            struct Delta
+            {
+                Path        File;
+                std::string Expected, Replacement;
+            };
+            std::vector<Delta> deltas;
+            for (auto& [file, entry] : drafts.Entries)
+            {
+                auto* target = Find(file);
+                Require(target && target->Revision() == entry.Revision,
+                        "Asset changed. Read " + entry.PathName + " again");
+                if (target->Current != entry.Draft.Current)
+                    deltas.push_back({file, target->Current, std::move(entry.Draft.Current)});
+            }
+            std::function<void()> swapAssets;
+            if (!deltas.empty())
+            {
+                swapAssets = [this, deltas = std::move(deltas)]() mutable {
+                    std::vector<AssetDocument*> targets;
+                    for (auto& delta : deltas)
+                    {
+                        auto* doc = Panel ? Panel(delta.File, false) : WorkingCopy(delta.File, false);
+                        Require(doc && !doc->UserEdited && !doc->Timeline && doc->Current == delta.Expected &&
+                                    doc->Disk == ReadSource(delta.File),
+                                "Asset changed. Read " + delta.File.u8string() + " again");
+                        targets.push_back(doc);
+                    }
+                    for (size_t i = 0; i < targets.size(); ++i)
+                    {
+                        targets[i]->Current = deltas[i].Replacement;
+                        ++targets[i]->Generation;
+                        std::swap(deltas[i].Expected, deltas[i].Replacement);
+                    }
+                    if (RefreshPanel)
+                        for (const auto& delta : deltas)
+                            RefreshPanel(delta.File);
+                };
+                swapAssets();
+            }
+            if (swapAssets || !(before == scene->Capture()))
+                history->RecordTool(*scene, "AI " + name, {}, {}, {}, before, true, std::move(swapAssets));
+            return result;
+        }
+        catch (...)
+        {
+            if (scene && !(before == scene->Capture()))
+                scene->Restore(before);
+            throw;
+        }
+    }
 
     AssetDocuments::Json
     AssetDocuments::Call(const Path& root, Scene* scene, const std::string& op, const Json& args, bool playing)
@@ -1556,7 +1758,8 @@ namespace Kans
             entry->PathName = path;
             entry->Create   = create;
         }
-        auto* panel = Panel && !(entry && entry->Create) ? Panel(file, !read || op == "open") : nullptr;
+        auto* panel = Panel && !(entry && entry->Create) ? Panel(file, entry || !read || op == "open") : nullptr;
+        Require(!entry || !Panel || panel || entry->Create, "Cannot open " + path);
         Require(!Panel || read || panel || (entry && entry->Create), "Cannot open " + path + ". Check the source file");
         AssetDocument temporary;
         auto&         original = panel ? *panel : Panel || (entry && entry->Create) ? temporary : Documents[file];
@@ -1586,7 +1789,8 @@ namespace Kans
             Require(
                 (entry && entry->Create && !args.contains("revision")) ||
                     (args.contains("revision") && args.at("revision") == (entry ? entry->Revision : doc.Revision())),
-                "Revision changed or missing. Read " + path + " again");
+                "Revision changed or missing. Read " + path +
+                    " again and pass its revision. In a batch use the starting revision on every edit");
             Require(!changed || op == "revert", Conflict);
         }
         const bool wasDirty = doc.Dirty();

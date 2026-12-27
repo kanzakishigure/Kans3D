@@ -1007,7 +1007,8 @@ namespace Kans
                 if (op["name"] != name)
                     continue;
                 Require(level != OperationAccess::Read || op["access"] == "read", "Editing disabled by --access read");
-                Require(level == OperationAccess::Run || op["access"] != "run", "Operation requires --access run");
+                Require(level >= OperationAccess::Run || op["access"] != "run", "Operation requires --access run");
+                Require(level == OperationAccess::All || op["access"] != "all", "Running code requires --access all");
                 Require(args.is_object(), "Expected object");
                 auto& schema = op["schema"];
                 const auto& required = schema.contains("anyOf") && !AssetDocuments::Handles(name, args) ?
@@ -2315,6 +2316,10 @@ namespace Kans
 {"name":"text","description":"Read UTF-8 source asset. Page by Unicode character.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["asset"],"additionalProperties":false}}
 ])ops");
             AssetDocuments::ExtendCatalog(entries);
+            entries.push_back(J::parse(
+                R"({"name":"cs_run","description":"Run a C# method body with AgentContext context. Return a value. Timeout ends the request but cannot stop code.","access":"all","schema":{"type":"object","properties":{"code":{"type":"string"},"timeoutMs":{"type":"integer","minimum":1,"default":10000}},"required":["code"],"additionalProperties":false}})"));
+            entries.push_back(J::parse(
+                R"({"name":"guide","description":"Find topics and examples. Omit topic to list all.","access":"read","schema":{"type":"object","properties":{"topic":{"type":"string"},"query":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}})"));
             return entries;
         }();
         return catalog;
@@ -3262,7 +3267,8 @@ namespace Kans
                 const auto slash = widgetPath.find('/', start);
                 const auto part  = widgetPath.substr(start, slash - start);
                 auto it = std::find_if(nodes->begin(), nodes->end(), [&](const UIWidget& w) { return w.Name == part; });
-                Require(it != nodes->end(), "Widget not found " + widgetPath);
+                Require(it != nodes->end(),
+                        "Widget not found " + widgetPath + ". Use the full slash path from the root widget");
                 selected = &*it;
                 if (slash == widgetPath.npos)
                     break;
@@ -4261,7 +4267,7 @@ namespace Kans
                                   std::string();
                     try
                     {
-                        Require(!op.empty(), "Expected operation name");
+                        Require(!op.empty(), "Expected op in each batch step. Put arguments beside op");
                         step.erase("op");
                         auto alias = step.value("as", "");
                         step.erase("as");
@@ -4549,9 +4555,57 @@ namespace Kans
         return SceneUses(root, assets, open, args, assetRows, open.empty() ? nullptr : open.begin()->second->GetAssetManager());
     }
 
+    J SceneOperations::Discover(const J& catalog, const std::string& name, const J& args, bool fullAccess)
+    {
+        J    result = {{"operations", J::array()}};
+        auto query  = args.value("query", "");
+        auto visit  = [&](const J& entries) -> J {
+            for (const auto& entry : entries)
+            {
+                if (entry.at("access") == "all" && !fullAccess)
+                    continue;
+                if (name == "describe")
+                {
+                    if (entry.at("name") == args.at("name"))
+                        return entry;
+                }
+                else if (entry.at("name").get_ref<const std::string&>().find(query) != std::string::npos ||
+                         entry.at("description").get_ref<const std::string&>().find(query) != std::string::npos)
+                    result["operations"].push_back({{"name", entry.at("name")},
+                                                    {"description", entry.at("description")},
+                                                    {"access", entry.at("access")}});
+            }
+            return nullptr;
+        };
+        auto found = visit(catalog);
+        if (!found.is_null())
+            return found;
+        if (fullAccess && ScriptEngine::IsInitialized())
+        {
+            auto reply = ScriptEngine::AgentCommand("{}");
+            if (!reply.empty())
+            {
+                auto project = J::parse(reply);
+                found        = visit(project.at("operations"));
+                if (!found.is_null())
+                    return found;
+                if (!project.at("errors").empty())
+                    result["errors"] = project.at("errors");
+            }
+        }
+        Require(name == "search", "Unknown operation. Call search");
+        return result;
+    }
+
     J SceneOperations::Call(const std::string& name, const J& args)
     {
-        Check(name, args, Level);
+        const bool code = name.rfind("project.", 0) == 0 || name == "cs_run";
+        if (name == "guide")
+            return Guide(Catalog(), args, Level == OperationAccess::All);
+        if (code)
+            Require(Level == OperationAccess::All, "Running code requires --access all");
+        else
+            Check(name, args, Level);
         if (AssetDocuments::Handles(name, args) || IsUIFile(name))
         {
             AssetEdits.Moved = [this](const fs::path& from, const fs::path& to) {
@@ -4602,13 +4656,36 @@ namespace Kans
         const auto assembly    = project.parent_path() / "bin/Debug/net10.0/GameScripts.dll";
         auto       loadScripts = [&]() {
             if (!ScriptEngine::IsInitialized())
-                OwnScripts = ScriptEngine::Init();
+                OwnScripts = ScriptEngine::Init(ScriptInitOptions::Editor());
             ScriptTools::Index sources;
             auto error = ScriptEngine::IsInitialized() ? ScriptTools::LoadProject(project, assembly, false, sources) :
                                                                ScriptEngine::GetLastError();
             BuildFailed = !ScriptEngine::IsInitialized() || !error.empty();
             return error;
         };
+        if (code)
+        {
+            if (!ScriptEngine::IsInitialized() && name == "cs_run" && !fs::is_regular_file(assembly))
+            {
+                OwnScripts = ScriptEngine::Init(ScriptInitOptions::Editor());
+                Require(OwnScripts, ScriptEngine::GetLastError());
+            }
+            if (!ScriptEngine::IsInitialized() && fs::is_regular_file(assembly))
+            {
+                auto error = loadScripts();
+                Require(!BuildFailed, error);
+            }
+            AssetEdits.Rows   = AssetRows;
+            AssetEdits.Assets = GameAssets;
+            auto* doc         = Documents.count(Selected) ? &Documents.at(Selected) : nullptr;
+            return AssetEdits.RunCode(AssetDirectory,
+                                      doc ? doc->Current.get() : nullptr,
+                                      doc ? &doc->History : nullptr,
+                                      name,
+                                      args,
+                                      Level == OperationAccess::All,
+                                      Play.IsActive());
+        }
         auto needsScripts = [](const std::string& op, const J& input) {
             return op == "attach_script" || (op == "fields" && input.contains("script")) ||
                    input.value("path", "").rfind("ScriptComponent.Entries", 0) == 0 ||
@@ -4623,7 +4700,7 @@ namespace Kans
                   return needsScripts(step.value("op", ""), step);
               }))))
         {
-            if (Level == OperationAccess::Run)
+            if (Level >= OperationAccess::Run)
             {
                 auto report = Call("script_build", J::object());
                 Require(report.at("reloaded") == true, "Cannot load script fields. " + report.dump().substr(0, 2048));
@@ -4783,21 +4860,20 @@ namespace Kans
         }
         if (name == "search" || name == "describe")
         {
-            J rows = J::array();
-            for (auto& op : Catalog())
+            if (Level == OperationAccess::All && !ScriptEngine::IsInitialized() && fs::is_regular_file(assembly))
             {
-                if (name == "describe")
+                auto error = loadScripts();
+                if (BuildFailed)
                 {
-                    if (op["name"] == args.at("name"))
-                        return op;
+                    if (name == "describe" && args.at("name").get<std::string>().rfind("project.", 0) == 0)
+                        throw std::runtime_error(error);
+                    auto result = Discover(Catalog(), name, args, true);
+                    if (name == "search")
+                        result["errors"] = J::array({error});
+                    return result;
                 }
-                else if (op["name"].get<std::string>().find(args.value("query", "")) != std::string::npos ||
-                         op["description"].get<std::string>().find(args.value("query", "")) != std::string::npos)
-                    rows.push_back(
-                        {{"name", op["name"]}, {"description", op["description"]}, {"access", op["access"]}});
             }
-            Require(name == "search", "Unknown operation. Call search");
-            return {{"operations", rows}};
+            return Discover(Catalog(), name, args, Level == OperationAccess::All);
         }
         if (name == "find" && args.contains("asset"))
         {

@@ -34,6 +34,7 @@ namespace Kans
         // Only the Play thread owns managed callbacks. Detached reader scenes must see no context.
         thread_local Scene*                    s_Scene       = nullptr;
         bool                                   s_Initialized = false;
+        bool                                   s_EditorCommands = false;
         ScriptBackend                          s_Backend     = ScriptBackend::Disabled;
         std::unordered_map<uint64_t, uint32_t> s_PhysicsMasks, s_EventMasks;
         uint64_t s_Rebuilds = 0, s_PhysicsTransitions = 0;
@@ -213,6 +214,7 @@ namespace Kans
             if (s_Initialize(&s_Native, sizeof(s_Native), &s_Api, sizeof(s_Api)) != 0 ||
                 s_Api.Version != Scripting::ApiVersion || s_Api.Size != sizeof(s_Api) || !s_Api.CinematicField)
                 return Fail("function table ABI mismatch");
+            s_EditorCommands = options.EditorCommands && s_Backend == ScriptBackend::CoreCLR;
             s_Initialized = true;
             return true;
         }
@@ -228,6 +230,7 @@ namespace Kans
             OnRuntimeEnd();
             s_Api.Shutdown();
         }
+        s_EditorCommands = false;
         s_Initialized = false;
         s_Api         = {};
         s_Initialize  = nullptr;
@@ -298,6 +301,55 @@ namespace Kans
     {
         return s_Initialized && s_Scene ? s_Api.CinematicField(handle, owner, slot, path, type, value) : 0;
     }
+    namespace
+    {
+        thread_local const ScriptEngine::AgentOperation* agentOperation = nullptr;
+        thread_local uint64_t                            agentHandle    = 0;
+        thread_local std::string                         agentReply;
+    } // namespace
+
+    std::string ScriptEngine::AgentCommand(const std::string& request, const AgentOperation& operation)
+    {
+        if (agentOperation || !s_EditorCommands || s_Scene)
+            return {};
+        struct Scope
+        {
+            ~Scope()
+            {
+                agentOperation = nullptr;
+                std::string().swap(agentReply);
+            }
+        } scope;
+        agentOperation = &operation;
+        return ProjectCommand("agent:" + std::to_string(++agentHandle) + ":" + request);
+    }
+
+    int32_t KANS_SCRIPT_CALL ScriptEngine::AgentCall(uint64_t handle, const char* input, char* output, int32_t capacity)
+    {
+        if (!agentOperation || handle != agentHandle)
+            return -1;
+        if (!input)
+            return 0;
+        try
+        {
+            if (!output)
+            {
+                agentReply = (*agentOperation)(input);
+                if (agentReply.size() > 8 * 1024 * 1024)
+                    return -1;
+            }
+            else if (capacity >= 0 && size_t(capacity) == agentReply.size())
+                std::memcpy(output, agentReply.data(), agentReply.size());
+            else
+                return -1;
+            return int32_t(agentReply.size());
+        }
+        catch (...)
+        {
+            return -1;
+        }
+    }
+
     std::string ScriptEngine::ProjectCommand(const std::string& key)
     {
         if (!s_Initialized || !s_Api.ProjectCommand)

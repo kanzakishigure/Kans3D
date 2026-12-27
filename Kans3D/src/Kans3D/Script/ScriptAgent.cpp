@@ -308,6 +308,7 @@ namespace Kans
                                   &ClearMaterialParameter,
                                   &GetMaterialParameter};
         api.SceneCall = &SceneCall;
+        api.AgentCall = &ScriptEngine::AgentCall;
         ScriptUI::Install(api);
         ScriptAnimation::Install(api);
         ScriptTimeline::Install(api);

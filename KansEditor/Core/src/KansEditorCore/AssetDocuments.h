@@ -19,6 +19,7 @@ namespace Kans
     struct MaterialParameterDefinition;
     void SetVectorParameter(MaterialParameterDefinition& parameter, bool vector);
     class Scene;
+    class SceneHistory;
     struct SourceChange;
     struct TimelineData;
 
@@ -86,6 +87,13 @@ namespace Kans
         std::function<void(const Path&)>                                         RefreshPanel;
 
         Json Call(const Path& root, Scene* scene, const std::string& op, const Json& args, bool playing);
+        Json                 RunCode(const Path&        root,
+                                     Scene*             scene,
+                                     SceneHistory*      history,
+                                     const std::string& name,
+                                     const Json&        args,
+                                     bool               fullAccess,
+                                     bool               playing);
         const AssetDocument* Find(const Path& file) const;
         AssetDocument*       WorkingCopy(const Path& file, bool editing)
         {

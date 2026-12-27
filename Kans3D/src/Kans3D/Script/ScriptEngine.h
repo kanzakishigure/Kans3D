@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 #include "Kans3D/Core/TimeStep.h"
@@ -27,6 +28,13 @@ namespace Kans
         // Optional logger/input adapters for headless consumers. Native callbacks must not throw.
         void(KANS_SCRIPT_CALL* Logger)(int32_t, const char*) = nullptr;
         int32_t(KANS_SCRIPT_CALL* KeyPressed)(int32_t)       = nullptr;
+        bool                     EditorCommands              = false;
+        static ScriptInitOptions Editor()
+        {
+            ScriptInitOptions options;
+            options.EditorCommands = true;
+            return options;
+        }
     };
 
     // Runtime lookup: first <executable directory>/dotnet (nethost hostfxr path lookup
@@ -43,6 +51,9 @@ namespace Kans
         static bool                     LoadAppAssembly(const std::filesystem::path& path);
         static bool                     ReloadAppAssembly();
         static std::string ProjectCommand(const std::string& key);
+        using AgentOperation = std::function<std::string(const std::string&)>;
+        static std::string              AgentCommand(const std::string& request, const AgentOperation& operation = {});
+        static int32_t KANS_SCRIPT_CALL AgentCall(uint64_t handle, const char* input, char* output, int32_t capacity);
         static uint64_t                 CinematicField(uint64_t                handle,
                                                        uint64_t                owner,
                                                        uint64_t                slot,

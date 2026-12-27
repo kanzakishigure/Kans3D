@@ -1,6 +1,7 @@
 #include <Kans3D.h>
-#include <Kans3D/RHI/Backend.h>
 #include <Kans3D/Core/FileSystem/FileSystem.h>
+#include <Kans3D/RHI/Backend.h>
+#include <Kans3D/Script/ScriptEngine.h>
 
 #include <algorithm>
 #include <memory>
@@ -88,7 +89,8 @@ public:
                const std::filesystem::path&                         request,
                std::shared_ptr<Kans::Launcher::WindowPlacementFlow> placements,
                const Kans::Launcher::WindowSetup&                   setup) :
-        Application(spec), m_EditorRoot(editorRoot), m_Placements(std::move(placements))
+        Application(spec, Kans::ScriptInitOptions::Editor()), m_EditorRoot(editorRoot),
+        m_Placements(std::move(placements))
     {
         // The Hub has no layout to keep; the editor layer loads the project's own.
         ImGui::GetIO().IniFilename = nullptr;

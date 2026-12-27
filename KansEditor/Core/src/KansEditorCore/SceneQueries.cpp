@@ -657,6 +657,12 @@ namespace Kans::SourceEditing
     {
         void InspectLayout(const std::vector<UIRuntimeWidget>& nodes, glm::vec2 size, float scale, J& result)
         {
+            auto report =
+                [&](const char* key, const char* total, const std::string& path, const std::string* other = nullptr) {
+                    auto& count = result.at(total).get_ref<J::number_unsigned_t&>();
+                    if (++count <= 50)
+                        result.at(key).push_back(other ? J::array({path, *other}) : J(path));
+                };
             std::vector<const UIRuntimeWidget*> visible;
             for (const auto& node : nodes)
             {
@@ -664,7 +670,7 @@ namespace Kans::SourceEditing
                     continue;
                 const auto box = node.Bounds;
                 if (box.x < -.01f || box.y < -.01f || box.z > size.x + .01f || box.w > size.y + .01f)
-                    result["outside"].push_back(node.Path);
+                    report("outside", "outsideTotal", node.Path);
                 if (node.Data.Type == UIWidgetType::Text || node.Data.Type == UIWidgetType::InputField)
                 {
                     auto bounds  = node.Text.Bounds;
@@ -677,7 +683,7 @@ namespace Kans::SourceEditing
                     }
                     if (bounds.x < -.01f || bounds.y < -.01f || bounds.z > node.Size.x + .01f ||
                         bounds.w > node.Size.y + .01f)
-                        result["overflow"].push_back(node.Path);
+                        report("overflow", "overflowTotal", node.Path);
                 }
                 visible.push_back(&node);
                 InspectLayout(node.Children, size, scale, result);
@@ -696,7 +702,7 @@ namespace Kans::SourceEditing
                     const auto  right  = std::min({a.Bounds.z, b.Bounds.z, a.Clip.z, b.Clip.z});
                     const auto  bottom = std::min({a.Bounds.w, b.Bounds.w, a.Clip.w, b.Clip.w});
                     if (right - left > .01f && bottom - top > .01f)
-                        result["overlaps"].push_back({a.Path, b.Path});
+                        report("overlaps", "overlapsTotal", a.Path, &b.Path);
                 }
             }
         }
@@ -787,6 +793,9 @@ namespace Kans::SourceEditing
         result = {{"path", file.generic_u8string()},
                   {"size", size},
                   {"locale", locale},
+                  {"outsideTotal", 0u},
+                  {"overflowTotal", 0u},
+                  {"overlapsTotal", 0u},
                   {"outside", J::array()},
                   {"overlaps", J::array()},
                   {"overflow", J::array()}};

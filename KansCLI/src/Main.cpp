@@ -30,8 +30,9 @@ namespace Kans::CLI
             "KansCLI render <project> <scene> --time s --size WxH --out file.png "
             "[--camera uuid] [--quality low|medium|high|epic] [--frames n] [--settle s]\n"
             "KansCLI benchmark <project> <scene|builtin:complex> [--benchmark-* options]\n"
-            "KansCLI mcp <project> [--editor|--headless] [--access read|edit|run]\n"
-            "KansCLI operations <project> <JSON array of {name,args}> [--access read|edit|run]\n"
+            "KansCLI mcp <project> [--editor|--headless] [--access read|edit|run|all]\n"
+            "KansCLI operations <project> <JSON array of {name,args}> [--access read|edit|run|all]\n"
+            "With all, C# can do anything you can. Undo covers only scene and asset edits through editor operations.\n"
             "Benchmark options\n"
             "  --benchmark-resolution WxH --benchmark-quality LEVEL --benchmark-start SECONDS\n"
             "  --benchmark-frames N --benchmark-warmup N --benchmark-frames-in-flight N\n"
@@ -158,8 +159,12 @@ namespace Kans::CLI
                 {
                     auto operation = arguments.at("name").get<std::string>();
                     auto args = arguments.value("args", Json::object());
+                    if ((operation == "cs_run" || operation.rfind("project.", 0) == 0) &&
+                        Access != OperationAccess::All)
+                        throw std::invalid_argument("Running code requires --access all");
                     for (const auto& entry : SceneOperations::Catalog())
-                        if (entry.at("name") == operation && entry.at("access") == "run" && Access != OperationAccess::Run)
+                        if (entry.at("name") == operation && entry.at("access") == "run" &&
+                            Access < OperationAccess::Run)
                             throw std::invalid_argument(operation + " requires --access run");
                     if (operation == "capture" && args.contains("asset"))
                     {
@@ -257,8 +262,10 @@ namespace Kans::CLI
                 }
                 const bool read = Access == OperationAccess::Read;
                 if (tool == Tool::Operation)
-                    return Link->Call(
-                        arguments.at("name").get<std::string>(), arguments.value("args", Json::object()), read);
+                    return Link->Call(arguments.at("name").get<std::string>(),
+                                      arguments.value("args", Json::object()),
+                                      read,
+                                      Access == OperationAccess::All);
                 std::string name     = tool == Tool::Read  ? "read" :
                                        tool == Tool::Write ? "write" :
                                        tool == Tool::Batch ? "batch" :
@@ -297,14 +304,16 @@ namespace Kans::CLI
             if (option != args.end())
             {
                 if (option + 1 == args.end())
-                    throw std::invalid_argument("Expected read, edit or run");
+                    throw std::invalid_argument("Expected read, edit, run or all");
                 auto level = *(option + 1);
                 if (level == "read")
                     access = OperationAccess::Read;
-                else if (level == "run" || level == "all")
+                else if (level == "all")
+                    access = OperationAccess::All;
+                else if (level == "run")
                     access = OperationAccess::Run;
                 else if (level != "edit")
-                    throw std::invalid_argument("Expected read, edit or run");
+                    throw std::invalid_argument("Expected read, edit, run or all");
                 args.erase(option, option + 2);
             }
             if (args.size() < 2)

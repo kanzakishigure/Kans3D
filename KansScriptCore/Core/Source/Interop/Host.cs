@@ -67,6 +67,7 @@ namespace Kans.Interop
                 native->SetTranslation == null || native->GetRotation == null || native->SetRotation == null || native->IsKeyPressed == null ||
                 native->SetMaterialParameter == null || native->ClearMaterialParameter == null || native->GetMaterialParameter == null || native->AddComponent == null || native->DestroyEntity == null ||
                 native->ComponentProperty == null || native->WidgetProperty == null || native->ReadUIEvent == null || native->UIUtility == null || native->AnimationCommand == null || native->ReadAnimationEvent == null || native->TimelineCommand == null || native->ReadTimelineEvent == null || native->PhysicsCommand == null || native->PhysicsQuery == null || native->VfxCommand == null || native->MouseState == null || native->LoadScene == null || native->AudioCommand == null || native->SceneCall == null || native->UIAnimationCommand == null) return -1;
+            if (native->AgentCall == null) return -1;
             Scheduler.Initialize();
             InternalCalls.Api = *native;
             *managed = new ManagedApi {
@@ -508,6 +509,7 @@ namespace Kans.Interop
                 DetachContext();
                 s_Context = candidate;
                 s_Assembly = assembly;
+                ++agentGeneration;
                 s_Registry = registry;
                 s_Path = path;
                 if (s_Playing) ResumeInstances(saved);

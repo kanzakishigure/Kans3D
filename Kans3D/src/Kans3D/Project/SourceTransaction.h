@@ -29,13 +29,18 @@ namespace Kans
         RenderTexture,
         UI,
         UIStyle,
-        Strings
+        Strings,
+        VectorField,
+        ShaderProgram,
+        VertexShader,
+        FragmentShader,
+        ComputeShader
     };
     inline constexpr const char* SourceExtensions[] = {
-        ".material",      ".matparams",  ".animcontroller", ".timeline",         ".vfxsystem", ".vfxemitter",
-        ".vfxmodule",     ".audioevent", ".audiobus",       ".audioattenuation", ".musicset",  ".physmat",
-        ".ragdoll",       ".cloth",      ".expression",     ".action",           ".retarget",  ".volume",
-        ".rendertexture", ".kui",        ".kuistyle",       ".kstrings"};
+        ".material",   ".matparams", ".animcontroller",   ".timeline", ".vfxsystem",     ".vfxemitter", ".vfxmodule",
+        ".audioevent", ".audiobus",  ".audioattenuation", ".musicset", ".physmat",       ".ragdoll",    ".cloth",
+        ".expression", ".action",    ".retarget",         ".volume",   ".rendertexture", ".kui",        ".kuistyle",
+        ".kstrings",   ".vfxfield",  ".shaderprog",       ".vert",     ".frag",          ".comp"};
 
     struct SourceChange
     {

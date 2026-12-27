@@ -360,6 +360,20 @@ namespace Kans::SourceEditing
     {
         switch (kind)
         {
+            case Kind::VectorField: {
+                static const Codec field {
+                    [](const std::string& text) {
+                        return YAML::Dump(Vfx::EncodeVectorField(Vfx::DecodeVectorField(YAML::Load(text)))) + "\n";
+                    },
+                    [](const Access&, const J&) { return Vfx::EncodeVectorField({}); },
+                    [](const Access&, J& model) {
+                        if (model.value("Source", "") == "File")
+                            model.erase("Bake");
+                        else if (model.value("Source", "") == "Bake")
+                            model.erase("File");
+                    }};
+                return field;
+            }
             case Kind::VfxSystem:
                 return Adapter<Kind::VfxSystem>();
             case Kind::VfxEmitter:

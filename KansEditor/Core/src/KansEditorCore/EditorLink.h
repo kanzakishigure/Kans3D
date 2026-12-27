@@ -23,6 +23,8 @@ namespace Kans
             std::shared_ptr<Json> Pending;
             int         Access  = 1;
             uint64_t    Request = 0;
+            bool                      FullAccess = false;
+            bool                      AllowCode  = false;
         };
         enum class Decision
         {
@@ -75,7 +77,7 @@ namespace Kans
         ~EditorConnection();
         bool           Connected() const;
         std::string    Name = "KansCLI";
-        nlohmann::json Call(std::string operation, nlohmann::json args, bool readOnly = false);
+        nlohmann::json Call(std::string operation, nlohmann::json args, bool readOnly = false, bool fullAccess = false);
 
     private:
         struct Impl;

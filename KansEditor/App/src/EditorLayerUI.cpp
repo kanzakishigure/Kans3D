@@ -481,7 +481,9 @@ namespace Kans
             }
             ImGui::Begin("AI permission", nullptr, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_AlwaysAutoResize |
                          ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
+            ImGui::BeginChild("Request", {ImGui::GetFontSize() * 35, ImGui::GetFontSize() * 15});
             ImGui::TextWrapped("%s", m_QuestionText.c_str());
+            ImGui::EndChild();
             ImGui::TextDisabled("Refusing in %d seconds", m_SecondsLeft);
             if (ImGui::Button("Refuse") || ImGui::IsKeyPressed(ImGuiKey_Escape))
                 m_Answer = -1;

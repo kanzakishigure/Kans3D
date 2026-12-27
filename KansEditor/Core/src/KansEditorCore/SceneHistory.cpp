@@ -297,9 +297,11 @@ namespace Kans
                                   Journal                  changes,
                                   std::vector<UUID>        ids,
                                   SceneSnapshot&           before,
-                                  bool                     structural)
+                                  bool                     structural,
+                                  std::function<void()>    swapAssets)
     {
         Step step;
+        step.SwapAssets = std::move(swapAssets);
         step.Label   = std::move(label);
         step.Fields  = std::move(fields);
         step.Changes = std::move(changes);
@@ -330,7 +332,7 @@ namespace Kans
         }
         step.Stamp         = NextEditStamp();
         step.BeforeVersion = m_Version;
-        step.AfterVersion  = m_NextVersion++;
+        step.AfterVersion  = step.SwapAssets && step.Before == step.After ? m_Version : m_NextVersion++;
         m_Version          = step.AfterVersion;
         m_Undo.push_back(std::move(step));
         if (m_Undo.size() > Limit)
@@ -351,6 +353,23 @@ namespace Kans
         {
             if (scene.Capture() != (redo ? step.Before : step.After))
                 return false;
+            if (step.SwapAssets)
+            {
+                try
+                {
+                    step.SwapAssets();
+                }
+                catch (const std::exception& error)
+                {
+                    m_Refusal = error.what();
+                    return false;
+                }
+                if (step.BeforeVersion == step.AfterVersion)
+                {
+                    m_Refusal.clear();
+                    return true;
+                }
+            }
             const auto& state = redo ? step.After : step.Before;
             scene.Restore(state);
             m_Baseline = std::make_shared<Baseline>();

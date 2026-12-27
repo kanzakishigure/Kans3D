@@ -411,6 +411,7 @@ namespace Kans
                 Client user    = p.User;
                 if (r["readOnly"] == true)
                     user.Access = 0;
+                user.FullAccess = user.Access && r.value("fullAccess", false);
                 auto result = handler(user, r["op"].get<std::string>(), r["args"], Clock::now() - p.Since);
                 if (result.is_discarded())
                 {
@@ -468,20 +469,30 @@ namespace Kans
             throw std::runtime_error("Editor unavailable or stale discovery file");
     }
     bool EditorConnection::Connected() const { return Data->Pipe != Invalid; }
-    Json EditorConnection::Call(std::string op, Json args, bool readOnly)
+    Json EditorConnection::Call(std::string op, Json args, bool readOnly, bool fullAccess)
     {
-        std::string request =
-            Json {{"name", Name}, {"token", Data->Token}, {"op", op}, {"args", args}, {"readOnly", readOnly}}.dump() +
-            "\n";
+        std::string request = Json {{"name", Name},
+                                    {"token", Data->Token},
+                                    {"op", op},
+                                    {"args", args},
+                                    {"readOnly", readOnly},
+                                    {"fullAccess", fullAccess}}
+                                  .dump() +
+                              "\n";
         if (request.size() > Limit)
             throw std::runtime_error("Editor request exceeds 1 MiB");
         // Asset requests can wait for imports to publish. Create and save also start an import.
-        const int seconds = op == "test_run" ? 3600 :
-                            (args.contains("asset") || (op == "create" && args.contains("path"))) ? 180 :
-                            op == "assets_import" || op == "assets_list" || op == "place" ||
-                            op == "render_frame" || op == "script_build" ? 180 :
-                            op == "open" || op == "save" || op == "delete" || op == "batch" ? 65 :
-                            op == "wait" || op == "watch" ? 40 : op == "capture" || op == "play_start" ? 30 : 10;
+        const int  seconds  = op == "test_run"             ? 3600 :
+                              op == "cs_run"               ? 180 + args.value("timeoutMs", 10000) / 1000 :
+                              op.rfind("project.", 0) == 0 ? 180 :
+                              (args.contains("asset") || (op == "create" && args.contains("path"))) ? 180 :
+                              op == "assets_import" || op == "assets_list" || op == "place" || op == "render_frame" ||
+                                    op == "script_build" ?
+                                                                                                      180 :
+                              op == "open" || op == "save" || op == "delete" || op == "batch" ? 65 :
+                              op == "wait" || op == "watch"                                   ? 40 :
+                              op == "capture" || op == "play_start"                           ? 30 :
+                                                                                                10;
         const auto deadline = Clock::now() + std::chrono::seconds(seconds);
         auto       transfer = [&](char* ptr, size_t length, bool writing) {
 #ifndef _WIN32

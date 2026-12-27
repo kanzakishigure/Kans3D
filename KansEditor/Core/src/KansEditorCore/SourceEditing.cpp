@@ -150,7 +150,7 @@ namespace Kans::SourceEditing
             return CharacterCodec(kind);
         if (kind >= Kind::Volume && kind <= Kind::RenderTexture)
             return RenderCodec(kind);
-        if (kind >= Kind::UI)
+        if (kind >= Kind::UI && kind <= Kind::Strings)
             return UICodec(kind);
         return Effect(kind);
     }
@@ -187,7 +187,7 @@ namespace Kans::SourceEditing
                                                           {"StretchMultiplier", "array"}};
             return result;
         }
-        if (kind >= Kind::UI)
+        if (kind >= Kind::UI && kind <= Kind::Strings)
         {
             DescribeUI(kind, result);
             if (kind == Kind::UI)
@@ -264,7 +264,7 @@ namespace Kans::SourceEditing
     {
         const auto& codec  = Get(kind);
         const bool  create = op == "create";
-        const bool  ui     = kind >= Kind::UI;
+        const bool  ui     = kind >= Kind::UI && kind <= Kind::Strings;
         auto        source = create ? codec.Create(access, args) : YAML::Load(current);
         auto        model  = Fields(source, {}, ui);
         const auto  before = ui ? model : J();
@@ -295,7 +295,7 @@ namespace Kans::SourceEditing
         if (op == "describe")
         {
             result = {{"extension", SourceExtensions[size_t(kind)]}};
-            if (kind >= Kind::UI)
+            if (ui)
                 DescribeUI(kind, result);
             DescribeFields(result["fields"], model, "");
             return {};

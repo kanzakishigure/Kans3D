@@ -229,11 +229,15 @@ public static unsafe partial class Host
             if (output == null)
             {
                 string key = Read(name);
-                testReply = key.StartsWith("action:", StringComparison.Ordinal)
+                testReply = RuntimeFeature.IsDynamicCodeSupported && key.StartsWith("agent:", StringComparison.Ordinal)
+                    ? AgentCommand(key).ToJsonString() : key.StartsWith("action:", StringComparison.Ordinal)
                     ? InputAction.Mapping(key.Substring(7)) : TestCommand(key).ToJsonString();
-                return Encoding.UTF8.GetByteCount(testReply);
+                int count = Encoding.UTF8.GetByteCount(testReply);
+                if (count > 8 * 1024 * 1024) testReply = "";
+                return count;
             }
-            return Encoding.UTF8.GetBytes(testReply, new Span<byte>(output, capacity));
+            try { return Encoding.UTF8.GetBytes(testReply, new Span<byte>(output, capacity)); }
+            finally { testReply = ""; }
         }
         catch (Exception) { return -1; }
     }

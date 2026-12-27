@@ -12,6 +12,7 @@
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/SceneSerializer.h"
+#include "Kans3D/Script/ScriptEngine.h"
 #include "EditorLayer.h"
 #include "KansEditorCore/Animation/ActionMarkerEditing.h"
 #include "KansEditorCore/EditorAssetImportService.h"
@@ -563,6 +564,22 @@ namespace Kans
             try
             {
                 auto& scene = *m_ActiveScene;
+                const bool code  = op.rfind("project.", 0) == 0 || op == "cs_run";
+                if (code && !user.FullAccess)
+                    throw std::runtime_error("Running code requires --access all");
+                if (code && m_Play.IsActive())
+                    throw std::runtime_error("Stop Play before running editor code");
+                if (op == "cs_run" && (!args.contains("code") || !args.at("code").is_string() ||
+                                       args.at("code").get_ref<const std::string&>().find('\0') != std::string::npos))
+                    throw std::invalid_argument("Pass C# text without null characters in code");
+                if (code)
+                {
+                    auto identity = ScriptEngine::AgentCommand(R"({"identity":true})");
+                    if (user.Pending->empty())
+                        (*user.Pending)["assembly"] = identity;
+                    else if (user.Pending->at("assembly") != identity)
+                        throw std::runtime_error("Scripts changed while waiting. Review the tool and ask again");
+                }
                 bool  read  = op == "capture" || op == "project_info" || op == "selection" || op == "play_state" ||
                               op == "panels" || op == "camera" || op == "list" || op == "viewport";
                 for (const auto& def : LiveCatalog())
@@ -595,7 +612,7 @@ namespace Kans
                                       std::any_of(args.at("steps").begin(), args.at("steps").end(), [](const J& step) {
                                           return step.is_object() && step.value("op", "") == "place";
                                       }));
-                const bool assetEdit = AssetDocuments::Handles(op, args) || SceneOperations::IsUIFile(op);
+                const bool assetEdit = code || AssetDocuments::Handles(op, args) || SceneOperations::IsUIFile(op);
                 if (m_AssetImports && (placesModel || assetEdit || op == "assets_import" || op == "assets_list"))
                 {
                     auto snapshot = m_AssetImports->GetSnapshot();
@@ -650,7 +667,7 @@ namespace Kans
                 };
                 if (!read && edit.Frame == ImGui::GetFrameCount() && edit.Entity)
                 {
-                    bool busy = conflicts(op, args);
+                    bool busy = code || conflicts(op, args);
                     if (op == "batch")
                         for (auto& step : args.at("steps"))
                             busy |= conflicts(step.at("op").get<std::string>(), step);
@@ -658,7 +675,7 @@ namespace Kans
                         return J(J::value_t::discarded);
                 }
                 std::string target;
-                if (args.contains("entity") && op != "wait")
+                if (!code && args.contains("entity") && op != "wait")
                 {
                     row.Label += " " + args.value("entity", "");
                     auto item  = entity(args);
@@ -697,7 +714,7 @@ namespace Kans
                             count(count, entity(step));
                 if (deleting.size() > 20)
                     critical = "Delete " + std::to_string(deleting.size()) + " entities";
-                if (!critical.empty() && user.Access < 2)
+                if ((code && !user.AllowCode) || (!critical.empty() && user.Access < 2))
                 {
                     if (m_Question && m_Question != user.Request)
                         return J(J::value_t::discarded);
@@ -711,15 +728,25 @@ namespace Kans
                             m_ScenePath.lexically_relative(m_ProjectConfig.RootDirectory).generic_u8string();
                         if (op == "open")
                             m_QuestionText += "\nOpen " + args.at("scene").get<std::string>();
+                        if (code)
+                            m_QuestionText = user.Name + " requests " + op +
+                                             "\nThis code can do anything you can, and undo covers only scene and "
+                                             "asset changes made through editor operations.\n\n" +
+                                             (op == "cs_run" ? args.at("code").get<std::string>() : args.dump(2));
                     }
-                    auto answer = EditorLink::Authorize(user.Access, true, false, true, m_Answer, elapsed);
+                    auto answer = EditorLink::Authorize(code ? 1 : user.Access, true, false, true, m_Answer, elapsed);
                     if (answer == EditorLink::Decision::Wait)
                         return J(J::value_t::discarded);
                     m_Question = 0;
                     if (answer == EditorLink::Decision::AllowSession)
                         for (auto* client : m_Tools->Clients())
                             if (client->Request == user.Request)
-                                client->Access = 2;
+                            {
+                                if (code)
+                                    client->AllowCode = true;
+                                else
+                                    client->Access = 2;
+                            }
                 }
                 if (m_Question == user.Request)
                     m_Question = 0;
@@ -729,7 +756,7 @@ namespace Kans
                 {
                     if (!m_AssetImports)
                         throw std::runtime_error("Asset service unavailable");
-                    if (!user.Pending->empty())
+                    if (!code && !user.Pending->empty())
                     {
                         if (user.Pending->at("build").empty())
                             return J(J::value_t::discarded);
@@ -737,7 +764,8 @@ namespace Kans
                     }
                     else
                     {
-                        AssetDocuments::CheckArguments(op, args);
+                        if (!code)
+                            AssetDocuments::CheckArguments(op, args);
                         auto& documents   = m_AssetTools;
                         documents.Imports = m_AssetImports.get();
                         documents.Moved   = [this](const fs::path& from, const fs::path& to) { FileMoved(from, to); };
@@ -834,7 +862,20 @@ namespace Kans
                             else if (auto* panel = m_MaterialEditor.Find(file))
                                 panel->ApplySnapshot();
                         };
-                        if (SceneOperations::IsUIFile(op))
+                        if (code)
+                        {
+                            CommitSceneEdits();
+                            result = documents.RunCode(m_AssetImports->GetConfig().AssetDirectory,
+                                                       &scene,
+                                                       &m_History,
+                                                       op,
+                                                       args,
+                                                       user.FullAccess,
+                                                       m_Play.IsActive());
+                            if (before != m_History.UndoStamp() && m_History.CanUndo())
+                                row.Stamp = *m_History.UndoStamp();
+                        }
+                        else if (SceneOperations::IsUIFile(op))
                         {
                             if (!read && m_Play.IsActive())
                                 throw std::invalid_argument("Stop Play before editing UI");
@@ -864,26 +905,10 @@ namespace Kans
                 }
                 else if (op == "revert")
                     throw std::runtime_error("Choose an asset to revert");
+                else if (op == "guide")
+                    result = SceneOperations::Guide(LiveCatalog(), args, user.FullAccess);
                 else if (op == "search" || op == "describe")
-                {
-                    auto query = args.value("query", "");
-                    J    rows  = J::array();
-                    for (auto& def : LiveCatalog())
-                    {
-                        if (op == "describe" && def.at("name") == args.at("name"))
-                            result = def;
-                        if (op == "search" &&
-                            (def.at("name").get<std::string>().find(query) != std::string::npos ||
-                             def.at("description").get<std::string>().find(query) != std::string::npos))
-                            rows.push_back({{"name", def.at("name")},
-                                            {"description", def.at("description")},
-                                            {"access", def.at("access")}});
-                    }
-                    if (op == "search")
-                        result["operations"] = std::move(rows);
-                    else if (result.empty())
-                        throw std::runtime_error("Unknown operation. Call search");
-                }
+                    result = SceneOperations::Discover(LiveCatalog(), op, args, user.FullAccess);
                 else if (op == "scene_validate" || op == "render_frame" || op == "scene_inspect")
                 {
                     auto requested = args.at("scene").get<std::string>();
