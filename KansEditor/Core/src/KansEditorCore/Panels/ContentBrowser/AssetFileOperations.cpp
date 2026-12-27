@@ -265,6 +265,8 @@ namespace Kans::Browser
             return *error;
         const auto&           importers = std::get<ImporterRegistry>(created);
         FileDrop              result;
+        if (auto error = FindDropInputs(items, importers, result))
+            return *error;
         std::vector<fs::path> accepted;
         std::set<fs::path>    names;
         std::error_code       ec;
@@ -274,7 +276,9 @@ namespace Kans::Browser
             const bool folder = fs::is_directory(file, ec);
             if (ec)
                 return Failure(AssetErrorCode::IoError, item.u8string() + ": " + ec.message());
-            if (!folder && !importers.Supports(file))
+            const auto extension = Lowercase(file.extension().u8string());
+            if (!folder && !importers.Supports(file) && extension != ".mtl" && extension != ".bin" &&
+                !result.ModelInputs.count(file))
             {
                 result.Unsupported.insert(file.has_extension() ? file.extension().u8string() :
                                                                  file.filename().u8string());
@@ -283,7 +287,7 @@ namespace Kans::Browser
             if (IsWithin(file, AssetRoot()) || m_Service->IsReadOnly(file))
             {
                 result.Selected.push_back(file);
-                if (!folder)
+                if (!folder && importers.Supports(file))
                     result.Imports.push_back(file);
                 continue;
             }
@@ -308,13 +312,33 @@ namespace Kans::Browser
         const auto& paths = std::get<std::vector<fs::path>>(copied);
         result.Selected.insert(result.Selected.begin(), paths.begin(), paths.end());
         if (scene && !playing)
+        {
+            // Only a folder containing a model participates in placement. Loose files are independent.
+            const std::set<fs::path> selected(result.Selected.begin(), result.Selected.end());
+            std::set<fs::path>       modelFolders;
+            for (const auto& file : result.Imports)
+                if (KindOf(file, false) == AssetKind::Model && !selected.count(file))
+                {
+                    const auto relative = file.lexically_relative(directory);
+                    if (!relative.empty())
+                        modelFolders.insert(*relative.begin());
+                }
             for (const auto& file : result.Imports)
             {
                 const auto kind = KindOf(file, false);
+                if (kind == AssetKind::Texture && result.ModelInputs.count(file))
+                    continue;
+                if (!selected.count(file))
+                {
+                    const auto relative = file.lexically_relative(directory);
+                    if (relative.empty() || !modelFolders.count(*relative.begin()))
+                        continue;
+                }
                 if (kind == AssetKind::Texture || kind == AssetKind::Audio || kind == AssetKind::Video ||
                     kind == AssetKind::Model)
                     result.Place.push_back(file);
             }
+        }
         return result;
     }
 
@@ -341,6 +365,8 @@ namespace Kans::Browser
         const auto keepSettings = [&](const fs::path& original, const fs::path& copy) {
             if (drop)
             {
+                if (drop->ModelInputs.count(original))
+                    drop->ModelInputs.insert(copy);
                 if (importers->Supports(copy))
                     drop->Imports.push_back(copy);
                 return;
@@ -429,7 +455,8 @@ namespace Kans::Browser
                         else
                         {
                             const auto extension = Lowercase(child.extension().u8string());
-                            if (drop && !importers->Supports(child) && extension != ".mtl" && extension != ".bin")
+                            if (drop && !importers->Supports(child) && extension != ".mtl" && extension != ".bin" &&
+                                !drop->ModelInputs.count(child))
                             {
                                 drop->Unsupported.insert(extension.empty() ? child.filename().u8string() : extension);
                                 it.increment(error);

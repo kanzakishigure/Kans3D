@@ -795,10 +795,21 @@ namespace Kans::VfxSystemEditing
         if (!Allowed(info->Data, ref.Kind))
             return Result::Refused(info->Name + " is not allowed in " + StageLabel(ref.Kind));
         ModuleUse use {VfxModuleEditing::NewGuid(), script, true, DefaultInputs(info->Data)};
+        auto      position = [&](const auto& stack) {
+            size_t at = std::min(index, stack.size());
+            if (ref.Kind != Stage::ParticleUpdate || info->Data.Placement == Vfx::ModulePlacement::Default)
+                return at;
+            const auto solver = Vfx::BuiltinModuleID("SolveForcesAndVelocity");
+            for (size_t i = 0; i < stack.size(); ++i)
+                if (stack[i].Script == solver)
+                    return info->Data.Placement == Vfx::ModulePlacement::BeforeSolve ? std::min(at, i) :
+                                                                                            std::max(at, i + 1);
+            return at;
+        };
         return Guarded(s, ctx, handle, [&](EmitterHandle& h) -> Result {
             if (auto* stack = OwnedStack(h, ref))
             {
-                stack->insert(stack->begin() + std::min(index, stack->size()), use);
+                stack->insert(stack->begin() + position(*stack), use);
                 return Result::Done(use.Guid);
             }
             const auto  effective = Effective(h, ctx);
@@ -809,6 +820,7 @@ namespace Kans::VfxSystemEditing
             o.Action = Override::Kind::AddModule;
             Place(o, ref);
             o.Added  = use;
+            index    = position(*stack);
             o.Before = index < stack->size() ? (*stack)[index].Guid : std::string();
             LayerOverrides(h).push_back(std::move(o));
             return Result::Done(use.Guid);
@@ -1173,12 +1185,20 @@ namespace Kans::VfxSystemEditing
                 }
                 if (!query.empty())
                 {
-                    e.Score = std::max({VfxModuleEditing::FuzzyScore(e.Name, query),
-                                        VfxModuleEditing::FuzzyScore(e.Category, query) - 300,
-                                        VfxModuleEditing::FuzzyScore(e.Description, query) - 400});
-                    if (VfxModuleEditing::FuzzyScore(e.Name, query) < 0 && VfxModuleEditing::FuzzyScore(e.Category, query) < 0 &&
-                        VfxModuleEditing::FuzzyScore(e.Description, query) < 0)
+                    auto compact = [](std::string value) {
+                        value.erase(std::remove(value.begin(), value.end(), ' '), value.end());
+                        return value;
+                    };
+                    const auto key = compact(query);
+                    const int  name =
+                        std::max({VfxModuleEditing::FuzzyScore(compact(ShownName(e.Name)), key),
+                                  VfxModuleEditing::FuzzyScore(compact(e.Name), key),
+                                  VfxModuleEditing::FuzzyScore(compact(m->File.filename().u8string()), key)});
+                    const int category    = VfxModuleEditing::FuzzyScore(e.Category, query);
+                    const int description = VfxModuleEditing::FuzzyScore(e.Description, query);
+                    if (name < 0 && category < 0 && description < 0)
                         continue;
+                    e.Score = std::max({name, category - 300, description - 400});
                 }
                 r.push_back(std::move(e));
             }

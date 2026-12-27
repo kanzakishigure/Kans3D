@@ -34,19 +34,24 @@ namespace Kans::Browser
     {
         std::vector<fs::path> Selected, Imports, Place, Conflicts;
         std::set<std::string> Unsupported;
+        std::set<fs::path> ModelInputs;
     };
 
     class AssetFileOperations
     {
     public:
         explicit AssetFileOperations(EditorAssetImportService* service = nullptr) : m_Service(service) {}
-        void SetService(EditorAssetImportService* service) { m_Service = service; }
+        void SetService(EditorAssetImportService* service)
+        {
+            m_Service = service;
+            m_References.clear();
+        }
         std::variant<FileDrop, AssetError>              Drop(const std::vector<fs::path>& items,
                                                              const fs::path&              directory,
                                                              bool                         scene,
                                                              bool                         playing,
                                                              DropChoice                   choice = DropChoice::Ask);
-        std::variant<std::vector<fs::path>, AssetError> Related(const std::vector<fs::path>& items) const;
+        std::variant<std::vector<fs::path>, AssetError> Related(const std::vector<fs::path>& items, bool rename = false) const;
         std::variant<std::vector<fs::path>, AssetError> MoveTogether(const std::vector<fs::path>& items,
                                                                      const fs::path&              directory,
                                                                      const std::vector<fs::path>& confirmed);
@@ -78,6 +83,15 @@ namespace Kans::Browser
         std::variant<std::monostate, AssetError>        Delete(const std::vector<fs::path>& items);
 
     private:
+        std::optional<AssetError> FindDropInputs(const std::vector<fs::path>& items, const ImporterRegistry& importers,
+                                                 FileDrop& drop) const;
+        struct ReferenceList
+        {
+            fs::file_time_type Time;
+            uintmax_t Size;
+            std::vector<fs::path> Paths;
+        };
+        mutable std::map<fs::path, ReferenceList> m_References;
         // An exact target replaces the free name that Copy looks for.
         std::variant<std::vector<fs::path>, AssetError> CopyFiles(const std::vector<fs::path>& items,
                                                                   const fs::path&              directory,

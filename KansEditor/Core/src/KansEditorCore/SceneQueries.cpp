@@ -457,22 +457,16 @@ namespace Kans::SceneQueries
         {
             const auto steps = static_cast<uint64_t>(start / Step);
             for (uint64_t step = 0; playback && step < steps; ++step)
-                scene.UpdateAnimations(Step);
-            scene.UpdateAnimations(start - double(steps) * Step);
+                playback->UpdateAnimations(Step);
+            playback->UpdateAnimations(start - double(steps) * Step);
             playback->Seek(start);
         }
         const auto steps = static_cast<uint64_t>((time - start) / Step);
         for (uint64_t step = 0; playback && step < steps; ++step)
-        {
-            playback->MixAudio(Step);
-            scene.OnUpdate(TimeStep(Step));
-        }
+            playback->Update(Step);
         const double tail = time - start - double(steps) * Step;
         if (playback)
-        {
-            playback->MixAudio(tail);
-            scene.OnUpdate(TimeStep(tail));
-        }
+            playback->Update(tail);
         if (!live)
         {
             scene.UpdateMaterialParameterDrivers();

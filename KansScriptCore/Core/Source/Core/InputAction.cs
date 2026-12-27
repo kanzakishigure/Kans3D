@@ -105,6 +105,8 @@ public sealed class InputAction
                 actions.RemoveAt(actions.Count - 1);
                 continue;
             }
+            if (fixedStep && action.delivered)
+                action.fixedPressed = action.fixedReleased = false;
             action.SampleFrame(frame, fixedStep);
         }
     }

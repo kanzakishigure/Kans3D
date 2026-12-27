@@ -113,6 +113,7 @@ namespace Kans::Player
                     throw YAML::BadConversion(node.Mark());
                 result = {
                     GameWindowMode(mode), {width, height}, node["Monitor"].as<unsigned>(), node["VSync"].as<bool>()};
+                result.ExplicitResolution = true;
             }
             catch (const YAML::Exception& e)
             {

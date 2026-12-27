@@ -2066,7 +2066,7 @@ namespace Kans
 
     bool ContentBrowserPanel::AskMove(const std::vector<fs::path>& items, const fs::path& directory, bool rename)
     {
-        auto related = m_Operations.Related(items);
+        auto related = m_Operations.Related(items, rename);
         if (auto* error = std::get_if<AssetError>(&related))
         {
             Report(*error);
@@ -2088,21 +2088,56 @@ namespace Kans
             ImGui::OpenPopup(title);
         if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
             return;
-        ImGui::TextUnformatted("These files use relative paths. Moving them together keeps the links.");
         if (m_MoveForRename)
-            ImGui::TextUnformatted("Renaming would break links. Keep the names and move to a folder instead.");
-        ImGui::Text("Folder: %s", m_MoveDirectory.filename().u8string().c_str());
+            ImGui::Text("Renaming to %s will break links in these files.",
+                        m_MoveDirectory.filename().u8string().c_str());
+        else
+            ImGui::TextUnformatted("These files use relative paths. Moving them together keeps the links.");
+        const auto folder = m_MoveForRename ? m_MoveDirectory.parent_path() / m_MoveDirectory.stem() : m_MoveDirectory;
+        ImGui::Text("Move together to folder: %s", folder.filename().u8string().c_str());
         ImGui::BeginChild("Related files", {460, 140});
         for (const auto& file : m_RelatedFiles)
             ImGui::TextUnformatted(file.lexically_relative(m_Root).generic_u8string().c_str());
         ImGui::EndChild();
-        if (ImGui::Button("Move together"))
+        const bool together = ImGui::Button(m_MoveForRename ? "Review move together" : "Move together");
+        if (m_MoveForRename)
+            ImGui::SameLine();
+        const bool rename = m_MoveForRename && ImGui::Button("Rename anyway");
+        if (together && m_MoveForRename)
         {
-            auto moved = m_Operations.MoveTogether(m_MoveItems, m_MoveDirectory, m_RelatedFiles);
-            if (const auto* failure = std::get_if<AssetError>(&moved))
-                Report(*failure);
+            if (!AskMove(m_MoveItems, folder, false))
+            {
+                Report(AssetError {AssetErrorCode::InvalidArgument, "The links changed. Review the files again."});
+                m_MoveItems.clear();
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        else if (together || rename)
+        {
+            if (rename)
+            {
+                auto current = m_Operations.Related(m_MoveItems, true);
+                if (const auto* failure = std::get_if<AssetError>(&current))
+                    Report(*failure);
+                else if (std::get<std::vector<fs::path>>(current) != m_RelatedFiles)
+                    Report(AssetError {AssetErrorCode::InvalidArgument, "The links changed. Review the files again."});
+                else
+                {
+                    auto result = m_Operations.Rename(m_MoveItems.front(), m_MoveDirectory.filename().u8string());
+                    if (const auto* error = std::get_if<AssetError>(&result))
+                        Report(*error);
+                    else
+                        SelectAfterChange({std::get<fs::path>(result)});
+                }
+            }
             else
-                SelectAfterChange(std::get<std::vector<fs::path>>(moved));
+            {
+                auto moved = m_Operations.MoveTogether(m_MoveItems, folder, m_RelatedFiles);
+                if (const auto* failure = std::get_if<AssetError>(&moved))
+                    Report(*failure);
+                else
+                    SelectAfterChange(std::get<std::vector<fs::path>>(moved));
+            }
             m_MoveItems.clear();
             ImGui::CloseCurrentPopup();
         }
@@ -2362,7 +2397,7 @@ namespace Kans
     void ContentBrowserPanel::Rename(const fs::path& item, const std::string& name)
     {
         if (Browser::ValidName(name) && item.filename() != fs::u8path(name) &&
-            AskMove({item}, item.parent_path() / fs::u8path(name).stem(), true))
+            AskMove({item}, item.parent_path() / fs::u8path(name), true))
             return;
         auto renamed = m_Operations.Rename(item, name);
         if (const auto* error = std::get_if<AssetError>(&renamed))

@@ -619,7 +619,7 @@ public readonly struct PoseDriverOutputKeyView
         this.owner = owner;
         this.slot = slot;
     }
-    /// <summary>Seconds.</summary>
+    /// <summary>Input coordinate from the pose driver's first input.</summary>
     public double Time { get => RenderAccess.Read<double>(owner, 904, default, slot); set => RenderAccess.Write(owner, 904, value, slot); }
     public float Value { get => RenderAccess.Read<float>(owner, 905, default, slot); set => RenderAccess.Write(owner, 905, value, slot); }
 }
@@ -881,7 +881,7 @@ public readonly struct VehicleTorqueKeyView
         this.owner = owner;
         this.slot = slot;
     }
-    /// <summary>Seconds.</summary>
+    /// <summary>Engine speed as a fraction of maximum RPM, from 0 to 1.</summary>
     public double Time { get => RenderAccess.Read<double>(owner, 904, default, slot); set => RenderAccess.Write(owner, 904, value, slot); }
     public Vector4 Value { get => RenderAccess.Read<Vector4>(owner, 905, default, slot); set => RenderAccess.Write(owner, 905, value, slot); }
     public Vector4 InTangent { get => RenderAccess.Read<Vector4>(owner, 906, default, slot); set => RenderAccess.Write(owner, 906, value, slot); }
@@ -953,7 +953,7 @@ public readonly struct SpringBoneCurveKeyView
         this.owner = owner;
         this.slot = slot;
     }
-    /// <summary>Seconds.</summary>
+    /// <summary>Normalised joint position along the chain, from 0 at the root to 1 at the tip.</summary>
     public double Time { get => RenderAccess.Read<double>(owner, 704, default, slot); set => RenderAccess.Write(owner, 704, value, slot); }
     public Vector4 Value { get => RenderAccess.Read<Vector4>(owner, 705, default, slot); set => RenderAccess.Write(owner, 705, value, slot); }
     public Vector4 InTangent { get => RenderAccess.Read<Vector4>(owner, 706, default, slot); set => RenderAccess.Write(owner, 706, value, slot); }

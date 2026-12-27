@@ -1,6 +1,7 @@
 Version: 1
 AssetID: a0500b239feb5945:0000000000000001
 Usage: Module
+Placement: BeforeSolve
 AllowedStages: 32
 Category: Built-in
 Description: ApplyVectorField

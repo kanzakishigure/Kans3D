@@ -2548,19 +2548,27 @@ namespace Kans
 
         void ValidateCamera(SceneCamera& camera)
         {
-            Require(std::isfinite(static_cast<const Camera&>(camera).GetExposure()) &&
-                        std::isfinite(camera.GetAspectRatio()) && camera.GetAspectRatio() > 0 &&
-                        std::isfinite(camera.GetPerspectiveVerticalFOV()) && camera.GetPerspectiveVerticalFOV() > 0 &&
-                        camera.GetPerspectiveVerticalFOV() < 180 && std::isfinite(camera.GetPerspectiveNearClip()) &&
-                        std::isfinite(camera.GetPerspectiveFarClip()) && camera.GetPerspectiveNearClip() > 0 &&
-                        camera.GetPerspectiveFarClip() > camera.GetPerspectiveNearClip() &&
-                        std::isfinite(camera.GetOrthographicSize()) && camera.GetOrthographicSize() > 0 &&
-                        std::isfinite(camera.GetOrthographicNearClip()) &&
-                        std::isfinite(camera.GetOrthographicFarClip()) &&
-                        camera.GetOrthographicFarClip() > camera.GetOrthographicNearClip() &&
-                        (camera.GetProjectionType() == SceneCamera::ProjectionType::Perspective ||
-                         camera.GetProjectionType() == SceneCamera::ProjectionType::Orthographic),
-                    "Invalid Scene camera");
+            Require(std::isfinite(static_cast<const Camera&>(camera).GetExposure()),
+                    "Invalid CameraComponent.Exposure");
+            Require(std::isfinite(camera.GetAspectRatio()) && camera.GetAspectRatio() > 0,
+                    "Invalid CameraComponent.AspectRatio");
+            Require(std::isfinite(camera.GetPerspectiveVerticalFOV()) && camera.GetPerspectiveVerticalFOV() > 0 &&
+                        camera.GetPerspectiveVerticalFOV() < 180,
+                    "Invalid CameraComponent.PerspectiveFOV");
+            Require(std::isfinite(camera.GetPerspectiveNearClip()) && camera.GetPerspectiveNearClip() > 0,
+                    "Invalid CameraComponent.PerspectiveNearClip");
+            Require(std::isfinite(camera.GetPerspectiveFarClip()) &&
+                        camera.GetPerspectiveFarClip() > camera.GetPerspectiveNearClip(),
+                    "CameraComponent.PerspectiveFarClip must exceed PerspectiveNearClip");
+            Require(std::isfinite(camera.GetOrthographicSize()) && camera.GetOrthographicSize() > 0,
+                    "Invalid CameraComponent.OrthographicSize");
+            Require(std::isfinite(camera.GetOrthographicNearClip()), "Invalid CameraComponent.OrthographicNearClip");
+            Require(std::isfinite(camera.GetOrthographicFarClip()) &&
+                        camera.GetOrthographicFarClip() > camera.GetOrthographicNearClip(),
+                    "CameraComponent.OrthographicFarClip must exceed OrthographicNearClip");
+            Require(camera.GetProjectionType() == SceneCamera::ProjectionType::Perspective ||
+                        camera.GetProjectionType() == SceneCamera::ProjectionType::Orthographic,
+                    "Invalid CameraComponent.ProjectionType");
         }
         YAML::Node EncodeEntity(Entity entity, Ref<Scene>& scratch, bool clipboard = false)
         {
@@ -3761,22 +3769,35 @@ namespace Kans
                           "Upscaling",
                           "Primary",
                           "FixedAspectRatio"});
-                    auto type = SceneIndex(value["ProjectionType"]);
-                    Require(type <= 1, "Invalid Scene camera type");
                     auto&      component = entity.AddComponent<CameraComponent>();
                     auto&      camera    = component.SceneCamera;
-                    const auto aspect    = Number(value["AspectRatio"]);
+                    const auto entityContext = context;
+                    auto       field         = [&](const char* name) -> YAML::Node {
+                        context = entityContext + "CameraComponent." + name + " ";
+                        return value[name];
+                    };
+                    auto number = [&](const char* name, float fallback) {
+                        const YAML::Node item = field(name);
+                        return item ? Number(item) : fallback;
+                    };
+                    if (const YAML::Node projection = field("ProjectionType"))
+                    {
+                        const auto type = SceneIndex(projection);
+                        Require(type <= 1, "Invalid Scene camera type");
+                        camera.SetProjectionType(static_cast<SceneCamera::ProjectionType>(type));
+                    }
+                    const auto aspect = number("AspectRatio", camera.GetAspectRatio());
                     // GLM asserts on epsilon before ValidateCamera can reject it.
                     Require(aspect > 0 && aspect != std::numeric_limits<float>::epsilon(),
                             "Invalid Scene camera aspect ratio");
                     camera.SetAspectRatio(aspect);
-                    if (value["PostProcessOverride"])
-                        camera.SetPostProcessOverride(DecodePostProcess(value["PostProcessOverride"]));
-                    if (value["Exposure"])
-                        camera.SetExposure(Number(value["Exposure"]));
-                    if (value["Bloom"])
-                        camera.SetBloomSettings(DecodeBloom(value["Bloom"]));
-                    if (const auto upscale = value["Upscaling"])
+                    if (const YAML::Node post = field("PostProcessOverride"))
+                        camera.SetPostProcessOverride(DecodePostProcess(post));
+                    if (const YAML::Node exposure = field("Exposure"))
+                        camera.SetExposure(Number(exposure));
+                    if (const YAML::Node bloom = field("Bloom"))
+                        camera.SetBloomSettings(DecodeBloom(bloom));
+                    if (const YAML::Node upscale = field("Upscaling"))
                     {
                         Keys(upscale, {"Mode", "CustomRatio"});
                         UpscalingSettings settings;
@@ -3790,22 +3811,24 @@ namespace Kans
                             settings.CustomRatio = Number(upscale["CustomRatio"]);
                         camera.SetUpscaling(settings);
                     }
-                    if (value["AntiAliasing"])
+                    if (const YAML::Node setting = field("AntiAliasing"))
                     {
-                        const auto aa = SceneIndex(value["AntiAliasing"]);
+                        const auto aa = SceneIndex(setting);
                         Require(aa <= uint32_t(AntiAliasing::TAA), "Invalid camera anti-aliasing mode");
                         camera.SetAntiAliasing(static_cast<AntiAliasing>(aa));
                     }
-                    camera.SetPerspectiveVerticalFOV(Number(value["PerspectiveFOV"]));
-                    camera.SetPerspectiveNearClip(Number(value["PerspectiveNearClip"]));
-                    camera.SetPerspectiveFarClip(Number(value["PerspectiveFarClip"]));
-                    camera.SetOrthographicSize(Number(value["OrthographicSize"]));
-                    camera.SetOrthographicNearClip(Number(value["OrthographicNearClip"]));
-                    camera.SetOrthographicFarClip(Number(value["OrthographicFarClip"]));
-                    camera.SetProjectionType(static_cast<SceneCamera::ProjectionType>(type));
+                    camera.SetPerspectiveVerticalFOV(number("PerspectiveFOV", camera.GetPerspectiveVerticalFOV()));
+                    camera.SetPerspectiveNearClip(number("PerspectiveNearClip", camera.GetPerspectiveNearClip()));
+                    camera.SetPerspectiveFarClip(number("PerspectiveFarClip", camera.GetPerspectiveFarClip()));
+                    camera.SetOrthographicSize(number("OrthographicSize", camera.GetOrthographicSize()));
+                    camera.SetOrthographicNearClip(number("OrthographicNearClip", camera.GetOrthographicNearClip()));
+                    camera.SetOrthographicFarClip(number("OrthographicFarClip", camera.GetOrthographicFarClip()));
+                    if (const YAML::Node primary = field("Primary"))
+                        component.Primary = primary.as<bool>();
+                    if (const YAML::Node fixed = field("FixedAspectRatio"))
+                        component.FixedAspectRatio = fixed.as<bool>();
+                    context = entityContext;
                     ValidateCamera(camera);
-                    component.Primary          = value["Primary"].as<bool>();
-                    component.FixedAspectRatio = value["FixedAspectRatio"].as<bool>();
                 }
                 if (node["DirLightComponent"])
                 {

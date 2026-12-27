@@ -58,6 +58,27 @@ namespace Kans
         }
     }
 
+    void HeadlessPlayback::UpdateUI(double seconds)
+    {
+        UIInputState input;
+        input.GameFocused   = false;
+        input.PointerInside = false;
+        m_Scene.UpdateUI(input, {{0, 0}, glm::vec2(m_Scene.GetViewportSize())}, float(seconds));
+    }
+
+    void HeadlessPlayback::UpdateAnimations(double seconds)
+    {
+        UpdateUI(seconds);
+        m_Scene.UpdateAnimations(seconds);
+    }
+
+    void HeadlessPlayback::Update(double seconds)
+    {
+        MixAudio(seconds);
+        UpdateUI(seconds);
+        m_Scene.OnUpdate(TimeStep(seconds));
+    }
+
     void HeadlessPlayback::MixAudio(double seconds)
     {
         const double samples = seconds * m_Audio.GetSampleRate() + m_Fraction;

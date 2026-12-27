@@ -1,6 +1,7 @@
 Version: 1
 AssetID: 8f387eeb2a327e78:0000000000000001
 Usage: Module
+Placement: BeforeSolve
 AllowedStages: 32
 Category: Built-in
 Description: Drag

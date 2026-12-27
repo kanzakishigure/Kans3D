@@ -10,7 +10,7 @@ namespace Kans
     {
         Immediate, // At each original immediate submission, before that submission's core draw.
         BeforeOpaque,
-        AfterOpaque, // TAA exposes the opaque/transparency boundary before its HDR snapshot.
+        AfterOpaque, // Before transparency and, on the TAA path, before the opaque HDR snapshot.
         AfterTransparent,
         BeforePostProcess,
         Overlay
@@ -41,6 +41,7 @@ namespace Kans
         void Register(std::string name, std::unique_ptr<RenderFeature> feature, bool enabled = true);
         void SetEnabled(const std::string& name, bool enabled);
         bool IsEnabled(const std::string& name) const;
+        bool RunsAt(RenderExtensionPoint point) const;
         static void ReportPipelineFailure(const std::string& message);
         void Prepare(RenderView& view, RenderFrame& frame);
         void Inject(RenderExtensionPoint point, const RenderFeatureContext& context);

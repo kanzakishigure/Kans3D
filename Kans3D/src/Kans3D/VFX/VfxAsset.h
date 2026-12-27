@@ -264,6 +264,12 @@ namespace Kans::Vfx
             return Positions == b.Positions && Collapsed == b.Collapsed && Comments == b.Comments;
         }
     };
+    enum class ModulePlacement
+    {
+        Default,
+        BeforeSolve,
+        AfterSolve
+    };
     struct Module
     {
         AssetID                Identity;
@@ -277,6 +283,7 @@ namespace Kans::Vfx
         std::string              ResultNode, ResultPin = "Value";
         std::vector<EventLayout> EventLayouts;
         ModuleLayout             Editor;
+        ModulePlacement          Placement = ModulePlacement::Default;
     };
     struct MeshEntry
     {

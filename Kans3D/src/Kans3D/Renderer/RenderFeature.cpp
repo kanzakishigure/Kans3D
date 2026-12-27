@@ -33,6 +33,13 @@ namespace Kans
                 return entry.Enabled;
         throw std::invalid_argument("RenderFeature: unknown feature '" + name + "'");
     }
+    bool RenderFeatureSet::RunsAt(RenderExtensionPoint point) const
+    {
+        for (const auto& entry : m_Entries)
+            if (entry.Enabled && !entry.FailedFrame && entry.Feature->RunsAt(point))
+                return true;
+        return false;
+    }
     void RenderFeatureSet::ReportPipelineFailure(const std::string& message)
     {
         static std::mutex                 mutex;

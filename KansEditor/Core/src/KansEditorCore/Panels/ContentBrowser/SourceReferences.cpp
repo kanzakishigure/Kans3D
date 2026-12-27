@@ -30,10 +30,11 @@ namespace Kans::Browser
         }
 
         // Read even unused libraries, buffers and images. Importers can discard them during discovery.
-        Paths References(const fs::path&            file,
-                         const SourceAssetMetadata& source,
-                         const fs::path&            root,
-                         const ImporterRegistry&    importers)
+        Paths References(const fs::path&                 file,
+                         const SourceAssetMetadata&      source,
+                         const fs::path&                 root,
+                         const ImporterRegistry&         importers,
+                         const EditorAssetImportService& service)
         {
             const auto extension = Lowercase(file.extension().u8string());
             Paths      paths;
@@ -43,6 +44,23 @@ namespace Kans::Browser
                 const auto* entry    = std::get_if<RegisteredImporter>(&resolved);
                 if (!entry || entry->Name != "ModelImporter")
                     return paths;
+                if (source.sourceAssetID.IsValid())
+                    if (const auto build = service.PublishedBuild(source.sourceAssetID))
+                    {
+                        if (build->Bindings)
+                        {
+                            for (const auto& entry : build->Bindings->Sources)
+                                paths.push_back(file.parent_path() / fs::u8path(entry.first));
+                            for (const auto& entry : build->Bindings->Products)
+                                paths.push_back(file.parent_path() / fs::u8path(entry.first));
+                        }
+                        else
+                            for (const auto& input : service.GetKnownSources())
+                                if (input.Exists && input.sourceAssetID != source.sourceAssetID &&
+                                    build->Files.count(input.sourceAssetID))
+                                    paths.push_back(service.ResolveSourcePath(input.Path));
+                        return paths;
+                    }
                 ImportContext context;
                 context.SourceID   = source.sourceAssetID;
                 context.SourceFile = file;
@@ -98,10 +116,9 @@ namespace Kans::Browser
                         value = value.substr(1, value.size() - 2);
                     auto            path = file.parent_path() / fs::u8path(value);
                     std::error_code error;
-                    if (!fs::is_regular_file(path, error))
-                        return false;
+                    // Keep candidates even when the dependency arrives after this library was cached.
                     paths.push_back(path);
-                    return true;
+                    return fs::is_regular_file(path, error);
                 };
                 if (!add(name))
                 {
@@ -122,21 +139,83 @@ namespace Kans::Browser
         }
     } // namespace
 
-    std::variant<Paths, AssetError> AssetFileOperations::Related(const Paths& items) const
+    std::optional<AssetError>
+    AssetFileOperations::FindDropInputs(const Paths& items, const ImporterRegistry& importers, FileDrop& drop) const
+    {
+        try
+        {
+            Paths              models;
+            std::set<fs::path> libraries;
+            auto               collect = [&](const fs::path& file) {
+                if (KindOf(file, false) == AssetKind::Model && fs::is_regular_file(file))
+                    models.push_back(fs::absolute(file).lexically_normal());
+                else if (Lowercase(file.extension().u8string()) == ".mtl")
+                    libraries.insert(fs::absolute(file).lexically_normal());
+            };
+            for (const auto& path : items)
+            {
+                if (!fs::is_directory(path))
+                    collect(path);
+                else if (!IsWithin(path, AssetRoot()) && !m_Service->IsReadOnly(path))
+                    for (fs::recursive_directory_iterator it(path), end; it != end; ++it)
+                    {
+                        if (fs::is_symlink(it->symlink_status()) || IsAssetSidecar(it->path())
+#ifdef _MSC_VER
+                            || it->symlink_status().type() == fs::file_type::junction
+#endif
+                        )
+                            it.disable_recursion_pending();
+                        else
+                            collect(it->path());
+                    }
+            }
+            for (size_t index = 0; index < models.size(); ++index)
+            {
+                const auto          file = models[index];
+                SourceAssetMetadata source;
+                if (IsWithin(file, AssetRoot()))
+                    if (auto known = FindSource(file))
+                        source = *known;
+                for (auto input : References(file, source, file.parent_path(), importers, *m_Service))
+                {
+                    input = input.lexically_normal();
+                    if (drop.ModelInputs.insert(input).second && libraries.count(input))
+                        models.push_back(input);
+                }
+            }
+        }
+        catch (const std::exception& error)
+        {
+            return AssetError {AssetErrorCode::IoError, error.what()};
+        }
+        return {};
+    }
+
+    std::variant<Paths, AssetError> AssetFileOperations::Related(const Paths& items, bool rename) const
     {
         if (auto failure = RequireIdle())
             return *failure;
-        auto importers = m_Service->CreateImporters();
-        if (auto* failure = std::get_if<AssetError>(&importers))
-            return *failure;
         try
         {
+            if (std::none_of(items.begin(), items.end(), [&](const fs::path& file) {
+                    const auto kind      = KindOf(file, false);
+                    const auto extension = Lowercase(file.extension().u8string());
+                    return fs::is_directory(file) || extension == ".mtl" ||
+                           (kind == AssetKind::Texture && extension != ".rendertexture") ||
+                           (kind == AssetKind::Other && extension != ".cs" && extension != ".csproj") ||
+                           (!rename && kind == AssetKind::Model);
+                }))
+                return Paths {};
+            auto importers = m_Service->CreateImporters();
+            if (auto* failure = std::get_if<AssetError>(&importers))
+                return *failure;
             const auto                root = AssetRoot();
             std::map<fs::path, Paths> links;
             auto                      selected = [&](const fs::path& path) {
                 return std::any_of(items.begin(), items.end(), [&](const auto& item) { return IsWithin(path, item); });
             };
             Paths queue;
+            std::set<fs::path> broken;
             for (const auto& source : m_Service->GetKnownSources())
             {
                 if (!source.Exists)
@@ -146,15 +225,45 @@ namespace Kans::Browser
                     continue;
                 if (selected(file))
                     queue.push_back(file);
-                for (auto path : References(file, source, root, std::get<ImporterRegistry>(importers)))
+                const auto extension = Lowercase(file.extension().u8string());
+                const bool text      = extension == ".obj" || extension == ".mtl" || extension == ".gltf";
+                if (!text && KindOf(file, false) != AssetKind::Model)
+                    continue;
+                if (!fs::is_regular_file(file))
+                    continue;
+                Paths      inputs;
+                const auto read = [&] {
+                    return References(file, source, root, std::get<ImporterRegistry>(importers), *m_Service);
+                };
+                if (!text)
+                    inputs = read();
+                else
+                {
+                    const auto time   = fs::last_write_time(file);
+                    const auto size   = fs::file_size(file);
+                    auto       cached = m_References.find(file);
+                    if (cached == m_References.end() || cached->second.Time != time || cached->second.Size != size)
+                        cached = m_References.insert_or_assign(file, ReferenceList {time, size, read()}).first;
+                    inputs = cached->second.Paths;
+                }
+                for (auto path : inputs)
                 {
                     path = path.lexically_normal();
                     if (!IsWithin(path, root) || !fs::is_regular_file(path))
                         continue;
+                    if (rename)
+                    {
+                        // A relative path out through ".." still works after renaming its parent.
+                        if (selected(path) && !selected(file))
+                            broken.insert(file);
+                        continue;
+                    }
                     links[path].push_back(file);
                     links[file].push_back(path);
                 }
             }
+            if (rename)
+                return Paths(broken.begin(), broken.end());
             std::set<fs::path> visited(queue.begin(), queue.end());
             for (size_t i = 0; i < queue.size(); ++i)
                 for (const auto& path : links[queue[i]])

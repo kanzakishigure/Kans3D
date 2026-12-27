@@ -748,8 +748,10 @@ namespace Kans
                                               &renderer.CameraCullTable,
                                               renderer.UniformStorage);
         };
-        if (renderer.HasSubsurface || view.EffectiveAA == AntiAliasing::TAA || HasSpotBeams(renderer) || renderer.AmbientOcclusion || contact ||
-            renderer.TraceShadows || ssr || (renderer.Fog && view.HalfResolutionEffects))
+        if (renderer.HasSubsurface || view.EffectiveAA == AntiAliasing::TAA || HasSpotBeams(renderer) ||
+            renderer.AmbientOcclusion || contact || renderer.TraceShadows || ssr ||
+            (renderer.Fog && view.HalfResolutionEffects) ||
+            (view.Features && view.Features->RunsAt(RenderExtensionPoint::AfterOpaque)))
         {
             KANS_PROFILE_SCOPE("Forward build material passes");
             auto materialUses = target;
@@ -1074,6 +1076,9 @@ namespace Kans
             return pass;
         };
         KANS_FRAME_STAT(const auto firstPostPass = graph.PassCount();)
+        // The reference tracer produces one radiance image without separate material passes.
+        if (view.DebugMode == SceneViewMode::PathTraced)
+            Inject(RenderExtensionPoint::AfterOpaque, featureContext);
         AddReconstructionFilter(graph, renderer);
         if (!m_PostDraws.empty())
             m_CustomDepth = BuildCustomDepthPass(graph, renderer);
@@ -1504,11 +1509,13 @@ void main() {
                 if (const auto* bindings = frame.GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit))
                     for (const auto& image : bindings->Images)
                         sampled(image);
-            if (HasSpotBeams(frame) || (frame.Fog && view.HalfResolutionEffects))
+            if (HasSpotBeams(frame) || (frame.Fog && view.HalfResolutionEffects) ||
+                (view.Features && view.Features->RunsAt(RenderExtensionPoint::AfterOpaque)))
             {
                 appendMaterials("Materials MSAA (opaque/mask)", uses, [&frame](auto& c) {
                     frame.DrawShaderMaterials(c.Commands, {}, {}, nullptr, nullptr, false);
                 });
+                Inject(RenderExtensionPoint::AfterOpaque, features);
                 AddHalfResolutionFog(graph, frame);
                 BuildSpotBeamPasses(graph, frame);
                 appendMaterials("Materials MSAA (blend)", uses, [&frame](auto& c) {
@@ -1522,6 +1529,7 @@ void main() {
         }
         if (view.MaterialOrder.empty())
         {
+            Inject(RenderExtensionPoint::AfterOpaque, features);
             AddHalfResolutionFog(graph, frame);
             BuildSpotBeamPasses(graph, frame);
         }

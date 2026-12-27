@@ -62,9 +62,13 @@ namespace Kans
             PropertyGrid::Checkbox("Enable local tools", p.EditorTools, &defaults.EditorTools);
             PropertyGrid::EndGroup();
         }
-        if (PropertyGrid::BeginGroup("Scripts"))
+        if (PropertyGrid::BeginGroup("Assets"))
         {
             PropertyGrid::Checkbox("Import new assets", p.AutoImportAssets, &defaults.AutoImportAssets);
+            PropertyGrid::EndGroup();
+        }
+        if (PropertyGrid::BeginGroup("Scripts"))
+        {
             PropertyGrid::Checkbox("Build scripts automatically", p.AutoBuildScripts, &defaults.AutoBuildScripts);
             const char* choices[] = {"VS Code", "Visual Studio", "Rider", "Custom"};
             int selected = 0;

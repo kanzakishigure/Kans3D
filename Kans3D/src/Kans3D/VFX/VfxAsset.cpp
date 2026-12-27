@@ -10,6 +10,7 @@ namespace Kans::Vfx
 {
     namespace
     {
+        constexpr const char* Placements[] = {"Default", "BeforeSolve", "AfterSolve"};
         constexpr const char* Types[] =
             {"float", "vec2", "vec3", "vec4", "int", "bool", "color", "quat", "position", "ivec3"};
         constexpr const char* Stages[] = {"SystemSpawn",
@@ -865,6 +866,8 @@ namespace Kans::Vfx
         constexpr const char* usages[] = {"Module", "Function", "DynamicInput"};
         n["Usage"]                     = usages[int(x.ScriptUsage)];
         n["AllowedStages"]             = x.AllowedStages;
+        if (x.Placement != ModulePlacement::Default)
+            n["Placement"] = Placements[int(x.Placement)];
         n["Category"]                  = x.Category;
         n["Description"]               = x.Description;
         n["Inputs"]                    = Parameters(x.Inputs);
@@ -941,6 +944,8 @@ namespace Kans::Vfx
         constexpr const char* usages[] = {"Module", "Function", "DynamicInput"};
         x.ScriptUsage                  = Parse<Usage>(n["Usage"], usages);
         x.AllowedStages                = n["AllowedStages"].as<uint32_t>(0x3f);
+        if (n["Placement"])
+            x.Placement = Parse<ModulePlacement>(n["Placement"], Placements);
         x.Category                     = n["Category"].as<std::string>("");
         x.Description                  = n["Description"].as<std::string>("");
         x.Inputs                       = ReadParameters(n["Inputs"], "Module.");

@@ -13,6 +13,8 @@ namespace Kans;
 /// before LateUpdate. FixedUpdate resumes after the next fixed step, even in the same frame,
 /// EndOfFrame after LateUpdate before deferred script removal. Within each phase work
 /// runs by ExecutionOrder then registration order. No other wait resumes in its starting frame.
+/// Disabling a script leaves its waits active, including waits for signals. They can
+/// resume while the script is disabled. Ordinary event subscriptions are removed.
 /// Paused frames do not count. Seconds uses scaled scene time, SecondsUnscaled real
 /// scene time. Consecutive delays on one clock retain at most one current frame of overshoot.
 /// Use async Task or Task&lt;T&gt; for composable methods. Captured Task posts drain

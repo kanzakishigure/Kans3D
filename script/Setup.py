@@ -300,6 +300,17 @@ def update_test_vendor():
     return subprocess.call(["git", "submodule", "update", "--init", "--recursive"], cwd=TEST_DIR) == 0
 
 
+def check_validation_layer():
+    directories = ["/usr/share/vulkan/explicit_layer.d", "/usr/local/share/vulkan/explicit_layer.d",
+                   "/etc/vulkan/explicit_layer.d"]
+    for directory in os.environ.get("VK_LAYER_PATH", "").split(os.pathsep) + directories:
+        if directory:
+            manifest = Path(directory) / "VkLayer_khronos_validation.json"
+            if manifest.is_file():
+                return True, str(manifest)
+    return False, "VK_LAYER_KHRONOS_validation is missing"
+
+
 def check_lavapipe():
     for root in ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"]:
         for icd in sorted(Path(root).glob("lvp_icd*.json")):
@@ -339,10 +350,12 @@ def check_visual_studio():
     return code == 0 and bool(out.strip()), out.strip() or "VS 2026 with C++ tools not found"
 
 
-def check_vulkan_sdk():
+def check_vulkan_sdk(debug=False):
     sdk = os.environ.get("VULKAN_SDK")
     if not sdk or not Path(sdk).exists():
         return False, "VULKAN_SDK is not set (a new terminal is needed after installing)"
+    if debug and not (Path(sdk) / "Lib" / "SPIRV-Toolsd.lib").is_file():
+        return False, "SPIRV-Toolsd.lib is missing. Add Debuggable Shader API Libraries - 64-bit in the Vulkan SDK installer."
     return True, sdk
 
 
@@ -365,6 +378,8 @@ def linux_dependencies(preset):
         Dependency("pkg-config", has_program("pkg-config"), {"pacman": "pkgconf", "apt": "pkg-config", "dnf": "pkgconf-pkg-config"}),
         Dependency("Vulkan loader and headers", check_pkgconfig("vulkan"),
                    {"pacman": "vulkan-icd-loader vulkan-headers", "apt": "libvulkan-dev", "dnf": "vulkan-loader-devel vulkan-headers"}),
+        Dependency("Vulkan validation layer", check_validation_layer,
+                   {"pacman": "vulkan-validation-layers", "apt": "vulkan-validationlayers", "dnf": "vulkan-validation-layers"}),
         Dependency("shaderc", check_library("libshaderc_combined.a"),
                    {"pacman": "shaderc", "apt": "libshaderc-dev", "dnf": "libshaderc-devel"},
                    note="Debian/Ubuntu may lack libshaderc_combined.a; use the LunarG Vulkan SDK there"),
@@ -400,13 +415,14 @@ def linux_dependencies(preset):
     ]
 
 
-def windows_dependencies():
+def windows_dependencies(debug=False):
     return [
         Dependency("Git", has_program("git"), {"winget": "Git.Git"}),
         Dependency("CMake", check_cmake, {"winget": "Kitware.CMake"}),
         Dependency("Visual Studio 2026 (C++)", check_visual_studio,
                    {"winget": "Microsoft.VisualStudio.Community --override \"--add Microsoft.VisualStudio.Workload.NativeDesktop --includeRecommended --passive\""}),
-        Dependency("Vulkan SDK (1.3.290 or newer, including 1.4.370)", check_vulkan_sdk, {"winget": "KhronosGroup.VulkanSDK"}),
+        Dependency("Vulkan SDK (1.3.290 or newer, including 1.4.370)", lambda: check_vulkan_sdk(debug),
+                   {"winget": "KhronosGroup.VulkanSDK"}),
         Dependency(".NET SDK 10 (C# scripting)", check_dotnet, {"winget": "Microsoft.DotNet.SDK.10"}, required=False,
                    note="without it the engine builds with C# scripting disabled"),
         Dependency("FFmpeg (video decoding)", check_windows_ffmpeg, {}, required=False,
@@ -530,7 +546,12 @@ def missing_required(dependencies):
     return [d.name for d in dependencies if d.required and not d.check()[0]]
 
 
-def configure(preset, build, cli=True, tests=False):
+def configure(preset, build, cli=True, tests=False, assume_yes=False):
+    scripting, detail = check_dotnet()
+    if not scripting:
+        print(yellow(f".NET SDK 10 or newer is required for C# scripting ({detail})."))
+        if not ask("Continue without C# scripting?", assume_yes):
+            return False
     # The tests repository (test/) is pulled only with tests on: without them the engine needs none of it.
     if not check_submodules(tests)[0]:
         paths = engine_submodules()
@@ -545,6 +566,7 @@ def configure(preset, build, cli=True, tests=False):
     if tests and not update_test_vendor():
         return False
     command = ["cmake", "--preset", preset, f"-DKANS_BUILD_CLI={'ON' if cli else 'OFF'}",
+               f"-DKANS_ENABLE_SCRIPTING={'ON' if scripting else 'OFF'}",
                f"-DKANS_BUILD_TESTS={'ON' if tests else 'OFF'}"]
     print(bold("$ " + " ".join(command)))
     if subprocess.call(command, cwd=ROOT) != 0:
@@ -596,7 +618,7 @@ def interactive(prompts, preset, tests, build, cli):
     Option = prompts.Option
     selected = None
     while True:
-        dependencies = windows_dependencies() if windows else linux_dependencies(preset)
+        dependencies = windows_dependencies(build) if windows else linux_dependencies(preset)
         dependencies = [d for d in dependencies if tests or not d.tests_only]
         rows = sorted(((d,) + tuple(d.check()) for d in dependencies), key=lambda r: (r[1], not r[0].required))
         missing = [d for d, ok, _ in rows if not ok]
@@ -695,7 +717,7 @@ def main():
             sys.exit(interactive(prompts, preset, args.tests, args.build, not args.no_cli))
         print(yellow("Interactive menu needs Python 3.10+; using the plain mode.\n"))
 
-    dependencies = windows_dependencies() if windows else linux_dependencies(preset)
+    dependencies = windows_dependencies(args.build) if windows else linux_dependencies(preset)
     dependencies = [d for d in dependencies if args.tests or not d.tests_only]
     manager = package_manager()
 
@@ -737,7 +759,7 @@ def main():
         if windows:
             print("If PATH or VULKAN_SDK changed, reopen the terminal and run Setup again.")
         sys.exit(1)
-    if not configure(preset, args.build, not args.no_cli, args.tests):
+    if not configure(preset, args.build, not args.no_cli, args.tests, args.yes):
         sys.exit(1)
     print("\nDone.")
 

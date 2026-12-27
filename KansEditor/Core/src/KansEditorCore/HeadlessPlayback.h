@@ -14,8 +14,11 @@ namespace Kans
         ~HeadlessPlayback();
         void Seek(double seconds);
         void MixAudio(double seconds);
+        void Update(double seconds);
+        void UpdateAnimations(double seconds);
 
     private:
+        void UpdateUI(double seconds);
         Scene&             m_Scene;
         AudioEngine        m_Audio;
         std::vector<float> m_Samples;

@@ -1,6 +1,7 @@
 Version: 1
 AssetID: 91b2c00000000001:0000000000000001
 Usage: Module
+Placement: AfterSolve
 AllowedStages: 32
 Category: Built-in
 Description: 'Collision: place after SolveForcesAndVelocity. Negative RadiusOverride uses renderer size.'

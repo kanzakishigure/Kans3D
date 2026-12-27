@@ -97,7 +97,9 @@ public abstract class Light : Component
     public float VolumetricScattering { get => RenderAccess.Read<float>(this, 7); set => RenderAccess.Write(this, 7, value); }
     public bool CastShadows { get => RenderAccess.Read<bool>(this, 8); set => RenderAccess.Write(this, 8, value); }
     public uint ShadowResolution { get => RenderAccess.Read<uint>(this, 9); set => RenderAccess.Write(this, 9, value); }
+    /// <summary>Constant rasterizer depth bias, in depth buffer units.</summary>
     public float ShadowBias { get => RenderAccess.Read<float>(this, 10); set => RenderAccess.Write(this, 10, value); }
+    /// <summary>Multiplier for the depth slope.</summary>
     public float ShadowSlopeBias { get => RenderAccess.Read<float>(this, 11); set => RenderAccess.Write(this, 11, value); }
     public float ShadowNormalOffset { get => RenderAccess.Read<float>(this, 12); set => RenderAccess.Write(this, 12, value); }
     public ShadowFilter ShadowFilter { get => RenderAccess.Read<ShadowFilter>(this, 13); set => RenderAccess.Write(this, 13, value); }
@@ -316,7 +318,7 @@ public sealed class ReflectionProbe : Component
     public void Refresh() => RenderAccess.Write(this, 90, true);
 }
 
-/// <summary>Extents, probe spacing, blend distance and bias distances are in metres.</summary>
+/// <summary>Extents, probe spacing and blend distance are in metres. NormalBias and ViewBias are in grid cells.</summary>
 public sealed class IrradianceVolume : Component
 {
     public IrradianceVolumeMode Mode { get => RenderAccess.Read<IrradianceVolumeMode>(this, 1); set => RenderAccess.Write(this, 1, value); }

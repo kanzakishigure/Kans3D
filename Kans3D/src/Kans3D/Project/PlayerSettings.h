@@ -25,6 +25,7 @@ namespace Kans::Player
         glm::uvec2     Size;
         unsigned       Monitor = 0;
         bool           VSync   = true;
+        bool           ExplicitResolution = false;
 
         Settings WithOverrides(const Options& options) const
         {
@@ -32,7 +33,10 @@ namespace Kans::Player
             if (options.Mode)
                 result.Mode = *options.Mode;
             if (options.Resolution)
+            {
                 result.Size = *options.Resolution;
+                result.ExplicitResolution = true;
+            }
             return result;
         }
         void Toggle()
@@ -61,12 +65,13 @@ namespace Kans::Player
             if (available.x <= 0 || available.y <= 0)
                 return;
             auto size = glm::ivec2(Current.Size);
-            if (size.x > available.x)
-                size.x = available.x;
-            if (size.y > available.y)
-                size.y = available.y;
+            if (!Current.ExplicitResolution && (size.x > available.x || size.y > available.y))
+            {
+                const double scale = (std::min)(double(available.x) / size.x, double(available.y) / size.y);
+                size = glm::max(glm::ivec2(1), glm::ivec2(glm::round(glm::dvec2(size) * scale)));
+            }
             Current.Size = size;
-            Position     = glm::ivec2(work) + glm::ivec2(frame) + (available - size) / 2;
+            Position = glm::ivec2(work) + glm::ivec2(frame) + glm::max(glm::ivec2(0), available - size) / 2;
         }
         void Resize(glm::uvec2 size)
         {

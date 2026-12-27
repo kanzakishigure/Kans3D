@@ -38,6 +38,7 @@ namespace Kans
         public float DownShiftRatio { get => RenderAccess.Read<float>(this, 13); set => RenderAccess.Write(this, 13, System.Math.Clamp(RenderAccess.Finite(value), 0f, .999f)); }
         public float ClutchStrength { get => RenderAccess.Read<float>(this, 14); set => RenderAccess.Write(this, 14, System.Math.Max(0f, RenderAccess.Finite(value))); }
         public VehicleDifferential Differential { get => RenderAccess.Read<VehicleDifferential>(this, 15); set => RenderAccess.Write(this, 15, value); }
+        /// <summary>Limited-slip differential torque ratio.</summary>
         public float TorqueBias { get => RenderAccess.Read<float>(this, 16); set => RenderAccess.Write(this, 16, System.Math.Max(1f, RenderAccess.Finite(value))); }
         public VehicleRoadQuery RoadQuery { get => RenderAccess.Read<VehicleRoadQuery>(this, 17); set => RenderAccess.Write(this, 17, value); }
         public uint RoadLayerMask { get => RenderAccess.Read<uint>(this, 18); set => RenderAccess.Write(this, 18, value); }

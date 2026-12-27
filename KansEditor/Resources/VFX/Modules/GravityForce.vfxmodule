@@ -1,6 +1,7 @@
 Version: 1
 AssetID: af3530c171414ce2:0000000000000001
 Usage: Module
+Placement: BeforeSolve
 AllowedStages: 32
 Category: Built-in
 Description: GravityForce

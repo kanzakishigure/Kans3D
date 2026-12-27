@@ -30,7 +30,7 @@ namespace Kans::ScriptInput
         std::optional<glm::vec2> previousPointer;
         Buttons                  held;
         Edges                    frame, pending;
-        bool                     fixedStep = false, delivered = false, focused = true;
+        bool                               fixedStep = false, focused = true;
         uint32_t                 frameNumber = 0;
         int                      cursor = 0;
         bool                     allowCapture = true;
@@ -409,7 +409,8 @@ namespace Kans::ScriptInput
     void Fixed(bool active)
     {
         fixedStep = active;
-        delivered |= active;
+        if (!active)
+            pending = {};
     }
     static void Sample(const UIInputState& input, ScriptMouseFrame mouse, bool overUI, const Pad* device)
     {
@@ -422,9 +423,6 @@ namespace Kans::ScriptInput
         }
         ++frameNumber;
         supplied = true;
-        if (delivered)
-            pending = {};
-        delivered = false;
         frame     = {};
         Buttons next;
         auto*   window = Window();
@@ -536,7 +534,7 @@ namespace Kans::ScriptInput
         next &= ~suppressed;
         held = next;
         SetMouse(mouse);
-        // All fixed callbacks in this frame borrow the same accumulated edges.
+        // Frames without a fixed step contribute to the next one.
         pending.Down |= frame.Down;
         pending.Up |= frame.Up;
         pending.Text += frame.Text;
@@ -565,6 +563,9 @@ namespace Kans::ScriptInput
 
     void Reset()
     {
+        // A resume belongs to the old session. Keep Start across repeated resets until the first sample.
+        if (boundary == Boundary::Resume)
+            boundary = Boundary::None;
         // The session discards its simulated device. Its last tap must not suppress
         // fresh keyboard, mouse or controller events in the next session.
         if (!simulatedLast && (rawPress || std::any_of(previousPads.begin(), previousPads.end(), [](const Pad& pad) {
@@ -589,7 +590,7 @@ namespace Kans::ScriptInput
         windowInput = {};
         held.reset();
         frame = pending = {};
-        fixedStep = delivered = false;
+        fixedStep             = false;
         focused               = true;
         pads                  = {};
         s_Mouse               = {};

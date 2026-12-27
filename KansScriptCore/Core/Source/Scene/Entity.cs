@@ -53,7 +53,9 @@ namespace Kans
             static () => new AudioReverbZone { NativeID = ComponentIds.AudioReverbZoneComponent },
             static () => new GeometryCache { NativeID = ComponentIds.GeometryCacheComponent },
             static () => new MaterialParameterDrivers { NativeID = ComponentIds.MaterialParameterDriversComponent },
+#pragma warning disable CS0618 // Legacy queries must still return no component.
             static () => new MaterialComponent { NativeID = ComponentIds.MaterialComponent },
+#pragma warning restore CS0618
             static () => new Camera { NativeID = ComponentIds.CameraComponent },
             static () => new ScriptComponent { NativeID = ComponentIds.ScriptComponent },
             static () => new Animator { NativeID = ComponentIds.AnimatorComponent },

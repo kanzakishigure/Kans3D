@@ -70,6 +70,11 @@ namespace Kans
             bool                                   Failed = false;
         };
         const SourceBuild* LastBuild(const std::filesystem::path& file) const;
+        // Owner thread, idle only, like GetSources.
+        std::optional<ProductBuildRecord> PublishedBuild(SourceAssetID id) const
+        {
+            return m_Project->GetProductStore().FindBuild(id, EditorAssetTarget);
+        }
         std::variant<std::vector<std::filesystem::path>, AssetError>
         ImportsForChanges(const AssetFolderWatch::Files& modified, const std::set<SourceAssetID>& expected = {}) const;
 
