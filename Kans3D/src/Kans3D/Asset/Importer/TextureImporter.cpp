@@ -38,7 +38,7 @@ namespace Kans
         }
     } // namespace
 
-    uint32_t TextureImporter::GetVersion() const { return TextureProductVersion() + 4; }
+    uint32_t TextureImporter::GetVersion() const { return TextureProductVersion() + 5; }
 
     std::string TextureImporter::GetEnvironmentFingerprint() const
     {

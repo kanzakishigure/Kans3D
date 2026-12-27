@@ -36,6 +36,7 @@ namespace Kans
         float                   LineSpacing = 1, LetterSpacing = 0; // Multiplier, em units.
         TextOverflow            Overflow    = TextOverflow::Wrap;
         float                   MinimumSize = 4;
+        FontSystem::Resolver    FontLookup;
     };
     struct TextGlyphQuad
     {
@@ -63,6 +64,8 @@ namespace Kans
         std::vector<TextCaret>     Carets;
         glm::vec4                  Bounds {};
         float                      SizeUsed = 0;
+        FontSystem::Fallbacks      Fallbacks;
+        bool                       FallbacksCurrent(FontSystem* fonts, const FontSystem::Resolver& lookup = {}) const;
         glm::vec2                  CaretPosition(uint32_t byteOffset) const;
         uint32_t                   NearestByteOffset(glm::vec2 point) const;
         bool                       IsAtlasCurrent() const;

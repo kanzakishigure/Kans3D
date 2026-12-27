@@ -353,6 +353,10 @@ namespace Kans
         auto available      = m_SafeInsets == glm::vec4(0) ? canvas : m_CanvasRoot.Size;
         if (m_Dirty)
             Visit(m_Widgets, [](auto& w) { w.MeasureDirty = w.GroupDirty = true; });
+        Visit(m_Widgets, [&](auto& w) {
+            if (!w.LayoutDirty && !w.Text.FallbacksCurrent(fonts, fontsByID))
+                Invalidate(w.Path, false);
+        });
         for (auto& w : m_Widgets)
             Measure(w, available, fonts, fontsByID);
         bool layoutAgain = false;
@@ -452,9 +456,10 @@ namespace Kans
                     auto font = fontsByID && id.IsValid() ? fontsByID(id) : Ref<const FontAsset>();
                     if (w.LayoutDirty || rectDirty || font != w.Font || !AtlasGeometryCurrent(w.Text))
                     {
-                        auto req  = UITextRequest(w.Data, w.Size, scale);
-                        req.Font  = font;
-                        req.Fonts = fonts;
+                        auto req       = UITextRequest(w.Data, w.Size, scale);
+                        req.Font       = font;
+                        req.Fonts      = fonts;
+                        req.FontLookup = fontsByID;
                         if (w.Data.Type == UIWidgetType::InputField)
                         {
                             if (!UIProperty<bool>(w.Data, "Multiline", false))

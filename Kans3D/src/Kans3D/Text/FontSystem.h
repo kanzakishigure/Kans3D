@@ -14,9 +14,18 @@ namespace Kans
     public:
         explicit FontSystem(std::filesystem::path fontsFolder = {});
         static FontSystem& Default();
-        using Resolver = std::function<Ref<const FontAsset>(AssetID)>;
+        using Resolver  = std::function<Ref<const FontAsset>(AssetID)>;
+        using Fallbacks = std::vector<std::pair<AssetID, Ref<const FontAsset>>>;
+        Ref<const FontAsset> Resolve(AssetID id, const Resolver& lookup) const
+        {
+            const auto& resolver = lookup ? lookup : m_Resolver;
+            return resolver ? resolver(id) : Ref<const FontAsset>();
+        }
         void                              SetResolver(Resolver resolver) { m_Resolver = std::move(resolver); }
-        std::vector<Ref<const FontAsset>> Chain(const Ref<const FontAsset>& primary, const std::string& language);
+        std::vector<Ref<const FontAsset>> Chain(const Ref<const FontAsset>& primary,
+                                                const std::string&          language,
+                                                Fallbacks*                  fallbacks = nullptr,
+                                                const Resolver&             lookup = {});
         Ref<const FontAsset>              Latin();
         Ref<const FontAsset>              CJK(const std::string& language);
         void                              BeginFrame(uint64_t frame);

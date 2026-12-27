@@ -9,11 +9,17 @@ namespace Kans
 {
     namespace
     {
-        std::variant<AudioEventData, AssetError> Decode(const std::vector<std::byte>& bytes)
+        std::variant<AudioEventData, AssetError> Decode(const std::byte* bytes, size_t size)
         {
-            if (bytes.empty())
+            if (!size)
                 return AssetError {AssetErrorCode::InvalidData, "Audio event file is empty"};
-            return ParseAudioEvent(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+            auto decoded = ParseAudioEvent(std::string(reinterpret_cast<const char*>(bytes), size));
+            if (auto* data = std::get_if<AudioEventData>(&decoded); data && data->AttenuationAsset.IsValid())
+                for (const auto& entry : data->Entries)
+                    if (entry.Clip == data->AttenuationAsset)
+                        return AssetError {AssetErrorCode::InvalidData,
+                                           "An audio clip cannot be the attenuation curve. Choose a different asset."};
+            return decoded;
         }
 
         ImportInputs EventInputs(const AudioEventData& data)
@@ -32,7 +38,8 @@ namespace Kans
         auto read = ReadProductFile(context.SourceFile, 1024 * 1024);
         if (auto* error = std::get_if<AssetError>(&read))
             return *error;
-        auto data = Decode(std::get<std::vector<std::byte>>(read));
+        const auto& bytes = std::get<std::vector<std::byte>>(read);
+        auto        data  = Decode(bytes.data(), bytes.size());
         if (auto* error = std::get_if<AssetError>(&data))
             return *error;
         return EventInputs(std::get<AudioEventData>(data));
@@ -52,7 +59,7 @@ namespace Kans
         if (auto* error = std::get_if<AssetError>(&read))
             return *error;
         const auto& bytes = std::get<std::vector<std::byte>>(read);
-        const auto  data  = Decode(bytes);
+        const auto  data  = Decode(bytes.data(), bytes.size());
         if (const auto* error = std::get_if<AssetError>(&data))
             return *error;
         const auto           inputs = EventInputs(std::get<AudioEventData>(data));
@@ -79,7 +86,7 @@ namespace Kans
         if (!context.ID.IsValid() || context.Type != AssetType::AudioEvent || !context.Data || !context.Size ||
             context.Size > 1024 * 1024)
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid audio event product"};
-        auto decoded = ParseAudioEvent(std::string(reinterpret_cast<const char*>(context.Data), context.Size));
+        auto decoded = Decode(context.Data, context.Size);
         if (const auto* error = std::get_if<AssetError>(&decoded))
             return *error;
         auto asset     = CreateRef<AudioEventAsset>(std::get<AudioEventData>(std::move(decoded)));

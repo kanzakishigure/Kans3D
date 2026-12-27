@@ -105,7 +105,9 @@ namespace Kans
         return font;
     }
     std::vector<Ref<const FontAsset>> FontSystem::Chain(const Ref<const FontAsset>& primary,
-                                                        const std::string&          language)
+                                                        const std::string&          language,
+                                                        Fallbacks*                  fallbacks,
+                                                        const Resolver&             lookup)
     {
         std::vector<Ref<const FontAsset>>         chain;
         std::set<const FontAsset*>                seen;
@@ -114,10 +116,14 @@ namespace Kans
             if (!f || !seen.insert(f.get()).second || chain.size() >= 64)
                 return;
             chain.push_back(f);
-            if (m_Resolver)
-                for (auto id : f->GetData().Settings.Fallbacks)
-                    if (ids.insert(id).second)
-                        add(m_Resolver(id));
+            for (auto id : f->GetData().Settings.Fallbacks)
+                if (ids.insert(id).second)
+                {
+                    auto resolved = Resolve(id, lookup);
+                    if (fallbacks)
+                        fallbacks->emplace_back(id, resolved);
+                    add(std::move(resolved));
+                }
         };
         add(primary);
         add(Latin());

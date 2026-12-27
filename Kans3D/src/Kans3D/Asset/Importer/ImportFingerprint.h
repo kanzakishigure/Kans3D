@@ -36,6 +36,8 @@ namespace Kans
         // runtime dependency scheduling and do not discover includes themselves.
         std::vector<SourceFingerprintInput>  Sources;
         std::vector<ProductFingerprintInput> Products;
+        // Paths are relative to the referring source, independent of the project location.
+        std::map<std::string, AssetID> ProductPaths;
     };
 
     // Versioned, deterministic SHA256 build key. No IO or mutable shared state.

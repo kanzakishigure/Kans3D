@@ -585,19 +585,16 @@ namespace Kans
         AssetRequestScope loadRequests(view.Assets ? &view.Assets->GetAssetManager() : nullptr, result.MissingAssets);
         const auto hidden    = world.ResolveHiddenEntities(view.HiddenEntities);
         view.HiddenHierarchy = hidden;
-        auto texts           = world.CollectTexts(hidden);
+        const auto texts     = view.ExtractWorld ? world.CollectTexts(hidden) : view.Texts;
         if (!texts.empty())
         {
             GetTextRenderer().BeginFrame();
             for (const auto& text : texts)
                 text.Layout->Get().TouchGlyphs();
-            GetTextRenderer().Upload(texts);
+            FontSystem::Default().Rasterize(16);
             // Rasterization can replace placeholders; only invalidated layouts are rebuilt.
-            world.Synchronize(input.UpdatePrefabs);
-            for (const auto& text : world.CollectTexts(hidden))
-                for (const auto& glyph : text.Layout->Get().Glyphs)
-                    result.Complete &=
-                        glyph.Ready || glyph.Position.x == glyph.Position.z || glyph.Position.y == glyph.Position.w;
+            if (view.ExtractWorld)
+                world.Synchronize(input.UpdatePrefabs);
         }
         if (view.Assets)
         {
@@ -639,6 +636,15 @@ namespace Kans
                 }
                 view.ImmediateOrder.push_back(immediate);
             }
+        }
+        // A project font can become ready during extraction. Upload the atlases used by the actual draws.
+        if (!view.Texts.empty())
+        {
+            GetTextRenderer().Upload(view.Texts);
+            for (const auto& text : view.Texts)
+                for (const auto& glyph : text.Layout->Get().Glyphs)
+                    result.Complete &=
+                        glyph.Ready || glyph.Position.x == glyph.Position.z || glyph.Position.y == glyph.Position.w;
         }
         statistics.WorldSyncExtractMilliseconds = RenderClockMilliseconds() - extractStart;
         statistics.ProxiesCreated               = world.GetStats().Created;

@@ -564,7 +564,10 @@ namespace Kans
     }
     std::shared_ptr<TextLayoutCache> RenderWorld::GetTextLayout(Entity entity) const
     {
-        auto&                record = m_TextRecords[entt::entity(entity)];
+        auto& record = m_TextRecords[entt::entity(entity)];
+        // Bounds updates can also ask for inactive text. Keep its last bounds without pinning glyphs.
+        if (!m_Scene->IsEntityActive(entity))
+            return record.Layout;
         const auto&          c      = entity.GetComponent<TextComponent>();
         Ref<const FontAsset> font;
         bool                 missing = c.Font.IsValid();

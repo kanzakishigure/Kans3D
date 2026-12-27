@@ -9,7 +9,7 @@ namespace Kans
         ImportSettingsSchema GetSettingsSchema() const override;
         std::variant<std::monostate, AssetError>
         ValidateSettings(const std::map<std::string, std::string>&) const override;
-        uint32_t                                             GetVersion() const override { return 1; }
+        uint32_t                                             GetVersion() const override { return 2; }
         std::optional<RootProduct> GetRootProduct(const std::filesystem::path&) const override
         {
             return RootProduct {"audio:root", AssetType::AudioClip};

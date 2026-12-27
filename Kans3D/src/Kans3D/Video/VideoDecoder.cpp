@@ -83,6 +83,51 @@ namespace Kans
             }
         }
 
+        struct DisplayTransform
+        {
+            bool Transpose = false, FlipX = false, FlipY = false;
+
+            bool Read(const AVStream& stream)
+            {
+#if LIBAVFORMAT_VERSION_MAJOR >= 61
+                const auto& codec = *stream.codecpar;
+                const auto* side =
+                    av_packet_side_data_get(codec.coded_side_data, codec.nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
+                if (!side)
+                    return true;
+                const auto* data = side->data;
+                const auto  size = side->size;
+#else
+                size_t      size = 0;
+                const auto* data = av_stream_get_side_data(&stream, AV_PKT_DATA_DISPLAYMATRIX, &size);
+                if (!data)
+                    return true;
+#endif
+                int32_t m[9];
+                if (size < sizeof(m))
+                    return false;
+                std::memcpy(m, data, sizeof(m));
+                // A track maps (x,y) to (a*x+c*y, b*x+d*y). Rebase the transformed rectangle
+                // at its top left so both translated and origin-centred phone matrices work.
+                auto unit = [](int32_t value) { return value == 65536 || value == -65536; };
+                if (m[2] || m[5] || m[8] != (1 << 30))
+                    return false;
+                Transpose = !m[0] && !m[4] && unit(m[1]) && unit(m[3]);
+                if (!Transpose && !(unit(m[0]) && unit(m[4]) && !m[1] && !m[3]))
+                    return false;
+                FlipX = (Transpose ? m[3] : m[0]) < 0;
+                FlipY = (Transpose ? m[1] : m[4]) < 0;
+                return true;
+            }
+
+            size_t Offset(size_t x, size_t y, size_t width, size_t height) const
+            {
+                if (Transpose)
+                    std::swap(x, y);
+                return (FlipY ? height - 1 - y : y) * width + (FlipX ? width - 1 - x : x);
+            }
+        };
+
         // Custom byte IO confines demuxing to the packaged product and supports seeking without temp files.
         class Input
         {
@@ -135,6 +180,8 @@ namespace Kans
                     }
                 }
                 Error = Index < 0 ? "No video stream" : "";
+                if (Index >= 0 && !Display.Read(*Stream()))
+                    Error = "Unsupported video display transform. Export the video with rotation applied.";
             }
 
             ~Input()
@@ -148,6 +195,7 @@ namespace Kans
             Input& operator=(const Input&) = delete;
 
             AVStream*        Stream() const { return Format->streams[Index]; }
+            DisplayTransform Display;
             AVFormatContext* Format = nullptr;
             int              Index  = -1;
             std::string      Error  = "Cannot open or probe video container";
@@ -336,9 +384,11 @@ namespace Kans
             {
                 const auto& f      = *Frame;
                 const auto  format = AVPixelFormat(f.format);
+                const auto& display = Source.Display;
                 if (!SupportedFormat(format) || !SupportedMatrix(f.colorspace) || !SupportedTransfer(f.color_trc) ||
-                    !SupportedPrimaries(f.color_primaries) || f.width != int(Info.Width) ||
-                    f.height != int(Info.Height))
+                    !SupportedPrimaries(f.color_primaries) ||
+                    f.width != int(display.Transpose ? Info.Height : Info.Width) ||
+                    f.height != int(display.Transpose ? Info.Width : Info.Height))
                     throw std::runtime_error("Unsupported video frame format or mid-stream format change");
                 if (f.best_effort_timestamp == AV_NOPTS_VALUE)
                     throw std::runtime_error("Video frame has no presentation timestamp");
@@ -351,22 +401,32 @@ namespace Kans
                 output.Primaries =
                     f.color_primaries == AVCOL_PRI_UNSPECIFIED ? Info.Primaries : Primaries(f.color_primaries);
                 const size_t width = Info.Width, height = Info.Height;
-                auto*        y  = output.Planes.data();
-                auto*        uv = y + width * height;
-                for (size_t row = 0; row < height; ++row)
-                    std::memcpy(y + row * width, f.data[0] + ptrdiff_t(row) * f.linesize[0], width);
-                for (size_t row = 0; row < height / 2; ++row)
+                auto*        y        = output.Planes.data();
+                auto*        uv       = y + width * height;
+                const bool   straight = !display.Transpose && !display.FlipX && !display.FlipY;
+                for (int row = 0; row < f.height; ++row)
+                {
+                    const auto* luma = f.data[0] + ptrdiff_t(row) * f.linesize[0];
+                    if (straight)
+                        std::memcpy(y + row * width, luma, width);
+                    else
+                        for (int col = 0; col < f.width; ++col)
+                            y[display.Offset(col, row, width, height)] = luma[col];
+                }
+                for (int row = 0; row < f.height / 2; ++row)
                 {
                     const auto* u = f.data[1] + ptrdiff_t(row) * f.linesize[1];
-                    if (format == AV_PIX_FMT_NV12)
+                    if (straight && format == AV_PIX_FMT_NV12)
                         std::memcpy(uv + row * width, u, width);
                     else
                     {
-                        const auto* v = f.data[2] + ptrdiff_t(row) * f.linesize[2];
-                        for (size_t col = 0; col < width / 2; ++col)
+                        const auto* v = format == AV_PIX_FMT_NV12 ? u + 1 : f.data[2] + ptrdiff_t(row) * f.linesize[2];
+                        const int   step = format == AV_PIX_FMT_NV12 ? 2 : 1;
+                        for (int col = 0; col < f.width / 2; ++col)
                         {
-                            uv[row * width + 2 * col]     = u[col];
-                            uv[row * width + 2 * col + 1] = v[col];
+                            const auto at = 2 * display.Offset(col, row, width / 2, height / 2);
+                            uv[at]        = u[step * col];
+                            uv[at + 1]    = v[step * col];
                         }
                     }
                 }
@@ -437,8 +497,8 @@ namespace Kans
             if (rate.num <= 0 || rate.den <= 0 || !std::isfinite(duration) || duration <= 0)
                 return invalid("Video has no usable frame rate or duration");
             VideoClipInfo info;
-            info.Width           = codec.width;
-            info.Height          = codec.height;
+            info.Width           = input.Display.Transpose ? codec.height : codec.width;
+            info.Height          = input.Display.Transpose ? codec.width : codec.height;
             info.RateNumerator   = rate.num;
             info.RateDenominator = rate.den;
             info.Duration        = duration;

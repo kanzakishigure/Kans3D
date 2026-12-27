@@ -162,8 +162,8 @@ namespace Kans
             data.LoadMode          = settings.LoadMode.value_or(
                 length >= uint64_t(data.Info.SampleRate) * 10 ? AudioLoadMode::Stream : AudioLoadMode::Decompress);
             data.Volume        = settings.Volume;
-            const double begin = double(settings.LoopBegin) * data.Info.SampleRate;
-            const double end = settings.LoopEnd == 0 ? double(length) : double(settings.LoopEnd) * data.Info.SampleRate;
+            const double begin = settings.LoopBegin * data.Info.SampleRate;
+            const double end   = settings.LoopEnd == 0 ? double(length) : settings.LoopEnd * data.Info.SampleRate;
             if (begin >= end || begin > double(length) + 0.5 || end > double(length) + 0.5)
                 return AssetError {AssetErrorCode::InvalidArgument, "Audio loop exceeds source length"};
             // Round seconds to the nearest source frame; validate again after rounding.

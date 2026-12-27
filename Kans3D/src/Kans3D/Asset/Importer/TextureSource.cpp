@@ -1016,12 +1016,29 @@ namespace Kans
             t.Origin        = settings.FlipY ? TextureOrigin::BottomLeft : TextureOrigin::TopLeft;
             t.TopDownBlocks = IsBlockCompressed(t.Format) && !settings.FlipY;
             // Older writers align luminance rows to DWORD boundaries.
-            const bool pitched = !IsBlockCompressed(t.Format) && (word(8) & 8);
+            const bool pitched  = !IsBlockCompressed(t.Format) && (word(8) & 8);
             const auto rowBytes = t.Width * (dxgi == 61 ? 1u : 4u);
-            const bool aligned = pitched && word(20) != rowBytes;
+            bool       aligned  = pitched && word(20) != rowBytes;
             if (aligned && word(20) != ((rowBytes + 3u) & ~3u))
                 return fail("Unsupported DDS row pitch");
-            uint64_t total  = 0;
+            if (dxgi == 61)
+            {
+                // A multiple-of-four base row is ambiguous. Smaller mip rows distinguish the two layouts.
+                uint64_t tight = 0, padded = 0;
+                for (unsigned level = 0; level < levels; ++level)
+                {
+                    const auto width  = (std::max)(1u, t.Width >> level);
+                    const auto height = (std::max)(1u, t.Height >> level);
+                    tight += uint64_t(width) * height;
+                    padded += uint64_t((width + 3u) & ~3u) * height;
+                }
+                const auto payload = bytes.size() - offset;
+                if (payload == padded && (!pitched || word(20) == ((rowBytes + 3u) & ~3u)))
+                    aligned = true;
+                else if (payload != tight || aligned)
+                    return fail("DDS luminance mip sizes do not match the row pitch");
+            }
+            uint64_t total = 0;
             for (unsigned level = 0; level < levels; ++level)
             {
                 auto size = TextureMipByteSize(t, level);
@@ -1299,7 +1316,8 @@ namespace Kans
         result.Wrap       = settings.Wrap;
         result.AlphaMode  = settings.AlphaMode.value_or(channels == 2 || channels == 4 ? TextureAlphaMode::Straight :
                                                                                         TextureAlphaMode::Opaque);
-        result.Origin     = settings.FlipY ? TextureOrigin::BottomLeft : TextureOrigin::TopLeft;
+        // FlipY reverses decoded rows below. Changing their origin too would undo it on upload.
+        result.Origin     = TextureOrigin::TopLeft;
         auto baseSize     = TextureMipByteSize(result, 0);
         if (const auto* failure = std::get_if<AssetError>(&baseSize))
             return *failure;

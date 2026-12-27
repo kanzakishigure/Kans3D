@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include <cstring>
 #include "ModelImporter.h"
 #include <meshoptimizer.h>
 #include <assimp/version.h>
@@ -44,22 +45,31 @@ namespace Kans
                 pixels = DecodeTextureBlocks(*image, 1);
                 image  = std::get_if<TextureData>(&pixels);
             }
-            if (!image || image->Format != TexturePixelFormat::RGBA8 || image->Mips.empty())
+            if (!image || image->Mips.empty())
+                return MaterialAlphaMode::Opaque;
+            const bool wide = image->Format == TexturePixelFormat::RGBA32Float;
+            if (!wide && image->Format != TexturePixelFormat::RGBA8)
                 return MaterialAlphaMode::Opaque;
 
             // Tolerate block quantization near either endpoint and up to
             // ten percent intermediate coverage along antialiased edges.
-            const auto& bytes       = image->Mips.front().Pixels;
-            size_t      transparent = 0, intermediate = 0;
-            for (size_t j = 3; j < bytes.size(); j += 4)
+            const auto&  bytes       = image->Mips.front().Pixels;
+            size_t       transparent = 0, intermediate = 0;
+            const size_t channel = wide ? sizeof(float) : 1;
+            for (size_t j = 3 * channel; j < bytes.size(); j += 4 * channel)
             {
-                auto alpha = unsigned(bytes[j]);
-                transparent += alpha < 16;
-                intermediate += alpha >= 16 && alpha < 240;
+                float alpha;
+                if (wide)
+                    std::memcpy(&alpha, bytes.data() + j, sizeof(alpha));
+                else
+                    alpha = unsigned(bytes[j]) / 255.f;
+                transparent += alpha < 16.f / 255;
+                intermediate += alpha >= 16.f / 255 && alpha < 240.f / 255;
             }
             if (!transparent && !intermediate)
                 return MaterialAlphaMode::Opaque;
-            return intermediate * 10 <= bytes.size() / 4 ? MaterialAlphaMode::Mask : MaterialAlphaMode::Blend;
+            return intermediate * 10 <= bytes.size() / (4 * channel) ? MaterialAlphaMode::Mask :
+                                                                       MaterialAlphaMode::Blend;
         }
 
         bool PackedLayer(const ImportedTextureReference& texture)

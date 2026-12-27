@@ -35,16 +35,14 @@ namespace Kans
             }
             else if (key == "volume" || key == "loop_begin" || key == "loop_end")
             {
-                float      number = 0;
-                const auto parsed = std::from_chars(value.data(), value.data() + value.size(), number);
-                if (parsed.ec != std::errc {} || parsed.ptr != value.data() + value.size() || !std::isfinite(number))
+                auto parse = [&](auto& number) {
+                    const auto end    = value.data() + value.size();
+                    const auto parsed = std::from_chars(value.data(), end, number);
+                    return parsed.ec == std::errc {} && parsed.ptr == end && std::isfinite(number);
+                };
+                if (!(key == "volume" ? parse(settings.Volume) :
+                                        parse(key == "loop_begin" ? settings.LoopBegin : settings.LoopEnd)))
                     return AssetError {AssetErrorCode::InvalidArgument, "Invalid Audio number: " + key};
-                if (key == "volume")
-                    settings.Volume = number;
-                else if (key == "loop_begin")
-                    settings.LoopBegin = number;
-                else
-                    settings.LoopEnd = number;
             }
             else
                 return AssetError {AssetErrorCode::InvalidArgument, "Unknown Audio import setting: " + key};

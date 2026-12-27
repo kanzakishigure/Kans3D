@@ -99,6 +99,7 @@ namespace Kans
             auto req          = UITextRequest(w.Data, size, s);
             req.BoxHeight     = 0;
             req.Fonts         = fonts;
+            req.FontLookup    = resolver;
             auto id           = AssetID::FromString(UIProperty<std::string>(w.Data, "Font", ""));
             req.Font          = resolver && id.IsValid() ? resolver(id) : Ref<const FontAsset>();
             auto text         = Layout(req);

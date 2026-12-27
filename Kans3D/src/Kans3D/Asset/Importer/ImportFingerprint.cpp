@@ -142,6 +142,16 @@ namespace Kans
             key.Number(product->ID.GetLocalID());
             key.String(product->ContentDigest);
         }
+        if (!input.ProductPaths.empty())
+        {
+            key.Number(input.ProductPaths.size());
+            for (const auto& [path, id] : input.ProductPaths)
+            {
+                key.String(path);
+                key.Number(id.GetSourceID().GetUUID());
+                key.Number(id.GetLocalID());
+            }
+        }
         if (!key.Valid)
             return AssetError {AssetErrorCode::InvalidArgument,
                                "Import fingerprint encoding exceeds byte/string limit"};

@@ -117,14 +117,12 @@ void main(){
     }
     void TextRenderer::Upload(const std::vector<ViewTextDraw>& texts)
     {
-        // UI1 owns the work budget. Project fonts, including fallback assets, are tracked by the layouts.
         for (const auto& text : texts)
             for (const auto& q : text.Layout->Get().Glyphs)
             {
                 if (!m_Atlases.count(q.Font.get()))
                     m_Atlases[q.Font.get()] = std::make_unique<GpuFontAtlas>(m_Renderer.GetDevice(), q.Font);
             }
-        FontSystem::Default().Rasterize(16);
         for (auto& [font, atlas] : m_Atlases)
             atlas->Flush();
     }

@@ -5,7 +5,7 @@ namespace Kans
 {
     bool TextLayoutCache::Update(const TextComponent& c, Ref<const FontAsset> font, FontSystem* fonts)
     {
-        if (m_Style && *m_Style == c && m_Font == font && m_Layout.IsAtlasCurrent())
+        if (m_Style && *m_Style == c && m_Font == font && m_Layout.IsAtlasCurrent() && m_Layout.FallbacksCurrent(fonts))
         {
             m_Layout.TouchGlyphs();
             return false;

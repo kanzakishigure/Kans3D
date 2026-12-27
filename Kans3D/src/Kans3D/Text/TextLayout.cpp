@@ -6,10 +6,14 @@ namespace Kans
 {
     namespace
     {
+        bool Kana(uint32_t c)
+        {
+            return (c >= 0x3040 && c <= 0x30ff) || (c >= 0xff66 && c <= 0xff9d);
+        }
         bool CJK(uint32_t c)
         {
-            return (c >= 0x3400 && c <= 0x9fff) || (c >= 0x20000 && c <= 0x323af) || (c >= 0x3040 && c <= 0x30ff) ||
-                   (c >= 0xac00 && c <= 0xd7af) || (c >= 0xff66 && c <= 0xff9d);
+            return (c >= 0x3400 && c <= 0x9fff) || (c >= 0x20000 && c <= 0x323af) || Kana(c) ||
+                   (c >= 0xac00 && c <= 0xd7af);
         }
         bool Contains(const std::vector<TextCodepoint>& set, uint32_t cp)
         {
@@ -44,7 +48,7 @@ namespace Kans
         std::string Infer(const std::vector<TextCodepoint>& text)
         {
             for (auto c : text)
-                if (c.Value >= 0x3040 && c.Value <= 0x30ff)
+                if (Kana(c.Value))
                     return "ja";
             for (auto c : text)
                 if (c.Value >= 0xac00 && c.Value <= 0xd7af)
@@ -198,10 +202,7 @@ namespace Kans
                     if (end + 1 < c.size() && Break(c[end], c[end + 1]))
                         lastBreak = end + 1;
                 }
-                auto visible = end;
-                while (visible > begin && c[visible - 1].Space)
-                    --visible;
-                lines.push_back({begin, visible, false});
+                lines.push_back({begin, end, false});
                 if (end < c.size() && c[end].Newline)
                 {
                     begin = end + 1;
@@ -234,12 +235,32 @@ namespace Kans
                          const std::vector<Cluster>& ellipsis,
                          const Ref<const FontAsset>& defaultFont)
         {
-            auto       ranges = Split(clusters, size, r);
+            auto ranges     = Split(clusters, size, r);
+            auto visibleEnd = [&](const LineRange& range) {
+                size_t end = range.End;
+                while (end > range.Begin && clusters[end - 1].Space)
+                    --end;
+                return end;
+            };
+            float alignmentWidth = r.WrapWidth;
+            if (alignmentWidth == 0 && r.Horizontal != TextHorizontalAlignment::Left)
+                for (const auto& range : ranges)
+                    alignmentWidth = std::max(alignmentWidth,
+                                              Width(clusters, range.Begin, visibleEnd(range), size, r.LetterSpacing));
+            auto lineLeft = [&](float width) {
+                if (r.Horizontal == TextHorizontalAlignment::Center)
+                    return (alignmentWidth - width) * .5f;
+                if (r.Horizontal == TextHorizontalAlignment::Right)
+                    return alignmentWidth - width;
+                return 0.f;
+            };
             TextLayout out;
             out.SizeUsed = size;
             float y      = 0;
             for (auto range : ranges)
             {
+                const auto sourceEnd = range.End;
+                range.End            = visibleEnd(range);
                 if (r.Overflow == TextOverflow::Ellipsis && r.WrapWidth > 0 &&
                     Width(clusters, range.Begin, range.End, size, r.LetterSpacing) > r.WrapWidth)
                 {
@@ -279,16 +300,11 @@ namespace Kans
                         for (const auto& g : c.Glyphs)
                             metric(g.Font);
                 line.BaselineY = y + line.Ascent;
-                float x        = 0;
-                if (r.WrapWidth > 0)
-                {
-                    if (r.Horizontal == TextHorizontalAlignment::Center)
-                        x = (r.WrapWidth - line.Width) * .5f;
-                    else if (r.Horizontal == TextHorizontalAlignment::Right)
-                        x = r.WrapWidth - line.Width;
-                }
+                float x        = lineLeft(line.Width);
+                auto  caret    = [&](uint32_t byte) {
+                    out.Carets.push_back({byte, uint32_t(out.Lines.size()), {x, line.BaselineY}});
+                };
                 auto emit = [&](const Cluster& c, uint32_t source) {
-                    out.Carets.push_back({source, uint32_t(out.Lines.size()), {x, line.BaselineY}});
                     for (const auto& g : c.Glyphs)
                     {
                         auto& atlas = g.Font->Atlas();
@@ -341,15 +357,22 @@ namespace Kans
                     x += r.LetterSpacing * size;
                 };
                 for (size_t i = range.Begin; i < range.End; ++i)
+                {
+                    caret(clusters[i].Byte);
                     emit(clusters[i], clusters[i].Byte);
+                }
+                if (!range.Ellipsis && range.End > range.Begin)
+                    x -= r.LetterSpacing * size;
+                // Hidden clusters share the trailing edge of the visible text but remain individually editable.
+                for (size_t i = range.End; i < sourceEnd; ++i)
+                    caret(clusters[i].Byte);
                 if (range.Ellipsis)
+                {
                     for (const auto& c : ellipsis)
                         emit(c, line.EndCluster);
-                if (range.End > range.Begin || range.Ellipsis)
                     x -= r.LetterSpacing * size;
-                out.Carets.push_back({range.Ellipsis ? uint32_t(r.Text.size()) : line.EndCluster,
-                                      uint32_t(out.Lines.size()),
-                                      {x, line.BaselineY}});
+                }
+                caret(sourceEnd > range.Begin ? clusters[sourceEnd - 1].End : line.StartCluster);
                 out.Lines.push_back(line);
                 out.Bounds.z = std::max(out.Bounds.z, line.Width);
                 out.Bounds.w = y + line.Ascent + line.Descent;
@@ -367,11 +390,7 @@ namespace Kans
             for (auto& line : out.Lines)
             {
                 line.BaselineY += shift;
-                float left = r.Horizontal == TextHorizontalAlignment::Center && r.WrapWidth > 0 ?
-                                 (r.WrapWidth - line.Width) / 2 :
-                             r.Horizontal == TextHorizontalAlignment::Right && r.WrapWidth > 0 ?
-                                 r.WrapWidth - line.Width :
-                                 0;
+                float left = lineLeft(line.Width);
                 minX       = std::min(minX, left);
                 maxX       = std::max(maxX, left + line.Width);
             }
@@ -392,10 +411,11 @@ namespace Kans
             !std::isfinite(r.BoxHeight) || r.BoxHeight < 0 || !std::isfinite(r.LineSpacing) || r.LineSpacing <= 0 ||
             !std::isfinite(r.LetterSpacing))
             return {};
-        auto  cps      = DecodeText(r.Text);
-        auto  language = r.Language.empty() ? Infer(cps) : r.Language;
-        auto& fonts    = r.Fonts ? *r.Fonts : FontSystem::Default();
-        auto  chain    = fonts.Chain(r.Font, language);
+        auto                  cps      = DecodeText(r.Text);
+        auto                  language = r.Language.empty() ? Infer(cps) : r.Language;
+        auto&                 fonts    = r.Fonts ? *r.Fonts : FontSystem::Default();
+        FontSystem::Fallbacks fallbacks;
+        auto                  chain = fonts.Chain(r.Font, language, &fallbacks, r.FontLookup);
         if (chain.empty())
             return {};
         auto        shaped = Shape(r.Text, cps, chain, language);
@@ -437,7 +457,15 @@ namespace Kans
                     }
             }
         }
+        out.Fallbacks = std::move(fallbacks);
         return out;
+    }
+    bool TextLayout::FallbacksCurrent(FontSystem* fonts, const FontSystem::Resolver& lookup) const
+    {
+        for (const auto& [id, font] : Fallbacks)
+            if ((fonts ? *fonts : FontSystem::Default()).Resolve(id, lookup) != font)
+                return false;
+        return true;
     }
     glm::vec2 TextLayout::CaretPosition(uint32_t byte) const
     {

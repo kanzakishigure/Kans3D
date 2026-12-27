@@ -131,9 +131,26 @@ namespace Kans
         FontData d;
         d.Bytes    = std::move(bytes);
         d.Settings = std::move(settings);
-        FontAsset a(d);
-        if (!hb_face_get_glyph_count(a.GetFace()))
+        FontAsset  a(d);
+        const auto countGlyphs = hb_face_get_glyph_count(a.GetFace());
+        if (!countGlyphs)
             return AssetError {AssetErrorCode::InvalidData, "Font has no glyphs"};
+        // A bitmap strike can have normal metrics and character mappings. Check the same outline
+        // source as GenerateGlyph, allowing blank glyphs and ignoring the missing-character box.
+        bool  drawable = false;
+        auto* draw     = hb_draw_funcs_create();
+        hb_draw_funcs_set_move_to_func(
+            draw,
+            [](hb_draw_funcs_t*, void* data, hb_draw_state_t*, float, float, void*) {
+                *static_cast<bool*>(data) = true;
+            },
+            nullptr,
+            nullptr);
+        for (unsigned glyph = 1; glyph < countGlyphs && !drawable; ++glyph)
+            hb_font_draw_glyph(a.GetFont(), glyph, draw, &drawable);
+        hb_draw_funcs_destroy(draw);
+        if (!drawable)
+            return AssetError {AssetErrorCode::InvalidData, "This font has no drawable outlines. Choose an outline font."};
         auto& m      = d.Metrics;
         m.UnitsPerEm = hb_face_get_upem(a.GetFace());
         hb_font_extents_t e {};
