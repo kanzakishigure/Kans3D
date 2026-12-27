@@ -94,6 +94,29 @@ namespace Kans
             Record(AssetError {AssetErrorCode::InvalidArgument, "Skipped " + what + ". A dialog is open."});
             return false;
         }
+        if (m_EditingPrefab)
+            CommitSceneEdits();
+        if (m_Prefabs.HasUnsavedChanges())
+        {
+            if (m_Play.IsActive())
+                StopPlay();
+            CommitSceneEdits();
+            auto pending = DirtyDocuments();
+            const bool scene = LevelHistory().IsModified();
+            if (scene)
+                pending.pop_back(); // The scene is last, and may need the Save As dialog.
+            m_PromptDocument.Name = pending.size() == 1 && !scene ? pending.front().Name : "all open documents";
+            m_PromptDocument.Save = [this, pending = std::move(pending)] {
+                for (const auto& document : pending)
+                    if (document.Save && !document.Save())
+                        return false;
+                return true;
+            };
+            m_SaveLevelAfterDocuments = scene;
+            m_Unsaved.Request(true, what, close ? std::move(close) : [] { Application::Get().Close(); });
+            m_UnsavedPromptRequested = true;
+            return false;
+        }
         // Every unsaved asset of the asset editors (their windows and the major tabs) asks first, then the scene.
         MainWindowCommands::CloseRequest request;
         request.Editors       = AssetEditors();
@@ -201,9 +224,13 @@ namespace Kans
         m_ThumbnailRenderer =
             CreateScope<MaterialPreviewRenderer>(m_Viewport->GetRenderer(), nullptr, m_Viewport->GetEnvironment());
         m_MaterialEditor.SetPreviewRenderer(m_MaterialPreview.get());
-        m_UIDesigner.SetScene([this] { return m_ActiveScene; },
+        m_UIDesigner.SetScene([this] { return LevelScene(); },
                               [this](const Ref<Scene>& scene, glm::uvec2 size) { return RenderUIDesignerScene(scene, size); },
-                              [this] { return m_History.Version(); });
+                              [this] { return LevelHistory().Version(); });
+        m_ContentBrowserPanel.BrokenPrefab = [this](const std::filesystem::path& file) {
+            const auto* build = m_AssetImports ? m_AssetImports->LastBuild(file) : nullptr;
+            return (build && build->Failed) || (m_MaterialThumbnails && m_MaterialThumbnails->Broken(file));
+        };
         m_ContentBrowserPanel.SetMaterialThumbnailProvider(
             [this](const std::filesystem::path& file, uint32_t size) { return MaterialThumbnail(file, size); });
         m_PropertiesPanel.SetMaterialThumbnailProvider(
@@ -222,11 +249,11 @@ namespace Kans
         };
         m_HierarchyPanel.OutsideDrop = [this](auto files, UUID parent) {
             m_OutsideFiles.push_back(
-                {std::move(files), m_ContentBrowserPanel.GetCurrentFolder(), !m_Play.IsActive(), parent});
+                {std::move(files), m_ContentBrowserPanel.GetCurrentFolder(), !PlayingHere(), parent});
         };
         m_ViewportPanel.OutsideDrop = [this](auto files, auto position) {
             m_OutsideFiles.push_back(
-                {std::move(files), m_ContentBrowserPanel.GetCurrentFolder(), !m_Play.IsActive(), 0, position});
+                {std::move(files), m_ContentBrowserPanel.GetCurrentFolder(), !PlayingHere(), 0, position});
         };
         m_ViewportPanel.SetFileDropCallback(
             [this](const std::filesystem::path& file, std::optional<glm::vec3> position) {
@@ -290,6 +317,7 @@ namespace Kans
             }
         }
         ImGui::GetIO().ConfigFlags &= ~m_GameFlags;
+        SwitchSceneTab({});
         m_Tools.reset();
         m_TestStep = {};
         m_Scripts.Close();
@@ -470,7 +498,7 @@ namespace Kans
                 AssignPendingSlotInstances();
                 AssignPendingCloth();
                 AssignPendingRagdolls();
-                m_Controllers.Assign(m_ActiveScene, !m_Play.IsActive(), m_History);
+                m_Controllers.Assign(m_ActiveScene, !PlayingHere(), m_History);
                 AssignPendingVideoTargets();
                 QueueMissingSceneAssets(); // Includes newly discovered scene sources.
             }
@@ -491,14 +519,14 @@ namespace Kans
                 AssignPendingSlotInstances();
                 AssignPendingCloth();
                 AssignPendingRagdolls();
-                m_Controllers.Assign(m_ActiveScene, !m_Play.IsActive(), m_History);
+                m_Controllers.Assign(m_ActiveScene, !PlayingHere(), m_History);
                 AssignPendingVideoTargets();
                 PlacePendingModel();
                 PlacePendingAudio();
                 // The open-time sweep may have discovered previously unknown scene sources. The scene's
                 // references were captured when it opened; serializing it again here froze the editor.
                 Record(m_SceneAssetImports.Rematch(*m_AssetImports));
-                if (!m_Play.IsActive())
+                if (!PlayingHere())
                     m_History.Record(*m_ActiveScene);
             }
         }
@@ -529,7 +557,7 @@ namespace Kans
         m_TimelinePanel.StopPreviewIfHidden(m_MajorTabs.SceneActive());
         UpdateGameInput();
         const uint64_t loads      = m_Play.GetSceneLoadCount();
-        const bool     wasPlaying = m_Play.IsActive();
+        const bool     wasPlaying = PlayingHere();
         const UUID     selected   = m_HierarchyPanel.GetSelected() ? m_HierarchyPanel.GetSelected().GetUUID() : UUID(0);
         if (wasPlaying)
             m_PendingView.reset();
@@ -540,7 +568,7 @@ namespace Kans
             if (!std::filesystem::exists(m_ScenePath, error))
                 m_TimelinePanel.EndTake(error ? error.message().c_str() : "Scene deleted.");
         }
-        m_TimelinePanel.TickTake(m_Play.IsActive(),
+        m_TimelinePanel.TickTake(PlayingHere(),
                                  m_Play.GetSceneLoadCount() != loads,
                                  m_WaitingPlay.has_value() || m_Scripts.WaitingForPlay() || m_Unsaved.Asking() ||
                                      m_Unsaved.WaitingForSaveAs());
@@ -564,7 +592,7 @@ namespace Kans
         PollScriptBuild();
         m_ReloadMs = std::chrono::duration<double, std::milli>(EditorLink::Clock::now() - reloadStart).count();
         // End the video preview on deselection or Play even when its tab is hidden.
-        m_VideoPreview.Sync(m_ActiveScene.get(), m_HierarchyPanel.GetSelected(), m_Play.IsActive());
+        m_VideoPreview.Sync(m_ActiveScene.get(), m_HierarchyPanel.GetSelected(), PlayingHere());
     }
 
     void EditorLayer::ReleaseGameInput()
@@ -586,7 +614,7 @@ namespace Kans
             TogglePause();
         else if (command == Action::Release)
             ReleaseGameInput();
-        if (m_Play.IsActive())
+        if (PlayingHere())
         {
             // The game's UI sees the pointer over the viewport image and the keys typed into it.
             auto input = m_UIInput;

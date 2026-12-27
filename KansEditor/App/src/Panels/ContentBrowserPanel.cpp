@@ -152,7 +152,7 @@ namespace Kans
         bool IsRendered(const std::filesystem::path& file)
         {
             const auto extension = file.extension();
-            return extension == ".material" || extension == ".vfxsystem" || extension == ".vfxemitter";
+            return extension == ".prefab" || extension == ".material" || extension == ".vfxsystem" || extension == ".vfxemitter";
         }
 
         ImVec4 KindColor(Browser::AssetKind kind)
@@ -729,6 +729,17 @@ namespace Kans
         else
         {
             std::error_code error;
+            if (dragged.extension() == ".prefab")
+            {
+                Entry entry;
+                entry.Path = dragged;
+                entry.Kind = Browser::AssetKind::Prefab;
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                const float side = EditorTheme::Px(72);
+                DrawIcon(entry, at, {at.x + side, at.y + side});
+                ImGui::Dummy({side, side});
+                ImGui::SameLine();
+            }
             ImGui::Text("%s  %s", fs::is_directory(dragged, error) ? ICON_FA_FOLDER : ICON_FA_FILE,
                         dragged.filename().u8string().c_str());
         }
@@ -1420,7 +1431,8 @@ namespace Kans
             texture = m_Thumbnails.Get(entry.Path, entry.Modified, high.x - low.x <= 32.0f ? 64u : 192u);
         else if (!entry.Directory && m_MaterialThumbnail && IsRendered(entry.Path))
             texture = m_MaterialThumbnail(entry.Path, 128);
-        if (!texture)
+        const bool broken = entry.Kind == Browser::AssetKind::Prefab && BrokenPrefab && BrokenPrefab(entry.Path);
+        if (!texture || broken)
             texture = entry.Directory ? EditorResources::FolderIcon : EditorResources::GetFileIcon(entry.Path);
         if (!texture)
             return;
@@ -1435,6 +1447,8 @@ namespace Kans
                        {at.x + size.x, at.y + size.y},
                        {0, 1},
                        {1, 0});
+        if (broken)
+            draw->AddText({low.x, low.y}, ImGui::GetColorU32(WarningColor), ICON_FA_TRIANGLE_EXCLAMATION);
     }
 
     void ContentBrowserPanel::DrawStatusBadge(const Entry& entry, ImVec2 corner)

@@ -6,6 +6,7 @@
 namespace Kans
 {
     class AssetRegistry;
+    class AssetManager;
 
     // Rendered pictures of materials, particle systems and emitters.
     class MaterialThumbnailCache
@@ -13,7 +14,7 @@ namespace Kans
     public:
         static bool HasThumbnail(AssetType type)
         {
-            return type == AssetType::Material || type == AssetType::VfxSystem || type == AssetType::VfxEmitter;
+            return type == AssetType::Prefab || type == AssetType::Material || type == AssetType::VfxSystem || type == AssetType::VfxEmitter;
         }
         using Render = std::function<std::vector<uint8_t>(AssetID, uint32_t)>;
         explicit MaterialThumbnailCache(std::filesystem::path cacheDirectory);
@@ -26,7 +27,9 @@ namespace Kans
         Ref<Texture2D> Get(const std::filesystem::path& file, uint32_t size);
         Ref<Texture2D> Get(AssetID id, uint32_t size);
         // After all panels have requested their visible cards.
-        void Update(bool settled, const Render& render);
+        void Update(bool settled, const Render& render, bool allowPrefabs = true);
+        std::vector<uint8_t> RenderPrefab(AssetManager& assets, AssetID id, uint32_t size);
+        bool Broken(const std::filesystem::path& file) const;
         struct Statistics
         {
             size_t SourceVisits = 0, DiskRequests = 0, Renders = 0;

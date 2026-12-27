@@ -25,6 +25,7 @@ namespace Kans
         // The editors whose main-window documents get a tab; they must outlive this. From then on Update starts their
         // frames (AssetEditorWindow::BeginFrame).
         void AddEditor(AssetEditorWindow& editor);
+        void UseScenePanels(AssetEditorWindow& editor) { m_SceneEditor = &editor; }
         void ShowEditor(const std::string& kind);
         // Scene panels never drawn while an asset tab is active, docked in the scene's layout or floating (the
         // viewport: it renders the scene inside its panel).
@@ -47,7 +48,7 @@ namespace Kans
         // Tab 0 is Scene; the asset tabs follow in the order they opened.
         size_t               TabCount() const { return 1 + m_Entries.size(); }
         size_t               ActiveTab() const { return m_Active ? *m_Active + 1 : 0; }
-        bool                 SceneActive() const { return !m_Active; }
+        bool                 SceneActive() const { return !m_Active || ActiveEditor() == m_SceneEditor; }
         AssetEditorWindow*   EditorOf(size_t tab) const;
         AssetEditorDocument* DocumentOf(size_t tab) const;
         AssetEditorWindow*   ActiveEditor() const { return EditorOf(ActiveTab()); }
@@ -112,6 +113,7 @@ namespace Kans
         std::optional<const AssetEditorDocument*> m_Request;
         std::vector<Entry>              m_Entries;
         std::optional<size_t>           m_Active; // Into m_Entries; none: Scene.
+        AssetEditorWindow*              m_SceneEditor = nullptr;
         SceneTab                        m_Scene;
         bool                            m_Playing = false;
         BandTabsState                   m_Tabs;

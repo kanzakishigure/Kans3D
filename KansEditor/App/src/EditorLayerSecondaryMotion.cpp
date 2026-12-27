@@ -63,7 +63,7 @@ namespace Kans
 
     void EditorLayer::CreateClothAsset(Entity entity, uint32_t section, bool browserFolder)
     {
-        if (!m_ActiveScene || !entity || !entity.HasComponent<ClothComponent>() || m_Play.IsActive())
+        if (!m_ActiveScene || !entity || !entity.HasComponent<ClothComponent>() || PlayingHere())
             return;
         auto mesh = m_ActiveScene->ResolveMesh(entity);
         if (!mesh)
@@ -111,7 +111,7 @@ namespace Kans
 
     void EditorLayer::AssignPendingCloth()
     {
-        if (m_Play.IsActive() || !m_ActiveScene)
+        if (PlayingHere() || !m_ActiveScene)
             return;
         bool assigned = false;
         const auto completed = [&](const PendingCloth& pending) {
@@ -146,7 +146,7 @@ namespace Kans
 
     void EditorLayer::BeginClothPaint(Entity entity)
     {
-        if (!m_ActiveScene || !entity || !entity.HasComponent<ClothComponent>() || m_Play.IsActive())
+        if (!m_ActiveScene || !entity || !entity.HasComponent<ClothComponent>() || PlayingHere())
             return;
         const auto  asset = entity.GetComponent<ClothComponent>().Asset;
         auto&       paint = m_ViewportPanel.GetClothPaint();
@@ -170,7 +170,7 @@ namespace Kans
         }
         ConfirmDocuments("switching cloth", [this, scene = m_ActiveScene, id = entity.GetUUID(), asset, file] {
             const Entity target = scene->GetEntityByUUID(id);
-            if (m_ActiveScene != scene || m_Play.IsActive() || !target || !target.HasComponent<ClothComponent>() ||
+            if (m_ActiveScene != scene || PlayingHere() || !target || !target.HasComponent<ClothComponent>() ||
                 target.GetComponent<ClothComponent>().Asset != asset)
             {
                 Record(AssetError {AssetErrorCode::NotFound, "The cloth to paint has changed."});

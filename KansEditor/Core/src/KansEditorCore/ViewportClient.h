@@ -34,7 +34,7 @@ namespace Kans
 
         // Binds a scene. Its world takes the previous world's render settings and
         // environment, so reloading or playing a scene keeps the viewport's look.
-        void              SetScene(Ref<Scene> scene, std::string visibilityKey = {});
+        void              SetScene(Ref<Scene> scene, std::string visibilityKey = {}, bool resumeTab = false);
         const Ref<Scene>& GetScene() const { return m_Scene; }
 
         // The manager must outlive its use here; pass nullptr before destroying it.
@@ -80,6 +80,7 @@ namespace Kans
         std::shared_ptr<GraphCapture> GetGraphCapture() { return m_Target->GetGraphCapture(); }
         // Consumed by the next rendered frame.
         void SetHighlights(ViewHighlights highlights) { m_Highlights = std::move(highlights); }
+        void SetSurroundings(std::vector<ViewShaderDraw> draws) { m_Surroundings = std::move(draws); }
         void SetPreview(AssetID prefab, const glm::mat4& transform) { m_Preview = PrefabPreview {prefab, transform}; }
         // Transform handles for the next editor frame (drawn by the TransformGizmo feature).
         void SetGizmo(std::vector<GizmoDraw> draws) { m_Gizmo = std::move(draws); }
@@ -146,6 +147,7 @@ namespace Kans
         ViewHighlights                       m_Highlights;
         ViewHighlights                       m_LastEditorHighlights;
         std::optional<PrefabPreview>         m_Preview;
+        std::vector<ViewShaderDraw>          m_Surroundings;
         std::vector<GizmoDraw>               m_Gizmo;
         RenderResult                         m_Last;
         RenderHardware::Handle<RenderHardware::Buffer> m_Snapshot;

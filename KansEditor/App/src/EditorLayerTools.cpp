@@ -144,7 +144,7 @@ namespace Kans
                 ImGui::SetTooltip("%s%s%s", row.Label.c_str(), row.Error.empty() ? "" : "\n", row.Error.c_str());
             if (clicked && group)
                 row.Expanded = !row.Expanded;
-            if (clicked && row.Entity)
+            if (clicked && row.Entity && ShowLevel())
                 m_HierarchyPanel.SetSelected(m_ActiveScene->GetEntityByUUID(UUID(row.Entity)));
             std::string title = row.Time + "  " + row.Client;
             if (group)
@@ -249,6 +249,9 @@ namespace Kans
 
     AssetDocument* EditorLayer::SourcePanel(const std::filesystem::path& file, bool editing, const std::string& refresh)
     {
+        if (file.extension() == ".prefab")
+            if (auto* doc = m_Prefabs.Find(file); doc && doc->IsDirty())
+                throw std::invalid_argument("Save the changes to " + file.filename().u8string() + " first");
         const auto ext   = file.extension();
         auto*      draft = m_AssetTools.WorkingCopy(file, editing);
         // An editor gesture or a newer mouse edit owns the working copy until saved or reverted.
@@ -563,7 +566,6 @@ namespace Kans
             };
             try
             {
-                auto& scene = *m_ActiveScene;
                 const bool code  = op.rfind("project.", 0) == 0 || op == "cs_run";
                 if (code && !user.FullAccess)
                     throw std::runtime_error("Running code requires --access all");
@@ -621,6 +623,17 @@ namespace Kans
                     if (std::get<EditorAssetImportSnapshot>(snapshot).State == EditorAssetImportState::Building)
                         return J(J::value_t::discarded);
                 }
+                // Level operations keep their meaning even with a prefab in the foreground.
+                // Perform the switch before resolving an entity, camera or undo history.
+                if (m_EditingPrefab && op != "open_asset" && op != "list" && op != "panels" &&
+                    op != "capture" && op != "project_info" && op != "assets_list" && op != "play_state")
+                {
+                    if (ImGui::IsAnyItemActive() || m_ViewportPanel.IsGizmoDragging())
+                        throw std::runtime_error("Finish the current prefab edit first");
+                    if (!ShowLevel())
+                        throw std::runtime_error(m_SceneFileError);
+                }
+                auto& scene = *LevelScene();
                 auto selected = m_HierarchyPanel.GetSelected();
                 auto entity   = [&](const J& input) {
                     auto key = input.at("entity").get<std::string>();
@@ -1227,7 +1240,7 @@ namespace Kans
                         {"selected", m_ScenePath.generic_u8string()},
                         {"active", m_MajorTabs.ActiveTab()},
                         {"documents",
-                         J::array({J {{"scene", m_ScenePath.generic_u8string()}, {"dirty", m_History.IsModified()}}})}};
+                         J::array({J {{"scene", m_ScenePath.generic_u8string()}, {"dirty", LevelHistory().IsModified()}}})}};
                     for (size_t i = 1; i < m_MajorTabs.TabCount(); ++i)
                         if (auto* doc = m_MajorTabs.DocumentOf(i))
                             result["documents"].push_back(
@@ -1241,7 +1254,13 @@ namespace Kans
                     if (rel.empty() || *rel.begin() == ".." || !fs::is_regular_file(file) ||
                         file.extension() == ".cs" || file.extension() == ".kans")
                         throw std::runtime_error("Expected a project asset");
-                    m_ContentBrowserPanel.OpenSource(file);
+                    if (file.extension() == ".prefab")
+                    {
+                        if (!OpenPrefab(file))
+                            throw std::runtime_error(m_SceneFileError);
+                    }
+                    else
+                        m_ContentBrowserPanel.OpenSource(file);
                     result["asset"] = rel.generic_u8string();
                 }
                 else if (op == "open" || op == "save")
@@ -1278,6 +1297,10 @@ namespace Kans
                         throw std::runtime_error("Next step belongs to an asset");
                     SceneHistory transient;
                     m_AssetTools.Imports = m_AssetImports.get();
+                    if (!m_AssetTools.Panel)
+                        m_AssetTools.Panel = [this](const fs::path& file, bool editing) {
+                            return SourcePanel(file, editing);
+                        };
                     const auto registry = m_Assets ? m_Assets->GetRegistry() : nullptr;
                     result = SceneOperations::Apply(
                         scene,

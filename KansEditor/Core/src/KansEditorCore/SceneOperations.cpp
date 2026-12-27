@@ -2206,6 +2206,51 @@ namespace Kans
         }
     } // namespace
 
+    std::optional<AssetError> SavePrefabDocument(Scene&                       scene,
+                                                 EditorAssetImportService&    imports,
+                                                 const std::filesystem::path& file,
+                                                 const std::string&           disk,
+                                                 const std::string&           text)
+    {
+        AssetDocuments documents;
+        documents.Imports = &imports;
+        PrefabWrites writes;
+        try
+        {
+            const bool restoring = !std::filesystem::exists(file);
+            PublishPrefab(scene,
+                          writes,
+                          documents,
+                          imports.LogicalSourcePath(file),
+                          restoring ? std::nullopt : std::optional<std::string>(disk),
+                          text,
+                          restoring);
+            return {};
+        }
+        catch (const std::exception& error)
+        {
+            try
+            {
+                // A deleted document may still have its original asset ID. Leave that
+                // sidecar in place if publishing the restored source failed.
+                if (!writes.empty() && !writes.front().second.Before)
+                {
+                    if (Contents(file) != text)
+                        throw std::runtime_error("File changed during rollback: " + file.u8string());
+                    std::filesystem::remove(file);
+                }
+                else
+                    RollbackPrefabs(scene, documents, writes);
+            }
+            catch (const std::exception& rollback)
+            {
+                return AssetError {AssetErrorCode::IoError,
+                                   std::string(error.what()) + ". Rollback: " + rollback.what()};
+            }
+            return AssetError {AssetErrorCode::InvalidData, error.what()};
+        }
+    }
+
     bool SceneOperations::EntityReference(const std::string& path)
     {
         auto field = path;

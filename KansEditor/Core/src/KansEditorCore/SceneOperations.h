@@ -15,6 +15,9 @@ namespace YAML
 }
 namespace Kans
 {
+    std::optional<AssetError> SavePrefabDocument(Scene& scene, EditorAssetImportService& imports,
+                                                 const std::filesystem::path& file, const std::string& disk,
+                                                 const std::string& text);
     class AudioEngine;
     enum class OperationAccess
     {

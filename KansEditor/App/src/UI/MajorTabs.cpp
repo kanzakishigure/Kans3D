@@ -190,7 +190,7 @@ namespace Kans
     bool MajorTabs::DrawMenus()
     {
         AssetEditorWindow* editor = ActiveEditor();
-        if (!editor || (editor->MainActive() && editor->MainActive()->IsStartPage()))
+        if (SceneActive() || (editor->MainActive() && editor->MainActive()->IsStartPage()))
             return false;
         editor->DrawMainMenus();
         return true;
@@ -203,7 +203,7 @@ namespace Kans
         tabs.push_back({ICON_FA_CUBE, m_Scene.Name + (m_Scene.Modified ? " *" : ""), m_Scene.Tooltip, false, &m_Scene, false});
         for (const Entry& entry : m_Entries)
             tabs.push_back({entry.Editor->GetConfig().DocumentIcon, entry.Document->GetName() + (entry.Document->IsDirty() ? " *" : ""),
-                            entry.Document->GetFile().u8string(), true, entry.Document, true});
+                            entry.Document->GetFile().u8string(), true, entry.Document, entry.Editor != m_SceneEditor});
         const ImRect band    = ImGui::GetCurrentWindow()->MenuBarRect();
         const float  top     = band.Min.y + EditorTheme::Px(6.0f);
         const bool   canDrag = !Asking() && !ImGui::GetTopMostPopupModal();
@@ -267,7 +267,7 @@ namespace Kans
             }
         Widgets::PushMenuStyle();
         BandTabMenu menu;
-        if (document)
+        if (document && editor != m_SceneEditor)
         {
             menu.MoveIcon  = ICON_FA_UP_RIGHT_FROM_SQUARE;
             menu.MoveLabel = "Move to New Window";
@@ -300,7 +300,7 @@ namespace Kans
     void MajorTabs::DrawContent(PanelManager& scene, ImGuiID sceneDockSpace, bool* toolsStopped, const char* worker)
     {
         AssetEditorWindow* editor = ActiveEditor();
-        if (!editor)
+        if (SceneActive())
         {
             scene.DrawDockSpace(sceneDockSpace);
             scene.DrawStatusBar(toolsStopped, worker);
@@ -316,7 +316,7 @@ namespace Kans
     void MajorTabs::DrawPanels(PanelManager& scene, ImGuiID sceneDockSpace)
     {
         AssetEditorWindow* editor = ActiveEditor();
-        if (!editor)
+        if (SceneActive())
         {
             scene.Draw();
             scene.DrawDrawer();
@@ -333,7 +333,7 @@ namespace Kans
     bool MajorTabs::HandleShortcuts(bool keyboardElsewhere)
     {
         AssetEditorWindow* editor = ActiveEditor();
-        if (!editor)
+        if (SceneActive())
             return false;
         if (!keyboardElsewhere)
             editor->HandleMainShortcuts();

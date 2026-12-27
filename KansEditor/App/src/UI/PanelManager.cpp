@@ -427,7 +427,7 @@ namespace Kans
             }
             // A hidden panel stays open, but its window is not submitted; opening or focusing it (a focus
             // request) brings its node back at the minimum width.
-            if (!panel.Open || panel.Spec.DrawerOnly)
+            if (!panel.Open || panel.Spec.DrawerOnly || (panel.Spec.Available && !panel.Spec.Available()))
                 continue;
             // In the layout of a major tab that is not shown: left alone until it shows again.
             if (hiddenLayout && IsDockedIn(WindowName(panel), hiddenLayout))
@@ -1160,7 +1160,8 @@ namespace Kans
             Widgets::MenuSection(name);
             for (auto& panel : m_Panels)
             {
-                if (panel.Spec.Category != category || panel.Spec.DrawerOnly || EditorMenus::OpenedFromMainMenus(panel.Spec.ID))
+                if (panel.Spec.Category != category || panel.Spec.DrawerOnly || (panel.Spec.Available && !panel.Spec.Available()) ||
+                    EditorMenus::OpenedFromMainMenus(panel.Spec.ID))
                     continue;
                 if (!Widgets::IconMenuItem(panel.Spec.Icon, panel.Spec.Title.c_str(), panel.Spec.Shortcut, panel.Open, panel.Spec.Closable))
                     continue;

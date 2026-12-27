@@ -1034,6 +1034,13 @@ namespace Kans
             info.areaLights.push_back(areas[i].Light);
         if (!info.pointLights.empty())
             info.pointLight = info.pointLights.front();
+        // The editor can supply a preview sun without creating a scene entity.
+        // A directional light authored in the scene always takes precedence.
+        if (!info.HasDirectionalLight && m_ProceduralDirectional)
+        {
+            info.dirLight = *m_ProceduralDirectional;
+            info.HasDirectionalLight = true;
+        }
         // Simulation may precede light collection, in which case it uses the previous frame's light.
         // Reuse this renderer selection; VFX ticks never query the scene for lights.
         CacheVfxLight(info);

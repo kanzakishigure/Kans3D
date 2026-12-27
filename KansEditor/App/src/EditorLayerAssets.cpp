@@ -23,6 +23,10 @@
 #include "Components/ComponentEditors.h"
 #include "Components/ReflectionProbeBake.h"
 #include "EditorLayer.h"
+#include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
+#include "KansEditorCore/SceneOperations.h"
+#include "PrefabDocument.inl"
 #include "KansEditorCore/Animation/ActionMarkerEditing.h"
 #include "KansEditorCore/AssetChoiceNames.h"
 #include "KansEditorCore/Audio/AudioAttenuationEditing.h"
@@ -179,6 +183,8 @@ namespace Kans
                 ConfirmDiscard("opening " + path.filename().u8string(), [this, path] { Record(OpenScene(path)); });
             else if (path.extension() == ".timeline")
                 m_TimelinePanel.OpenFile(path);
+            else if (path.extension() == ".prefab")
+                OpenPrefab(path);
             else if (path.extension() == ".material")
                 OpenMaterial(path);
             else if (path.extension() == ".matparams")
@@ -361,7 +367,7 @@ namespace Kans
                     Record(AssetError {AssetErrorCode::NotFound, "The controller has no source file"});
             },
             [this](Entity character) {
-                if (!m_ActiveScene || m_Play.IsActive())
+                if (!m_ActiveScene || PlayingHere())
                     return;
                 auto directory = m_ScenePath.empty() ? m_ContentBrowserPanel.GetCurrentFolder() : m_ScenePath.parent_path();
                 if (directory.empty() && m_AssetImports)
@@ -438,7 +444,7 @@ namespace Kans
             if (m_VfxThumbnails)
                 m_VfxThumbnails->Retry();
             AudioSystem::ReloadProjectBusLayout(m_ProjectConfig, *m_Assets, products);
-            if (m_ActiveScene && !m_Play.IsActive() && (!products.Added.empty() || !products.Modified.empty()))
+            if (m_ActiveScene && !PlayingHere() && (!products.Added.empty() || !products.Modified.empty()))
                 m_ActiveScene->BeginLoad({}, false);
             return std::monostate {};
         }
@@ -1074,7 +1080,7 @@ namespace Kans
             return Record(*failure);
         if (std::get<EditorAssetImportSnapshot>(snapshot).State == EditorAssetImportState::Building)
             return;
-        if (!m_FilePlacements.empty() && !m_Play.IsActive())
+        if (!m_FilePlacements.empty() && !PlayingHere())
         {
             const auto& batch = m_FilePlacements.front();
             if (std::none_of(batch.Files.begin(), batch.Files.end(), [this](const auto& file) {
@@ -1089,7 +1095,7 @@ namespace Kans
             return;
         auto& drop   = m_OutsideFiles.front();
         auto  result = m_ContentBrowserPanel.Operations().Drop(
-            drop.Files, drop.Directory, drop.Scene, m_Play.IsActive(), drop.Choice);
+            drop.Files, drop.Directory, drop.Scene, PlayingHere(), drop.Choice);
         if (const auto* failure = std::get_if<AssetError>(&result))
             Record(*failure);
         else
@@ -1121,12 +1127,14 @@ namespace Kans
 
     void EditorLayer::PlaceImported(const OutsideFiles& batch)
     {
-        const auto parent = m_ActiveScene->GetEntityByUUID(batch.Parent);
+        const auto parent = m_ActiveScene->GetEntityByUUID(batch.Parent || !m_EditingPrefab ? batch.Parent : m_EditingPrefab->Root);
         if (batch.Parent && !parent)
             return Record(AssetError {AssetErrorCode::NotFound, "The parent for the dropped files was deleted."});
         std::vector<DroppedAsset> assets;
         for (const auto& file : batch.Files)
         {
+            if (!AcceptPrefab(file))
+                continue;
             const auto  kind  = Browser::KindOf(file, false);
             const auto  type  = kind == Browser::AssetKind::Model ? AssetType::Model :
                                 kind == Browser::AssetKind::Prefab ? AssetType::Prefab :
@@ -1162,10 +1170,16 @@ namespace Kans
     {
         if (!m_AssetImports || !m_ActiveScene)
             return;
-        if (m_Play.IsActive())
+        if (PlayingHere())
             return Record(AssetError {AssetErrorCode::InvalidArgument, "Stop Play or Simulate before placing assets."});
+        if (!AcceptPrefab(file))
+            return;
+        if (!parent && m_EditingPrefab)
+            parent = m_ActiveScene->GetEntityByUUID(m_EditingPrefab->Root);
         if (file.extension() == ".hdr")
         {
+            if (m_EditingPrefab)
+                return Record(AssetError {AssetErrorCode::InvalidArgument, "Set the sky in the Scene tab."});
             std::error_code ec;
             if (!std::filesystem::is_regular_file(file, ec))
                 return Record(AssetError {AssetErrorCode::NotFound,
@@ -1222,9 +1236,11 @@ namespace Kans
     void EditorLayer::DropAssets(const std::filesystem::path& file, Entity parent, std::optional<glm::vec3> position)
     {
         const auto files = m_ContentBrowserPanel.Dragged(file);
+        if (files.size() == 1 && !AcceptPrefab(file))
+            return;
         if (files.size() == 1 && file.extension() == ".hdr")
             return PlaceAsset(file, parent, position);
-        if (!m_Play.IsActive() && std::all_of(files.begin(), files.end(), [](const auto& item) {
+        if (!PlayingHere() && std::all_of(files.begin(), files.end(), [](const auto& item) {
                 const auto kind = Browser::KindOf(item, false);
                 return kind == Browser::AssetKind::Texture || kind == Browser::AssetKind::Video ||
                        kind == Browser::AssetKind::Model || kind == Browser::AssetKind::Prefab ||
@@ -1250,7 +1266,7 @@ namespace Kans
 
     void EditorLayer::PlaceNextDrop()
     {
-        if (m_Drops.empty() || !m_AssetImports || !m_ActiveScene || m_PendingPlacement || m_Play.IsActive())
+        if (m_Drops.empty() || !m_AssetImports || !m_ActiveScene || m_PendingPlacement || PlayingHere())
             return;
         auto snapshot = m_AssetImports->GetSnapshot();
         if (const auto* state = std::get_if<EditorAssetImportSnapshot>(&snapshot);
@@ -1272,7 +1288,7 @@ namespace Kans
 
     void EditorLayer::PlacePendingAudio()
     {
-        if (!m_AssetImports || !m_ActiveScene || m_Play.IsActive() || m_PendingAudio.empty())
+        if (!m_AssetImports || !m_ActiveScene || PlayingHere() || m_PendingAudio.empty())
             return;
         auto        snapshot = m_AssetImports->GetSnapshot();
         const auto* state    = std::get_if<EditorAssetImportSnapshot>(&snapshot);
@@ -1398,6 +1414,26 @@ namespace Kans
             m_SceneAssetImports.ClearBackground();
         if (const auto change = m_AssetFolder.Poll())
         {
+            for (auto* doc : m_Prefabs.FileDocuments<PrefabDocument>())
+            {
+                const auto& file = doc->File;
+                if (std::find(change.Removed.begin(), change.Removed.end(), file) != change.Removed.end())
+                {
+                    doc->History().MarkRecovered();
+                    Record(AssetError {AssetErrorCode::NotFound, file.filename().u8string() + " was deleted. Save to restore it."});
+                }
+                if (change.Modified.count(file) || std::find(change.Added.begin(), change.Added.end(), file) != change.Added.end())
+                {
+                    auto check = CheckEditorSource(file, doc->Disk);
+                    if (auto error = std::get_if<AssetError>(&check))
+                    {
+                        if (doc->IsDirty() || (doc->Active() && (m_EditPending || ImGui::IsAnyItemActive())))
+                            Record(*error);
+                        else
+                            doc->Load();
+                    }
+                }
+            }
             if (m_Preferences.Get().AutoImportAssets && !change.Added.empty())
             {
                 auto importers = m_AssetImports->CreateImporters();
@@ -1461,6 +1497,8 @@ namespace Kans
             for (const auto& choice : m_PropertiesPanel.AssetChoices())
                 if (choice.ID == id && choice.Type != AssetType::Material)
                 {
+                    if (choice.Type == AssetType::Prefab)
+                        return m_MaterialThumbnails->RenderPrefab(*m_Assets, id, size);
                     if (!m_VfxThumbnails)
                         m_VfxThumbnails = CreateScope<VfxThumbnailRenderer>(m_Assets.get());
                     return m_VfxThumbnails->Render(id, size, [&] { return CompileVfxThumbnail(id, choice.Type); });
@@ -1472,7 +1510,8 @@ namespace Kans
             if (auto image = m_ThumbnailRenderer->RenderThumbnail(id, options))
                 return std::move(image->Pixels);
             return {};
-        });
+        }, !m_Play.IsActive() && !ImGui::GetDragDropPayload() && !ImGui::IsMouseDragging(0) &&
+               !m_ViewportPanel.IsGizmoDragging());
     }
 
     std::future<Vfx::CompileResult> EditorLayer::CompileVfxThumbnail(AssetID id, AssetType type)
@@ -1590,7 +1629,7 @@ namespace Kans
     {
         if (!m_AssetImports)
             return;
-        if (m_Play.IsActive())
+        if (PlayingHere())
             return Record(AssetError {AssetErrorCode::InvalidArgument, "Stop Play or Simulate before assigning materials."});
         // A material inside a model is named after the model and the material.
         std::string stem = source.stem().u8string();
@@ -1630,7 +1669,7 @@ namespace Kans
 
     void EditorLayer::AssignPendingSlotInstances()
     {
-        if (!m_ActiveScene || m_Play.IsActive())
+        if (!m_ActiveScene || PlayingHere())
             return;
         bool changed = false;
         auto assigned = [&](const PendingSlotInstance& pending) {
@@ -1658,7 +1697,7 @@ namespace Kans
 
     bool EditorLayer::BakeProbes(UUID only, bool start, bool volume)
     {
-        if (!m_Viewport || !m_ActiveScene || !m_AssetImports || m_Play.IsActive() || m_ProbeBake.Progress ||
+        if (m_EditingPrefab || !m_Viewport || !m_ActiveScene || !m_AssetImports || PlayingHere() || m_ProbeBake.Progress ||
             m_ScenePath.empty())
             return false;
         auto& world = m_ActiveScene->GetRenderWorld();
@@ -1703,7 +1742,7 @@ namespace Kans
         auto& job = m_ProbeBake;
         if (!job.Progress)
             return;
-        if (job.Cancelled || !m_AssetImports || job.Owner.lock() != m_ActiveScene || m_Play.IsActive())
+        if (job.Cancelled || !m_AssetImports || job.Owner.lock() != m_ActiveScene || PlayingHere())
         {
             try
             {
@@ -1827,7 +1866,7 @@ namespace Kans
 
     void EditorLayer::PlacePendingModel()
     {
-        if (!m_PendingPlacement || !m_ActiveScene || !m_AssetImports || m_Play.IsActive())
+        if (!m_PendingPlacement || !m_ActiveScene || !m_AssetImports || PlayingHere())
             return;
         // Stop may restore the edit scene before the importer has published this drop.
         const auto snapshot = m_AssetImports->GetSnapshot();
@@ -1877,7 +1916,7 @@ namespace Kans
         if (!m_PendingView)
             return;
         const auto& pending = *m_PendingView;
-        if (m_Play.IsActive() || pending.Version != m_History.Version() ||
+        if (PlayingHere() || pending.Version != m_History.Version() ||
             std::chrono::steady_clock::now() >= pending.Deadline || pending.Initial != m_ViewportPanel.GetCameraState())
         {
             m_PendingView.reset();
@@ -1900,7 +1939,7 @@ namespace Kans
     bool EditorLayer::CanAlign(bool moveEntity)
     {
         Entity entity = m_HierarchyPanel.GetSelected();
-        if (!m_ActiveScene || m_Play.IsActive() || !entity || m_HierarchyPanel.SelectionSize() != 1 ||
+        if (!m_ActiveScene || PlayingHere() || !entity || m_HierarchyPanel.SelectionSize() != 1 ||
             !entity.HasComponent<TransformComponent>())
             return false;
         if (!moveEntity)
@@ -1929,6 +1968,92 @@ namespace Kans
             aligned[axis] *= glm::length(glm::vec3(world[axis]));
         m_ActiveScene->SetWorldTransform(entity, aligned);
         m_History.Record(*m_ActiveScene);
+    }
+
+    void EditorLayer::BindScenePanels()
+    {
+        m_HierarchyPanel.PrefabRoot         = m_EditingPrefab ? m_EditingPrefab->Root : UUID(0);
+        m_PropertiesPanel.OpenSceneSettings = m_HierarchyPanel.OpenSceneSettings = {};
+        if (!m_EditingPrefab)
+            m_PropertiesPanel.OpenSceneSettings =
+                m_HierarchyPanel.OpenSceneSettings = [this] { m_Panels.Open(PanelID::SceneSettings); };
+        m_HierarchyPanel.SetScene(m_ActiveScene);
+        m_TimelinePanel.SyncScene();
+        m_ViewportPanel.SetContext(m_ActiveScene, m_Viewport.get());
+    }
+
+    void EditorLayer::SwapSceneState(SceneTabState& state)
+    {
+        using std::swap;
+        swap(m_ActiveScene, state.ActiveScene);
+        swap(m_History, state.History);
+        swap(m_PendingView, state.PendingView);
+        swap(m_PendingAudio, state.PendingAudio);
+        swap(m_PendingCloth, state.PendingCloth);
+        swap(m_PendingPlacement, state.PendingPlacement);
+        swap(m_PendingPlacementParent, state.PendingPlacementParent);
+        swap(m_PendingPlacementPosition, state.PendingPlacementPosition);
+        swap(m_PendingSlotInstances, state.PendingSlotInstances);
+        swap(m_PendingVideoTargets, state.PendingVideoTargets);
+        swap(m_Drops, state.Drops);
+        swap(m_OutsideFiles, state.OutsideFiles);
+        swap(m_FilePlacements, state.FilePlacements);
+        swap(m_Viewport->Visibility(), state.Visibility);
+    }
+
+    bool EditorLayer::SwitchSceneTab(std::shared_ptr<SceneTabState> next)
+    {
+        if (next == m_EditingPrefab)
+            return true;
+        if (!FinishClothPaint())
+            return false;
+        auto& previous = m_EditingPrefab ? *m_EditingPrefab : m_Level;
+        auto& target   = next ? *next : m_Level;
+        if (m_PropertiesPanel.ConsumeDeferredEdit() || m_EditPending)
+            CommitSceneEdits();
+        m_TimelinePanel.StopPreview();
+        m_AudioPreview.Stop();
+        previous.VideoPlayer  = m_VideoPreview.ActivePlayer();
+        previous.VideoTime    = m_VideoPreview.Time();
+        previous.VideoPlaying = m_VideoPreview.IsPlaying();
+        m_VideoPreview.End();
+        m_PropertiesPanel.ClearPendingPicks();
+        m_SceneSettingsPanel.ResetScene();
+        if (PlayingHere())
+        {
+            m_ResumeLevel = m_Play.GetState() == ScenePlaySession::State::Playing;
+            m_Play.Pause();
+            if (m_GameInput.Owned)
+                ReleaseGameInput();
+        }
+        else
+            m_ActiveScene->SetAudioEngine(nullptr);
+        previous.Camera = m_ViewportPanel.GetCameraState();
+        previous.Selection.clear();
+        for (auto entity : m_HierarchyPanel.GetSelection())
+            previous.Selection.push_back(entity.GetUUID());
+        SwapSceneState(previous);
+        SwapSceneState(target);
+        m_EditingPrefab = std::move(next);
+        m_Viewport->SetScene(m_ActiveScene, {}, true);
+        ApplyPreviewLight();
+        BindScenePanels();
+        if (PlayingHere() && std::exchange(m_ResumeLevel, false))
+            m_Play.Play(*m_ActiveScene);
+        m_PropertiesPanel.SetPlaying(PlayingHere());
+        if (auto player = m_ActiveScene->GetEntityByUUID(target.VideoPlayer))
+        {
+            m_VideoPreview.Begin(*m_ActiveScene, player, target.VideoTime);
+            if (target.VideoPlaying)
+                m_VideoPreview.Play();
+        }
+        m_ViewportPanel.SetCameraState(target.Camera);
+        for (auto id : target.Selection)
+            m_HierarchyPanel.ToggleSelected(m_ActiveScene->GetEntityByUUID(id));
+        m_EditPending = false;
+        if (!PlayingHere() && m_AssetImports)
+            ResumePendingEdits();
+        return true;
     }
 
     std::variant<std::monostate, AssetError> EditorLayer::ActivateScene(Ref<Scene> scene, std::filesystem::path path)
@@ -1974,9 +2099,7 @@ namespace Kans
         if (saved)
             m_ViewportPanel.SetCameraState(*saved);
         m_Viewport->SetScene(m_ActiveScene, std::move(visibilityKey));
-        m_HierarchyPanel.SetScene(m_ActiveScene);
-        m_TimelinePanel.SyncScene();
-        m_ViewportPanel.SetContext(m_ActiveScene, m_Viewport.get());
+        BindScenePanels();
         m_CameraEntity       = {};
         m_SecondCameraEntity = {};
         m_ScenePath          = std::move(path);
@@ -2114,6 +2237,8 @@ namespace Kans
             Record(FinishOpenScene(std::move(scene), std::move(path)));
         };
         CommitSceneEdits();
+        if (m_EditingPrefab && !ShowLevel())
+            return;
         if (m_History.Version() != m_SceneOpenVersion || m_ViewportPanel.GetClothPaint().IsDirty())
             ConfirmDiscard("opening " + path.filename().u8string(), std::move(activate));
         else
@@ -2166,6 +2291,8 @@ namespace Kans
             return AssetError {AssetErrorCode::InvalidArgument, "Plugin content is read-only"};
         if (m_Play.IsActive())
             return AssetError {AssetErrorCode::InvalidArgument, "Stop play mode before saving the scene"};
+        if (m_EditingPrefab && !ShowLevel())
+            return AssetError {AssetErrorCode::InvalidArgument, "Finish editing the prefab first"};
         CommitSceneEdits();
         auto resolved = SceneFilePath(m_AssetImports.get(), path);
         if (const auto* error = std::get_if<AssetError>(&resolved))
@@ -2180,7 +2307,7 @@ namespace Kans
             if (!ec && stamp != m_SceneDiskTime)
                 return AssetError {AssetErrorCode::IoError, "Scene changed on disk. Open it again or use Save As."};
         }
-        auto saved    = SceneSerializer(m_ActiveScene).SerializeChecked(fullPath);
+        auto saved    = SceneSerializer(LevelScene()).SerializeChecked(fullPath);
         if (const auto* error = std::get_if<AssetError>(&saved))
             return *error;
         if (m_Autosave)
@@ -2201,7 +2328,7 @@ namespace Kans
             m_ViewState->RenameScene(sceneKey);
             SaveViewState();
         }
-        m_History.MarkSaved();
+        LevelHistory().MarkSaved();
         // The launcher shows the project with the view it was saved from.
         if (m_Viewport && m_Viewport->RequestSnapshot())
             m_ThumbnailPending = true;
@@ -2240,6 +2367,11 @@ namespace Kans
 
     void EditorLayer::SaveCurrentScene()
     {
+        if (auto* doc = CurrentPrefab(); m_EditingPrefab && doc)
+        {
+            doc->Save();
+            return;
+        }
         if (m_ScenePath.empty())
             m_SceneDialog = SceneDialog::Save;
         else
@@ -2511,6 +2643,8 @@ namespace Kans
                                                  if (current && current->Save())
                                                      return true;
                                                  window->Focus(file);
+                                                 if (window == &m_Prefabs && current)
+                                                     return false;
                                                  Record(AssetError {AssetErrorCode::IoError,
                                                                     "Could not save " + file.filename().u8string()});
                                                  return false;
@@ -2564,9 +2698,9 @@ namespace Kans
                 if (doc.Dirty() && !open.count(file))
                     draft(file, "Asset", [this](const auto& path) { return m_AssetTools.WorkingCopy(path, false); });
         }
-        if (panel.empty() && m_History.IsModified())
+        if (panel.empty() && LevelHistory().IsModified())
             documents.push_back({[this](AutosaveBatch& batch) {
-                                     batch.push_back({m_ScenePath, "Scene", [restore = m_History.EditedScene()] {
+                                     batch.push_back({m_ScenePath, "Scene", [restore = LevelHistory().EditedScene()] {
                                                           auto scene = CreateRef<Scene>();
                                                           restore(*scene);
                                                           return AutosaveText(SceneSerializer(scene).EncodeChecked());
@@ -2603,6 +2737,8 @@ namespace Kans
 
     void EditorLayer::ConfirmDiscard(std::string what, std::function<void()> action, bool allDocuments)
     {
+        if (m_EditingPrefab && !allDocuments && !ShowLevel())
+            return;
         // Play mode edits a copy; stopping restores the scene whose changes are at stake.
         if (m_Play.IsActive())
             StopPlay();
@@ -2668,9 +2804,17 @@ namespace Kans
         auto document = std::exchange(m_PromptDocument, {});
         if (choice == UnsavedChanges::Choice::Discard && document.Discard && !document.Discard())
             choice = UnsavedChanges::Choice::Cancel;
-        m_Unsaved.Resolve(choice, [this, &document] {
+        const bool saveLevel = std::exchange(m_SaveLevelAfterDocuments, false);
+        m_Unsaved.Resolve(choice, [this, &document, saveLevel] {
             if (document.Save)
-                return document.Save() ? UnsavedChanges::SaveResult::Saved : UnsavedChanges::SaveResult::Failed;
+            {
+                if (!document.Save())
+                    return UnsavedChanges::SaveResult::Failed;
+                if (!saveLevel)
+                    return UnsavedChanges::SaveResult::Saved;
+            }
+            if (m_EditingPrefab && !ShowLevel())
+                return UnsavedChanges::SaveResult::Failed;
             if (m_ScenePath.empty())
             {
                 // An untitled scene needs a name first; the action waits for that save.
@@ -3001,7 +3145,7 @@ namespace Kans
 
     void EditorLayer::CreateVideoTarget(Entity player, bool browserFolder)
     {
-        if (!m_ActiveScene || !player || !player.HasComponent<VideoPlayerComponent>() || m_Play.IsActive() || !m_Assets)
+        if (!m_ActiveScene || !player || !player.HasComponent<VideoPlayerComponent>() || PlayingHere() || !m_Assets)
             return;
         const auto& component = player.GetComponent<VideoPlayerComponent>();
         const auto  clip      = m_Assets->GetLoaded<VideoClipAsset>(component.Clip);
@@ -3035,7 +3179,7 @@ namespace Kans
 
     void EditorLayer::AssignPendingVideoTargets()
     {
-        if (!m_ActiveScene || m_Play.IsActive() || m_PendingVideoTargets.Empty())
+        if (!m_ActiveScene || PlayingHere() || m_PendingVideoTargets.Empty())
             return;
         // The assignment is one undoable step.
         if (m_PendingVideoTargets.Assign(

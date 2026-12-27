@@ -82,7 +82,7 @@ namespace Kans
 
     void EditorLayer::CreateRagdollFor(Entity character)
     {
-        if (!m_ActiveScene || !character || m_Play.IsActive())
+        if (!m_ActiveScene || !character || PlayingHere())
             return;
         const auto products = m_AssetImports ? m_AssetImports->GetRuntimeAssetRegistry()->GetAllProducts() :
                                                std::vector<ProductRecord> {};
@@ -152,7 +152,7 @@ namespace Kans
     {
         // Only while the scene is edited: Stop restores the scene as it was when Play started (StopPlay assigns
         // those that waited). The assignment is one undoable step.
-        const bool editing = !m_Play.IsActive();
+        const bool editing = !PlayingHere();
         if (m_PendingRagdolls.Assign(m_ActiveScene, editing,
                                      [this](const std::filesystem::path& file) { return FindPublished(file, AssetType::Ragdoll); }) &&
             editing && m_ActiveScene)

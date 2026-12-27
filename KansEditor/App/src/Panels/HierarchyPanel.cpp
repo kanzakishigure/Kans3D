@@ -128,7 +128,8 @@ namespace Kans
             {
                 if (m_Renaming == live.GetUUID())
                     m_Renaming = 0;
-                m_Scene->DestroyEntity(live);
+                if (live.GetUUID() != PrefabRoot)
+                    m_Scene->DestroyEntity(live);
             }
         m_Selection.Clear();
     }
@@ -137,7 +138,11 @@ namespace Kans
     {
         std::vector<UUID> copies;
         for (auto copy : m_Scene->DuplicateEntities(TopMostSelected()))
+        {
+            if (PrefabRoot && !m_Scene->GetParent(copy))
+                m_Scene->SetParent(copy, m_Scene->GetEntityByUUID(PrefabRoot), {}, false);
             copies.push_back(copy.GetUUID());
+        }
         // The duplicates become the selection, the last one primary.
         m_Selection.Clear();
         for (auto id : copies)
@@ -197,7 +202,9 @@ namespace Kans
         const std::string text = clipboard;
         // Next to the primary entity (as its siblings), or at the top level.
         const Entity primary = GetSelected();
-        const Entity parent  = primary ? m_Scene->GetParent(primary) : Entity {};
+        Entity parent = primary ? m_Scene->GetParent(primary) : Entity {};
+        if (!parent && PrefabRoot)
+            parent = m_Scene->GetEntityByUUID(PrefabRoot);
         auto         pasted  = SceneClipboard::Paste(*m_Scene, text, parent);
         if (auto* error = std::get_if<AssetError>(&pasted))
         {
@@ -727,9 +734,11 @@ namespace Kans
 
     void HierarchyPanel::Move(Entity entity, Entity target, DropPlace place)
     {
-        if (!target)
+        if (entity.GetUUID() == PrefabRoot)
+            return;
+        if (!target || target.GetUUID() == PrefabRoot)
         {
-            m_Scene->SetParent(entity, {}, {}, true);
+            m_Scene->SetParent(entity, m_Scene->GetEntityByUUID(PrefabRoot), {}, true);
             return;
         }
         if (place == DropPlace::Into)
@@ -825,7 +834,7 @@ namespace Kans
             CopySelection();
         if (ImGui::MenuItem(Label(ICON_FA_PASTE, "Paste").c_str(), "Ctrl+V", false, m_MenuCanPaste))
             Paste();
-        if (m_Scene->GetParent(entity) && !owned && single &&
+        if (!PrefabRoot && m_Scene->GetParent(entity) && !owned && single &&
             ImGui::MenuItem(Label(ICON_FA_ARROW_UP, "Move to Top Level").c_str()))
             m_Scene->SetParent(entity, {}, {}, true);
         ImGui::Separator();
@@ -863,6 +872,8 @@ namespace Kans
 
     Entity HierarchyPanel::Create(const char* name, Entity parent)
     {
+        if (!parent && PrefabRoot)
+            parent = m_Scene->GetEntityByUUID(PrefabRoot);
         Entity entity = m_Scene->CreateEntity(name);
         if (parent)
             m_Scene->SetParent(entity, parent, {}, false);

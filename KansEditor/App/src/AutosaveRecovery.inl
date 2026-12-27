@@ -73,6 +73,15 @@ namespace Kans
             bind(panel, std::move(draft));
             m_Panels.Open(id);
         };
+        if (kind == "Prefab")
+        {
+            auto doc = std::make_unique<PrefabDocument>(*this);
+            doc->File = file;
+            if (!doc->Load(&text))
+                throw std::runtime_error(m_SceneFileError);
+            m_Prefabs.Open(std::move(doc), AssetEditorHost::MainWindow);
+            return;
+        }
         if (kind == "Scene")
         {
             auto       scene = RecoveredValue(SceneSerializer::DeserializeNodeChecked(YAML::Load(text)));

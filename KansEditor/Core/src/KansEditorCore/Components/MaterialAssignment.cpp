@@ -75,7 +75,7 @@ namespace Kans
         std::vector<PrefabMaterialRow> rows;
         for (Entity part : scene.GetMeshEntities(root))
         {
-            if (!part.HasComponent<PrefabOwnedComponent>())
+            if (!part.HasComponent<MeshComponent>() || !part.HasComponent<PrefabOwnedComponent>())
                 continue;
             const auto& owned = part.GetComponent<PrefabOwnedComponent>();
             if (owned.Instance != root.GetUUID())

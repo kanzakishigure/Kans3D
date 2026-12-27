@@ -96,6 +96,7 @@ namespace Kans
         {
             m_MaterialThumbnail = std::move(provider);
         }
+        std::function<bool(const std::filesystem::path&)> BrokenPrefab;
         // "Create Material Instance" of a .material file.
         void SetCreateInstanceCallback(PathCallback callback) { m_CreateInstance = std::move(callback); }
         // "Create Ragdoll" of a model file (its skeleton).

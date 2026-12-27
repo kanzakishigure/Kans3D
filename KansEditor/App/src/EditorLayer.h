@@ -65,6 +65,7 @@
 #include "UI/ConsolePanel.h"
 #include "UI/EditorMenus.h"
 #include "UI/MajorTabs.h"
+#include "UI/EditorIcons.h"
 #include "UI/PanelManager.h"
 #include "UI/PlayWindow.h"
 #include "KansEditorCore/ViewportInput.h"
@@ -121,6 +122,9 @@ namespace Kans
 
         virtual void OnAttach() override;
         virtual void OnDetach() override;
+
+        bool OpenPrefab(Entity instance);
+        bool OpenPrefab(const std::filesystem::path& file);
 
         void         OnUpdate(Kans::TimeStep ts) override;
         void         OnEvent(Kans::Event& e) override;
@@ -452,6 +456,7 @@ namespace Kans
         template<typename Panel>
         void OpenPanelDocument(Panel& panel, const std::string& id, const std::filesystem::path& file);
         SavePrompt m_PromptDocument;
+        bool m_SaveLevelAfterDocuments = false;
         void DrawUnsavedPrompt();
         UnsavedChanges m_Unsaved;
         bool           m_UnsavedPromptRequested = false;
@@ -658,6 +663,74 @@ namespace Kans
             uint64_t Version;
         };
         std::optional<PendingView> m_PendingView;
+        // Only the visible scene occupies the editor's active fields. Inactive tabs park
+        // their state here, including asynchronous assignments keyed by entity ID.
+        struct SceneTabState
+        {
+            decltype(m_ActiveScene) ActiveScene {};
+            decltype(m_History) History {};
+            decltype(m_PendingView) PendingView {};
+            decltype(m_PendingAudio) PendingAudio {};
+            decltype(m_PendingCloth) PendingCloth {};
+            decltype(m_PendingPlacement) PendingPlacement {};
+            decltype(m_PendingPlacementParent) PendingPlacementParent {};
+            decltype(m_PendingPlacementPosition) PendingPlacementPosition {};
+            decltype(m_PendingSlotInstances) PendingSlotInstances {};
+            decltype(m_PendingVideoTargets) PendingVideoTargets {};
+            decltype(m_Drops) Drops {};
+            decltype(m_OutsideFiles) OutsideFiles {};
+            decltype(m_FilePlacements) FilePlacements {};
+            UUID Root = 0;
+            UUID VideoPlayer = 0;
+            double VideoTime = 0;
+            bool VideoPlaying = false;
+            bool PreviewLight = true;
+            EditorViewCamera Camera;
+            std::vector<UUID> Selection;
+            EditorVisibilityStore Visibility;
+        };
+        SceneTabState m_Level;
+        std::shared_ptr<SceneTabState> m_EditingPrefab;
+        void SwapSceneState(SceneTabState& state);
+        bool SwitchSceneTab(std::shared_ptr<SceneTabState> next);
+        void BindScenePanels();
+        SceneHistory& LevelHistory() { return m_EditingPrefab ? m_Level.History : m_History; }
+        const Ref<Scene>& LevelScene() const { return m_EditingPrefab ? m_Level.ActiveScene : m_ActiveScene; }
+        struct PrefabDocument final : AssetEditorDocument
+        {
+            explicit PrefabDocument(EditorLayer& owner) : Owner(owner) {}
+            EditorLayer& Owner;
+            std::filesystem::path File;
+            std::shared_ptr<SceneTabState> State;
+            std::string Disk;
+            std::weak_ptr<Scene> Context;
+            UUID Instance = 0;
+            bool ShowScene = false;
+            void SubmitContext();
+            const std::filesystem::path& GetFile() const override { return File; }
+            void SetFile(const std::filesystem::path& file) override { File = file; }
+            bool Active() const { return State == Owner.m_EditingPrefab; }
+            SceneHistory& History() const { return Active() ? Owner.m_History : State->History; }
+            Ref<Scene> World() const { return Active() ? Owner.m_ActiveScene : State->ActiveScene; }
+            bool IsDirty() const override { return History().IsModified(); }
+            bool CanUndo() const override { return History().CanUndo(); }
+            bool CanRedo() const override { return History().CanRedo(); }
+            void Undo() override { History().Undo(*World()); }
+            void Redo() override { History().Redo(*World()); }
+            void DrawPanel(const std::string&) override {}
+            bool Load(const std::string* recovered = nullptr);
+            bool Save() override;
+            void Revert() override { Load(); }
+            AutosaveSource CaptureAutosave() override;
+        };
+        AssetEditorWindow m_Prefabs {{"Prefab", "Prefab", ICON_FA_CUBES, {}}};
+        PrefabDocument* CurrentPrefab() const;
+        void SyncSceneTab();
+        void ApplyPreviewLight();
+        bool AcceptPrefab(const std::filesystem::path& file);
+        bool m_ResumeLevel = false;
+        bool ShowLevel();
+        bool PlayingHere() const { return !m_EditingPrefab && m_Play.IsActive(); }
         void UpdateFirstView();
         bool CanAlign(bool moveEntity);
         void AlignSelection(bool moveEntity);

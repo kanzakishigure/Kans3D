@@ -57,6 +57,7 @@ namespace Kans
         float       UnderShare = 0.5f;
         // Add a new tab to an existing layout only on its first load.
         std::string DockBeside;
+        std::function<bool()> Available;
     };
 
     // Owns the editor's dockable windows. Each panel registers a function that

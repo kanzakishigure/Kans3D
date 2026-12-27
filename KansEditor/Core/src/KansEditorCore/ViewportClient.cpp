@@ -30,15 +30,16 @@ namespace Kans
         RenderHardware::WaitForShutdown(*m_Renderer->GetDevice());
     }
 
-    void ViewportClient::SetScene(Ref<Scene> scene, std::string visibilityKey)
+    void ViewportClient::SetScene(Ref<Scene> scene, std::string visibilityKey, bool resumeTab)
     {
         if (scene != m_Scene)
         {
+            m_Surroundings.clear();
             m_OpeningScene = false;
             if (m_Assets)
                 m_Assets->SetAsyncMaterialPipelines(false);
         }
-        if (m_Scene && scene && scene != m_Scene)
+        if (!resumeTab && m_Scene && scene && scene != m_Scene)
         {
             const auto& previous         = m_Scene->GetRenderWorld();
             auto&       world            = scene->GetRenderWorld();
@@ -46,7 +47,7 @@ namespace Kans
             world.EnvironmentPath        = previous.EnvironmentPath;
             world.EnvironmentRoot        = previous.EnvironmentRoot;
         }
-        if (scene && (scene != m_Scene || !visibilityKey.empty()))
+        if (!resumeTab && scene && (scene != m_Scene || !visibilityKey.empty()))
             m_Visibility.Load(*scene, std::move(visibilityKey));
         if (!scene)
             m_Visibility.Unload();
@@ -263,7 +264,10 @@ namespace Kans
             m_LastEditorHighlights = view.Highlights;
         view.Preview             = std::move(m_Preview);
         if (editorFeatures)
+        {
             view.Gizmo = std::move(m_Gizmo);
+            view.Draws = std::move(m_Surroundings);
+        }
         m_Gizmo.clear();
         m_Highlights             = {};
         m_Preview.reset();

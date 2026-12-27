@@ -143,7 +143,7 @@ namespace Game
         };
         m_PropertiesPanel.ScriptClasses = [] { return ScriptEngine::GetEntityClasses(true); };
         m_PropertiesPanel.AddScript     = [this, selected](const auto& name) {
-            ScriptTools::Attach(*m_ActiveScene, m_History, selected(), name, m_Play.IsActive());
+            ScriptTools::Attach(*m_ActiveScene, m_History, selected(), name, PlayingHere());
         };
         m_PropertiesPanel.NewScript = [this, selected, create](const auto& name, uint64_t slot) {
             std::string qualified;
@@ -170,12 +170,12 @@ namespace Game
                                     if (entry.InstanceID == slot)
                                         ScriptTools::ChangeClass(entry, qualified);
                             });
-                            if (!m_Play.IsActive())
+                            if (!PlayingHere())
                                 m_History.Record(*m_ActiveScene);
                         }
                     }
                     else
-                        ScriptTools::Attach(*m_ActiveScene, m_History, ids, qualified, m_Play.IsActive());
+                        ScriptTools::Attach(*m_ActiveScene, m_History, ids, qualified, PlayingHere());
                     return true;
                 });
             }
@@ -205,7 +205,7 @@ namespace Game
             if (!std::filesystem::equivalent(path, source.File, ec) ||
                 std::find(classes.begin(), classes.end(), source.Name) == classes.end())
                 continue;
-            ScriptTools::Attach(*m_ActiveScene, m_History, ids, source.Name, m_Play.IsActive());
+            ScriptTools::Attach(*m_ActiveScene, m_History, ids, source.Name, PlayingHere());
             return;
         }
         CORE_WARN("No compiled script in {}", path.u8string());
@@ -420,11 +420,11 @@ namespace Game
         try
         {
             if (m_TestReport.empty() && m_TestError.empty())
-                m_TestReport = SceneOperations::RunTests(*m_ActiveScene, m_ProjectConfig.RootDirectory,
+                m_TestReport = SceneOperations::RunTests(*LevelScene(), m_ProjectConfig.RootDirectory,
                                                          m_ScenePath, {{"list", true}}).dump();
             if (ImGui::Button("Run all"))
             {
-                m_TestStep = SceneOperations::BeginTests(*m_ActiveScene, m_ProjectConfig.RootDirectory, m_ScenePath, Json::object());
+                m_TestStep = SceneOperations::BeginTests(*LevelScene(), m_ProjectConfig.RootDirectory, m_ScenePath, Json::object());
                 m_TestError.clear();
             }
 
@@ -457,7 +457,7 @@ namespace Game
                 }
                 if (!selected.empty())
                 {
-                    m_TestStep = SceneOperations::BeginTests(*m_ActiveScene, m_ProjectConfig.RootDirectory,
+                    m_TestStep = SceneOperations::BeginTests(*LevelScene(), m_ProjectConfig.RootDirectory,
                                                              m_ScenePath, {{"filter", selected}, {"exact", true}});
                     m_TestError.clear();
                 }

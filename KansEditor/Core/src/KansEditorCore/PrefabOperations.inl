@@ -305,14 +305,15 @@ AssetID PublishPrefab(Scene&                            scene,
                       const AssetDocuments&             documents,
                       const AssetPath&                  path,
                       const std::optional<std::string>& previous,
-                      const std::string&                text)
+                      const std::string&                text,
+                      bool                              restoring = false)
 {
     auto& imports = *documents.Imports;
     auto  file    = imports.ResolveSourcePath(path);
     Require(path.IsValid() && file.extension() == ".prefab" && !imports.IsReadOnly(file),
             "Choose a writable .prefab in the project");
     Require(fs::is_directory(file.parent_path()), "Choose an existing asset folder");
-    if (!previous)
+    if (!previous && !restoring)
     {
         auto sidecar = file;
         sidecar += ".kmeta";

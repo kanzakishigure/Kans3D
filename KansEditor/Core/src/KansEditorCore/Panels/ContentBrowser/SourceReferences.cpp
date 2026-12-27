@@ -146,8 +146,13 @@ namespace Kans::Browser
         {
             Paths              models;
             std::set<fs::path> libraries;
+            bool               needsInputs = false;
             auto               collect = [&](const fs::path& file) {
-                if (KindOf(file, false) == AssetKind::Model && fs::is_regular_file(file))
+                const auto kind = KindOf(file, false);
+                if ((kind == AssetKind::Texture || kind == AssetKind::Other || !importers.Supports(file)) &&
+                    fs::is_regular_file(file))
+                    needsInputs = true;
+                if (kind == AssetKind::Model && fs::is_regular_file(file))
                     models.push_back(fs::absolute(file).lexically_normal());
                 else if (Lowercase(file.extension().u8string()) == ".mtl")
                     libraries.insert(fs::absolute(file).lexically_normal());
@@ -169,6 +174,10 @@ namespace Kans::Browser
                             collect(it->path());
                     }
             }
+            // Only other dropped files need classifying as model inputs. The importer
+            // will read a standalone model after it has been copied.
+            if (!needsInputs)
+                return {};
             for (size_t index = 0; index < models.size(); ++index)
             {
                 const auto          file = models[index];

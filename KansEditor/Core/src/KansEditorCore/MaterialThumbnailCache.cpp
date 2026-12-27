@@ -1,4 +1,8 @@
 #include "KansEditorCore/MaterialThumbnailCache.h"
+#include "KansEditorCore/ViewportClient.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
+#include "Kans3D/Scene/Entity.h"
+#include "Kans3D/Renderer/RenderWorld.h"
 #include <stb_image.h>
 #include <algorithm>
 #include <condition_variable>
@@ -211,6 +215,7 @@ namespace Kans
             uint32_t           Size = 0, Wanted = Card, Probed = 0;
             uint32_t           RetryDelay = 0;
             bool               Visible    = false;
+            bool               Prefab = false, Empty = false, Broken = false;
             std::future<Image> Loading;
         };
     } // namespace
@@ -224,6 +229,10 @@ namespace Kans
         std::deque<Entry*>                    Preload, Visible;
         bool                                  Prune = false;
         Disk                                  Files;
+        Scope<ViewportClient>                 Client;
+        EditorCamera                          Camera;
+        AssetID                               Pending;
+        bool                                  AllowPrefab = true;
 
         void Advance(Entry& entry, int& budget, int& uploads, const Render& render)
         {
@@ -256,15 +265,24 @@ namespace Kans
                     --entry.RetryDelay;
                     return;
                 }
-                if (!budget)
+                if (!budget || (entry.Prefab && (!AllowPrefab || (Pending.IsValid() && Pending != entry.ID))))
                     return;
+                if (entry.Prefab)
+                    AllowPrefab = false;
                 --budget;
                 ++Counts.Renders;
                 image = {entry.Wanted, render(entry.ID, entry.Wanted)};
+                if (entry.Empty || entry.Broken)
+                {
+                    entry.Texture.reset();
+                    entry.CardTexture.reset();
+                    entry.Size = Detail;
+                    return;
+                }
                 if (image.Pixels.size() != size_t(image.Size) * image.Size * 4)
                 {
                     // Waiting on asset publication must not monopolize the budget.
-                    entry.RetryDelay = 2;
+                    entry.RetryDelay = entry.Prefab ? 0 : 2;
                     return;
                 }
                 ++Counts.DiskRequests;
@@ -318,6 +336,7 @@ namespace Kans
                 state.Paths.emplace(choice.SourcePath, choice.ID);
             auto& entry     = state.Entries[choice.ID];
             entry.ID        = choice.ID;
+            entry.Prefab    = choice.Type == AssetType::Prefab;
             entry.Directory = state.Root / ThumbnailDigest(choice.ID.ToString());
             entry.Version   = Version(registry, choice.ID, target);
             auto old        = previous.find(choice.ID);
@@ -331,6 +350,7 @@ namespace Kans
             if (entry.Size < entry.Wanted && choice.Type == AssetType::Material)
                 state.Preload.push_back(&entry);
         }
+        state.Pending = {};
         state.Prune = true;
     }
 
@@ -369,10 +389,17 @@ namespace Kans
         return bucket == Card && entry.CardTexture ? entry.CardTexture : entry.Texture;
     }
 
-    void MaterialThumbnailCache::Update(bool settled, const Render& render)
+    void MaterialThumbnailCache::Update(bool settled, const Render& render, bool allowPrefabs)
     {
         auto& state  = *m_State;
         int   budget = RenderBudget, uploads = 4;
+        state.AllowPrefab = allowPrefabs;
+        if (state.Pending.IsValid())
+        {
+            auto item = state.Entries.find(state.Pending);
+            if (item == state.Entries.end() || !item->second.Visible)
+                state.Pending = {};
+        }
         for (auto entry : state.Visible)
             state.Advance(*entry, budget, uploads, render);
         if (settled && state.Prune)
@@ -411,6 +438,83 @@ namespace Kans
             entry->Visible = false;
         }
         state.Visible.clear();
+    }
+
+    bool MaterialThumbnailCache::Broken(const fs::path& file) const
+    {
+        auto path = m_State->Paths.find(file);
+        if (path == m_State->Paths.end())
+            return false;
+        auto entry = m_State->Entries.find(path->second);
+        return entry != m_State->Entries.end() && entry->second.Broken;
+    }
+
+    std::vector<uint8_t> MaterialThumbnailCache::RenderPrefab(AssetManager& assets, AssetID id, uint32_t size)
+    {
+        auto& state  = *m_State;
+        auto& client = state.Client;
+        auto  fail   = [&](const std::string& reason) {
+            state.Pending = {};
+            auto& entry   = state.Entries.at(id);
+            entry.Empty   = reason.empty();
+            entry.Broken  = !entry.Empty;
+            if (entry.Broken && Log::GetCoreLogger())
+                CORE_WARN("Prefab thumbnail {}: {}", id.ToString(), reason);
+            return std::vector<uint8_t> {};
+        };
+        if (state.Pending != id)
+        {
+            if (client && client->HasPendingSnapshot() && !client->PollSnapshot())
+                return {};
+            auto scene = CreateRef<Scene>();
+            scene->SetPrefabAssetManager(&assets);
+            scene->GetRenderWorld().SetAssetManager(&assets);
+            auto result = InstantiatePrefabChecked(*scene, id, 0);
+            if (auto error = std::get_if<AssetError>(&result))
+                return fail(error->Message);
+            scene->UpdateBounds();
+            const auto bounds = scene->GetWorldBounds(std::get<Entity>(result));
+            if (!bounds.IsValid() || scene->GetMeshEntities().empty())
+                return fail({});
+            if (!client)
+            {
+                client = CreateScope<ViewportClient>();
+                client->SetAssetManager(&assets);
+                GridSettings grid;
+                grid.Enabled = false;
+                client->SetGrid(grid);
+                client->UseProjectSpotShadows = false;
+                client->SetQuality(ScalabilityTier::Low);
+            }
+            DirLight sun;
+            sun.Color     = glm::vec3(1);
+            sun.Intensity = 3;
+            sun.Dirction  = glm::normalize(glm::vec3(-0.6f, -1.f, -0.45f));
+            scene->GetRenderWorld().SetProceduralLights({}, sun);
+            scene->GetRenderWorld().Environment.emplace().Map.clear();
+            client->SetScene(scene, {}, true);
+            client->Resize({size, size});
+            state.Camera.SetViewportSize(size, size);
+            state.Camera.SetRotation(0.65f, -0.35f);
+            state.Camera.Focus(bounds.Center(), bounds.Radius());
+            state.Pending = id;
+        }
+        if (client->HasPendingSnapshot())
+        {
+            auto shot = client->PollSnapshot();
+            if (!shot)
+                return {};
+            state.Pending = {};
+            if (shot->Width == size && shot->Height == size)
+                return std::move(shot->Pixels);
+            return {};
+        }
+        client->RenderEditor(state.Camera, "Prefab thumbnail");
+        if (!client->GetRenderError().Message().empty())
+            return fail(client->GetRenderError().Message());
+        if (!client->IsWaitingForAssets() && !client->RequestSnapshot())
+            return fail("Cannot read the preview image");
+        return {};
     }
 
     MaterialThumbnailCache::Statistics MaterialThumbnailCache::Stats() const { return m_State->Counts; }

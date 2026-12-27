@@ -3916,6 +3916,8 @@ namespace Kans
             {
                 StopPreview();
                 auto entity = GetScene()->CreateEntity(m_File.stem().u8string());
+                if (m_Hierarchy.PrefabRoot)
+                    GetScene()->SetParent(entity, GetScene()->GetEntityByUUID(m_Hierarchy.PrefabRoot), {}, false);
                 entity.AddComponent<TimelinePlayerComponent>().Timeline = m_Asset;
                 m_Owner                                                 = entity.GetUUID();
                 m_Hierarchy.SetSelected(entity);

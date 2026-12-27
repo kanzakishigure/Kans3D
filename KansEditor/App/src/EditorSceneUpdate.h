@@ -16,7 +16,7 @@ namespace Kans
         void Update(ScenePlaySession& play, Scene& scene, TimeStep ts)
         {
             m_PreviewStep.reset();
-            if (play.IsActive())
+            if (play.IsActive() && play.ActiveScene() == &scene)
                 play.Update(scene, ts);
             else
             {

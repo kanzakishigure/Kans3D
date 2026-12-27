@@ -33,6 +33,7 @@ namespace Kans
         using FileDrop = std::function<void(const std::filesystem::path& file, Entity parent)>;
 
         void   SetScene(Ref<Scene> scene);
+        UUID PrefabRoot = 0;
         Scene* GetScene() const { return m_Scene.get(); }
         // The primary selected entity (what Properties and the gizmo follow), or a null
         // Entity (also after it was deleted).

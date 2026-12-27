@@ -80,6 +80,7 @@ namespace Kans
         auto settings =
             spec(PanelID::SceneSettings, "Scene Settings", ICON_FA_GLOBE, PanelCategory::Scene, PanelDock::Right, true);
         settings.DockBeside = PanelID::Properties;
+        settings.Available  = [this] { return !m_EditingPrefab; };
         m_Panels.Register(settings,
                           [this] { m_SceneSettingsPanel.Draw(m_ContentBrowserPanel.GetAssetListingGeneration()); });
         m_PropertiesPanel.OpenSceneSettings =
@@ -102,6 +103,8 @@ namespace Kans
         m_Panels.Register(console, [this] { m_Console.Draw(); });
         // The asset editors' status bars have the same drawers. Their documents open in their own windows or as major
         // tabs of the main window (Editor Preferences > General > Asset editor open location).
+        m_MajorTabs.AddEditor(m_Prefabs);
+        m_MajorTabs.UseScenePanels(m_Prefabs);
         BindAssetEditor(m_MaterialEditor.Window(), browser, console);
         BindAssetEditor(m_UIDesigner.Window(), browser, console);
         BindAssetEditor(m_UIDesigner.Styles(), browser, console);
@@ -172,7 +175,7 @@ namespace Kans
         };
         m_TimelinePanel.SetProgress(&m_Progress);
         m_TimelinePanel.SetViewThroughCamera([this](bool show) { m_ViewportPanel.SetPreviewSceneCamera(show); });
-        m_TimelinePanel.SetPlayModeQuery([this] { return m_Play.IsActive(); }); // Follows the running player.
+        m_TimelinePanel.SetPlayModeQuery([this] { return PlayingHere(); }); // Follows the running player.
         m_TimelinePanel.SetTakeTransport([this](bool play) { play ? StartPlay() : StopPlay(); });
         m_AudioEvents.SetPlayModeQuery([this] { return m_Play.IsActive(); }); // No audition in Play.
         m_MusicSetPanel.SetPlayModeQuery([this] { return m_Play.IsActive(); });
@@ -280,7 +283,7 @@ namespace Kans
         return false;
     }
 
-    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window(), &m_UIDesigner.Styles(), &m_UIDesigner.Tables(), &m_VfxModules.Window(), &m_VfxSystems.Window(), &m_Ragdolls.Window(), &m_AudioEvents.Window(), &m_Controllers.Window()}; }
+    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window(), &m_UIDesigner.Styles(), &m_UIDesigner.Tables(), &m_VfxModules.Window(), &m_VfxSystems.Window(), &m_Ragdolls.Window(), &m_AudioEvents.Window(), &m_Controllers.Window(), &m_Prefabs}; }
 
     void EditorLayer::BindAssetEditor(AssetEditorWindow& editor, const PanelSpec& browser, const PanelSpec& console)
     {
@@ -331,14 +334,15 @@ namespace Kans
             DrawStartupSplash();
             return;
         }
-        if (m_Play.IsActive())
+        if (PlayingHere())
             ScriptInput::EditorCursor(ImGui::IsKeyPressed(ImGuiKey_Escape, false));
         PollProjectThumbnail();
         // The major tabs follow the opened and closed asset documents; Play shows the scene.
         m_MajorTabs.SetScene({m_ScenePath.empty() ? std::string("Untitled scene") : m_ScenePath.stem().u8string(),
-                              m_History.IsModified(), m_ScenePath.empty() ? std::string("Not saved yet") : m_ScenePath.u8string()});
+                              LevelHistory().IsModified(), m_ScenePath.empty() ? std::string("Not saved yet") : m_ScenePath.u8string()});
         m_MajorTabs.Update(m_Play.IsActive());
-        if (!m_Play.IsActive() && m_MajorTabs.SceneActive())
+        SyncSceneTab();
+        if (!PlayingHere() && m_MajorTabs.SceneActive())
             m_ActiveScene->PreviewVideoPlayers(m_TimelinePanel.VideoClockOwner(), m_TimelinePanel.Playhead(),
                                                m_VideoPreview.ActivePlayer());
         m_SceneUpdate.Preview(m_MajorTabs, *m_ActiveScene, m_VideoPreview, m_ViewportPanel.GetCamera().GetPosition());
@@ -377,9 +381,9 @@ namespace Kans
         // A Play window that Play no longer needs (stopped, or an error ended it) closes.
         if (m_PlayWindow.IsOpen() && !m_Play.IsActive())
             ClosePlayWindow();
-        m_ViewportPanel.SetPlaying(m_Play.IsActive());
+        m_ViewportPanel.SetPlaying(PlayingHere());
         const auto* playViewport = m_PlayWindow.GetViewport();
-        m_ViewportPanel.SetGameInOwnWindow(m_PlayWindow.IsOpen(),
+        m_ViewportPanel.SetGameInOwnWindow(PlayingHere() && m_PlayWindow.IsOpen(),
             playViewport && !(playViewport->Flags & ImGuiViewportFlags_IsMinimized));
         PrepareViewportInput();
         m_ViewportPanel.SetGridLook(m_Preferences.Get().Grid);
@@ -395,11 +399,15 @@ namespace Kans
         // The scene's panels (none in its layout while an asset tab shows: the viewport does not render), or the asset
         // tab's.
         auto* previousFocus = GImGui->NavWindow;
+        if (auto* doc = CurrentPrefab())
+            doc->SubmitContext();
         m_MajorTabs.DrawPanels(m_Panels, dockspace);
         RevealFocusedPanel(m_Panels, previousFocus);
         m_ContentBrowserPanel.DrawDragTooltip();
-        DrawPlayWindow();
+        if (!m_EditingPrefab)
+            DrawPlayWindow();
         DrawProjectBrowser();
+        m_Prefabs.Draw();
         m_MaterialEditor.Draw();
         m_UIDesigner.Draw();
         m_VfxModules.Draw();
@@ -408,13 +416,13 @@ namespace Kans
         m_AudioEvents.Draw();
         m_Controllers.Window().Draw();
         // The camera and View menu as this frame left them; written a second after they settle.
-        if (m_ViewState && !OffscreenSession::Current)
+        if (!m_EditingPrefab && m_ViewState && !OffscreenSession::Current)
             m_ViewState->Track(m_ViewportPanel.GetCameraState(),
                                m_ViewportPanel.GetViewOptions(),
                                m_Play.IsActive(),
                                ImGui::GetTime(),
                                &m_TimelinePanel.Recorder);
-        if (m_Play.IsActive() && m_Viewport)
+        if (PlayingHere() && m_Viewport)
             m_Play.RecordRender(m_Viewport->GetLastResult().FrameStats);
         // The Profiler records every frame while it is open (Edit and Play), even behind another tab,
         // after the panels drew: the viewport renders this frame inside its panel.
@@ -500,7 +508,7 @@ namespace Kans
 
     void EditorLayer::PrepareViewportInput()
     {
-        const bool docked = m_Play.IsActive() && !m_Play.IsSimulating() && !m_PlayWindow.IsOpen();
+        const bool docked = PlayingHere() && !m_Play.IsSimulating() && !m_PlayWindow.IsOpen();
         const bool running = docked && m_Play.GetState() == ScenePlaySession::State::Playing;
         if (running && m_FocusGame && m_ViewportPanel.ShowsSceneCamera())
             m_Panels.Open(PanelID::Viewport, true);
@@ -517,7 +525,7 @@ namespace Kans
             prompt |= editor->IsAsking();
         const bool owned = m_GameInput.Owned;
         const bool click = m_ViewportPanel.GameClicked();
-        m_GameInput.Update({m_Play.IsActive(), m_Play.IsSimulating(), m_PlayWindow.IsOpen(),
+        m_GameInput.Update({PlayingHere(), m_Play.IsSimulating(), m_PlayWindow.IsOpen(),
                             m_ViewportPanel.ShowsSceneCamera(), m_Play.GetState() == ScenePlaySession::State::Paused,
                             active && m_MajorTabs.SceneActive() && m_ViewportPanel.GameFocused(),
                             ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup), prompt,
@@ -717,7 +725,7 @@ namespace Kans
 
     void EditorLayer::CommitSceneEdits()
     {
-        if (!m_ActiveScene || m_Play.IsActive())
+        if (!m_ActiveScene || PlayingHere())
             return;
         m_TimelinePanel.StopPreview();
         // An active property drag may have changed the scene without releasing a key or button.
@@ -731,7 +739,7 @@ namespace Kans
         if (!m_ActiveScene)
             return;
         // Changes made while playing are discarded on stop, not recorded.
-        if (m_Play.IsActive())
+        if (PlayingHere())
         {
             m_EditPending = false;
             return;
@@ -775,7 +783,7 @@ namespace Kans
 
     void EditorLayer::UndoScene(int steps, bool routed)
     {
-        if (!m_ActiveScene || m_Play.IsActive())
+        if (!m_ActiveScene || PlayingHere())
             return;
         CommitSceneEdits();
         // With a VFX asset edited in the viewport, the newer of its step and the scene's goes first.
@@ -793,7 +801,7 @@ namespace Kans
 
     void EditorLayer::RedoScene(int steps, bool routed)
     {
-        if (!m_ActiveScene || m_Play.IsActive())
+        if (!m_ActiveScene || PlayingHere())
             return;
         CommitSceneEdits();
         auto* asset = routed ? ViewportVfxDocument() : nullptr;
@@ -848,7 +856,7 @@ namespace Kans
         commands.NewScene    = [this] { ConfirmDiscard("creating a new scene", [this] { Record(NewScene()); }); };
         commands.OpenScene   = [this] { ConfirmDiscard("opening another scene", [this] { m_SceneDialog = SceneDialog::Open; }); };
         commands.SaveScene   = [this] { SaveCurrentScene(); };
-        commands.SaveSceneAs = [this] { m_SceneDialog = SceneDialog::Save; };
+        commands.SaveSceneAs = [this] { if (!m_EditingPrefab) m_SceneDialog = SceneDialog::Save; };
         commands.UndoScene   = [this] { if (m_TimelinePanel.IsAutoKeying()) m_TimelinePanel.Undo(); else UndoScene(); };
         commands.RedoScene   = [this] { if (m_TimelinePanel.IsAutoKeying()) m_TimelinePanel.Redo(); else RedoScene(); };
         commands.StartPlay   = [this] { StartPlay(); };
@@ -862,8 +870,18 @@ namespace Kans
 
     // ------------------------------------------------------------------ play mode
 
+    bool EditorLayer::ShowLevel()
+    {
+        if (!SwitchSceneTab({}))
+            return false;
+        m_MajorTabs.ActivateScene();
+        return true;
+    }
+
     void EditorLayer::StartPlay()
     {
+        if (m_EditingPrefab && !ShowLevel())
+            return;
         if (m_TestStep)
         {
             m_SceneFileError = "Finish or cancel tests before playing";
@@ -888,6 +906,8 @@ namespace Kans
 
     void EditorLayer::BeginPlay()
     {
+        if (m_EditingPrefab && !ShowLevel())
+            return;
         if (!m_Play.IsActive() && !FinishClothPaint())
             return;
         m_TimelinePanel.StopPreview();
@@ -1092,6 +1112,8 @@ namespace Kans
 
     void EditorLayer::StartSimulate()
     {
+        if (m_EditingPrefab && !ShowLevel())
+            return;
         if (m_TestStep)
         {
             m_SceneFileError = "Finish or cancel tests before simulation";
@@ -1104,6 +1126,8 @@ namespace Kans
 
     void EditorLayer::BeginSimulate()
     {
+        if (m_EditingPrefab && !ShowLevel())
+            return;
         if (!FinishClothPaint())
             return;
         m_TimelinePanel.StopPreview();
@@ -1124,6 +1148,8 @@ namespace Kans
 
     void EditorLayer::StopPlay()
     {
+        if (m_EditingPrefab && !ShowLevel())
+            return;
         if (!m_ActiveScene || !m_Play.IsActive())
             return;
         m_TimelinePanel.EndTake("Play stopped.");
@@ -1136,7 +1162,7 @@ namespace Kans
         m_Play.Stop(*m_ActiveScene);
         m_HierarchyPanel.SetSelected(selected ? m_ActiveScene->GetEntityByUUID(selected) : Entity {});
         AssignPendingRagdolls(); // Ragdolls published during Play, given in the restored scene.
-        m_Controllers.Assign(m_ActiveScene, !m_Play.IsActive(), m_History);
+        m_Controllers.Assign(m_ActiveScene, !PlayingHere(), m_History);
         ResumePendingEdits();
     }
 
@@ -1158,6 +1184,12 @@ namespace Kans
 
     void EditorLayer::TogglePause()
     {
+        // The transport shows the level's paused state while a prefab is open.
+        // Let the requested command decide whether to resume it.
+        if (m_EditingPrefab)
+            m_ResumeLevel = false;
+        if (m_EditingPrefab && !ShowLevel())
+            return;
         if (!m_ActiveScene || !m_Play.IsActive())
             return;
         if (m_Play.GetState() == ScenePlaySession::State::Paused)
@@ -1192,7 +1224,9 @@ namespace Kans
                 TogglePause();
                 break;
             case Widgets::Transport::Step:
-                m_Play.Step();
+                m_ResumeLevel = false;
+                if (ShowLevel())
+                    m_Play.Step();
                 break;
             case Widgets::Transport::None:
                 break;
@@ -1309,7 +1343,16 @@ namespace Kans
                     ConfirmDiscard("opening another scene", [this] { m_SceneDialog = SceneDialog::Open; });
                 break;
             case Item::SaveScene:
-                if (DrawItem(entry, false, !m_Play.IsActive()))
+                if (auto* prefab = CurrentPrefab())
+                {
+                    if (ImGui::MenuItem("Save Prefab", "Ctrl+S"))
+                        prefab->Save();
+                    if (ImGui::MenuItem("Save All Prefabs"))
+                        m_Prefabs.SaveAll();
+                    if (ImGui::MenuItem("Revert Prefab"))
+                        prefab->Revert();
+                }
+                else if (DrawItem(entry, false, !m_Play.IsActive()))
                     SaveCurrentScene();
                 break;
             case Item::BakeReflectionProbes:
@@ -1322,7 +1365,7 @@ namespace Kans
                 }
                 break;
             case Item::SaveSceneAs:
-                if (DrawItem(entry, false, !m_Play.IsActive()))
+                if (!m_EditingPrefab && DrawItem(entry, false, !m_Play.IsActive()))
                     m_SceneDialog = SceneDialog::Save;
                 break;
             case Item::RecoverAutosave:
@@ -1352,7 +1395,7 @@ namespace Kans
                 const auto* asset = ViewportVfxDocument();
                 const auto  next  = UndoRouting::Describe(m_History, asset, redo);
                 const auto  label = next.empty() ? std::string(entry.Label) : std::string(entry.Label) + " " + next;
-                if (Widgets::IconMenuItem(entry.Icon, label.c_str(), entry.Shortcut, false, !next.empty() && !m_Play.IsActive()))
+                if (Widgets::IconMenuItem(entry.Icon, label.c_str(), entry.Shortcut, false, !next.empty() && !PlayingHere()))
                     redo ? RedoScene() : UndoScene();
                 break;
             }
@@ -1361,7 +1404,7 @@ namespace Kans
                 // Jump several steps at once.
                 const auto undo = m_History.UndoLabels();
                 const auto redo = m_History.RedoLabels();
-                if (Widgets::BeginIconMenu(entry.Icon, entry.Label, (!undo.empty() || !redo.empty()) && !m_Play.IsActive()))
+                if (Widgets::BeginIconMenu(entry.Icon, entry.Label, (!undo.empty() || !redo.empty()) && !PlayingHere()))
                 {
                     for (size_t i = redo.size(); i-- > 0;)
                     {
@@ -1514,7 +1557,9 @@ namespace Kans
         float        x       = ImGui::GetCursorScreenPos().x + EditorTheme::Px(EditorTheme::Space3);
 
         const bool        custom    = m_Titlebar.IsCustom();
-        const std::string sceneName = (m_ScenePath.empty() ? std::string("Untitled scene") : m_ScenePath.filename().u8string()) +
+        const auto* prefab = CurrentPrefab();
+        const auto& path = prefab ? prefab->File : m_ScenePath;
+        const std::string sceneName = (path.empty() ? std::string("Untitled scene") : path.filename().u8string()) +
                                       (m_History.IsModified() ? "  " ICON_FA_CIRCLE : "");
         // The Scene tab names the scene; with the titlebar the project is named at the band's right end (the project
         // commands are in File).
@@ -1536,7 +1581,22 @@ namespace Kans
         const float toolsLeft = x;
         if (m_MajorTabs.SceneActive())
             x = Widgets::Pill({x, y}, [&] {
-                if (ToolButton("##SaveScene", ICON_FA_FLOPPY_DISK, "Save scene (Ctrl+S)", false, !m_Play.IsActive()))
+                if (m_EditingPrefab)
+                {
+                    if (auto* doc = CurrentPrefab(); doc && !doc->Context.expired())
+                    {
+                        if (ToolButton("##ShowScene", ICON_FA_GLOBE, "Show scene", doc->ShowScene))
+                            doc->ShowScene = !doc->ShowScene;
+                        ImGui::SameLine();
+                    }
+                    if (ToolButton("##PreviewLight", ICON_FA_SUN, "Preview light", m_EditingPrefab->PreviewLight))
+                    {
+                        m_EditingPrefab->PreviewLight = !m_EditingPrefab->PreviewLight;
+                        ApplyPreviewLight();
+                    }
+                    ImGui::SameLine();
+                }
+                if (ToolButton("##SaveScene", ICON_FA_FLOPPY_DISK, m_EditingPrefab ? "Save prefab (Ctrl+S)" : "Save scene (Ctrl+S)", false, !PlayingHere()))
                     SaveCurrentScene();
                 ImGui::SameLine();
                 const auto* asset   = ViewportVfxDocument();
@@ -1544,7 +1604,7 @@ namespace Kans
                 const auto  redo    = UndoRouting::Describe(m_History, asset, true);
                 const auto  undoTip = undo.empty() ? std::string("Nothing to undo") : "Undo " + undo + " (Ctrl+Z)";
                 const auto  redoTip = redo.empty() ? std::string("Nothing to redo") : "Redo " + redo + " (Ctrl+Y)";
-                const bool  editing = !m_Play.IsActive();
+                const bool  editing = !PlayingHere();
                 if (ToolButton("##Undo", ICON_FA_UNDO, undoTip.c_str(), false, editing && !undo.empty()))
                     UndoScene();
                 ImGui::SameLine();
@@ -1650,7 +1710,7 @@ namespace Kans
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s%s",
-                              m_ScenePath.empty() ? "Not saved yet" : m_ScenePath.u8string().c_str(),
+                              path.empty() ? "Not saved yet" : path.u8string().c_str(),
                               m_History.IsModified() ? "\nUnsaved changes" : "");
     }
 

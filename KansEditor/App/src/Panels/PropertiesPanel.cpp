@@ -14,6 +14,7 @@
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/SceneSnapshot.h"
+#include "Kans3D/Renderer/Resource/Texture.h"
 #include "KansEditorCore/Panels/HierarchyVisibility.h"
 #include "UI/EditorIcons.h"
 #include "UI/MaterialSlotRow.h"
@@ -465,6 +466,22 @@ namespace Kans
                 if (!MatchesAssetType(type, choice.Type) || !Picker::Matches(choice.Name) ||
                     (accept && !accept(choice.SourcePath)))
                     continue;
+                if (choice.Type == AssetType::Prefab && m_Thumbnail)
+                {
+                    const float side = ImGui::GetTextLineHeight() * 2;
+                    const auto at = ImGui::GetCursorScreenPos();
+                    ImGui::Dummy({side, side});
+                    if (ImGui::IsItemVisible())
+                    {
+                        if (auto texture = m_Thumbnail(choice.ID, 128))
+                            ImGui::GetWindowDrawList()->AddImage(
+                                static_cast<ImTextureID>(uintptr_t(texture->GetImGuiTextureID())), at,
+                                {at.x + side, at.y + side}, {0, 1}, {1, 0});
+                        else
+                            ImGui::GetWindowDrawList()->AddText(at, ImGui::GetColorU32(ImGuiCol_TextDisabled), ICON_FA_CUBES);
+                    }
+                    ImGui::SameLine();
+                }
                 const bool selected = choice.ID == id;
                 if (AssetChoiceRow(choice, selected))
                 {
