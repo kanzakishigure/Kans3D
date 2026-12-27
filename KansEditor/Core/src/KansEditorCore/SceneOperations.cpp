@@ -22,6 +22,8 @@
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Project/SourceTransaction.h"
 #include "Kans3D/Scene/Entity.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
+#include "Kans3D/Scene/PrefabReferences.h"
 #include "Kans3D/Scene/FogFields.h"
 #include "Kans3D/Scene/LightFields.h"
 #include "Kans3D/Scene/SceneSerializer.h"
@@ -1196,6 +1198,8 @@ namespace Kans
                 visit(visit, root, "");
         }
 
+#include "PrefabOperations.inl"
+
         J Execute(Scene&                                    scene,
                   const std::string&                        op,
                   const J&                                  a,
@@ -1203,7 +1207,8 @@ namespace Kans
                   std::vector<UUID>*                        touched   = nullptr,
                   const std::map<std::string, std::string>* aliases   = nullptr,
                   const std::function<J()>&                 assetRows = {},
-                  const AssetDocuments*                     documents = nullptr)
+                  const AssetDocuments*                     documents = nullptr,
+                  PrefabWrites*                             writes = nullptr)
         {
             std::string path = a.value("path", ""), component = a.value("component", ""), name = a.value("name", "");
             if (op == "read" && !component.empty())
@@ -1438,7 +1443,9 @@ namespace Kans
                 auto id = AssetID::FromString(a.at("asset").get<std::string>());
                 Require(id.IsValid(), "Expected prefab product id");
                 auto parent   = optional("parent");
-                auto instance = scene.InstantiatePrefab(id, {}, parent ? parent.GetUUID() : UUID(0));
+                auto instance = scene.GetAssetManager() ?
+                                    Checked(InstantiatePrefabChecked(scene, id, parent ? uint64_t(parent.GetUUID()) : 0)) :
+                                    scene.InstantiatePrefab(id, {}, parent ? parent.GetUUID() : UUID(0));
                 Require(bool(instance), "Could not instantiate prefab");
                 if (journal)
                     journal->push_back(RememberBranch(scene, instance, *touched, false));
@@ -1463,7 +1470,7 @@ namespace Kans
                              Kind(Pattern(location.substr(location.find('.') + 1))).find("asset:") == 0)
                         paths.push_back(location);
                 };
-                auto root = SceneSerializer::SerializeNode(scene);
+                auto root = SceneSerializer::SerializeNode(scene, true);
                 for (auto item : root["Entities"])
                     scan(scan, item, item["Entity"].Scalar());
                 root.remove("Entities");
@@ -1471,6 +1478,8 @@ namespace Kans
                 return {{"references", paths}};
             }
             auto e = optional("entity");
+            if (op == "prefab_create" || op == "prefab_apply" || op == "prefab_revert")
+                return EditPrefab(scene, e, op, a, documents, writes);
             if (op == "read" && a.contains("paths"))
             {
                 Require(path.empty(), "Specify path or paths");
@@ -1583,14 +1592,24 @@ namespace Kans
             }
             if (op == "overrides" || op == "revert_override")
             {
+                scene.CapturePrefabOverrides();
+                if (e && e.HasComponent<PrefabOwnedComponent>() && !e.HasComponent<PrefabInstanceComponent>())
+                    e = scene.GetPrefabInstanceRoot(e);
                 Require(e && e.HasComponent<PrefabInstanceComponent>(), "Expected prefab instance root");
-                auto values = [&]() {
+                auto values = [e]() {
                     return Value(Row(e)["PrefabInstanceComponent"]["Overrides"], "PrefabInstanceComponent.Overrides");
                 };
                 auto previous = values();
                 if (op == "overrides")
                     return {{"overrides", previous}};
                 auto nodeKey = a.at("key").get<std::string>();
+                while (e.GetComponent<PrefabInstanceComponent>().Authored && nodeKey.find('/') != std::string::npos)
+                {
+                    const auto split = nodeKey.find('/');
+                    e = scene.GetEntityByUUID(Scene::PrefabEntityUUID(e.GetUUID(), nodeKey.substr(0, split)));
+                    Require(e && e.HasComponent<PrefabInstanceComponent>(), "Unknown nested prefab");
+                    nodeKey.erase(0, split + 1);
+                }
                 Require(e.GetComponent<PrefabInstanceComponent>().Overrides.count(nodeKey) != 0,
                         "Unknown override key");
                 scene.ClearPrefabOverride(e, nodeKey);
@@ -1674,7 +1693,8 @@ namespace Kans
                                               (top == "Environment" || top == "PostProcess" ||
                                                top == "MaterialParameterCollections")),
                         "Invalid editable path " + path);
-                if (e && e.HasComponent<PrefabOwnedComponent>())
+                if (e && e.HasComponent<PrefabOwnedComponent>() &&
+                    !scene.GetPrefabInstanceRoot(e).GetComponent<PrefabInstanceComponent>().Authored)
                 {
                     Require(top != "TagComponent" && top != "PrefabInstanceComponent",
                             "The parent prefab sets this part's name and model");
@@ -2108,7 +2128,9 @@ namespace Kans
             }
             else if (op == "rename")
             {
-                Require(!e.HasComponent<PrefabOwnedComponent>(), "The prefab sets this name");
+                Require(!e.HasComponent<PrefabOwnedComponent>() ||
+                            scene.GetPrefabInstanceRoot(e).GetComponent<PrefabInstanceComponent>().Authored,
+                        "The prefab sets this name");
                 Require(name.size() <= 4096 && name.find('\0') == std::string::npos, "Invalid name");
                 if (journal)
                     journal->emplace_back(SceneHistory::FieldChange {
@@ -2158,7 +2180,8 @@ namespace Kans
                 Require(Types().count(component) != 0 || (op == "reset" && component == "TransformComponent"),
                         "Required component " + component);
                 Require(op != "reset" || type.Reset, "Inspector does not offer reset for " + component);
-                if (e.HasComponent<PrefabOwnedComponent>())
+                if (e.HasComponent<PrefabOwnedComponent>() &&
+                    !scene.GetPrefabInstanceRoot(e).GetComponent<PrefabInstanceComponent>().Authored)
                 {
                     Require(op != "remove" || (component != "MeshComponent" && component != "PrefabInstanceComponent"),
                             "Cannot remove generated prefab data");
@@ -2280,6 +2303,10 @@ namespace Kans
 {"name":"reorder","description":"Move list element","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"index":{},"to":{"type":"integer"}},"required":["path","index","to"],"additionalProperties":false}},
 {"name":"batch","description":"Atomic edits with optional as alias referenced as $alias","access":"edit","schema":{"type":"object","properties":{"steps":{"type":"array"},"summary":{"type":"boolean"}},"required":["steps"],"additionalProperties":false}},
 {"name":"place","description":"Instantiate prefab by asset id or unambiguous source name","access":"edit","schema":{"type":"object","properties":{"asset":{"type":"string"},"parent":{"type":"string"}},"required":["asset"],"additionalProperties":false}},
+)ops" + R"ops(
+{"name":"prefab_create","description":"Save an object as a new .prefab and link it in place","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"}},"required":["entity","path"],"additionalProperties":false}},
+{"name":"prefab_apply","description":"Save instance changes to the prefab. Choose a field path, scope object or scope all.","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"field":{"type":"string"},"scope":{"type":"string"},"key":{"type":"string"}},"required":["entity"],"additionalProperties":false}},
+{"name":"prefab_revert","description":"Discard instance changes. Choose a field path, scope object or scope all.","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"field":{"type":"string"},"scope":{"type":"string"},"key":{"type":"string"}},"required":["entity"],"additionalProperties":false}},
 {"name":"overrides","description":"List prefab overrides","access":"read","schema":{"type":"object","properties":{"entity":{"type":"string"}},"required":["entity"],"additionalProperties":false}},
 {"name":"revert_override","description":"Revert a prefab node","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"key":{"type":"string"}},"required":["entity","key"],"additionalProperties":false}},
 {"name":"asset","description":"Resolve a unique product by ID, path or name. A write or insert can use a value object containing only asset for this lookup.","access":"read","schema":{"type":"object","properties":{"type":{"type":"string"},"asset":{"type":"string"}},"required":["asset"],"additionalProperties":false}},
@@ -3965,7 +3992,7 @@ namespace Kans
         for (const auto& item : products)
         {
             if ((args.contains("type") && args.at("type") != item.at("type")) ||
-                (name == "place" && item.at("type") != "Model"))
+                (name == "place" && item.at("type") != "Model" && item.at("type") != "Prefab"))
                 continue;
             const auto source = item.at("source_path").get<std::string>();
             if (name == "assets")
@@ -3978,7 +4005,7 @@ namespace Kans
             int  rank = 0;
             if (id == item.at("id") || (item.contains("alias") && item.at("alias") == id))
                 rank = 3;
-            else if (id == item.at("source_id") || id == source)
+            else if (id == item.at("source_id") || id == source || id == "Assets/" + source)
                 rank = 2;
             else if ((source.size() > id.size() &&
                       source.compare(source.size() - id.size() - 1, id.size() + 1, "/" + id) == 0) ||
@@ -4022,7 +4049,10 @@ namespace Kans
         auto prepare    = [&](const std::string& operation, J& step) {
             if (operation == "place" && step.contains("asset") && assetRows)
             {
-                auto item     = lookup({{"asset", step.at("asset")}, {"type", "Model"}});
+                if (!catalogue)
+                    catalogue = assetRows();
+                auto item = MatchAssets(*catalogue, "place", {{"asset", step.at("asset")}}).at(0);
+                Require(item.value("available", size_t(0)) <= position, "Create the asset before using it");
                 step["asset"] = item.at("id");
             }
             if ((operation == "write" || operation == "insert") && step.contains("value"))
@@ -4134,14 +4164,51 @@ namespace Kans
         }
         if (definition["access"] == "read" && !ProjectPath(name, args))
             return Execute(scene, name, args);
-        auto local = [](const std::string& op, const J& a) {
+        auto local = [&](const std::string& op, const J& a) {
             // Unpacking also changes ownership and attachments below the root.
             // Snapshot the entire operation, including any surrounding batch.
             if (op == "remove" && a.value("component", "") == "PrefabInstanceComponent")
                 return false;
             if (ProjectPath(op, a))
                 return true;
-            if (op == "create" || op == "place" || op == "delete" || op == "duplicate" || op == "move")
+            // An inherited value is the absence of a change. Replaying its old
+            // value after a reimport would silently turn it into an override.
+            if (op == "place")
+                return false;
+            if (a.contains("entity") && a.at("entity").is_string())
+            {
+                const auto& ref = a.at("entity").get_ref<const std::string&>();
+                auto authored = [&](Entity item) {
+                    while (item)
+                    {
+                        if (item.HasComponent<PrefabInstanceComponent>() &&
+                            item.GetComponent<PrefabInstanceComponent>().Authored)
+                            return true;
+                        if (!item.HasComponent<PrefabOwnedComponent>())
+                            break;
+                        item = scene.GetEntityByUUID(item.GetComponent<PrefabOwnedComponent>().Instance);
+                    }
+                    return false;
+                };
+                uint64_t number = 0;
+                auto parsed = std::from_chars(ref.data(), ref.data() + ref.size(), number);
+                if (parsed.ec == std::errc {} && parsed.ptr == ref.data() + ref.size() && number)
+                {
+                    if (authored(scene.GetEntityByUUID(number)))
+                        return false;
+                }
+                else if (!ref.empty() && ref.front() != '$')
+                {
+                    bool inherited = false;
+                    WalkEntities(scene, [&](Entity item, const std::string& full) {
+                        if (ref == full || ref == item.GetComponent<TagComponent>().Tag)
+                            inherited |= authored(item);
+                    });
+                    if (inherited)
+                        return false;
+                }
+            }
+            if (op == "create" || op == "delete" || op == "duplicate" || op == "move")
                 return true;
             return (a.contains("entity") || a.value("path", "").find("Environment.") == 0 ||
                     a.value("path", "").find("PostProcess.") == 0) &&
@@ -4153,6 +4220,7 @@ namespace Kans
             granular = std::all_of(args.at("steps").begin(), args.at("steps").end(), [&](auto& step) {
                 return local(step.value("op", ""), step);
             });
+        PrefabWrites  writes;
         Journal       changes;
         auto          journal = granular ? &changes : nullptr;
         SceneSnapshot before;
@@ -4172,7 +4240,7 @@ namespace Kans
                 row = project->Edit(op, input);
             }
             else
-                row = Execute(scene, op, input, journal, granular ? &ids : nullptr, &refs, assetRows, documents);
+                row = Execute(scene, op, input, journal, granular ? &ids : nullptr, &refs, assetRows, documents, &writes);
             structural |= op == "create" || op == "delete" || op == "move" || op == "place" || op == "duplicate";
             if (fields.size() < 16)
                 fields.push_back(
@@ -4243,6 +4311,18 @@ namespace Kans
         }
         catch (...)
         {
+            if (!writes.empty())
+            {
+                try
+                {
+                    RollbackPrefabs(scene, *documents, writes);
+                }
+                catch (const std::exception& error)
+                {
+                    scene.Restore(before);
+                    std::throw_with_nested(std::runtime_error("Could not restore prefab: " + std::string(error.what())));
+                }
+            }
             if (!granular)
                 scene.Restore(before);
             for (auto it = changes.rbegin(); it != changes.rend(); ++it)
@@ -4407,11 +4487,12 @@ namespace Kans
         };
     }
 
-    J SceneOperations::Uses(const fs::path&                      root,
-                            const fs::path&                      assets,
-                            const std::map<std::string, Scene*>& open,
-                            const J&                             args,
-                            const std::function<J()>&            assetRows)
+    static J SceneUses(const fs::path&                      root,
+                       const fs::path&                      assets,
+                       const std::map<std::string, Scene*>& open,
+                       const J&                             args,
+                       const std::function<J()>&            assetRows,
+                       AssetManager*                        manager)
     {
         Check("uses", args, OperationAccess::Read);
         auto id = args.at("asset").get<std::string>();
@@ -4445,7 +4526,11 @@ namespace Kans
                 if (auto failure = std::get_if<AssetError>(&result))
                     errors.push_back({{"scene", key}, {"error", failure->Message}});
                 else
-                    collect(key, *std::get<Ref<Scene>>(result));
+                {
+                    auto& loaded = *std::get<Ref<Scene>>(result);
+                    BindScenePrefabs(loaded, manager);
+                    collect(key, loaded);
+                }
             }
         std::stable_sort(usages.begin(), usages.end(), [](const J& left, const J& right) {
             return left.at("scene") < right.at("scene");
@@ -4453,6 +4538,15 @@ namespace Kans
         auto page      = Page(args, "references", std::move(usages));
         page["errors"] = errors;
         return page;
+    }
+
+    J SceneOperations::Uses(const fs::path&                      root,
+                            const fs::path&                      assets,
+                            const std::map<std::string, Scene*>& open,
+                            const J&                             args,
+                            const std::function<J()>&            assetRows)
+    {
+        return SceneUses(root, assets, open, args, assetRows, open.empty() ? nullptr : open.begin()->second->GetAssetManager());
     }
 
     J SceneOperations::Call(const std::string& name, const J& args)
@@ -4717,10 +4811,12 @@ namespace Kans
             std::map<std::string, Scene*> open;
             for (auto& [key, document] : Documents)
                 open.emplace(key, document.Current.get());
-            return Uses(Root, AssetDirectory, open, args, AssetRows);
+            return SceneUses(Root, AssetDirectory, open, args, AssetRows, GameAssets ? GameAssets() : nullptr);
         }
         if (name == "asset" || name == "assets" || name == "text" || name == "place")
         {
+            if (name == "place" && GameAssets && Documents.count(Selected))
+                Documents.at(Selected).Current->SetPrefabAssetManager(GameAssets());
             auto id = args.value("asset", "");
             if (name == "place" && !AssetRows && AssetID::FromString(id).IsValid())
             {
@@ -4827,6 +4923,8 @@ namespace Kans
                     Require(Contents(file) == d.Baseline, "Scene changed during open");
                 }
 
+                if (GameAssets)
+                    BindScenePrefabs(*d.Current, GameAssets());
                 Documents.emplace(key, std::move(d));
             }
             else
@@ -4889,6 +4987,8 @@ namespace Kans
             auto bytes  = Contents(d.File);
             auto loaded = Checked(SceneSerializer::DeserializeChecked(d.File));
             Require(bytes == Contents(d.File), "Scene changed during revert");
+            if (GameAssets)
+                BindScenePrefabs(*loaded, GameAssets());
             d.Current = loaded;
             d.ClearHistory();
             d.New      = false;
@@ -4924,9 +5024,12 @@ namespace Kans
             }
             return status();
         }
-        if (name == "write" || name == "insert" || name == "batch")
+        if (name == "write" || name == "insert" || name == "batch" || name == "prefab_create" ||
+            name == "prefab_apply" || name == "prefab_revert")
         {
             AssetEdits.Assets = GameAssets;
+            if (GameAssets)
+                d.Current->SetPrefabAssetManager(GameAssets());
             return ApplyAt(Root, *d.Current, d.History, name, args, Level, false, AssetRows, {}, &AssetEdits);
         }
         return Apply(d, name, args, Level);

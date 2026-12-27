@@ -12,6 +12,7 @@ namespace Kans
 {
     class Entity;
     class Scene;
+    class AssetManager;
     class ModelAsset;
     struct AuthoredPrefabData
     {
@@ -41,9 +42,12 @@ namespace Kans
     YAML::Node PrefabPlacement(const YAML::Node& row);
     using PrefabResult = std::variant<AuthoredPrefabData, AssetError>;
     PrefabResult                                     ParsePrefabSource(const std::string& text);
+    std::optional<AssetError> ValidatePrefabGraph(const AuthoredPrefabData& data, const ImportContext& context);
     PrefabResult                                     DecodePrefabProduct(const std::byte* bytes, size_t size);
     std::variant<std::vector<std::byte>, AssetError> EncodePrefabProduct(const std::string& text);
     std::variant<std::string, AssetError>            EncodePrefabSource(Scene& scene, Entity root);
+    std::optional<AssetError>                        PreparePrefab(AssetManager& assets, AssetID id);
+    std::variant<Entity, AssetError>                 InstantiatePrefabChecked(Scene& scene, AssetID id, uint64_t parent);
     void VisitEntityReferences(Entity                                   entity,
                                const std::function<uint64_t(uint64_t)>& reference,
                                bool                                     plugins     = true,

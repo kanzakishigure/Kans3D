@@ -11,8 +11,8 @@ namespace Kans
 
     bool AssetChoiceImport::FileHolds(AssetType type)
     {
-        return type == AssetType::Model || type == AssetType::StaticMesh || type == AssetType::Mesh ||
-               type == AssetType::Skeleton || type == AssetType::AnimationClip;
+        return type == AssetType::Model || type == AssetType::Prefab || type == AssetType::StaticMesh ||
+               type == AssetType::Mesh || type == AssetType::Skeleton || type == AssetType::AnimationClip;
     }
 
     std::string AssetChoiceImport::Label(const EditorAssetChoice& choice, const std::string& name) const

@@ -173,11 +173,15 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
             auto asset = AssetID::FromString(text);
             if (!asset.IsValid())
                 asset = assets->ResolveModelPath(text);
-            if (!asset.IsValid() || !std::holds_alternative<Ref<const PrefabAsset>>(assets->Load<PrefabAsset>(asset)))
+            if (!asset.IsValid())
                 return 0;
-            auto root = scene.InstantiatePrefab(asset, {}, id);
-            scene.UpdatePrefabs();
-            return root.GetUUID();
+            auto result = InstantiatePrefabChecked(scene, asset, id);
+            if (auto error = std::get_if<AssetError>(&result))
+            {
+                CORE_WARN("Could not instantiate {}: {}", text, error->Message);
+                return 0;
+            }
+            return std::get<Entity>(result).GetUUID();
         }
         if (op == SceneOp::Find || op == SceneOp::Path || op == SceneOp::FindChild)
         {

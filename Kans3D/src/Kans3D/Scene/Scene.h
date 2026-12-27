@@ -577,6 +577,8 @@ namespace Kans
         std::unordered_map<entt::entity, AssetError> m_PrefabLoadErrors;
         uint64_t                                     m_PrefabExpansion = 0, m_PrefabLoadExpansion = 0;
         std::unordered_set<entt::entity>     m_DirtyPrefabs, m_CapturePrefabNodes, m_DirtyBounds;
+        std::unordered_set<entt::entity>     m_DeferredPrefabNodes;
+        void                                 CapturePendingPrefabEdits();
         std::vector<entt::entity>            m_PrefabUpdateScratch;
         std::unordered_map<AssetID, std::unordered_set<entt::entity>> m_PrefabAssetUsers;
         std::unordered_map<entt::entity, std::vector<AssetID>>        m_PrefabDependencies;

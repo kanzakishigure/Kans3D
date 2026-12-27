@@ -258,6 +258,9 @@ namespace Kans
                     return;
                 }
                 auto row = SceneSerializer::SerializeRow(entity);
+                // A non-fixed camera takes its aspect from the current viewport.
+                if (entity.HasComponent<CameraComponent>() && !entity.GetComponent<CameraComponent>().FixedAspectRatio)
+                    row["CameraComponent"]["AspectRatio"] = 1;
                 if (entity == root)
                 {
                     row.remove("Parent");
@@ -364,19 +367,8 @@ namespace Kans
         return inputs;
     }
 
-    std::variant<ImportResult, AssetError> PrefabImporter::Import(const ImportContext& c) const
+    std::optional<AssetError> ValidatePrefabGraph(const AuthoredPrefabData& data, const ImportContext& c)
     {
-        if (!c.SourceID.IsValid() || !c.SourceFile.is_absolute() || !c.StagingDirectory.is_absolute() ||
-            !c.Settings.empty())
-            return Invalid("Invalid prefab import context");
-        auto source = ReadSource(c);
-        if (auto error = std::get_if<AssetError>(&source))
-            return *error;
-        const auto& text   = std::get<std::string>(source);
-        auto        result = ParsePrefabSource(text);
-        if (auto error = std::get_if<AssetError>(&result))
-            return *error;
-        const auto& data = std::get<AuthoredPrefabData>(result);
         struct Branch
         {
             size_t                         Count;
@@ -393,7 +385,7 @@ namespace Kans
             {
                 if (id.GetSourceID() == c.SourceID || std::find(path.begin(), path.end(), id) != path.end())
                 {
-                    std::string chain = c.SourceFile.string();
+                    std::string chain = c.SourceFile.u8string();
                     for (auto part : path)
                         chain += " -> " + part.ToString();
                     return Invalid("Prefab cycle: " + chain + " -> " + id.ToString());
@@ -458,6 +450,24 @@ namespace Kans
                 }
             }
         }
+        return {};
+    }
+
+    std::variant<ImportResult, AssetError> PrefabImporter::Import(const ImportContext& c) const
+    {
+        if (!c.SourceID.IsValid() || !c.SourceFile.is_absolute() || !c.StagingDirectory.is_absolute() ||
+            !c.Settings.empty())
+            return Invalid("Invalid prefab import context");
+        auto source = ReadSource(c);
+        if (auto error = std::get_if<AssetError>(&source))
+            return *error;
+        const auto& text   = std::get<std::string>(source);
+        auto        result = ParsePrefabSource(text);
+        if (auto error = std::get_if<AssetError>(&result))
+            return *error;
+        const auto& data = std::get<AuthoredPrefabData>(result);
+        if (auto error = ValidatePrefabGraph(data, c))
+            return *error;
         auto ids = AllocateLocalIDs(c.PreviousLocalIDs, {RootObjectKey});
         if (auto error = std::get_if<AssetError>(&ids))
             return *error;

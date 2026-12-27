@@ -9,6 +9,7 @@ public readonly record struct MeshAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct MeshSourceAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct EnvMapAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct ModelAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct PrefabAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct ShaderAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct SkeletonAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct AnimationClipAsset(AssetHandle Handle) : IAssetReference;

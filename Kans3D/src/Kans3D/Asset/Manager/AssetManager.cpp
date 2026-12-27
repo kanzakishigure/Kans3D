@@ -644,16 +644,20 @@ namespace Kans
     {
         std::lock_guard lock(m_Mutex);
         m_IndexedModels = true;
-        for (auto it = m_Models.begin(); it != m_Models.end();)
-            it = it->second.IsValid() ? m_Models.erase(it) : std::next(it);
+        m_Models.clear();
         if (sources.empty())
             return;
         for (const auto& product : m_Registry->GetAllProducts())
-            if (product.Target == m_Target && product.Metadata.Type == AssetType::Model)
+            if (product.Target == m_Target &&
+                (product.Metadata.Type == AssetType::Model || product.Metadata.Type == AssetType::Prefab))
             {
                 const auto source = sources.find(product.Metadata.assetID.GetSourceID());
                 if (source != sources.end())
-                    m_Models.insert_or_assign(source->second, product.Metadata.assetID);
+                {
+                    auto [item, inserted] = m_Models.emplace(source->second, product.Metadata.assetID);
+                    if (!inserted && item->second != product.Metadata.assetID)
+                        item->second = {};
+                }
             }
     }
 
@@ -680,11 +684,17 @@ namespace Kans
                 reason = ": " + error->Message;
             else if (const auto* source = std::get_if<SourceAssetMetadata>(&metadata))
                 for (const auto& product : registry->GetAllProducts())
-                    if (product.Target == m_Target && product.Metadata.Type == AssetType::Model &&
+                    if (product.Target == m_Target &&
+                        (product.Metadata.Type == AssetType::Model || product.Metadata.Type == AssetType::Prefab) &&
                         product.Metadata.assetID.GetSourceID() == source->sourceAssetID)
                     {
+                        if (asset.IsValid())
+                        {
+                            asset = {};
+                            reason = ": ambiguous path";
+                            break;
+                        }
                         asset = product.Metadata.assetID;
-                        break;
                     }
         }
         lock.lock();
@@ -693,7 +703,7 @@ namespace Kans
         const auto inserted = m_Models.emplace(path, asset).second;
         lock.unlock();
         if (inserted && !asset.IsValid() && Log::GetCoreLogger())
-            CORE_WARN("Cannot instantiate {}: unknown model path{}", name, reason);
+            CORE_WARN("Cannot instantiate {}: unknown model path or prefab{}", name, reason);
         return asset;
     }
 

@@ -30,8 +30,9 @@ namespace Kans
         std::optional<std::string> Current(const fs::path& directory, const fs::path& file)
         {
             const auto ext = (file.extension() == ".kmeta" ? file.stem() : file).extension();
-            if ((ext != ".kans" && std::find(std::begin(SourceExtensions), std::end(SourceExtensions), ext) ==
-                                       std::end(SourceExtensions)) ||
+            if ((ext != ".kans" && ext != ".prefab" &&
+                 std::find(std::begin(SourceExtensions), std::end(SourceExtensions), ext) ==
+                     std::end(SourceExtensions)) ||
                 RelativePathWithin(ResolvePath(file), directory).empty() || fs::is_symlink(file))
                 throw std::runtime_error("Choose a project asset or scene inside " + directory.u8string());
             if (!fs::exists(file))

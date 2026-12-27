@@ -8,6 +8,7 @@
 #include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
+#include "Kans3D/Script/ScriptEngine.h"
 #include "AuthoredPrefab.h"
 #include "Entity.h"
 #include "SceneSnapshot.h"
@@ -206,6 +207,99 @@ namespace Kans
         return UUID(value ? value : 1);
     }
 
+    std::optional<AssetError> PreparePrefab(AssetManager& assets, AssetID id)
+    {
+        auto              registry = assets.GetRegistry();
+        std::set<AssetID> loading, ready, meshes;
+        auto              prepare = [&](auto&& self, AssetID asset) -> std::optional<AssetError> {
+            if (ready.count(asset))
+                return {};
+            if (!loading.insert(asset).second)
+                return AssetError {AssetErrorCode::InvalidData, "Nested prefab cycle at " + asset.ToString()};
+            auto product = registry->Find(asset, assets.GetTarget());
+            if (!product)
+                return AssetError {AssetErrorCode::NotFound, "Missing prefab or model " + asset.ToString()};
+            Ref<const ModelAsset> hierarchy;
+            if (product->Metadata.Type == AssetType::Prefab)
+            {
+                auto loaded = assets.Load<AuthoredPrefabAsset>(asset);
+                if (auto error = std::get_if<AssetError>(&loaded))
+                    return *error;
+                hierarchy = std::get<Ref<const AuthoredPrefabAsset>>(loaded)->GetData().Hierarchy;
+            }
+            else if (product->Metadata.Type == AssetType::Model)
+            {
+                auto loaded = assets.Load<ModelAsset>(asset);
+                if (auto error = std::get_if<AssetError>(&loaded))
+                    return *error;
+                hierarchy = std::get<Ref<const ModelAsset>>(loaded);
+            }
+            else
+                return AssetError {AssetErrorCode::InvalidArgument, "Expected a prefab or model " + asset.ToString()};
+            for (const auto& node : hierarchy->GetEntities())
+            {
+                if (node.Prefab.IsValid())
+                    if (auto error = self(self, node.Prefab))
+                        return error;
+                if (node.Mesh.IsValid() && meshes.insert(node.Mesh).second)
+                {
+                    auto loaded = assets.Load<MeshAsset>(node.Mesh);
+                    if (auto error = std::get_if<AssetError>(&loaded))
+                        return *error;
+                }
+            }
+            loading.erase(asset);
+            ready.insert(asset);
+            return {};
+        };
+        return prepare(prepare, id);
+    }
+
+    std::variant<Entity, AssetError> InstantiatePrefabChecked(Scene& scene, AssetID id, uint64_t parent)
+    {
+        auto* assets = scene.GetAssetManager();
+        if (!assets || !id.IsValid())
+            return AssetError {AssetErrorCode::InvalidArgument, "Expected a prefab or model"};
+        if (parent && (!scene.GetEntityByUUID(parent) || scene.PendingDestroy(parent)))
+            return AssetError {AssetErrorCode::InvalidArgument, "Invalid prefab parent"};
+        if (auto error = PreparePrefab(*assets, id))
+            return *error;
+
+        auto root = scene.InstantiatePrefab(id, {}, parent);
+        try
+        {
+            scene.UpdatePrefabs();
+            const bool bind  = ScriptEngine::GetSceneContext() == &scene;
+            auto       check = [&](auto&& self, Entity item) -> std::optional<AssetError> {
+                if (item.HasComponent<PrefabInstanceComponent>() &&
+                    !item.GetComponent<PrefabInstanceComponent>().Expanded)
+                    return AssetError {AssetErrorCode::InvalidData,
+                                       "Could not expand " + id.ToString() + scene.GetLoadState().Describe()};
+                if (bind && item.HasComponent<ScriptComponent>())
+                    for (const auto& entry : item.GetComponent<ScriptComponent>().Entries)
+                        if (!ScriptEngine::EntityClassExists(entry.ClassName))
+                            return AssetError {AssetErrorCode::NotFound,
+                                               "Missing script " + entry.ClassName + " on " +
+                                                   item.GetComponent<TagComponent>().Tag};
+                for (auto child : scene.GetChildren(item))
+                    if (auto error = self(self, child))
+                        return error;
+                return {};
+            };
+            if (auto error = check(check, root))
+            {
+                scene.DestroyEntity(root);
+                return *error;
+            }
+            return root;
+        }
+        catch (...)
+        {
+            scene.DestroyEntity(root);
+            throw;
+        }
+    }
+
     Entity Scene::InstantiatePrefab(AssetID prefab, const glm::vec3& position, UUID parent)
     {
         Entity root = CreateEntity("Prefab");
@@ -250,6 +344,13 @@ namespace Kans
     }
 
     void Scene::CapturePrefabOverrides()
+    {
+        m_CapturePrefabNodes.merge(m_DeferredPrefabNodes);
+        m_DeferredPrefabNodes.clear();
+        CapturePendingPrefabEdits();
+    }
+
+    void Scene::CapturePendingPrefabEdits()
     {
         const PrefabUpdateBatch dirty(m_CapturePrefabNodes, m_PrefabUpdateScratch);
         for (size_t i = dirty.Begin(); i < dirty.End(); ++i)
@@ -1142,7 +1243,23 @@ namespace Kans
         KANS_PROFILE_SCOPE("Scene prefab synchronization");
         auto loadRequests = TrackLoadRequests();
         PollAssetChanges();
-        CapturePrefabOverrides();
+        // An expansion may replace the edited rows. Leave unrelated instances alone,
+        // especially while spawning new objects in a running scene.
+        if (!m_DirtyPrefabs.empty())
+            for (auto it = m_DeferredPrefabNodes.begin(); it != m_DeferredPrefabNodes.end();)
+            {
+                Entity part {*it, this};
+                while (part && !m_DirtyPrefabs.count(part) && part.HasComponent<PrefabOwnedComponent>())
+                    part = GetEntityByUUID(part.GetComponent<PrefabOwnedComponent>().Instance);
+                if (part && m_DirtyPrefabs.count(part))
+                {
+                    m_CapturePrefabNodes.insert(*it);
+                    it = m_DeferredPrefabNodes.erase(it);
+                }
+                else
+                    ++it;
+            }
+        CapturePendingPrefabEdits();
         while (!m_DirtyPrefabs.empty())
         {
             const PrefabUpdateBatch dirty(m_DirtyPrefabs, m_PrefabUpdateScratch);
@@ -1210,20 +1327,14 @@ namespace Kans
                         if (!status.IsReady())
                         {
                             TrackPrefabAssets(root);
-                            const bool absent =
-                                !m_PrefabAssets->GetRegistry()->Find(instance.Prefab, m_PrefabAssets->GetTarget());
-                            if (absent || status.Error)
+                            if (status.Error)
                             {
                                 if (!instance.Missing && Log::GetCoreLogger())
                                     CORE_WARN("Could not load prefab {}: {}",
                                               instance.Prefab.ToString(),
-                                              status.Error ? status.Error->Message : "File is missing");
+                                              status.Error->Message);
                                 instance.Missing = true;
-                            }
-                            if (status.Error)
-                            {
-                                m_LoadRequests.Items.erase({instance.Prefab, AssetType::Prefab});
-                                m_PendingPrefabs.erase(handle);
+                                m_PrefabLoadErrors.insert_or_assign(handle, *status.Error);
                             }
                             continue;
                         }

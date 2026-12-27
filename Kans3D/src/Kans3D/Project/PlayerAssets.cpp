@@ -159,7 +159,7 @@ namespace Kans::Player
             {
                 const bool used = required.count(product.Metadata.assetID) != 0;
                 needed |= used;
-                if (product.Metadata.Type == AssetType::Model)
+                if (product.Metadata.Type == AssetType::Model || product.Metadata.Type == AssetType::Prefab)
                     if (const auto file = files.find(id); file != files.end())
                         paths.emplace(id, file->second.first.Path);
                 const auto      path = products / product.Location.RelativeFile.GetPath();

@@ -3,6 +3,7 @@
 #include <yaml-cpp/yaml.h>
 #include "AuthoredPrefab.h"
 #include "ComponentRegistry.h"
+#include "PrefabReferences.h"
 #include "SceneSerializer.h"
 
 namespace Kans
@@ -85,7 +86,8 @@ namespace Kans
             }
             else if (!current)
                 changes.push_back({path, {}, false});
-            else if (YAML::Dump(base) != YAML::Dump(current))
+            else if (base.IsScalar() && current.IsScalar() ? base.Scalar() != current.Scalar() :
+                                                             YAML::Dump(base) != YAML::Dump(current))
                 changes.push_back({path, YAML::Dump(current), false});
         }
 
@@ -235,6 +237,38 @@ namespace Kans
             });
         }
     } // namespace
+
+    // The clipboard carries both live components and sparse changes. Read the
+    // changed leaves back after the component codecs have remapped references.
+    void RefreshPrefabFieldValues(Scene& scene, UUID owner, std::map<std::string, PrefabNodeOverride>& overrides)
+    {
+        for (auto& [key, change] : overrides)
+        {
+            const auto id = key == "@" ? owner : Scene::PrefabEntityUUID(owner, key);
+            if (auto part = scene.GetEntityByUUID(id); part && !change.Fields.empty())
+            {
+                const auto row = Fields(part);
+                for (auto& field : change.Fields)
+                {
+                    if (field.Value.empty())
+                        continue;
+                    YAML::Node value = row;
+                    for (const auto& name : field.Path)
+                    {
+                        if (!value.IsMap() || !std::as_const(value)[name])
+                        {
+                            value.reset();
+                            break;
+                        }
+                        value.reset(std::as_const(value)[name]);
+                    }
+                    if (value && !value.IsNull())
+                        field.Value = YAML::Dump(value);
+                }
+            }
+            RefreshPrefabFieldValues(scene, id, change.Nested);
+        }
+    }
 
     struct PrefabRows
     {

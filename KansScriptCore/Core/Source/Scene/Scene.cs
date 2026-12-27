@@ -106,6 +106,9 @@ public static unsafe partial class Scene
     public static Entity? Instantiate(Entity source, Entity? parent = null, Vector3? position = null,
                                       Quaternion? rotation = null) =>
         Pose(Call(SceneOp.Clone, source.ID, parent?.ID ?? 0), position, rotation);
+    public static Entity? Instantiate(PrefabAsset prefabAsset, Entity? parent = null, Vector3? position = null,
+                                      Quaternion? rotation = null) =>
+        Instantiate(prefabAsset.Handle, parent, position, rotation);
     public static Entity? Instantiate(AssetHandle prefabAsset, Entity? parent = null, Vector3? position = null,
                                       Quaternion? rotation = null)
     {

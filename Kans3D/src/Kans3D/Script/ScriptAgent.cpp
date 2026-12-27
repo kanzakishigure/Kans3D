@@ -7,6 +7,7 @@
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Core/Input/Input.h"
 #include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ScriptAnimation.h"

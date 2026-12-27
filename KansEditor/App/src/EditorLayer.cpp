@@ -239,7 +239,7 @@ namespace Kans
                 AssignMaterial(*m_ActiveScene, part, slot, material);
         });
         m_ViewportPanel.SetModelResolver([this](const std::filesystem::path& file) {
-            const auto source = file.has_extension() ? FindModelSource(file) : std::nullopt;
+            const auto source = file.has_extension() ? FindModelSource(file, true) : std::nullopt;
             return source ? FindPublishedModel(*source) : AssetID {};
         });
     }

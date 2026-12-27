@@ -301,9 +301,7 @@ namespace Kans
             return;
         Entity entity {handle, this};
         DirtySubtree(entity);
-        if (!m_PhysicsWritingTransforms && !m_ReconcilingPrefab && (entity.HasComponent<PrefabOwnedComponent>() ||
-            (entity.HasComponent<PrefabInstanceComponent>() && entity.GetComponent<PrefabInstanceComponent>().Authored)))
-            m_CapturePrefabNodes.insert(handle);
+        OnPhysicsPrefabChanged(m_Registry, handle);
     }
     void Scene::OnRenderComponentChanged(entt::registry&, entt::entity handle)
     {
@@ -313,9 +311,7 @@ namespace Kans
         Entity entity {handle, this};
         if (entity.HasComponent<RelationshipComponent>())
             DirtyBounds(entity);
-        if (!m_ReconcilingPrefab && (entity.HasComponent<PrefabOwnedComponent>() ||
-            (entity.HasComponent<PrefabInstanceComponent>() && entity.GetComponent<PrefabInstanceComponent>().Authored)))
-            m_CapturePrefabNodes.insert(handle);
+        OnPhysicsPrefabChanged(m_Registry, handle);
     }
     static std::optional<size_t> ShapeKey(const std::optional<ShapeDesc>& shape)
     {
@@ -1062,6 +1058,7 @@ namespace Kans
         m_PendingPrefabs.erase(entity);
         m_PrefabLoadErrors.erase(entity);
         m_CapturePrefabNodes.erase(entity);
+        m_DeferredPrefabNodes.erase(entity);
         if (auto dependencies = m_PrefabDependencies.find(entt::entity(entity));
             dependencies != m_PrefabDependencies.end())
         {
@@ -1564,6 +1561,7 @@ namespace Kans
                     const auto& nested = part.GetComponent<PrefabInstanceComponent>();
                     auto& copied = clone.GetComponent<PrefabInstanceComponent>();
                     copied.Source = nested.Source;
+                    copied.Definition = nested.Definition;
                     copied.MeshSources = nested.MeshSources;
                     if (nested.Expanded && ExpandPrefab(clone))
                         self(self, part, clone);
@@ -1586,22 +1584,6 @@ namespace Kans
 
     std::vector<Entity> Scene::DuplicateEntities(const std::vector<Entity>& entities)
     {
-        const auto linked = [&](auto&& self, Entity item) -> bool {
-            if (item.HasComponent<PrefabInstanceComponent>() &&
-                item.GetComponent<PrefabInstanceComponent>().Authored)
-                return true;
-            for (auto child : GetChildren(item))
-                if (self(self, child))
-                    return true;
-            return false;
-        };
-        for (auto item : entities)
-            if (linked(linked, item))
-            {
-                if (Log::GetCoreLogger())
-                    CORE_WARN("Duplicating a user prefab is not supported yet.");
-                return {};
-            }
         CapturePrefabOverrides();
         std::vector<Entity> copies;
         std::unordered_map<UUID, UUID> remap;
@@ -1710,6 +1692,19 @@ namespace Kans
             }
             RemapEntityReferences(clone, reference, slots);
             clone.QueuePrefabEdit();
+        }
+        // Expansion already copied the authored defaults. Only persisted edits
+        // need to be read back after the entire forest has been remapped.
+        for (const auto& [source, target] : live)
+        {
+            auto clone = GetEntityByUUID(target);
+            m_DeferredPrefabNodes.erase(clone);
+            if (clone.HasComponent<PrefabInstanceComponent>())
+            {
+                auto& link = clone.GetComponent<PrefabInstanceComponent>();
+                RefreshPrefabFieldValues(*this, target, link.Overrides);
+                link.AppliedOverrides = link.Overrides;
+            }
         }
         CapturePrefabOverrides();
         return copies;

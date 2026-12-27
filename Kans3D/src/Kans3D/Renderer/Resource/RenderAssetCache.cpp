@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "RenderAssetCache.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
+#include "Kans3D/Scene/Entity.h"
 #include <chrono>
 #include <numeric>
 #include <type_traits>
@@ -863,6 +865,35 @@ namespace Kans
 
     const ModelInstances* RenderAssetCache::GetModel(AssetID id)
     {
+        if (auto product = m_Assets.GetRegistry()->Find(id, m_Assets.GetTarget());
+            product && product->Metadata.Type == AssetType::Prefab)
+        {
+            auto& entry         = m_Models[id];
+            entry.LastUsedFrame = m_Frame;
+            auto status         = m_Assets.Request<AuthoredPrefabAsset>(id);
+            if (!status.IsReady() || entry.Source == status.Asset->GetData().Hierarchy)
+                return entry.Value.get();
+            Scene preview;
+            preview.InstantiatePrefab(id);
+            preview.UpdatePrefabs(m_Assets);
+            if (!preview.GetLoadState().IsReady())
+                return entry.Value.get();
+            auto result = CreateScope<ModelInstances>();
+            for (auto entity : preview.GetMeshEntities())
+                if (entity.HasComponent<MeshComponent>())
+                {
+                    const auto& mesh = entity.GetComponent<MeshComponent>();
+                    if (mesh.Visible)
+                        result->Instances.push_back({mesh.Mesh,
+                                                     preview.GetWorldTransform(entity),
+                                                     mesh.Section.value_or(0),
+                                                     {},
+                                                     !mesh.Section});
+                }
+            entry.Source = status.Asset->GetData().Hierarchy;
+            entry.Value  = std::move(result);
+            return entry.Value.get();
+        }
         return Resolve(m_Models, id, [](const ModelAsset& asset) { return FlattenModel(asset.GetMeshData()); });
     }
 

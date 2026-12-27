@@ -47,12 +47,14 @@ namespace Kans
         static void FinishCopy(Scene& scratch, Scene& source, const std::vector<Entity>& ordered)
         {
             scratch.m_ReconcilingPrefab = true;
+            scratch.m_CapturePrefabNodes.clear();
+            scratch.m_DeferredPrefabNodes.clear();
             for (auto original : ordered)
             {
                 auto copy   = scratch.GetEntityByUUID(original.GetUUID());
                 auto parent = source.GetParent(original);
                 scratch.SetParent(copy, parent ? scratch.GetEntityByUUID(parent.GetUUID()) : Entity {}, {}, false);
-                if (copy.HasComponent<PrefabOwnedComponent>())
+                if (source.m_CapturePrefabNodes.count(original) || source.m_DeferredPrefabNodes.count(original))
                     scratch.m_CapturePrefabNodes.insert(copy);
             }
             scratch.m_ReconcilingPrefab = false;
@@ -68,6 +70,7 @@ namespace Kans
         Insert(Scene& destination, Scene& source, const std::vector<Entity>& ordered, Entity parent)
         {
             const bool previous             = destination.m_ReconcilingPrefab;
+            const auto submission           = destination.m_NextSubmissionOrder;
             destination.m_ReconcilingPrefab = true;
             std::vector<Entity> created, roots;
             try
@@ -101,7 +104,9 @@ namespace Kans
                     Clone(entity, copy, AllComponents {});
                     if (copy.HasComponent<PrefabInstanceComponent>())
                         assignOverrides(assignOverrides, copy.GetUUID(), copy.GetComponent<PrefabInstanceComponent>().Overrides);
-                    if (copy.HasComponent<ScriptComponent>() && !copy.HasComponent<PrefabOwnedComponent>())
+                    if (copy.HasComponent<ScriptComponent>() && !copy.HasComponent<PrefabOwnedComponent>() &&
+                        !(copy.HasComponent<PrefabInstanceComponent>() &&
+                          copy.GetComponent<PrefabInstanceComponent>().Authored))
                         for (auto& entry : copy.GetComponent<ScriptComponent>().Entries)
                             assign(copy.GetUUID(), entry);
                 }
@@ -130,8 +135,9 @@ namespace Kans
                         fix(fix, copy.GetComponent<PrefabInstanceComponent>().Overrides);
                     }
                     auto owner = source.GetParent(entity);
-                    destination.SetParent(
-                        copy, owner ? destination.GetEntityByUUID(owner.GetUUID()) : parent, {}, false);
+                    if (!destination.SetParent(
+                            copy, owner ? destination.GetEntityByUUID(owner.GetUUID()) : parent, {}, false))
+                        throw std::runtime_error("Cannot attach the pasted object.");
                     if (!owner)
                         roots.push_back(copy);
                 }
@@ -151,6 +157,7 @@ namespace Kans
                 for (auto it = created.rbegin(); it != created.rend(); ++it)
                     if (Owns(destination, *it))
                         destination.DestroyEntity(*it);
+                destination.m_NextSubmissionOrder = submission;
                 destination.m_ReconcilingPrefab = previous;
                 throw;
             }
@@ -201,9 +208,6 @@ namespace Kans::SceneClipboard
             Require(depth <= 256, "The selection is more than 256 levels deep.");
             Require(ordered.size() < 65536, "Select at most 65,536 entities.");
             Require(!entity.HasComponent<NativeScriptComponent>(), "Native scripts cannot be copied.");
-            Require(!entity.HasComponent<PrefabInstanceComponent>() ||
-                        !entity.GetComponent<PrefabInstanceComponent>().Authored,
-                    "Copying a user prefab is not supported yet.");
             ordered.push_back(entity);
             for (auto child : scene.GetChildren(entity))
                 self(self, child, depth + 1);
@@ -229,7 +233,11 @@ namespace Kans::SceneClipboard
             SceneClipboardAccess::Clone(entity, copy, AllComponents {});
             if (copy.HasComponent<PrefabOwnedComponent>() &&
                 !included.count(copy.GetComponent<PrefabOwnedComponent>().Instance))
+            {
                 copy.RemoveComponent<PrefabOwnedComponent>();
+                if (copy.HasComponent<PrefabInstanceComponent>())
+                    copy.GetComponent<PrefabInstanceComponent>().GeneratedInstance = false;
+            }
             if (copy.HasComponent<PrefabAttachmentComponent>())
             {
                 // An absent instance can leave an attached child under a copied ancestor.
@@ -305,9 +313,6 @@ namespace Kans::SceneClipboard
             for (auto node : nodes)
             {
                 Require(node.IsMap() && node["Entity"], "Invalid clipboard entity");
-                if (const YAML::Node link = node["PrefabInstanceComponent"])
-                    Require(link["Kind"].as<std::string>("Model") != "Authored",
-                            "Pasting a user prefab is not supported yet.");
                 const auto id = node["Entity"].as<uint64_t>();
                 Require(id && byID.emplace(id, node).second, "Duplicate/zero clipboard identity");
             }
@@ -470,6 +475,13 @@ namespace Kans::SceneClipboard
             };
             for (auto entity : ordered)
                 VisitEntityReferences(entity, targetEntity, true, false);
+            for (auto entity : ordered)
+                if (entity.HasComponent<PrefabInstanceComponent>())
+                {
+                    auto& link             = entity.GetComponent<PrefabInstanceComponent>();
+                    link.GeneratedInstance = entity.HasComponent<PrefabOwnedComponent>();
+                    RefreshPrefabFieldValues(*candidate, entity.GetUUID(), link.Overrides);
+                }
             return SceneClipboardAccess::Insert(scene, *candidate, ordered, parent);
         }
         catch (const std::exception& error)

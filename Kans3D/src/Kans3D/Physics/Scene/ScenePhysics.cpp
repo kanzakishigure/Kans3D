@@ -44,10 +44,19 @@ namespace Kans
     }
     void Scene::OnPhysicsPrefabChanged(entt::registry&, entt::entity handle)
     {
-        if (!m_SuppressNotifications && !m_PhysicsWritingTransforms && !m_ReconcilingPrefab &&
-            (m_Registry.all_of<PrefabOwnedComponent>(handle) ||
-             (m_Registry.all_of<PrefabInstanceComponent>(handle) &&
-              m_Registry.get<PrefabInstanceComponent>(handle).Authored)))
+        if (m_SuppressNotifications || m_PhysicsWritingTransforms || m_ReconcilingPrefab)
+            return;
+        const auto* owned = m_Registry.try_get<PrefabOwnedComponent>(handle);
+        const auto* link  = m_Registry.try_get<PrefabInstanceComponent>(handle);
+        if (!owned && !(link && link->Authored))
+            return;
+        if (m_DeferredPrefabNodes.count(handle))
+            return;
+        auto owner = owned ? GetEntityByUUID(owned->Instance) : Entity {};
+        if ((link && link->Authored) || (owner && owner.HasComponent<PrefabInstanceComponent>() &&
+                                         owner.GetComponent<PrefabInstanceComponent>().Authored))
+            m_DeferredPrefabNodes.insert(handle);
+        else
             m_CapturePrefabNodes.insert(handle);
     }
     void Scene::OnPhysicsJointRemoved(entt::registry&, entt::entity handle)

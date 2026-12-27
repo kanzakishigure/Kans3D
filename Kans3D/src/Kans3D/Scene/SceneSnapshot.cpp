@@ -351,6 +351,7 @@ namespace Kans
     {
         KANS_PROFILE_SCOPE("Capture scene snapshot");
         const_cast<Scene*>(this)->UpdatePrefabs();
+        const_cast<Scene*>(this)->CapturePrefabOverrides();
         SceneSnapshot snapshot;
         snapshot.Name        = m_Name;
         snapshot.PostProcess = m_PostProcessSettings;
@@ -395,6 +396,7 @@ namespace Kans
         m_LoadRequests.Items.clear();
         m_QueuedPrefabProducts.clear();
         m_CapturePrefabNodes.clear();
+        m_DeferredPrefabNodes.clear();
         m_DirtyBounds.clear();
         m_EntityMap.clear();
         m_PrefabDependencies.clear();

@@ -73,7 +73,7 @@ namespace Kans
         std::vector<Entity> placed;
         for (const auto& asset : assets)
         {
-            if (asset.Type == AssetType::Model)
+            if (asset.Type == AssetType::Model || asset.Type == AssetType::Prefab)
                 placed.push_back(
                     PlaceModel(scene, asset.ID, asset.Name, parent ? parent.GetUUID() : UUID(0), position));
             else if (asset.Type == AssetType::AudioClip)

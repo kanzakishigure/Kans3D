@@ -1223,6 +1223,8 @@ namespace Kans
                          UndoRouting::NextRedo(m_History, ViewportVfxDocument()) == UndoRouting::Target::Asset))
                         throw std::runtime_error("Next step belongs to an asset");
                     SceneHistory transient;
+                    m_AssetTools.Imports = m_AssetImports.get();
+                    const auto registry = m_Assets ? m_Assets->GetRegistry() : nullptr;
                     result = SceneOperations::Apply(
                         scene,
                         m_Play.IsActive() ? transient : m_History,
@@ -1236,6 +1238,8 @@ namespace Kans
                         },
                         {},
                         &m_AssetTools);
+                    if (m_Assets && registry != m_Assets->GetRegistry())
+                        Record(RefreshProductAssets());
                     if (m_Play.IsActive() && op == "write")
                         result["saved"] = false;
                     if (before != m_History.UndoStamp() && op != "undo" && m_History.CanUndo())

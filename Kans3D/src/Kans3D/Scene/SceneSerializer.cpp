@@ -3065,6 +3065,7 @@ namespace Kans
         try
         {
             m_Scene->UpdatePrefabs();
+            m_Scene->CapturePrefabOverrides();
             // Capture attachments before filtering out generated entities.
             for (auto handle : m_Scene->m_Registry.view<RelationshipComponent>())
             {

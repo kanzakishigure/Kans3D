@@ -20,6 +20,8 @@ namespace
             return AssetType::EnvMap;
         if (type == "Kans.ModelAsset")
             return AssetType::Model;
+        if (type == "Kans.PrefabAsset")
+            return AssetType::Prefab;
         if (type == "Kans.ShaderAsset")
             return AssetType::Shader;
         if (type == "Kans.SkeletonAsset")

@@ -223,7 +223,7 @@ namespace Kans
         };
         std::vector<PendingAudio> m_PendingAudio;
         // The source of a model file in the project, if it is one.
-        std::optional<SourceAssetID>             FindModelSource(const std::filesystem::path& file);
+        std::optional<SourceAssetID>             FindModelSource(const std::filesystem::path& file, bool prefab = false);
         void                                     PlacePendingModel();
         // A file dropped with the rest of its selection: what can stand in the scene is placed, the rest imported.
         void                                     DropAssets(const std::filesystem::path& file,

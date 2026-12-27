@@ -407,6 +407,12 @@ namespace Kans
         return PropertyGrid::Row(label) && AssetComboFor(owner, label, type, id, {});
     }
 
+    static bool MatchesAssetType(AssetType requested, AssetType actual)
+    {
+        return requested == AssetType::None || requested == actual ||
+               (requested == AssetType::Prefab && actual == AssetType::Model);
+    }
+
     bool PropertiesPanel::AssetComboFor(Entity                                                   picked,
                                         const char*                                              label,
                                         AssetType                                                type,
@@ -438,7 +444,7 @@ namespace Kans
             preview = AssetChoiceImport::Get().Label(file);
             std::vector<AssetID> held;
             for (const auto& choice : m_AssetChoices)
-                if (choice.Type == type && choice.SourcePath == file.SourcePath)
+                if (MatchesAssetType(type, choice.Type) && choice.SourcePath == file.SourcePath)
                     held.push_back(choice.ID);
             if (!held.empty())
             {
@@ -456,7 +462,7 @@ namespace Kans
             Picker::Filter();
             for (const auto& choice : m_AssetChoices)
             {
-                if ((type != AssetType::None && choice.Type != type) || !Picker::Matches(choice.Name) ||
+                if (!MatchesAssetType(type, choice.Type) || !Picker::Matches(choice.Name) ||
                     (accept && !accept(choice.SourcePath)))
                     continue;
                 const bool selected = choice.ID == id;
@@ -522,7 +528,7 @@ namespace Kans
         if (error)
             return {};
         for (const auto& choice : m_AssetChoices)
-            if ((type == AssetType::None || choice.Type == type) && choice.SourcePath == path)
+            if (MatchesAssetType(type, choice.Type) && choice.SourcePath == path)
                 return choice.ID;
         return {};
     }

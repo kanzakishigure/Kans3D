@@ -942,13 +942,14 @@ namespace Kans
     AssetID EditorLayer::FindPublishedModel(SourceAssetID source) const
     {
         for (const auto& record : m_AssetImports->GetRuntimeAssetRegistry()->GetAllProducts())
-            if (record.Metadata.assetID.GetSourceID() == source && record.Metadata.Type == AssetType::Model &&
+            if (record.Metadata.assetID.GetSourceID() == source &&
+                (record.Metadata.Type == AssetType::Model || record.Metadata.Type == AssetType::Prefab) &&
                 record.Target == EditorAssetTarget)
                 return record.Metadata.assetID;
         return {};
     }
 
-    std::optional<SourceAssetID> EditorLayer::FindModelSource(const std::filesystem::path& file)
+    std::optional<SourceAssetID> EditorLayer::FindModelSource(const std::filesystem::path& file, bool prefab)
     {
         if (!m_AssetImports)
             return std::nullopt;
@@ -969,7 +970,8 @@ namespace Kans
             const auto importer = CreateDefaultImporterRegistry();
             const auto selected = std::get<ImporterRegistry>(importer).Resolve(file, source.Import.Importer);
             if (std::holds_alternative<AssetError>(selected) ||
-                std::get<RegisteredImporter>(selected).Name != "ModelImporter")
+                (std::get<RegisteredImporter>(selected).Name != "ModelImporter" &&
+                 !(prefab && std::get<RegisteredImporter>(selected).Name == "PrefabImporter")))
                 return std::nullopt;
             return source.sourceAssetID;
         }
@@ -1084,6 +1086,7 @@ namespace Kans
         {
             const auto  kind  = Browser::KindOf(file, false);
             const auto  type  = kind == Browser::AssetKind::Model ? AssetType::Model :
+                                kind == Browser::AssetKind::Prefab ? AssetType::Prefab :
                                 kind == Browser::AssetKind::Audio ? AssetType::AudioClip :
                                 kind == Browser::AssetKind::Video ? AssetType::VideoClip :
                                                                     AssetType::Texture;
@@ -1156,7 +1159,7 @@ namespace Kans
             m_Drops.push_back({file, parent ? parent.GetUUID() : UUID(0), position});
             return;
         }
-        const auto source = FindModelSource(file);
+        const auto source = FindModelSource(file, true);
         if (!source)
         {
             OpenImporter(file); // Not a model: show it in the import panel instead.
@@ -1181,7 +1184,8 @@ namespace Kans
         if (!m_Play.IsActive() && std::all_of(files.begin(), files.end(), [](const auto& item) {
                 const auto kind = Browser::KindOf(item, false);
                 return kind == Browser::AssetKind::Texture || kind == Browser::AssetKind::Video ||
-                       kind == Browser::AssetKind::Model || kind == Browser::AssetKind::Audio;
+                       kind == Browser::AssetKind::Model || kind == Browser::AssetKind::Prefab ||
+                       kind == Browser::AssetKind::Audio;
             }))
         {
             m_SceneAssetImports.Request(files);
@@ -1193,7 +1197,8 @@ namespace Kans
         std::vector<std::filesystem::path> imported;
         for (const auto& item : files)
             if (AudioEditing::IsAudioFile(item) || item.extension() == ".vfxsystem" ||
-                Browser::KindOf(item, false) == Browser::AssetKind::Model)
+                Browser::KindOf(item, false) == Browser::AssetKind::Model ||
+                Browser::KindOf(item, false) == Browser::AssetKind::Prefab)
                 PlaceAsset(item, parent, position);
             else if (m_ContentBrowserPanel.CanImport(item))
                 imported.push_back(item);
@@ -1796,9 +1801,9 @@ namespace Kans
             return Record(*state.Error);
         const AssetID model = FindPublishedModel(source);
         if (!model.IsValid())
-            return Record(AssetError {AssetErrorCode::NotFound, "The import did not produce a model."});
+            return Record(AssetError {AssetErrorCode::NotFound, "The import did not produce a model or prefab."});
         if (parent && !m_ActiveScene->GetEntityByUUID(parent))
-            return Record(AssetError {AssetErrorCode::NotFound, "The model's parent was deleted."});
+            return Record(AssetError {AssetErrorCode::NotFound, "The parent was deleted."});
         std::string name = "Model";
         if (auto  sources = m_AssetImports->GetSources();
             auto* list    = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
