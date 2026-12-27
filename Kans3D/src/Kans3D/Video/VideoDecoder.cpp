@@ -86,6 +86,7 @@ namespace Kans
         struct DisplayTransform
         {
             bool Transpose = false, FlipX = false, FlipY = false;
+            bool Ignored = false;
 
             bool Read(const AVStream& stream)
             {
@@ -104,17 +105,23 @@ namespace Kans
                     return true;
 #endif
                 int32_t m[9];
-                if (size < sizeof(m))
+                if (!data || size < sizeof(m))
                     return false;
                 std::memcpy(m, data, sizeof(m));
                 // A track maps (x,y) to (a*x+c*y, b*x+d*y). Rebase the transformed rectangle
                 // at its top left so both translated and origin-centred phone matrices work.
-                auto unit = [](int32_t value) { return value == 65536 || value == -65536; };
-                if (m[2] || m[5] || m[8] != (1 << 30))
-                    return false;
-                Transpose = !m[0] && !m[4] && unit(m[1]) && unit(m[3]);
-                if (!Transpose && !(unit(m[0]) && unit(m[4]) && !m[1] && !m[3]))
-                    return false;
+                // The last column is 2.30, the linear coefficients are 16.16.
+                auto       zero    = [](int64_t value) { return std::abs(value) <= 256; };
+                auto       unit    = [&](int64_t value) { return zero(std::abs(value) - 65536); };
+                const bool swapped = zero(m[0]) && zero(m[4]) && unit(m[1]) && unit(m[3]);
+                const bool aligned = unit(m[0]) && unit(m[4]) && zero(m[1]) && zero(m[3]);
+                if ((!swapped && !aligned) || std::abs(int64_t(m[2])) > (1 << 22) ||
+                    std::abs(int64_t(m[5])) > (1 << 22) || std::abs(int64_t(m[8]) - (1 << 30)) > (1 << 22))
+                {
+                    Ignored = true;
+                    return true;
+                }
+                Transpose = swapped;
                 FlipX = (Transpose ? m[3] : m[0]) < 0;
                 FlipY = (Transpose ? m[1] : m[4]) < 0;
                 return true;
@@ -181,7 +188,7 @@ namespace Kans
                 }
                 Error = Index < 0 ? "No video stream" : "";
                 if (Index >= 0 && !Display.Read(*Stream()))
-                    Error = "Unsupported video display transform. Export the video with rotation applied.";
+                    Error = "Incomplete video display matrix";
             }
 
             ~Input()
@@ -464,7 +471,7 @@ namespace Kans
 #endif
     }
 
-    std::variant<VideoClipInfo, AssetError> ProbeVideo(const VideoBytes& bytes)
+    std::variant<VideoClipInfo, AssetError> ProbeVideo(const VideoBytes& bytes, bool* ignoredTransform)
     {
 #if KANS_HAS_FFMPEG
         if (IsVideoDecodingAvailable())
@@ -472,6 +479,8 @@ namespace Kans
             Input input(bytes);
             if (!input.Error.empty())
                 return AssetError {AssetErrorCode::InvalidData, input.Error};
+            if (ignoredTransform)
+                *ignoredTransform = input.Display.Ignored;
             const auto& stream = *input.Stream();
             const auto& codec  = *stream.codecpar;
             auto invalid = [](const std::string& reason) { return AssetError {AssetErrorCode::InvalidData, reason}; };

@@ -22,7 +22,8 @@ namespace Kans
         auto bytes = ReadProductFile(context.SourceFile, VideoProductMaximumBytes);
         if (auto* error = std::get_if<AssetError>(&bytes))
             return *error;
-        auto info = ProbeVideo(std::get<VideoBytes>(bytes));
+        bool ignoredTransform = false;
+        auto info             = ProbeVideo(std::get<VideoBytes>(bytes), &ignoredTransform);
         if (auto* error = std::get_if<AssetError>(&info))
             return *error;
         VideoClipData clip {std::get<VideoClipInfo>(std::move(info)),
@@ -35,6 +36,9 @@ namespace Kans
         if (auto* error = std::get_if<AssetError>(&ids))
             return *error;
         ImportResult result;
+        if (ignoredTransform)
+            result.Warnings.push_back(context.SourceFile.filename().u8string() +
+                                      " has an unusual display matrix and will play without rotation or mirroring.");
         result.LocalIDs    = std::get<LocalIDMap>(std::move(ids));
         const auto local   = result.LocalIDs.at(root);
         const auto file    = std::to_string(local) + ".kvid";

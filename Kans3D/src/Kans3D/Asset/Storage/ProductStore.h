@@ -37,6 +37,16 @@ namespace Kans
 
     using DigestUpdates = std::map<SourceAssetID, PublishedFiles>;
 
+    // Paths are relative to the referring model, including references from its material libraries.
+    struct ModelBindings
+    {
+        std::map<std::string, SourceAssetID>                      Sources;
+        std::map<std::string, AssetID>                            Products;
+        std::map<std::string, std::map<std::string, std::string>> TextureSettings;
+        // A missing optional input can appear without changing the model.
+        bool Complete = false;
+    };
+
     // The last successful build of one source for one target.
     struct ProductBuildRecord
     {
@@ -47,6 +57,7 @@ namespace Kans
         std::vector<AssetID>       ProductInputs; // Products of other sources the import used.
         std::vector<ProductRecord> Products;
         PublishedFiles Files;
+        std::optional<ModelBindings> Bindings;
     };
 
     struct SourceProducts
@@ -68,6 +79,7 @@ namespace Kans
         // Returning false before the commit cancels the publication.
         std::function<bool(PublicationPhase)> Progress;
         PublishedFiles Files;
+        std::optional<ModelBindings>          Bindings;
     };
 
     // Persistent Product storage for one project.

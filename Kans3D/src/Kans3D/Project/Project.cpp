@@ -94,6 +94,83 @@ namespace Kans
         using Discovery = std::variant<Prepared, AssetError>;
         std::map<SourceAssetID, Discovery> Pending;
 
+        std::optional<ImportInputs> CachedModel(Project& project, AssetBuildInputs inputs) const
+        {
+            const auto id     = inputs.Source.sourceAssetID;
+            const auto source = project.m_ProductStore->FindSource(id);
+            if (!source)
+                return {};
+            const auto target = source->Targets.find(Options.Target);
+            if (target == source->Targets.end())
+                return {};
+            const auto& build = target->second;
+            if (build.Bindings && !build.Bindings->Complete)
+                return {};
+            auto path = [&](SourceAssetID input) {
+                const auto metadata = project.m_SourceAssetDatabase.FindByID(input);
+                return metadata.Exists ? project.SourceFile(metadata) : fs::path {};
+            };
+            if (!RestoreModelBindings(inputs, build, path))
+                return {};
+            const auto   registry = project.m_ProductStore->Snapshot();
+            ImportInputs found;
+            // Older catalogs only list IDs. Use the current locations as candidates,
+            // and accept them only if they reproduce the published fingerprint.
+            if (!build.Bindings)
+                for (auto input : build.SourceInputs)
+                {
+                    const auto file = path(input);
+                    if (file.empty())
+                        return {};
+                    inputs.SourceInputs.emplace(file, input);
+                }
+            for (auto product : build.ProductInputs)
+            {
+                const auto record = registry->Find(product, Options.Target);
+                if (!record)
+                    return {};
+                if (record->Metadata.Type == AssetType::Material)
+                    found.OptionalProducts.emplace(product, AssetType::Material);
+                if (!build.Bindings && record->Metadata.Type == AssetType::Texture)
+                {
+                    const auto file = path(product.GetSourceID());
+                    if (file.empty())
+                        return {};
+                    inputs.ProductsBySource.emplace(file, product);
+                }
+            }
+            for (const auto& [input, stamp] : build.Files)
+                project.m_Digests.Seed(path(input), stamp);
+            inputs.PreviousLocalIDs = inputs.Source.LocalIDs;
+            inputs.PreviousLocalIDs.insert(source->LocalIDs.begin(), source->LocalIDs.end());
+            inputs.ProductInputs = build.ProductInputs;
+            auto        prepared = PrepareImportKey(inputs, Options, *registry, project.m_Digests);
+            const auto* key      = std::get_if<ImportFingerprintInput>(&prepared);
+            if (!key)
+                return {};
+            const auto  fingerprint = ComputeImportFingerprint(*key);
+            const auto* value       = std::get_if<std::string>(&fingerprint);
+            if (!value || *value != build.Fingerprint)
+                return {};
+
+            // Replay discovery through the normal graph so texture edits, failures and
+            // settings suggestions still reach the producer before the final build check.
+            for (const auto& entry : inputs.SourceInputs)
+                found.SourceFiles.push_back(entry.first);
+            for (const auto& [file, product] : inputs.ProductsBySource)
+            {
+                found.ProductSources.push_back(file);
+                found.OptionalProductSources.insert(file);
+                if (!build.Bindings)
+                    continue;
+                const auto relative = file.lexically_relative(inputs.SourceFile.parent_path()).generic_u8string();
+                const auto hint     = build.Bindings->TextureSettings.find(relative);
+                if (hint != build.Bindings->TextureSettings.end())
+                    found.ProductSourceSettings.emplace(file, hint->second);
+            }
+            return found;
+        }
+
         Discovery Discover(Project& project, SourceAssetID id) const
         {
             auto metadata = project.m_SourceAssetDatabase.FindByID(id);
@@ -118,6 +195,9 @@ namespace Kans
                 if (metadata.Path.ToString().rfind(prefix + "/", 0) == 0)
                     inputs.AssetRoot = directory;
             inputs.Importer = std::get<RegisteredImporter>(std::move(selected));
+            if (inputs.Importer.Name == "ModelImporter" && !Options.Force)
+                if (auto cached = CachedModel(project, inputs))
+                    return Prepared {std::move(inputs), std::move(*cached)};
             ImportContext discovery;
             discovery.SourceID           = id;
             discovery.SourceFile         = file;
@@ -998,6 +1078,14 @@ namespace Kans
         auto options           = session.Options;
         options.Force          = options.Force && session.Selected.count(id);
         options.VerifyProducts = options.VerifyProducts && session.Selected.count(id);
+        if (inputs.Importer.Name == "ModelImporter")
+        {
+            auto& bindings    = inputs.Bindings.emplace();
+            bindings.Complete = found.Warnings.empty();
+            for (const auto& [file, settings] : found.ProductSourceSettings)
+                bindings.TextureSettings.emplace(
+                    file.lexically_relative(inputs.SourceFile.parent_path()).generic_u8string(), settings);
+        }
         auto built             = AssetBuildService::Build(
             inputs, options, *m_ProductStore, m_Digests, m_Config.CacheDirectory / "ImportWork", &session.UpdatedFiles);
         if (auto* error = std::get_if<AssetError>(&built))

@@ -133,6 +133,20 @@ namespace Kans
                     for (auto id : build.ProductInputs)
                         text.push_back(id.ToString());
                     EmitIDs(out, "product_inputs", text);
+                    if (build.Bindings)
+                    {
+                        const auto& bindings = *build.Bindings;
+                        out << YAML::Key << "bindings" << YAML::Value << YAML::BeginMap;
+                        out << YAML::Key << "complete" << YAML::Value << bindings.Complete;
+                        out << YAML::Key << "sources" << YAML::Value << YAML::BeginMap;
+                        for (const auto& [path, id] : bindings.Sources)
+                            out << YAML::Key << path << YAML::Value << id.ToString();
+                        out << YAML::EndMap << YAML::Key << "products" << YAML::Value << YAML::BeginMap;
+                        for (const auto& [path, id] : bindings.Products)
+                            out << YAML::Key << path << YAML::Value << id.ToString();
+                        out << YAML::EndMap << YAML::Key << "settings" << YAML::Value << bindings.TextureSettings;
+                        out << YAML::EndMap;
+                    }
                     out << YAML::Key << "products" << YAML::Value << YAML::BeginSeq;
                     for (const auto& product : build.Products)
                     {
@@ -204,6 +218,28 @@ namespace Kans
                         build.SourceInputs.push_back(SourceAssetID::FromString(id.as<std::string>()));
                     for (const auto& id : node["product_inputs"])
                         build.ProductInputs.push_back(AssetID::FromString(id.as<std::string>()));
+                    if (const YAML::Node saved = node["bindings"])
+                    {
+                        auto& bindings    = build.Bindings.emplace();
+                        bindings.Complete = saved["complete"].as<bool>();
+                        for (const auto& entry : saved["sources"])
+                        {
+                            const auto id = SourceAssetID::FromString(entry.second.as<std::string>());
+                            require(std::find(build.SourceInputs.begin(), build.SourceInputs.end(), id) !=
+                                        build.SourceInputs.end(),
+                                    "Invalid model source binding");
+                            bindings.Sources.emplace(entry.first.as<std::string>(), id);
+                        }
+                        for (const auto& entry : saved["products"])
+                        {
+                            const auto id = AssetID::FromString(entry.second.as<std::string>());
+                            require(std::find(build.ProductInputs.begin(), build.ProductInputs.end(), id) !=
+                                        build.ProductInputs.end(),
+                                    "Invalid model product binding");
+                            bindings.Products.emplace(entry.first.as<std::string>(), id);
+                        }
+                        bindings.TextureSettings = saved["settings"].as<decltype(bindings.TextureSettings)>();
+                    }
                     const auto lease = AcquireGeneration(root, build.Generation);
                     for (const auto& item : node["products"])
                     {
@@ -521,6 +557,7 @@ namespace Kans
         build.Files         = request.Files;
         build.SourceInputs  = request.SourceInputs;
         build.ProductInputs = request.ProductInputs;
+        build.Bindings      = request.Bindings;
         try
         {
             fs::create_directories(directory);

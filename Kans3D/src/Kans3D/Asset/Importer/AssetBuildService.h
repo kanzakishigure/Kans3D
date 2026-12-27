@@ -86,7 +86,14 @@ namespace Kans
         std::map<std::filesystem::path, AssetID> ProductsBySource;
         // Every Product of another source the import uses (published for the target).
         std::vector<AssetID> ProductInputs;
+        // Preserve discovery hints so an incremental build can still configure texture sources.
+        std::optional<ModelBindings> Bindings;
     };
+
+    // Validate against the scanned sidecars. Never open a path supplied by the catalog.
+    bool RestoreModelBindings(AssetBuildInputs&                                          inputs,
+                              const ProductBuildRecord&                                  build,
+                              const std::function<std::filesystem::path(SourceAssetID)>& sourcePath);
 
     std::variant<ImportFingerprintInput, AssetError> PrepareImportKey(
         const AssetBuildInputs& inputs, const AssetBuildOptions& options,

@@ -27,6 +27,7 @@
 
 namespace Kans
 {
+    thread_local size_t ModelDiscoveryCount = 0;
     namespace
     {
         std::string ObjectKey(const char* type, const std::string& name)
@@ -763,6 +764,7 @@ namespace Kans
 
     std::variant<ImportInputs, AssetError> ModelImporter::DiscoverInputs(const ImportContext& context) const
     {
+        ++ModelDiscoveryCount;
         if (!context.SourceFile.is_absolute())
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid model import context"};
         auto settings = ParseModelSettings(context.Settings);

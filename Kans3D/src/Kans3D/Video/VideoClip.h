@@ -69,7 +69,7 @@ namespace Kans
     };
 
     bool                                    IsVideoDecodingAvailable();
-    std::variant<VideoClipInfo, AssetError> ProbeVideo(const VideoBytes&);
+    std::variant<VideoClipInfo, AssetError> ProbeVideo(const VideoBytes&, bool* ignoredTransform = nullptr);
     std::variant<VideoBytes, AssetError>    EncodeVideoProduct(const VideoClipData&);
     std::variant<VideoClipData, AssetError> DecodeVideoProduct(const std::byte*, size_t);
     // The first bytes of a product always hold its whole header (metadata without the stream).

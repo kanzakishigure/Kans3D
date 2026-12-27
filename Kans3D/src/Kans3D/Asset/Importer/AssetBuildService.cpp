@@ -2,7 +2,6 @@
 #include "AssetBuildService.h"
 #include "Kans3D/Asset/Loader/Loader.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
-#include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "ImportFingerprint.h"
 
 #ifdef _WIN32
@@ -149,6 +148,30 @@ namespace Kans
         }
     } // namespace
 
+    bool RestoreModelBindings(AssetBuildInputs&                             inputs,
+                              const ProductBuildRecord&                     build,
+                              const std::function<fs::path(SourceAssetID)>& sourcePath)
+    {
+        if (!build.Bindings)
+            return true;
+        const auto directory = inputs.SourceFile.parent_path();
+        for (const auto& [path, id] : build.Bindings->Sources)
+        {
+            const auto current = sourcePath(id);
+            if (current.empty() || current.lexically_relative(directory).generic_u8string() != path)
+                return false;
+            inputs.SourceInputs.emplace(current, id);
+        }
+        for (const auto& [path, id] : build.Bindings->Products)
+        {
+            const auto current = sourcePath(id.GetSourceID());
+            if (current.empty() || current.lexically_relative(directory).generic_u8string() != path)
+                return false;
+            inputs.ProductsBySource.emplace(current, id);
+        }
+        return true;
+    }
+
     std::variant<ImportFingerprintInput, AssetError> PrepareImportKey(
         const AssetBuildInputs& inputs, const AssetBuildOptions& options,
         const AssetRegistry& registry, FileDigestCache& digests)
@@ -170,51 +193,17 @@ namespace Kans
         key.Target          = options.Target;
         key.Settings        = inputs.Source.Import.Settings;
         key.LocalIDs        = inputs.PreviousLocalIDs;
-        std::map<SourceAssetID, AssetID> textures;
         for (AssetID id : inputs.ProductInputs)
         {
             const auto record = registry.Find(id, options.Target);
             if (!record)
                 return AssetError {AssetErrorCode::NotFound, "Input Product " + id.ToString() + " is not built"};
             key.Products.push_back({id, record->Location.ContentDigest});
-            if (key.Importer == "ModelImporter" && record->Metadata.Type == AssetType::Texture)
-                textures.emplace(id.GetSourceID(), id);
         }
         const auto directory = inputs.SourceFile.parent_path();
         for (const auto& [path, id] : inputs.ProductsBySource)
             if (id.IsValid())
                 key.ProductPaths.emplace(path.lexically_relative(directory).generic_u8string(), id);
-
-        // The player's published input list contains IDs only. Recover the current bindings through
-        // the importer's own path resolution, including references in external material libraries.
-        if (inputs.ProductsBySource.empty() && !textures.empty())
-        {
-            ImportContext context;
-            context.SourceID   = key.Source.ID;
-            context.SourceFile = inputs.SourceFile;
-            context.Settings   = key.Settings;
-            context.Target     = key.Target;
-            auto discovered    = inputs.Importer.Importer->DiscoverInputs(context);
-            if (auto* error = std::get_if<AssetError>(&discovered))
-                return *error;
-            for (const auto& path : std::get<ImportInputs>(discovered).ProductSources)
-            {
-                auto sidecar = path;
-                sidecar += ".kmeta";
-                std::error_code ec;
-                const auto      status = fs::symlink_status(sidecar, ec);
-                if (status.type() == fs::file_type::not_found)
-                    continue;
-                if (ec || !fs::is_regular_file(status))
-                    return AssetError {AssetErrorCode::IoError, "Cannot read texture sidecar " + sidecar.u8string()};
-                auto metadata = SourceAssetMetaSerializer::Load(sidecar, AssetPath(path.filename()));
-                if (auto* error = std::get_if<AssetError>(&metadata))
-                    return *error;
-                auto found = textures.find(std::get<SourceAssetMetadata>(metadata).sourceAssetID);
-                if (found != textures.end())
-                    key.ProductPaths.emplace(path.lexically_relative(directory).generic_u8string(), found->second);
-            }
-        }
 
         return key;
     }
@@ -383,6 +372,14 @@ namespace Kans
             request.StagingDirectory = stage.Path;
             request.Imported         = output;
             request.ProductInputs    = inputs.ProductInputs;
+            if (key.Importer == "ModelImporter")
+            {
+                request.Bindings           = inputs.Bindings.value_or(ModelBindings {});
+                request.Bindings->Products = key.ProductPaths;
+                for (const auto& [path, id] : inputs.SourceInputs)
+                    request.Bindings->Sources.emplace(
+                        path.lexically_relative(inputs.SourceFile.parent_path()).generic_u8string(), id);
+            }
             request.Progress         = options.Progress;
             for (const auto& [file, id] : inputs.SourceInputs)
                 request.SourceInputs.push_back(id);
