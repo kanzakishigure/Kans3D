@@ -34,7 +34,7 @@ namespace Kans
                                             std::vector<UUID>        ids,
                                             SceneSnapshot&           before,
                                             bool                     structural,
-                                            std::function<void()>    swapAssets = {});
+                                            std::function<void(Scene&, bool)> restoreFiles = {});
         const std::string&       Refusal() const { return m_Refusal; }
         std::vector<std::string> Fields(bool redo) const;
         bool                     Undo(Scene& scene);
@@ -72,7 +72,7 @@ namespace Kans
         struct Step
         {
             Journal                                       Changes;
-            std::function<void()>                         SwapAssets;
+            std::function<void(Scene&, bool)>             RestoreFiles;
             std::map<UUID, std::optional<EntitySnapshot>> Expected;
             bool                                          Structural = false;
             std::vector<std::string>                      Fields;

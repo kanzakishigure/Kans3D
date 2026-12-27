@@ -704,6 +704,7 @@ namespace Kans
         }
         DrawStatusBar();
         DrawContextMenus();
+        DrawPrefabDialog();
         DrawDeleteDialog();
         DrawExtensionDialog();
         DrawMoveDialog();
@@ -1211,6 +1212,12 @@ namespace Kans
                 ImGui::GetCurrentWindow()->InnerRect,
                 [this, directory = m_Current](auto files, ImVec2) { OutsideDrop(std::move(files), directory); });
         ImGui::PopStyleColor();
+        auto* window = ImGui::GetCurrentWindow();
+        if (ImGui::BeginDragDropTargetCustom(window->InnerRect, window->GetID("##PrefabDrop")))
+        {
+            AcceptObject(m_Current);
+            ImGui::EndDragDropTarget();
+        }
         if (m_Visible.empty())
         {
             const char* text = m_Filter.IsActive() ? "No items match the filter." : "This folder is empty.";
@@ -1579,6 +1586,11 @@ namespace Kans
             m_Selection.Set(entry.Path);
         if (entry.Directory)
             AcceptDrop(entry.Path);
+        else if (ImGui::BeginDragDropTarget())
+        {
+            AcceptObject(entry.Path.extension() == ".prefab" ? entry.Path : fs::path {});
+            ImGui::EndDragDropTarget();
+        }
         if (ImGui::IsItemHovered() && GImGui->HoveredIdTimer > 0.6f && !ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&
             m_Renaming != entry.Path)
             DrawItemTooltip(entry);
@@ -1591,6 +1603,7 @@ namespace Kans
                                  [this, directory](auto files, ImVec2) { OutsideDrop(std::move(files), directory); });
         if (!ImGui::BeginDragDropTarget())
             return;
+        AcceptObject(directory);
         if (const auto* payload = Kans::AcceptPanelDrop("asset_payload"))
         {
             const fs::path dropped =
@@ -2266,6 +2279,14 @@ namespace Kans
 
     void ContentBrowserPanel::DrawNewAssets(const fs::path& folder)
     {
+        if (PrefabSelection)
+        {
+            const auto item = PrefabSelection(0, {});
+            if (ImGui::MenuItem("Create Prefab...", nullptr, false, item.Object != 0))
+                CreatePrefab(item.Object, folder);
+            if (!item.Object && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Select one object in the Hierarchy.");
+        }
         if (ImGui::MenuItem(Label(ICON_FA_FOLDER_PLUS, "Folder").c_str()))
             NewFolder(folder);
         for (const auto& asset : NewAssets)
@@ -2312,6 +2333,73 @@ namespace Kans
         for (unsigned i = 2; fs::exists(file, error); ++i)
             file = folder / fs::u8path(stem + std::to_string(i) + extension);
         return file;
+    }
+
+    void ContentBrowserPanel::AcceptObject(const fs::path& target)
+    {
+        if (PrefabSelection)
+            if (const auto* payload = Kans::AcceptPanelDrop("entity_payload"))
+                if (!target.empty() && payload->DataSize == sizeof(uint64_t))
+                    CreatePrefab(*static_cast<const uint64_t*>(payload->Data), target);
+    }
+
+    void ContentBrowserPanel::CreatePrefab(uint64_t object, const fs::path& target)
+    {
+        m_ReplacePrefab = target.extension() == ".prefab" && fs::is_regular_file(target);
+        auto request    = PrefabSelection(object, m_ReplacePrefab ? target : fs::path {});
+        if (!request.Object)
+        {
+            if (m_ReportError)
+                m_ReportError("Select one object in the Hierarchy.");
+            return;
+        }
+        auto stem = request.Name;
+        for (char& ch : stem)
+            if (std::string_view("/\\:*?\"<>|").find(ch) != std::string_view::npos || (unsigned char)ch < 32)
+                ch = '_';
+        m_PrefabTarget  = m_ReplacePrefab ? target : FreeName(target, stem.empty() ? "Prefab" : stem, ".prefab");
+        m_PrefabRequest = std::move(request);
+    }
+
+    void ContentBrowserPanel::DrawPrefabDialog()
+    {
+        if (!m_PrefabRequest.Object)
+            return;
+        auto save = [&](bool nested) {
+            const auto object = std::exchange(m_PrefabRequest.Object, 0);
+            if (SavePrefab(object, m_PrefabTarget, nested, m_ReplacePrefab))
+            {
+                Reveal(m_PrefabTarget);
+                if (!m_ReplacePrefab)
+                    StartRename(m_PrefabTarget);
+            }
+        };
+        if (!m_ReplacePrefab && !m_PrefabRequest.Linked)
+            return save(false);
+        const char* title = "Create Prefab##Browser";
+        if (!ImGui::IsPopupOpen(title))
+            ImGui::OpenPopup(title);
+        if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+        if (m_ReplacePrefab)
+            ImGui::Text("Replace %s? %zu instances in this scene will follow.",
+                        m_PrefabTarget.filename().u8string().c_str(),
+                        m_PrefabRequest.Followers);
+        if (m_PrefabRequest.Linked)
+        {
+            ImGui::Text("Keep %s inside the new prefab?", m_PrefabRequest.Name.c_str());
+            if (ImGui::Button("Keep inside"))
+                save(true);
+            ImGui::SameLine();
+        }
+        if (ImGui::Button(m_PrefabRequest.Linked ? "Independent copy" : "Replace"))
+            save(false);
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+            m_PrefabRequest = {};
+        if (!m_PrefabRequest.Object)
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
 
     void ContentBrowserPanel::StartNew(const NewAsset& asset, const fs::path& folder, const std::string& stem)

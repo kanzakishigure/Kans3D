@@ -155,6 +155,7 @@ namespace Kans
         std::string                              m_BackError;
         // ---- Assets and scenes (EditorLayerAssets.cpp) ----
         // Loads and opens the project; an error message when it cannot.
+        void BindPrefabCommands();
         std::optional<std::string> OpenProject();
         std::filesystem::path m_ProjectFile, m_StartupScene, m_LayoutFile;
         Scope<Autosave>            m_Autosave;

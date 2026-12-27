@@ -186,8 +186,8 @@ namespace Kans
         Ref<const RuntimeMesh> ResolveEditableMesh(Entity entity) const;
         uint64_t               GetShapeComparisonCount() const { return m_ShapeComparisonCount; }
         uint64_t               GetEditableMeshBuildCount() const { return m_EditableMeshBuildCount; }
-        void
-        UpdatePrefabs(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
+        void UpdatePrefabs(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max(),
+                           bool queueDependencies = true);
         // Nonblocking asset preparation. Pose drives prefab skeleton entities.
         bool                           IsEntityActive(Entity entity) const;
         void                           SetEntityActive(Entity entity, bool active);

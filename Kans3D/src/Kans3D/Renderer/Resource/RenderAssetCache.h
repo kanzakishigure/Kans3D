@@ -313,6 +313,7 @@ namespace Kans
             Ref<const T>              Source;
             Ref<const T>              FailedSource;
             uint64_t                  BuildAttempts = 0;
+            uint64_t                  FailedRevision = 0;
             Scope<Resource>           Value;
             uint64_t                  LastUsedFrame = 0;
             std::optional<AssetError> ReportedError;

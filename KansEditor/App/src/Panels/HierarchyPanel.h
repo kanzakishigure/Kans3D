@@ -1,5 +1,6 @@
 #pragma once
 #include <imgui.h>
+#include <nlohmann/json_fwd.hpp>
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -40,6 +41,10 @@ namespace Kans
         std::unordered_map<uint64_t, double> ToolHighlights;
         Entity GetSelected() const;
         std::function<void()> OpenSceneSettings;
+        std::function<void(Entity)>                                    CreatePrefab;
+        std::function<bool(const std::string&, const nlohmann::json&)> PrefabCommand;
+        std::function<void(AssetID)>                                   ShowPrefab;
+        std::function<void(Entity)>                                    OpenPrefab;
         std::function<void()> DrawAlignment;
         std::function<bool()> TransformCaptured;
         // Selects only this entity and reveals it in the tree.
@@ -49,6 +54,7 @@ namespace Kans
         // Every selected entity, primary last.
         std::vector<Entity> GetSelection() const;
         size_t              SelectionSize() const { return m_Selection.Size(); }
+        const std::vector<UUID>& AddedObjects(UUID root) const;
         bool                IsSelected(Entity entity) const { return entity && m_Selection.Contains(entity.GetUUID()); }
 
         // Actions on the selection (also used by the viewport's shortcuts). Copy and Cut put
@@ -113,6 +119,7 @@ namespace Kans
         bool MatchesSearch(Entity entity) const;
         bool UpdateMatches(Entity entity);
         // Marks entities the display filter shows: not hidden themselves, or with a shown descendant.
+        void TrackAdded(Entity parent, Entity child);
         bool UpdateShown(Entity entity);
         bool IsHiddenByFilter(Entity entity) const;
 
@@ -136,6 +143,7 @@ namespace Kans
         // Display filter (the search ignores it): model nodes without a mesh or other components
         // (bones, empty groups) are hidden by default; all model parts can be hidden too.
         bool                               m_HideEmptyModelNodes = true, m_HideModelParts = false;
+        std::unordered_map<uint64_t, std::vector<UUID>> m_Additions;
         std::unordered_map<uint64_t, bool> m_Shown;
         size_t                             m_HiddenCount = 0;
         std::vector<UUID>                  m_Order;     // Entities as drawn, for arrow keys.

@@ -12,6 +12,7 @@
 #include "FileDropTargets.h"
 #include "KansEditorCore/EditorVisibilityStore.h"
 #include "KansEditorCore/EntityNames.h"
+#include "KansEditorCore/SceneOperations.h"
 #include "KansEditorCore/Panels/HierarchyVisibility.h"
 #include "Panels/PanelFocus.h"
 #include "UI/EditorIcons.h"
@@ -263,6 +264,7 @@ namespace Kans
         m_Selection.Retain([&](UUID id) { return bool(m_Scene->GetEntityByUUID(id)); });
         m_Matches.clear();
         m_Shown.clear();
+        m_Additions.clear();
         m_HiddenCount        = 0;
         const bool filtering = m_Search[0] != 0;
         const auto roots     = m_Scene->GetRootEntities();
@@ -398,6 +400,9 @@ namespace Kans
     {
         if (!entity.HasComponent<PrefabOwnedComponent>())
             return false;
+        auto root = m_Scene->GetPrefabInstanceRoot(entity);
+        if (root && root.HasComponent<PrefabInstanceComponent>() && root.GetComponent<PrefabInstanceComponent>().Authored)
+            return false;
         if (m_HideModelParts)
             return true;
         if (!m_HideEmptyModelNodes)
@@ -411,11 +416,35 @@ namespace Kans
         return true;
     }
 
+    const std::vector<UUID>& HierarchyPanel::AddedObjects(UUID root) const
+    {
+        static const std::vector<UUID> empty;
+        auto                           found = m_Additions.find(root);
+        return found == m_Additions.end() ? empty : found->second;
+    }
+
+    void HierarchyPanel::TrackAdded(Entity parent, Entity child)
+    {
+        if (child.HasComponent<PrefabOwnedComponent>())
+            return;
+        while (parent)
+        {
+            if (parent.HasComponent<PrefabInstanceComponent>())
+                m_Additions[parent.GetUUID()].push_back(child.GetUUID());
+            if (!parent.HasComponent<PrefabOwnedComponent>())
+                break;
+            parent = m_Scene->GetPrefabInstanceRoot(parent);
+        }
+    }
+
     bool HierarchyPanel::UpdateShown(Entity entity)
     {
         bool shown = false;
         for (Entity child : m_Scene->GetChildren(entity))
+        {
+            TrackAdded(entity, child);
             shown |= UpdateShown(child);
+        }
         const bool hidden = IsHiddenByFilter(entity);
         m_HiddenCount += hidden;
         // A hidden node holding something shown stays, so that the shown entity can be reached.
@@ -436,7 +465,10 @@ namespace Kans
     {
         bool matches = MatchesSearch(entity);
         for (Entity child : m_Scene->GetChildren(entity))
+        {
+            TrackAdded(entity, child);
             matches |= UpdateMatches(child);
+        }
         m_Matches[uint64_t(entity.GetUUID())] = matches;
         return matches;
     }
@@ -474,6 +506,10 @@ namespace Kans
         ImVec4     text   = !direct ? ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled) :
                             prefab  ? ImVec4(0.45f, 0.70f, 1.0f, 1.0f) :
                                       ImGui::GetStyleColorVec4(ImGuiCol_Text);
+        const auto* link =
+            entity.HasComponent<PrefabInstanceComponent>() ? &entity.GetComponent<PrefabInstanceComponent>() : nullptr;
+        if (link && link->Missing)
+            text = EditorTheme::Colors().Warning;
         if (inactive)
             text.w *= 0.45f;
         if (hidden)
@@ -505,9 +541,20 @@ namespace Kans
             ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseHoveringRect(rowMin, rowMax);
         if (ImGui::IsItemVisible())
         {
-            const float nameEnd = m_Visibility ? rowMax.x - (rowMax.y - rowMin.y) : rowMax.x - EditorTheme::Px(4.0f);
+            float nameEnd = m_Visibility ? rowMax.x - (rowMax.y - rowMin.y) : rowMax.x - EditorTheme::Px(4.0f);
             PaintRow({rowMin, rowMax, left, parent, open, m_Selection.Contains(id), hovered, onPath}, text);
-            Widgets::CenterGlyph(IconFor(entity),
+            const auto parentEntity = m_Scene->GetParent(entity);
+            const bool added        = !owned && parentEntity &&
+                                      (parentEntity.HasComponent<PrefabInstanceComponent>() ||
+                                       parentEntity.HasComponent<PrefabOwnedComponent>());
+            if (added || (link && (!link->Overrides.empty() || !AddedObjects(id).empty())))
+            {
+                nameEnd -= ImGui::GetFontSize();
+                ImGui::GetWindowDrawList()->AddText({nameEnd, rowMin.y + RowPadding().y},
+                                                    ImGui::GetColorU32(EditorTheme::Colors().Accent),
+                                                    added ? "+" : "*");
+            }
+            Widgets::CenterGlyph(link ? ICON_FA_CUBES : IconFor(entity),
                                  {iconX, rowMin.y},
                                  {iconX + EditorTheme::Px(IconColumn), rowMax.y},
                                  ImGui::GetColorU32(prefab || !direct ? text : Faded(text, 0.7f)));
@@ -538,7 +585,7 @@ namespace Kans
             // Selected on release: the row may be dragged to a field of the selected entity.
             m_Pressed         = id;
             const ImGuiIO& io = ImGui::GetIO();
-            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !owned && !io.KeyCtrl && !io.KeyShift)
+            if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !io.KeyCtrl && !io.KeyShift)
                 StartRename(entity);
         }
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
@@ -706,7 +753,7 @@ namespace Kans
             const bool valid = dragged && !part && dragged != target &&
                                !(target && m_Scene->IsDescendantOf(target, dragged));
             if (part && dragged != target)
-                ImGui::SetTooltip("A part of a prefab stays where the prefab puts it");
+                ImGui::SetTooltip("Open the prefab or unpack its root to move this part.");
             if (valid && target)
             {
                 ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -824,8 +871,33 @@ namespace Kans
         const bool single = m_Selection.Size() <= 1;
         if (DrawAlignment)
             DrawAlignment();
-        if (ImGui::MenuItem(Label(ICON_FA_PEN, "Rename").c_str(), "F2", false, !owned && single))
+        const bool imported =
+            owned && !m_Scene->GetPrefabInstanceRoot(entity).GetComponent<PrefabInstanceComponent>().Authored;
+        if (ImGui::MenuItem(Label(ICON_FA_PEN, "Rename").c_str(), "F2", false, !imported && single))
             StartRename(entity);
+        if (imported && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Unpack the model to rename this part.");
+        if (PrefabCommand && entity.HasComponent<PrefabInstanceComponent>())
+            for (bool complete : {false, true})
+            {
+                auto reason =
+                    single ? SceneOperations::UnpackReason(*m_Scene, entity, complete) : "Select one instance.";
+                if (ImGui::MenuItem(complete ? "Unpack Completely" : "Unpack", nullptr, false, reason.empty()))
+                {
+                    PrefabCommand("prefab_unpack",
+                                  {{"entity", std::to_string(uint64_t(entity.GetUUID()))}, {"complete", complete}});
+                    return;
+                }
+                if (!reason.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", reason.c_str());
+            }
+        if (CreatePrefab)
+        {
+            if (ImGui::MenuItem("Create Prefab...", nullptr, false, single))
+                CreatePrefab(entity);
+            if (!single && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Select one object to create a prefab.");
+        }
         if (ImGui::MenuItem(Label(ICON_FA_CLONE, "Duplicate").c_str(), "Ctrl+D"))
             DuplicateSelection();
         if (ImGui::MenuItem(Label(ICON_FA_SCISSORS, "Cut").c_str(), "Ctrl+X"))
@@ -883,8 +955,8 @@ namespace Kans
 
     void HierarchyPanel::StartRename(Entity entity)
     {
-        // A part's name comes from the prefab and is restored on every expansion.
-        if (entity.HasComponent<PrefabOwnedComponent>())
+        if (entity.HasComponent<PrefabOwnedComponent>() &&
+            !m_Scene->GetPrefabInstanceRoot(entity).GetComponent<PrefabInstanceComponent>().Authored)
             return;
         m_Renaming = entity.GetUUID();
         m_RenameBuffer.fill(0);

@@ -76,6 +76,7 @@ namespace Kans
         static bool           EntityReference(const std::string& path);
         static Json           ToJson(const YAML::Node& node, const std::string& path);
         static std::string    ComponentKey(std::type_index type);
+        static std::string    UnpackReason(Scene& scene, Entity root, bool complete);
         static const Json&    Catalog();
         static Json           Discover(const Json& catalog, const std::string& name, const Json& args, bool fullAccess);
         static Json           Guide(const Json& catalog, const Json& args, bool fullAccess);

@@ -185,8 +185,31 @@ namespace Kans
                             }
                             const auto name =
                                 outside ? outside.GetComponent<TagComponent>().Tag : std::to_string(target);
-                            throw std::runtime_error(object.GetComponent<TagComponent>().Tag + " refers to " + name +
-                                                     " outside the prefab");
+                            const auto  number = std::to_string(target);
+                            std::string field;
+                            auto locate = [&](auto&& self, const YAML::Node& value, const std::string& path) -> void {
+                                if (!field.empty())
+                                    return;
+                                if (value.IsMap())
+                                {
+                                    for (const auto& pair : value)
+                                        self(self,
+                                             pair.second,
+                                             path.empty() ? pair.first.Scalar() : path + "." + pair.first.Scalar());
+                                }
+                                else if (value.IsSequence())
+                                {
+                                    for (size_t i = 0; i < value.size(); ++i)
+                                        self(self, value[i], path + "[" + std::to_string(i) + "]");
+                                }
+                                else if (value.IsScalar() && (value.Scalar() == number ||
+                                                              (path.find(".Fields.") != std::string::npos &&
+                                                               value.Scalar().find(number) != std::string::npos)))
+                                    field = "." + path;
+                            };
+                            locate(locate, SceneSerializer::SerializeRow(object), "");
+                            throw std::runtime_error(object.GetComponent<TagComponent>().Tag + field + " refers to " +
+                                                     name + " outside the prefab");
                         }
                         return target;
                     },

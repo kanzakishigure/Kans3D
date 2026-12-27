@@ -812,28 +812,6 @@ namespace Kans
             }
             if (job.Ticket && !ScriptInput::Activated())
                 return;
-            // A reload may contain the survivor's own tree. A generated part
-            // in a different tree must never take over a live identity.
-            if (!scene.m_Persistent.empty())
-                for (const auto& [id, candidate] : job.Next->m_EntityMap)
-                {
-                    auto live = scene.GetEntityByUUID(id);
-                    if (!scene.IsPersistent(live))
-                        continue;
-                    auto incoming = candidate;
-                    while (auto parent = job.Next->GetParent(incoming))
-                        incoming = parent;
-                    while (auto parent = scene.GetParent(live))
-                        live = parent;
-                    if (live.GetUUID() != incoming.GetUUID() ||
-                        live.HasComponent<PrefabInstanceComponent>() !=
-                            incoming.HasComponent<PrefabInstanceComponent>() ||
-                        (live.HasComponent<PrefabInstanceComponent>() &&
-                         live.GetComponent<PrefabInstanceComponent>().Prefab !=
-                             incoming.GetComponent<PrefabInstanceComponent>().Prefab))
-                        return fail("An object in the new scene uses the ID of a persistent object " +
-                                    std::to_string(uint64_t(id)));
-                }
         }
         catch (const std::exception& ex)
         {

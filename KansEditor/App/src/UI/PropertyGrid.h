@@ -21,6 +21,10 @@ namespace Kans::PropertyGrid
     void ClearFilter();
     bool IsFiltering();
     bool HasMatches();
+    using ChangeMenu = std::function<bool(const char* label, bool drawMenu)>;
+    void SetChangeMenu(ChangeMenu menu);
+    bool FieldChange(const std::string& path, bool drawMenu);
+    void SetFieldPath(std::string path);
 
     // ---- Cards ----
     struct CardOptions

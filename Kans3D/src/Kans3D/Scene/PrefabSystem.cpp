@@ -1238,7 +1238,7 @@ namespace Kans
         return true;
     }
 
-    void Scene::UpdatePrefabs(std::chrono::steady_clock::time_point deadline)
+    void Scene::UpdatePrefabs(std::chrono::steady_clock::time_point deadline, bool queueDependencies)
     {
         KANS_PROFILE_SCOPE("Scene prefab synchronization");
         auto loadRequests = TrackLoadRequests();
@@ -1263,7 +1263,7 @@ namespace Kans
         while (!m_DirtyPrefabs.empty())
         {
             const PrefabUpdateBatch dirty(m_DirtyPrefabs, m_PrefabUpdateScratch);
-            if (m_PrefabAssets)
+            if (m_PrefabAssets && queueDependencies)
             {
                 std::vector<AssetID> products;
                 for (size_t i = dirty.Begin(); i < dirty.End(); ++i)

@@ -10,11 +10,11 @@ void BindScenePrefabs(Scene& scene, AssetManager* assets)
         if (!entity.HasComponent<PrefabInstanceComponent>())
             return;
         const auto id = entity.GetComponent<PrefabInstanceComponent>().Prefab;
-        if (requested.insert(id).second)
+        if (requested.insert(id).second && assets->GetRegistry()->Find(id, assets->GetTarget()))
             if (auto error = PreparePrefab(*assets, id); error && Log::GetCoreLogger())
                 CORE_WARN("Cannot expand {}: {}", id.ToString(), error->Message);
     });
-    scene.UpdatePrefabs();
+    scene.UpdatePrefabs(std::chrono::steady_clock::time_point::max(), false);
 }
 
 struct PrefabSelection
@@ -28,7 +28,7 @@ struct PrefabSelection
     {
         Field                     = IndexedPath(args.value("field", args.value("path", "")));
         const std::string scripts = "ScriptComponent.Entries.";
-        if (Field.rfind(scripts, 0) == 0 && item.HasComponent<ScriptComponent>())
+        if (!args.contains("key") && Field.rfind(scripts, 0) == 0 && item.HasComponent<ScriptComponent>())
         {
             const auto end   = Field.find('.', scripts.size());
             const auto index = Field.substr(scripts.size(), end - scripts.size());
@@ -141,39 +141,15 @@ void CheckNestedReferences(Scene& scene, Entity root)
         });
 }
 
-// Keep source object numbers stable when writing back the selected changes.
-// First use the normal encoder to check references using the scene's names.
-std::string AppliedPrefabSource(Scene& scene, Entity root, const PrefabChanges& selected, bool additions)
+void UnpackInstance(Scene& scene, Entity root)
 {
-    const auto& instance = root.GetComponent<PrefabInstanceComponent>();
-    Require(scene.GetAssetManager() != nullptr, "No project assets");
-    if (auto error = PreparePrefab(*scene.GetAssetManager(), instance.Prefab))
-        throw std::invalid_argument(error->Message);
-    auto        snapshot = scene.Capture();
-    const auto& data     = instance.Definition->GetData();
-    for (auto& item : snapshot.Entities)
-        if (item.ID == root.GetUUID())
-        {
-            item.Prefab->Overrides = selected;
-            item.Transform         = data.Defaults->GetEntityByUUID(data.Root).GetComponent<TransformComponent>();
-        }
-    Scene copy;
-    copy.SetPrefabAssetManager(scene.GetAssetManager());
-    copy.Restore(snapshot);
-    auto projected = copy.GetEntityByUUID(root.GetUUID());
-    Require(projected && projected.GetComponent<PrefabInstanceComponent>().Expanded,
-            "Could not expand the prefab before applying changes. " + copy.GetLoadState().Describe());
-    if (!additions)
+    auto definition = root.GetComponent<PrefabInstanceComponent>().Definition;
+    if (!definition)
     {
-        auto prune = [&](auto&& self, Entity parent) -> void {
-            for (auto child : copy.GetChildren(parent))
-                if (child.HasComponent<PrefabOwnedComponent>())
-                    self(self, child);
-                else
-                    copy.DestroyEntity(child);
-        };
-        prune(prune, projected);
+        root.RemoveComponent<PrefabInstanceComponent>();
+        return;
     }
+    const auto& data = definition->GetData();
     // Inner placements store their defaults in the enclosing file. Expansion
     // exposes only scene edits, so keep the other fields when writing one back.
     auto inherit = [](auto&& self, PrefabChanges& changes, const PrefabChanges& defaults) -> void {
@@ -196,11 +172,61 @@ std::string AppliedPrefabSource(Scene& scene, Entity root, const PrefabChanges& 
         const auto& link = placement.GetComponent<PrefabInstanceComponent>();
         if (!link.Authored)
             continue;
-        auto part = copy.GetEntityByUUID(Scene::PrefabEntityUUID(root.GetUUID(), "p" + std::to_string(local)));
-        Require(part && part.HasComponent<PrefabInstanceComponent>(), "Missing nested prefab");
-        inherit(inherit, part.GetComponent<PrefabInstanceComponent>().Overrides, link.Overrides);
+        auto part = scene.GetEntityByUUID(Scene::PrefabEntityUUID(root.GetUUID(), "p" + std::to_string(local)));
+        if (!part)
+            continue; // A removed child has no placement to keep.
+        Require(part.HasComponent<PrefabInstanceComponent>(), "Missing nested prefab");
+        if (!link.Overrides.empty())
+            part.PatchComponent<PrefabInstanceComponent>(
+                [&](auto& placementLink) { inherit(inherit, placementLink.Overrides, link.Overrides); });
     }
-    projected.RemoveComponent<PrefabInstanceComponent>();
+    root.RemoveComponent<PrefabInstanceComponent>();
+}
+
+// Keep source object numbers stable when writing back the selected changes.
+// First use the normal encoder to check references using the scene's names.
+std::string AppliedPrefabSource(Scene& scene, Entity root, const PrefabChanges& selected, bool additions, UUID addition)
+{
+    const auto& instance = root.GetComponent<PrefabInstanceComponent>();
+    Require(scene.GetAssetManager() != nullptr, "No project assets");
+    if (auto error = PreparePrefab(*scene.GetAssetManager(), instance.Prefab))
+        throw std::invalid_argument(error->Message);
+    SceneSnapshot snapshot;
+    if (root.HasComponent<PrefabOwnedComponent>())
+    {
+        auto& placement        = snapshot.Entities.emplace_back(CaptureEntity(scene, root.GetUUID()));
+        placement.Relationship = {};
+        placement.PrefabParent.reset();
+        placement.Prefab->GeneratedInstance = false;
+        snapshot.RootOrder.push_back(root.GetUUID());
+    }
+    else
+        snapshot = scene.Capture();
+    const auto& data     = instance.Definition->GetData();
+    for (auto& item : snapshot.Entities)
+        if (item.ID == root.GetUUID())
+        {
+            item.Prefab->Overrides = selected;
+            item.Transform         = data.Defaults->GetEntityByUUID(data.Root).GetComponent<TransformComponent>();
+        }
+    Scene copy;
+    copy.SetPrefabAssetManager(scene.GetAssetManager());
+    copy.Restore(snapshot);
+    auto projected = copy.GetEntityByUUID(root.GetUUID());
+    Require(projected && projected.GetComponent<PrefabInstanceComponent>().Expanded,
+            "Could not expand the prefab before applying changes. " + copy.GetLoadState().Describe());
+    if (!additions)
+    {
+        auto prune = [&](auto&& self, Entity parent) -> void {
+            for (auto child : copy.GetChildren(parent))
+                if (child.HasComponent<PrefabOwnedComponent>())
+                    self(self, child);
+                else if (child.GetUUID() != addition)
+                    copy.DestroyEntity(child);
+        };
+        prune(prune, projected);
+    }
+    UnpackInstance(copy, projected);
     CheckNestedReferences(copy, projected);
     const auto                   encoded = Checked(EncodePrefabSource(copy, projected));
     auto                         source  = YAML::Load(encoded);
@@ -243,7 +269,7 @@ std::string AppliedPrefabSource(Scene& scene, Entity root, const PrefabChanges& 
     return YAML::Dump(source);
 }
 
-void ImportSavedPrefab(Scene& scene, const AssetDocuments& documents, const AssetPath& path)
+AssetID ImportSavedPrefab(Scene& scene, const AssetDocuments& documents, const AssetPath& path)
 {
     auto& imports = *documents.Imports;
     auto  paths   = J::array({path.ToString()});
@@ -266,9 +292,64 @@ void ImportSavedPrefab(Scene& scene, const AssetDocuments& documents, const Asse
                 if (row.contains("error"))
                     throw std::runtime_error(row.at("error").at("message").get<std::string>());
     }
+    auto*      assets   = scene.GetAssetManager();
+    const auto registry = assets->GetRegistry();
+    for (const auto& source : imports.GetKnownSources())
+        if (source.Path == path)
+            for (const auto& product : registry->GetAllProducts())
+                if (product.Target == assets->GetTarget() && product.Metadata.Type == AssetType::Prefab &&
+                    product.Metadata.assetID.GetSourceID() == source.sourceAssetID)
+                {
+                    // Undo must be able to restore all generated children before the next command runs.
+                    if (auto error = PreparePrefab(*assets, product.Metadata.assetID))
+                        throw std::runtime_error(error->Message);
+                    return product.Metadata.assetID;
+                }
+    throw std::runtime_error("The prefab was not imported");
 }
 
 using PrefabWrites = std::vector<std::pair<AssetPath, SourceChange>>;
+
+std::function<void(Scene&, bool)> PrefabFileHistory(const AssetDocuments* documents, const PrefabWrites& writes)
+{
+    PrefabWrites files;
+    for (const auto& [path, change] : writes)
+    {
+        auto existing = std::find_if(files.begin(), files.end(), [&](const auto& file) { return file.first == path; });
+        if (existing != files.end())
+            existing->second.After = change.After;
+        else if (change.Before)
+            files.emplace_back(path, change);
+    }
+    if (files.empty())
+        return {};
+    return [documents, files = std::move(files)](Scene& scene, bool redo) {
+        std::vector<SourceChange> batch;
+        for (const auto& [path, change] : files)
+        {
+            if (auto draft = documents->Find(change.File))
+                Require(!draft->Dirty(), "Save the changes to " + path.ToString() + " first");
+            batch.push_back(redo ? change : SourceChange {change.File, change.After, *change.Before});
+            Require(Contents(change.File) == *batch.back().Before, path.ToString() + " changed since this step");
+        }
+        const auto& directory = documents->Imports->GetConfig().RootDirectory;
+        SaveSources(directory, batch);
+        try
+        {
+            for (const auto& file : files)
+                ImportSavedPrefab(scene, *documents, file.first);
+        }
+        catch (...)
+        {
+            for (auto& change : batch)
+                std::swap(*change.Before, change.After);
+            SaveSources(directory, batch);
+            for (const auto& file : files)
+                ImportSavedPrefab(scene, *documents, file.first);
+            throw;
+        }
+    };
+}
 
 void RollbackPrefabs(Scene& scene, const AssetDocuments& documents, PrefabWrites& writes)
 {
@@ -363,19 +444,11 @@ AssetID PublishPrefab(Scene&                            scene,
     SourceChange change {file, previous, text};
     SaveSources(imports.GetConfig().RootDirectory, {change});
     writes.emplace_back(path, std::move(change));
-    ImportSavedPrefab(scene, documents, path);
-    for (const auto& source : imports.GetKnownSources())
-        if (source.Path == path)
-            for (const auto& product : assets->GetRegistry()->GetAllProducts())
-                if (product.Target == assets->GetTarget() && product.Metadata.Type == AssetType::Prefab &&
-                    product.Metadata.assetID.GetSourceID() == source.sourceAssetID)
-                {
-                    auto loaded = Checked(assets->Load<AuthoredPrefabAsset>(product.Metadata.assetID));
-                    Require(YAML::Dump(*loaded->GetData().Document) == YAML::Dump(*definition.Document),
-                            "The prefab import did not publish the new file");
-                    return product.Metadata.assetID;
-                }
-    throw std::runtime_error("The prefab was not imported");
+    const auto id     = ImportSavedPrefab(scene, documents, path);
+    auto       loaded = Checked(assets->Load<AuthoredPrefabAsset>(id));
+    Require(YAML::Dump(*loaded->GetData().Document) == YAML::Dump(*definition.Document),
+            "The prefab import did not publish the new file");
+    return id;
 }
 
 J EditPrefab(Scene&                scene,
@@ -392,31 +465,98 @@ J EditPrefab(Scene&                scene,
     const bool    save   = op != "prefab_revert";
     Entity        root   = item;
     PrefabChanges remaining, selected;
+    const UUID    addition = args.contains("addition") ?
+                                 ResolveToolEntity(scene, args.at("addition").get<std::string>()).GetUUID() :
+                                 UUID(0);
     bool          all = true;
     if (create)
-        Require(!item.HasComponent<PrefabInstanceComponent>() && !item.HasComponent<PrefabOwnedComponent>(),
-                "Choose an ordinary object");
+    {
+        const auto name  = item.GetComponent<TagComponent>().Tag;
+        auto       check = [&](auto&& self, Entity object) -> void {
+            const auto& tag = object.GetComponent<TagComponent>().Tag;
+            if (object.HasComponent<VolumeComponent>() &&
+                object.GetComponent<VolumeComponent>().Shape == VolumeShape::Global)
+                throw std::invalid_argument(tag + " affects the whole scene. Set Volume Shape to Box or Sphere.");
+            if (object.HasComponent<WindZoneComponent>() &&
+                object.GetComponent<WindZoneComponent>().Shape == FieldShape::Infinite)
+                throw std::invalid_argument(tag + " affects the whole scene. Choose a bounded Wind Zone Shape.");
+            if (object.HasComponent<ForceFieldComponent>() &&
+                object.GetComponent<ForceFieldComponent>().Shape == FieldShape::Infinite)
+                throw std::invalid_argument(tag + " affects the whole scene. Choose a bounded Force Field Shape.");
+            for (auto child : scene.GetChildren(object))
+                self(self, child);
+        };
+        check(check, item);
+        Require(!item.HasComponent<PrefabOwnedComponent>(), name + " belongs to an instance. Unpack its root first.");
+        if (item.HasComponent<PrefabInstanceComponent>())
+        {
+            Require(args.contains("nested"), "Choose whether to keep the instance inside the new prefab.");
+            Require(item.GetComponent<PrefabInstanceComponent>().Expanded,
+                    "Wait for " + name + " to load before making a copy.");
+            if (args.at("nested").get<bool>())
+            {
+                root = scene.CreateEntity(name);
+                Require(scene.SetParent(root, scene.GetParent(item), item, false) &&
+                            scene.SetParent(item, root, {}, false),
+                        "Cannot group " + name);
+                auto& transform = item.GetComponent<TransformComponent>();
+                auto& group     = root.GetComponent<TransformComponent>();
+                group.Position  = std::exchange(transform.Position, glm::vec3(0));
+                group.Rotation  = std::exchange(transform.Rotation, glm::vec3(0));
+            }
+            else
+            {
+                const auto reason = SceneOperations::UnpackReason(scene, item, false);
+                Require(reason.empty(), reason);
+                UnpackInstance(scene, item);
+            }
+        }
+    }
     else
     {
         PrefabSelection selection(scene, item, args);
         root      = selection.Root;
         all       = selection.All;
         remaining = root.GetComponent<PrefabInstanceComponent>().Overrides;
-        selected  = selection.Take(remaining);
+        if (addition == UUID(0))
+            selected = selection.Take(remaining);
+        else
+            all = false;
+    }
+    auto destination = root;
+    if (op == "prefab_apply" && args.contains("target"))
+    {
+        const auto target = Id(ResolveToolEntity(scene, args.at("target").get<std::string>()));
+        while (Id(destination) != target)
+        {
+            Require(selected.size() == 1 && !selected.begin()->second.Nested.empty(),
+                    "Choose a prefab containing this change");
+            const auto& [key, edit] = *selected.begin();
+            destination             = scene.GetEntityByUUID(Scene::PrefabEntityUUID(destination.GetUUID(), key));
+            Require(destination && destination.HasComponent<PrefabInstanceComponent>() &&
+                        destination.GetComponent<PrefabInstanceComponent>().Definition,
+                    "The nested prefab is unavailable");
+            PrefabChanges nested = edit.Nested;
+            selected             = std::move(nested);
+        }
     }
     // Additions become inherited objects on apply. Reserve the complete replacement
     // tree first, including the generated children of nested placements.
     std::vector<Entity>          additions;
     std::map<uint64_t, uint64_t> remap;
     std::set<uint64_t>           reserved;
-    if (all)
+    if (all || addition != UUID(0))
     {
         auto visit = [&](auto&& self, Entity parent, bool added) -> void {
             for (auto child : scene.GetChildren(parent))
             {
                 const bool ordinary = !child.HasComponent<PrefabOwnedComponent>();
                 if (ordinary && !added)
+                {
+                    if (!all && child.GetUUID() != addition)
+                        continue;
                     additions.push_back(child);
+                }
                 if (save && (ordinary || added))
                 {
                     auto id = child.GetUUID();
@@ -433,6 +573,7 @@ J EditPrefab(Scene&                scene,
             }
         };
         visit(visit, root, false);
+        Require(all || !additions.empty(), "Choose an object added to this instance");
     }
     AssetID     product;
     std::string path;
@@ -451,16 +592,18 @@ J EditPrefab(Scene&                scene,
         }
         else
         {
-            const auto& link = root.GetComponent<PrefabInstanceComponent>();
+            const auto& link = destination.GetComponent<PrefabInstanceComponent>();
             for (const auto& source : imports.GetKnownSources())
                 if (source.sourceAssetID == link.Prefab.GetSourceID())
                 {
                     path             = source.Path.ToString();
                     previous         = Contents(imports.ResolveSourcePath(source.Path));
-                    auto        disk = Checked(ParsePrefabSource(*previous));
-                    const auto& base = link.Definition->GetData();
-                    Require(disk.Root == base.Root && disk.Targets == base.Targets &&
-                                YAML::Dump(*disk.Document) == YAML::Dump(*base.Document),
+                    const auto registry = imports.GetRuntimeAssetRegistry();
+                    const auto product  = registry->Find(link.Prefab, scene.GetAssetManager()->GetTarget());
+                    Require(product &&
+                                ComputeContentDigest(Checked(EncodePrefabProduct(*previous))) ==
+                                    product->Location.ContentDigest &&
+                                scene.GetAssetManager()->GetLoaded<AuthoredPrefabAsset>(link.Prefab) == link.Definition,
                             "The prefab changed on disk. Import it before applying changes");
                     break;
                 }
@@ -469,9 +612,13 @@ J EditPrefab(Scene&                scene,
         AssetPath source(fs::u8path(path));
         Require(source.IsValid() && !fs::u8path(path).is_absolute(), "Choose a project asset path");
         if (create)
+        {
             CheckNestedReferences(scene, root);
-        const auto text =
-            create ? Checked(EncodePrefabSource(scene, root)) : AppliedPrefabSource(scene, root, selected, all);
+            if (args.value("replace", false))
+                previous = Contents(imports.ResolveSourcePath(source));
+        }
+        const auto text = create ? Checked(EncodePrefabSource(scene, root)) :
+                                   AppliedPrefabSource(scene, destination, selected, all, addition);
         product = PublishPrefab(scene, *writes, *documents, source, previous, text);
     }
     for (auto added : additions)

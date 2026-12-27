@@ -547,8 +547,11 @@ namespace
             const bool overridden = inherited && stored(*inherited) != data;
             const auto start      = ImGui::GetCursorScreenPos();
             bool       reset      = false;
+            const auto path       = "ScriptComponent.Entries." + std::to_string(entry.InstanceID) + ".Fields." + name;
+            PropertyGrid::SetFieldPath(path);
             const bool changed =
                 ScriptValue(ui, row, values, ScriptLabel(name) + (mixed ? " (mixed)" : ""), modified, reset);
+            PropertyGrid::SetFieldPath({});
             if (overridden)
                 ImGui::GetWindowDrawList()->AddLine(start,
                                                     {start.x, start.y + ImGui::GetFrameHeight()},
@@ -558,7 +561,7 @@ namespace
             bool replace = false;
             if (ImGui::BeginPopupContextItem("Field"))
             {
-                if (overridden && ImGui::MenuItem("Revert to prefab"))
+                if (!PropertyGrid::FieldChange(path, true) && overridden && ImGui::MenuItem("Revert to prefab"))
                 {
                     data    = stored(*inherited);
                     replace = true;

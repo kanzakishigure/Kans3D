@@ -1295,8 +1295,11 @@ namespace Kans
                 };
                 swapAssets();
             }
-            if (swapAssets || !(before == scene->Capture()))
-                history->RecordTool(*scene, "AI " + name, {}, {}, {}, before, true, std::move(swapAssets));
+            std::function<void(Scene&, bool)> restore;
+            if (swapAssets)
+                restore = [swap = std::move(swapAssets)](Scene&, bool) mutable { swap(); };
+            if (restore || !(before == scene->Capture()))
+                history->RecordTool(*scene, "AI " + name, {}, {}, {}, before, true, std::move(restore));
             return result;
         }
         catch (...)

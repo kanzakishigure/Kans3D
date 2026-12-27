@@ -291,17 +291,17 @@ namespace Kans
         }
     }
 
-    void SceneHistory::RecordTool(Scene&                   scene,
-                                  std::string              label,
-                                  std::vector<std::string> fields,
-                                  Journal                  changes,
-                                  std::vector<UUID>        ids,
-                                  SceneSnapshot&           before,
-                                  bool                     structural,
-                                  std::function<void()>    swapAssets)
+    void SceneHistory::RecordTool(Scene&                            scene,
+                                  std::string                       label,
+                                  std::vector<std::string>          fields,
+                                  Journal                           changes,
+                                  std::vector<UUID>                 ids,
+                                  SceneSnapshot&                    before,
+                                  bool                              structural,
+                                  std::function<void(Scene&, bool)> restoreFiles)
     {
         Step step;
-        step.SwapAssets = std::move(swapAssets);
+        step.RestoreFiles = std::move(restoreFiles);
         step.Label   = std::move(label);
         step.Fields  = std::move(fields);
         step.Changes = std::move(changes);
@@ -332,7 +332,7 @@ namespace Kans
         }
         step.Stamp         = NextEditStamp();
         step.BeforeVersion = m_Version;
-        step.AfterVersion  = step.SwapAssets && step.Before == step.After ? m_Version : m_NextVersion++;
+        step.AfterVersion  = step.RestoreFiles && step.Before == step.After ? m_Version : m_NextVersion++;
         m_Version          = step.AfterVersion;
         m_Undo.push_back(std::move(step));
         if (m_Undo.size() > Limit)
@@ -353,11 +353,11 @@ namespace Kans
         {
             if (scene.Capture() != (redo ? step.Before : step.After))
                 return false;
-            if (step.SwapAssets)
+            if (step.RestoreFiles)
             {
                 try
                 {
-                    step.SwapAssets();
+                    step.RestoreFiles(scene, redo);
                 }
                 catch (const std::exception& error)
                 {

@@ -14,6 +14,10 @@ namespace Kans
     class Scene;
     class AssetManager;
     class ModelAsset;
+    struct PrefabNodeState;
+    struct PrefabField;
+    std::string PrefabFieldBase(const PrefabNodeState& state, const PrefabField& field, bool& lost);
+
     struct AuthoredPrefabData
     {
         uint64_t                                     Root = 0;

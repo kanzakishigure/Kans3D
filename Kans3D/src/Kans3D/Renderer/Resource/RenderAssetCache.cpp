@@ -873,6 +873,12 @@ namespace Kans
             auto status         = m_Assets.Request<AuthoredPrefabAsset>(id);
             if (!status.IsReady() || entry.Source == status.Asset->GetData().Hierarchy)
                 return entry.Value.get();
+            const auto revision = m_Assets.GetChangeRevision();
+            if (entry.FailedSource == status.Asset->GetData().Hierarchy && entry.FailedRevision == revision)
+                return entry.Value.get();
+            entry.FailedSource   = status.Asset->GetData().Hierarchy;
+            entry.FailedRevision = revision;
+            ++entry.BuildAttempts;
             Scene preview;
             preview.InstantiatePrefab(id);
             preview.UpdatePrefabs(m_Assets);

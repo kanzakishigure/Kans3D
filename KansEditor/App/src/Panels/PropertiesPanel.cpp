@@ -20,6 +20,10 @@
 #include "UI/MaterialSlotRow.h"
 #include "Components/ScriptList.h"
 #include "UI/PropertyGrid.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
+#include "UI/FileCard.h"
+#include "../CaptureControls.h"
+#include "PrefabChanges.inl"
 
 namespace Kans
 {
@@ -28,6 +32,7 @@ namespace Kans
     bool PropertiesPanel::Draw()
     {
         // Rows set the hover again while drawn; pinned and isolated rows belong to one entity.
+        m_HoveredChange = UUID(0);
         m_HoveredSlot.clear();
         if (Scene* scene = m_Hierarchy.GetScene(); scene && m_ChainPicker.IsActive())
             if (Entity owner = SecondaryMotionEditing::FeedChainPicker(m_ChainPicker, *scene, m_Hierarchy.GetSelected()))
@@ -50,7 +55,9 @@ namespace Kans
             // Cards (including plugins) can edit a reference in place. Compare authored
             // values once per panel, even for changes delivered after an asset pick.
             std::optional<EntitySnapshot> before;
-            if (selected && selected.HasComponent<PrefabOwnedComponent>())
+            if (selected && (selected.HasComponent<PrefabOwnedComponent>() ||
+                             (selected.HasComponent<PrefabInstanceComponent>() &&
+                              selected.GetComponent<PrefabInstanceComponent>().Authored)))
                 before = CaptureComponentValues(selected);
             DrawContents();
             if (before && GetScene() && GetScene()->GetEntityByUUID(owner) == selected &&
@@ -78,6 +85,8 @@ namespace Kans
         }
         PropertyGrid::ClearSubject();
         PropertyGrid::ClearFilter();
+        if (m_ChangeCommand)
+            std::exchange(m_ChangeCommand, {})();
         return edited;
     }
 
@@ -94,12 +103,26 @@ namespace Kans
         if (m_Search.empty())
         {
             DrawHeader(entity);
-            DrawPrefabPart(entity);
             ImGui::Spacing();
         }
+        std::vector<std::string> removed;
+        if (const auto* edit = ChangesOn(*GetScene(), entity))
+            for (const auto& field : edit->Fields)
+                if (field.Path.size() == 1 && field.Value.empty())
+                    removed.push_back(field.Path.front());
         for (const auto& component : ComponentRegistry::Get().Entries())
+        {
             if (component.Has(entity))
+            {
+                if (component.Type != typeid(PrefabInstanceComponent) ||
+                    !entity.GetComponent<PrefabInstanceComponent>().Authored)
+                    DrawSection(entity, component);
+            }
+            else if (!removed.empty() &&
+                     std::find(removed.begin(), removed.end(), SceneOperations::ComponentKey(component.Type)) !=
+                         removed.end())
                 DrawSection(entity, component);
+        }
         ImGui::Spacing();
         if (m_Search.empty())
             DrawAddComponent(entity);
@@ -133,7 +156,9 @@ namespace Kans
         char       name[256] = {};
         const auto label     = EntityLabel(entity);
         // A part of a mesh shows what it is; its stored name is the key it is found by.
-        const bool key = label != tag || entity.HasComponent<PrefabOwnedComponent>();
+        const bool key = label != tag ||
+                         (entity.HasComponent<PrefabOwnedComponent>() &&
+                          !GetScene()->GetPrefabInstanceRoot(entity).GetComponent<PrefabInstanceComponent>().Authored);
         label.copy(name, sizeof(name) - 1);
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::InputText("##Name", name, sizeof(name), key ? ImGuiInputTextFlags_ReadOnly : 0) && !key)
@@ -146,6 +171,7 @@ namespace Kans
         if (const size_t count = m_Hierarchy.SelectionSize(); count > 1)
             ImGui::TextColored(EditorTheme::Colors().AccentHover, ICON_FA_LAYER_GROUP "  %zu selected  |  editing %s", count,
                                label.c_str());
+        DrawPrefabPart(entity);
         if (entity.HasComponent<IDComponent>())
         {
             const auto id = std::to_string(static_cast<uint64_t>(entity.GetUUID()));
@@ -161,7 +187,138 @@ namespace Kans
     void PropertiesPanel::DrawSection(Entity entity, const ComponentEntry& component)
     {
         Scene*     scene      = GetScene();
-        const bool overridden = scene && component.Overridden && component.Overridden(entity, *scene);
+        const auto componentKey = SceneOperations::ComponentKey(component.Type);
+        const auto selection    = GetSelection();
+        auto       menu         = [&](const char* label, bool drawMenu) {
+            if (!scene || componentKey.empty())
+                return false;
+            PrefabArgs                                      revert = PrefabArgs::array();
+            std::vector<std::pair<std::string, PrefabArgs>> apply;
+            std::map<std::string, std::string>              reasons;
+            for (auto item : selection)
+            {
+                const auto* edit = ChangesOn(*scene, item);
+                if (!edit)
+                    continue;
+                std::string path;
+                for (const auto& field : edit->Fields)
+                {
+                    if (field.Path.empty() || field.Path.front() != componentKey)
+                        continue;
+                    if (!label)
+                    {
+                        path = componentKey;
+                        break;
+                    }
+                    if (field.Path.size() < 2 ||
+                        (std::strchr(label, '.') ? FieldPath(field) != label :
+                                                   LabelKey(field.Path.back()) != LabelKey(label)))
+                        continue;
+                    if (!path.empty())
+                    {
+                        path.clear();
+                        break;
+                    }
+                    path = FieldPath(field);
+                }
+                if (edit->LocalTransform && componentKey == "TransformComponent" &&
+                    item.HasComponent<PrefabOwnedComponent>())
+                {
+                    const auto& owned = item.GetComponent<PrefabOwnedComponent>();
+                    auto        owner = scene->GetEntityByUUID(owned.Instance);
+                    const auto& nodes = owner.GetComponent<PrefabInstanceComponent>().Nodes;
+                    if (!label)
+                        path = componentKey;
+                    else if (auto state = nodes.find(owned.NodeKey); state != nodes.end())
+                    {
+                        const auto&       base = state->second.BaseTransform;
+                        const auto&       here = *edit->LocalTransform;
+                        const std::string name(label);
+                        if ((name == "Position" && here.Position != base.Position) ||
+                            (name == "Rotation" && here.Rotation != base.Rotation) ||
+                            (name == "Scale" && here.Scale != base.Scale))
+                            path = componentKey + "." + name;
+                    }
+                }
+                if (!edit->Materials.empty() && componentKey == "MeshComponent")
+                {
+                    if (!label && !drawMenu)
+                        return true;
+                    for (const auto& pair : edit->Materials)
+                    {
+                        auto slot = componentKey + ".Materials." + std::to_string(pair.first);
+                        if (label && slot == label)
+                            path = slot;
+                        if (!label)
+                            revert.push_back(ChangeStep(*scene,
+                                                        scene->GetPrefabInstanceRoot(item),
+                                                        item.GetComponent<PrefabOwnedComponent>().NodeKey,
+                                                        slot,
+                                                        {}));
+                    }
+                }
+                if (path.empty())
+                    continue;
+                if (!drawMenu)
+                    return true;
+                auto              levels = PrefabLevels(*scene, item);
+                const std::string key =
+                    item == levels.front() ? "@" : item.GetComponent<PrefabOwnedComponent>().NodeKey;
+                revert.push_back(ChangeStep(*scene, levels.front(), key, path, {}));
+                if (!levels.front().GetComponent<PrefabInstanceComponent>().Authored)
+                    continue;
+                for (auto level : levels)
+                {
+                    const auto& link = level.GetComponent<PrefabInstanceComponent>();
+                    if (!link.Definition || link.Missing)
+                        continue;
+                    const auto name = "Apply to Prefab \"" + PrefabName(level) + "\"##" + link.Prefab.ToString();
+                    auto       group =
+                        std::find_if(apply.begin(), apply.end(), [&](const auto& pair) { return pair.first == name; });
+                    if (group == apply.end())
+                        group = apply.emplace(apply.end(), name, PrefabArgs::array());
+                    for (const auto& field : edit->Fields)
+                        if (!field.Path.empty() && field.Path.front() == componentKey &&
+                            (!label || FieldPath(field) == path) && reasons[name].empty())
+                            reasons[name] = ApplyReason(*scene, level, field);
+                    group->second.push_back(ChangeStep(*scene, levels.front(), key, path, level));
+                }
+            }
+            if (revert.empty())
+                return false;
+            auto action = [&](const char* name, const PrefabArgs& steps) {
+                CaptureControls::Record(name);
+                if (ImGui::MenuItem(name))
+                    m_ChangeCommand = [this, steps] {
+                        if (m_Hierarchy.PrefabCommand)
+                            m_Hierarchy.PrefabCommand("batch", {{"steps", steps}});
+                    };
+            };
+            action("Revert to Prefab", revert);
+            for (const auto& group : apply)
+            {
+                const auto& reason = reasons[group.first];
+                ImGui::BeginDisabled(!reason.empty());
+                action(group.first.c_str(), group.second);
+                ImGui::EndDisabled();
+                if (!reason.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", reason.c_str());
+            }
+            return true;
+        };
+        const bool changed = menu(nullptr, false);
+        if (!component.Has(entity))
+        {
+            PropertyGrid::CardOptions removed;
+            removed.Overridden = true;
+            removed.Menu       = [&] { menu(nullptr, true); };
+            const auto title   = component.Name + " (removed)";
+            if (PropertyGrid::BeginCard(component.Name.c_str(), component.Icon, title.c_str(), removed))
+                ImGui::TextDisabled("Removed in this scene");
+            PropertyGrid::EndCard();
+            return;
+        }
+        const bool overridden = changed || (scene && component.Overridden && component.Overridden(entity, *scene));
         bool       remove     = false;
         PropertyGrid::CardOptions options;
         // A prefab part's card that carries an override gets the accent bar, as the Hierarchy tints it.
@@ -178,7 +335,7 @@ namespace Kans
                         ++it;
                 }
             };
-            bool any = false;
+            bool any = changed && menu(nullptr, true);
             if (component.Type == typeid(ScriptComponent) && EditScript)
             {
                 const auto& entries = entity.GetComponent<ScriptComponent>().Entries;
@@ -215,7 +372,8 @@ namespace Kans
                 }
                 any = true;
             }
-            if (component.Revert && ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to prefab", nullptr, false, overridden))
+            if (!changed && component.Revert &&
+                ImGui::MenuItem(ICON_FA_ROTATE_LEFT "  Revert to prefab", nullptr, false, overridden))
             {
                 cancelPicks();
                 component.Revert(entity, *scene);
@@ -241,7 +399,10 @@ namespace Kans
         {
             ImGui::BeginGroup();
             m_DrawnComponent = component.Type;
+            if (changed)
+                PropertyGrid::SetChangeMenu(menu);
             component.Draw(entity, *this);
+            PropertyGrid::SetChangeMenu({});
             m_DrawnComponent = typeid(void);
             ImGui::EndGroup();
             if (ImGui::IsItemActive())
@@ -320,29 +481,256 @@ namespace Kans
 
     void PropertiesPanel::DrawPrefabPart(Entity entity)
     {
-        // A part of a prefab instance: its structure comes from the prefab; transform and
-        // material edits are kept as overrides on the instance.
-        if (!entity.HasComponent<PrefabOwnedComponent>())
+        auto&      scene  = *GetScene();
+        const auto levels = PrefabLevels(scene, entity);
+        if (levels.empty())
             return;
-        Scene*      scene = GetScene();
-        const auto& owned = entity.GetComponent<PrefabOwnedComponent>();
-        Entity      root  = scene ? scene->GetEntityByUUID(owned.Instance) : Entity {};
-        if (!root)
-            return;
-        ImGui::Spacing();
-        ImGui::TextDisabled(ICON_FA_CUBES "  Part of %s", EntityLabel(root).c_str());
+        auto        root  = levels.front();
+        const auto& link  = root.GetComponent<PrefabInstanceComponent>();
+        const bool  inner = root != entity;
+        const auto  name  = PrefabName(root);
+        const auto* local = ChangesOn(scene, entity);
+        const auto& added = m_Hierarchy.AddedObjects(root.GetUUID());
+        size_t      count = link.Authored && !inner ? added.size() : 0;
+        if (inner)
+            count = local ? ChangeCount(*local) : 0;
+        else
+            for (const auto& [key, edit] : link.Overrides)
+                count += ChangeCount(edit);
+        const auto changes = "Changes (" + std::to_string(count) + ")";
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(EditorTheme::Px(4), ImGui::GetStyle().ItemSpacing.y));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(EditorTheme::Px(3), 0));
+        const bool  narrow  = ImGui::GetContentRegionAvail().x < ImGui::GetFontSize() * 15;
+        const auto  action  = inner ? ICON_FA_ARROW_UP : narrow ? ICON_FA_FOLDER_OPEN : "Open";
+        const float fixed   = ImGui::CalcTextSize(action).x + ImGui::CalcTextSize(changes.c_str()).x +
+                              ImGui::GetStyle().FramePadding.x * 6 + ImGui::GetStyle().ItemSpacing.x * 3;
+        const bool  compact = ImGui::GetContentRegionAvail().x < fixed + ImGui::CalcTextSize("Prefab   Coin").x;
+        ImGui::TextDisabled("%s", compact ? ICON_FA_CUBES : inner ? "Part of" : "Prefab");
         ImGui::SameLine();
-        if (ImGui::SmallButton("Select instance"))
-            m_Hierarchy.SetSelected(root);
-        const auto& overrides = root.GetComponent<PrefabInstanceComponent>().Overrides;
-        if (overrides.count(owned.NodeKey))
+        const float available = ImGui::GetContentRegionAvail().x - fixed + ImGui::GetStyle().ItemSpacing.x;
+        if (link.Missing)
+            ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Warning);
+        if (ImGui::Button((FileCard::Ellipsis(name, available) + "##Source").c_str(),
+                          {std::max(1.f, available + ImGui::GetStyle().FramePadding.x * 2), 0}) &&
+            m_Hierarchy.ShowPrefab)
+            m_Hierarchy.ShowPrefab(link.Prefab);
+        if (link.Missing)
+            ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s%s", link.Missing ? "Missing prefab: " : "", name.c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton(action))
         {
-            ImGui::SameLine();
-            if (ImGui::SmallButton(ICON_FA_ROTATE_RIGHT " Revert part"))
-                scene->ClearPrefabOverride(root, owned.NodeKey);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Restore this part's transform and materials from the prefab");
+            if (inner)
+                m_Hierarchy.SetSelected(root);
+            else if (m_Hierarchy.OpenPrefab)
+                m_Hierarchy.OpenPrefab(root);
         }
+        if ((inner || narrow) && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", inner ? "Select instance" : "Open prefab");
+        ImGui::SameLine();
+        CaptureControls::Record(changes.c_str());
+        if (ImGui::SmallButton(changes.c_str()))
+        {
+            m_ChangeSearch.fill(0);
+            ImGui::OpenPopup("##Changes");
+        }
+        ImGui::PopStyleVar(2);
+        ImGui::SetNextWindowSize({EditorTheme::Px(490), 0});
+        if (!ImGui::BeginPopup("##Changes"))
+            return;
+
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::InputTextWithHint("##Search", "Search changes", m_ChangeSearch.data(), m_ChangeSearch.size());
+        std::vector<ChangeLine> rows;
+        auto                    collect = [&](auto&& self, Entity owner, const auto& overrides) -> void {
+            for (const auto& [key, edit] : overrides)
+            {
+                Entity part = key == "@" ? owner : scene.GetEntityByUUID(Scene::PrefabEntityUUID(owner.GetUUID(), key));
+                if (inner && part != entity)
+                    continue;
+                const auto& nodes = owner.GetComponent<PrefabInstanceComponent>().Nodes;
+                const auto  state = nodes.find(key);
+                if (!edit.Fields.empty())
+                {
+                    for (const auto& field : edit.Fields)
+                    {
+                        bool lost    = state == nodes.end();
+                        auto base    = lost ? std::string() : PrefabFieldBase(state->second, field, lost);
+                        auto display = [&](const std::string& value) {
+                            const auto asset = AssetID::FromString(value);
+                            if (asset.IsValid())
+                                for (const auto& choice : m_AssetChoices)
+                                    if (choice.ID == asset)
+                                        return std::string(AssetChoiceImport::Get().Label(choice));
+                            return value;
+                        };
+                        std::string value = (base.empty() ? "Added" : display(base)) + " " ICON_FA_ARROW_RIGHT " " +
+                                            (field.Value.empty() ? "Removed" : display(field.Value));
+                        std::replace(value.begin(), value.end(), '\n', ' ');
+                        rows.push_back(
+                            {owner, part, key, FieldPath(field), std::move(value), lost, &field, std::move(base)});
+                    }
+                }
+                else if (!edit.Removed && (edit.LocalTransform || !edit.Materials.empty()))
+                {
+                    if (edit.LocalTransform)
+                        rows.push_back({owner, part, key, "TransformComponent", "Transform changed", !part});
+                    for (const auto& [slot, material] : edit.Materials)
+                    {
+                        std::string base = "Default";
+                        if (state != nodes.end() && slot < state->second.BaseMesh.Materials.size())
+                            base = MaterialName(state->second.BaseMesh.Materials[slot]);
+                        rows.push_back({owner,
+                                        part,
+                                        key,
+                                        "MeshComponent.Materials." + std::to_string(slot),
+                                        base + " " ICON_FA_ARROW_RIGHT " " + MaterialName(material),
+                                        !part});
+                    }
+                }
+                else if (edit.Nested.empty())
+                    rows.push_back(
+                        {owner, part, key, {}, edit.Removed ? "Removed" : "Part changed", !part && !edit.Removed});
+                if (part && part.HasComponent<PrefabInstanceComponent>())
+                    self(self, part, edit.Nested);
+            }
+        };
+        collect(collect, root, link.Overrides);
+        if (link.Authored && !inner)
+            for (auto id : added)
+                if (auto object = scene.GetEntityByUUID(id))
+                    rows.push_back({root, object, {}, {}, "Added object"});
+        std::stable_partition(rows.begin(), rows.end(), [](const ChangeLine& row) { return !row.Lost; });
+        auto queue = [&](PrefabArgs step) {
+            m_ChangeCommand = [this, step] {
+                if (m_Hierarchy.PrefabCommand)
+                    m_Hierarchy.PrefabCommand("batch", {{"steps", PrefabArgs::array({step})}});
+            };
+        };
+        std::vector<std::pair<std::string, const ChangeLine*>> visible;
+        std::string                                            previous;
+        bool                                                   lost = false;
+        std::string                                            applyAllReason;
+        for (const auto& row : rows)
+        {
+            lost |= row.Lost;
+            if (row.Field && applyAllReason.empty() && !row.Lost)
+                applyAllReason = ApplyReason(scene, root, *row.Field);
+            auto group = row.Lost ? "Lost targets" : row.Part ? EntityLabel(row.Part) : row.Key;
+            auto label = ChangeLabel(row.Path) + "  " + row.Value;
+            if (m_ChangeSearch[0] && !ImStristr((group + " " + label).c_str(), nullptr, m_ChangeSearch.data(), nullptr))
+                continue;
+            if (previous != group)
+                visible.emplace_back(previous = group, nullptr);
+            visible.emplace_back(label, &row);
+        }
+        if (visible.empty())
+            ImGui::TextDisabled("No matching changes");
+        else
+        {
+            ImGui::BeginChild("##List",
+                              {0, ImGui::GetFrameHeightWithSpacing() * float(std::min<size_t>(12, visible.size()))});
+            ImGuiListClipper clipper;
+            clipper.Begin(int(visible.size()), ImGui::GetFrameHeightWithSpacing());
+            while (clipper.Step())
+                for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+                {
+                    const auto& [text, row] = visible[i];
+                    ImGui::PushID(i);
+                    ImGui::AlignTextToFramePadding();
+                    if (!row)
+                        ImGui::TextColored(EditorTheme::Colors().Accent, "%s", text.c_str());
+                    else
+                    {
+                        const float    width = ImGui::GetContentRegionAvail().x - EditorTheme::Px(125);
+                        ChangeSwatches colors;
+                        if (row->Field && row->Path.find("Color") != std::string::npos &&
+                            ChangeColor(row->Base, colors.Before) && ChangeColor(row->Field->Value, colors.After))
+                        {
+                            ImGui::BeginGroup();
+                            ImGui::TextUnformatted(ChangeLabel(row->Path).c_str());
+                            ImGui::SameLine();
+                            ImGui::ColorButton("##Before", colors.Before, ImGuiColorEditFlags_NoDragDrop);
+                            ImGui::SameLine();
+                            ImGui::TextUnformatted(ICON_FA_ARROW_RIGHT);
+                            ImGui::SameLine();
+                            ImGui::ColorButton("##After", colors.After, ImGuiColorEditFlags_NoDragDrop);
+                            ImGui::EndGroup();
+                        }
+                        else if (!DrawCurveChange(*row))
+                            ImGui::TextUnformatted(FileCard::Ellipsis(text, width).c_str());
+                        if (ImGui::IsItemHovered())
+                        {
+                            ImGui::SetTooltip("%s  %s", row->Path.c_str(), row->Value.c_str());
+                            if (row->Part)
+                                m_HoveredChange = row->Part.GetUUID();
+                        }
+                        ImGui::SameLine(width);
+                        CaptureControls::Record("Revert change");
+                        if (ImGui::Button("Revert"))
+                        {
+                            if (row->Key.empty())
+                                queue({{"op", "delete"}, {"entity", ObjectNumber(row->Part)}});
+                            else
+                                queue(ChangeStep(scene, row->Owner, row->Key, row->Path, {}));
+                        }
+                        if (!row->Lost && link.Definition && !link.Missing)
+                        {
+                            ImGui::SameLine();
+                            const auto reason = row->Field ? ApplyReason(scene, root, *row->Field) : std::string();
+                            ImGui::BeginDisabled(!reason.empty());
+                            if (ImGui::Button("Apply"))
+                            {
+                                auto step = ChangeStep(scene, row->Owner, row->Key, row->Path, root);
+                                if (row->Key.empty())
+                                    step["addition"] = ObjectNumber(row->Part);
+                                queue(step);
+                            }
+                            ImGui::EndDisabled();
+                            if (!reason.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                                ImGui::SetTooltip("%s", reason.c_str());
+                        }
+                    }
+                    ImGui::PopID();
+                }
+            ImGui::EndChild();
+        }
+        if (count)
+        {
+            const std::string key = inner ? entity.GetComponent<PrefabOwnedComponent>().NodeKey : "";
+            if (ImGui::Button(inner ? "Revert part" : "Revert All"))
+            {
+                if (link.Authored || inner)
+                    queue(ChangeStep(scene, root, key, {}, {}));
+                else
+                {
+                    auto steps = PrefabArgs::array();
+                    for (const auto& pair : link.Overrides)
+                        steps.push_back(ChangeStep(scene, root, pair.first, {}, {}));
+                    m_ChangeCommand = [this, steps] {
+                        if (m_Hierarchy.PrefabCommand)
+                            m_Hierarchy.PrefabCommand("batch", {{"steps", steps}});
+                    };
+                }
+            }
+            if (!lost && link.Definition && !link.Missing)
+            {
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!applyAllReason.empty());
+                const auto action = "Apply All to \"" + name + "\"";
+                if (ImGui::Button(FileCard::Ellipsis(
+                                      action, ImGui::GetContentRegionAvail().x - 2 * ImGui::GetStyle().FramePadding.x)
+                                      .c_str()))
+                    queue(ChangeStep(scene, root, key, {}, root));
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", applyAllReason.empty() ? action.c_str() : applyAllReason.c_str());
+            }
+        }
+        if (m_ChangeCommand)
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
 
     // ---------------------------------------------------------------------- pickers
@@ -708,6 +1096,8 @@ namespace Kans
 
     void PropertiesPanel::AppendSlotHighlights(ViewHighlights& highlights) const
     {
+        if (uint64_t(m_HoveredChange))
+            highlights.Selected.push_back(m_HoveredChange);
         const auto add = [&](const SlotParts& parts, glm::vec4 color) {
             for (const auto& [entity, slot] : parts)
                 highlights.Highlights.push_back({entity, slot, color});

@@ -199,6 +199,9 @@ namespace Kans
                            const std::function<bool(const std::filesystem::path&)>& accept);
         void DrawHeader(Entity entity);
         void DrawPrefabPart(Entity entity);
+        UUID                  m_HoveredChange {0};
+        std::function<void()> m_ChangeCommand;
+        std::array<char, 128> m_ChangeSearch {};
         void DrawSection(Entity entity, const ComponentEntry& component);
         void DrawAddComponent(Entity entity);
         // The published asset of `type` whose source is `file`, or invalid.

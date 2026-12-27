@@ -513,6 +513,12 @@ namespace Kans
             if (found == m_Entries.end() ||
                 (found->second.Type != type && found->second.State == AssetLoadState::Failed))
             {
+                if (type == AssetType::Prefab && !m_Expected.count(id.GetSourceID()) && !m_Registry->Find(id, m_Target))
+                {
+                    status.State = AssetLoadState::Failed;
+                    status.Error = AssetError {AssetErrorCode::NotFound, "Missing prefab " + id.ToString()};
+                    return status;
+                }
                 m_Queue.emplace_back(id, BeginLoad(id, type));
             }
             else if (found->second.Type != type)

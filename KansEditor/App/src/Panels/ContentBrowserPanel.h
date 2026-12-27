@@ -31,6 +31,16 @@ namespace Kans
         std::function<void(std::vector<std::filesystem::path>, const std::filesystem::path&)> OutsideDrop;
         using PathCallback = std::function<void(const std::filesystem::path&)>;
 
+        struct PrefabRequest
+        {
+            uint64_t    Object = 0;
+            std::string Name;
+            bool        Linked    = false;
+            size_t      Followers = 0;
+        };
+        std::function<PrefabRequest(uint64_t, const std::filesystem::path&)>    PrefabSelection;
+        std::function<bool(uint64_t, const std::filesystem::path&, bool, bool)> SavePrefab;
+        void CreatePrefab(uint64_t object, const std::filesystem::path& target);
         ContentBrowserPanel();
         void onImGuiRender() override;
         // The tooltip of an item dragged from the browser, drawn from the payload once a frame after the
@@ -289,6 +299,11 @@ namespace Kans
         Browser::ThumbnailCache                  m_Thumbnails;
 
         // ---- location ----
+        void                                         DrawPrefabDialog();
+        void                                         AcceptObject(const std::filesystem::path& target);
+        PrefabRequest                                m_PrefabRequest;
+        std::filesystem::path                        m_PrefabTarget;
+        bool                                         m_ReplacePrefab = false;
         std::filesystem::path              m_Root;
         std::map<std::string, std::filesystem::path> m_ServiceMounts, m_Mounts;
         std::filesystem::path              m_Current;

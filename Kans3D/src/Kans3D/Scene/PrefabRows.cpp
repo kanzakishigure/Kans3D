@@ -277,6 +277,23 @@ namespace Kans
         std::set<std::string>    MissingObjects;
     };
 
+    std::string PrefabFieldBase(const PrefabNodeState& state, const PrefabField& field, bool& lost)
+    {
+        if (!state.Rows)
+            return {};
+        const auto& rows = *state.Rows;
+        lost             = std::find(rows.Lost.begin(), rows.Lost.end(), field) != rows.Lost.end();
+        YAML::Node value = rows.Base;
+        for (const auto& name : field.Path)
+        {
+            const YAML::Node child = std::as_const(value)[name];
+            if (!child)
+                return {};
+            value.reset(child);
+        }
+        return YAML::Dump(value);
+    }
+
     void Scene::CapturePrefabRow(Entity root, Entity part, const std::string& key)
     {
         auto& instance = root.GetComponent<PrefabInstanceComponent>();

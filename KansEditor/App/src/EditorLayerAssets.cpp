@@ -65,6 +65,77 @@ namespace Kans
         }, id);
     }
 
+    void EditorLayer::BindPrefabCommands()
+    {
+        m_HierarchyPanel.PrefabCommand = [this](const std::string& op, const nlohmann::json& args) {
+            auto* scene = m_HierarchyPanel.GetScene();
+            try
+            {
+                if (!scene || m_Play.IsActive())
+                    throw std::invalid_argument("Stop Play before editing a prefab.");
+                m_AssetTools.Imports = m_AssetImports.get();
+                // An open prefab with unsaved changes refuses to have its file replaced.
+                if (!m_AssetTools.Panel)
+                    m_AssetTools.Panel = [this](const std::filesystem::path& file, bool editing) {
+                        return SourcePanel(file, editing);
+                    };
+                const auto registry = m_Assets ? m_Assets->GetRegistry() : nullptr;
+                SceneOperations::Apply(*scene, m_History, op, args, OperationAccess::Edit, {}, {}, &m_AssetTools);
+                if (m_Assets && registry != m_Assets->GetRegistry())
+                    Record(RefreshProductAssets());
+                return true;
+            }
+            catch (const std::exception& error)
+            {
+                Record(AssetError {AssetErrorCode::InvalidArgument, error.what()});
+                return false;
+            }
+        };
+        m_HierarchyPanel.OpenPrefab = [this](Entity instance) { OpenPrefab(instance); };
+        m_HierarchyPanel.ShowPrefab = [this](AssetID asset) {
+            m_Panels.Open(PanelID::ContentBrowser);
+            m_ContentBrowserPanel.Reveal(SourceFileOf(asset));
+        };
+        m_HierarchyPanel.CreatePrefab = [this](Entity entity) {
+            m_Panels.Open(PanelID::ContentBrowser);
+            m_ContentBrowserPanel.CreatePrefab(entity.GetUUID(), m_ContentBrowserPanel.GetCurrentFolder());
+        };
+        m_ContentBrowserPanel.PrefabSelection = [this](uint64_t id, const std::filesystem::path& target) {
+            ContentBrowserPanel::PrefabRequest request;
+            auto*                              scene = m_HierarchyPanel.GetScene();
+            if (!scene || m_HierarchyPanel.SelectionSize() > 1)
+                return request;
+            auto item = id ? scene->GetEntityByUUID(id) : m_HierarchyPanel.GetSelected();
+            if (!item)
+                return request;
+            request.Object = item.GetUUID();
+            request.Name   = item.GetComponent<TagComponent>().Tag;
+            request.Linked = item.HasComponent<PrefabInstanceComponent>();
+            if (!target.empty())
+            {
+                auto count = [&](auto&& self, Entity entity) -> void {
+                    if (entity.HasComponent<PrefabInstanceComponent>() &&
+                        SourceFileOf(entity.GetComponent<PrefabInstanceComponent>().Prefab) == target)
+                        ++request.Followers;
+                    for (auto child : scene->GetChildren(entity))
+                        self(self, child);
+                };
+                for (auto root : scene->GetRootEntities())
+                    count(count, root);
+            }
+            return request;
+        };
+        m_ContentBrowserPanel.SavePrefab =
+            [this](uint64_t id, const std::filesystem::path& file, bool nested, bool replace) {
+                auto path = file.lexically_relative(m_AssetImports->GetConfig().RootDirectory);
+                return m_HierarchyPanel.PrefabCommand("prefab_create",
+                                                      {{"entity", std::to_string(id)},
+                                                       {"path", path.generic_u8string()},
+                                                       {"nested", nested},
+                                                       {"replace", replace}});
+            };
+    }
+
     std::optional<std::string> EditorLayer::OpenProject()
     {
         // Failures stop the startup: the splash shows them with a way back to the Hub.
@@ -353,6 +424,7 @@ namespace Kans
         m_ContentBrowserPanel.SetErrorCallback(
             [this](const std::string& message) { Record(AssetError {AssetErrorCode::InvalidArgument, message}); });
         m_ContentBrowserPanel.Bind(m_AssetImports.get());
+        BindPrefabCommands();
         m_Controllers.ActiveScene = [this] { return m_ActiveScene.get(); };
         m_Controllers.Selection = [this] { return m_HierarchyPanel.GetSelected(); };
         m_Controllers.Published = [this](const std::filesystem::path& file) {

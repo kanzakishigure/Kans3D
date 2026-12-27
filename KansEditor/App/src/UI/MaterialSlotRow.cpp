@@ -1,4 +1,5 @@
 #include "MaterialSlotRow.h"
+#include "PropertyGrid.h"
 #include "../CaptureControls.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -35,6 +36,12 @@ namespace Kans::Widgets
         ImGui::BeginGroup();
 
         const ImVec2 at = ImGui::GetCursorScreenPos(), end {at.x + side, at.y + side};
+        const auto   path = parts.size() == 1 ? "MeshComponent.Materials." + std::to_string(parts.front().second) : "";
+        const bool   changed = !path.empty() && PropertyGrid::FieldChange(path, false);
+        if (changed)
+            draw->AddRectFilled({at.x - EditorTheme::Px(4), at.y},
+                                {at.x - EditorTheme::Px(2), end.y},
+                                ImGui::GetColorU32(colors.Accent));
         CaptureControls::Record(title.c_str(), 0, side);
         ImGui::Dummy({side, side});
         draw->AddRectFilled(at, end, ImGui::GetColorU32(colors.Inset), style.FrameRounding);
@@ -57,12 +64,18 @@ namespace Kans::Widgets
         const float  text  = std::max(0.0f, ImGui::GetContentRegionAvail().x - tools - style.ItemSpacing.x);
         const ImVec2 line  = ImGui::GetCursorScreenPos();
         const float  textY = line.y + style.FramePadding.y, bottom = textY + ImGui::GetTextLineHeight();
-        const ImVec2 titleSize = ImGui::CalcTextSize(title.c_str()), detailSize = ImGui::CalcTextSize(detail.c_str());
+        const ImVec2 detailSize = ImGui::CalcTextSize(detail.c_str());
+        auto&        fonts      = ImGui::GetIO().Fonts->Fonts;
+        if (changed && fonts.Size > 1)
+            ImGui::PushFont(fonts[1], 0.f);
+        const ImVec2 titleSize = ImGui::CalcTextSize(title.c_str());
         const float  titleWidth =
             std::min(titleSize.x, std::max(text - detailSize.x - style.ItemSpacing.x, text * 0.5f));
         const float detailX = line.x + titleWidth + style.ItemSpacing.x, right = line.x + text;
         ImGui::RenderTextEllipsis(draw, {line.x, textY}, {line.x + titleWidth, bottom}, line.x + titleWidth,
                                   title.c_str(), nullptr, &titleSize);
+        if (changed && fonts.Size > 1)
+            ImGui::PopFont();
         if (detailX < right)
         {
             ImGui::PushStyleColor(ImGuiCol_Text, colors.TextDim);
@@ -120,6 +133,8 @@ namespace Kans::Widgets
             ui.OpenMaterial(current);
         if (ImGui::BeginPopupContextItem("##slotMenu"))
         {
+            if (changed)
+                PropertyGrid::FieldChange(path, true);
             const bool file = ui.CanOpenMaterial(current);
             if (ImGui::MenuItem(ICON_FA_PEN "  Open in Material Editor", nullptr, false, file))
                 ui.OpenMaterial(current);

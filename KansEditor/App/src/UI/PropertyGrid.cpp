@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstring>
 #include <vector>
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -339,7 +340,8 @@ namespace Kans::PropertyGrid
         draw->AddText({x, textY}, text, label.c_str());
         x += ImGui::CalcTextSize(label.c_str()).x;
         ImGui::PopFont();
-        if (options.Note)
+        if (options.Note && x + Px(8) + ImGui::CalcTextSize(options.Note).x <=
+                                top.x + width - (options.Menu ? ImGui::GetFrameHeight() : 0.f))
             draw->AddText({x + Px(8.0f), textY}, ImGui::GetColorU32(options.Overridden ? p.AccentHover : p.TextDim), options.Note);
 
         if (options.Menu)
@@ -652,6 +654,16 @@ namespace Kans::PropertyGrid
 
     void EndFree() { Begin("##free"); }
 
+    static ChangeMenu  Changes;
+    static std::string Field;
+    void               SetChangeMenu(ChangeMenu menu)
+    {
+        Changes = std::move(menu);
+        Field.clear();
+    }
+    bool FieldChange(const std::string& path, bool drawMenu) { return Changes && Changes(path.c_str(), drawMenu); }
+    void SetFieldPath(std::string path) { Field = std::move(path); }
+
     bool Row(const char* label, const char* tooltip, bool modified)
     {
         const auto options = NextRow;
@@ -699,11 +711,29 @@ namespace Kans::PropertyGrid
         if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseHoveringRect(rowMin, rowMax, false))
             draw->AddRectFilled(rowMin, rowMax, ImGui::GetColorU32(Faded(p.Hover, 0.45f)), Px(3.0f));
 
+        const char* field   = Field.empty() ? label : Field.c_str();
+        const bool  changed = Changes && *field && Changes(field, false);
+        if (changed)
+        {
+            draw->AddRectFilled(rowMin, {rowMin.x + Px(2), rowMax.y}, ImGui::GetColorU32(p.Accent));
+            ImGui::PushID(g.RowIndex);
+            if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(rowMin, rowMax) &&
+                (Field.empty() || ImGui::GetMousePos().x < start.x + g.LabelWidth) &&
+                ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+                ImGui::OpenPopup("##PrefabChange");
+            if (ImGui::BeginPopup("##PrefabChange"))
+            {
+                Changes(field, true);
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+            ImGui::PushFont(Bold(), 0.f);
+        }
         // Label, cut with an ellipsis; the tooltip shows it in full.
         const float labelWidth = std::max(0.0f, g.LabelWidth - ImGui::GetStyle().ItemSpacing.x);
         const float textY      = start.y + ImGui::GetStyle().FramePadding.y;
         const ImVec2 size      = ImGui::CalcTextSize(label);
-        ImGui::PushStyleColor(ImGuiCol_Text, modified ? p.Text : p.TextDim);
+        ImGui::PushStyleColor(ImGuiCol_Text, modified || changed ? p.Text : p.TextDim);
         float labelX = start.x;
         if (options.Expanded)
         {
@@ -711,9 +741,18 @@ namespace Kans::PropertyGrid
                           *options.Expanded ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
             labelX += height;
         }
-        ImGui::RenderTextEllipsis(draw, {labelX, textY}, {start.x + labelWidth, textY + size.y}, start.x + labelWidth,
-                                  label, nullptr, &size);
+        const char* units     = changed && size.x > labelWidth ? std::strstr(label, " (") : nullptr;
+        const auto  labelSize = units ? ImGui::CalcTextSize(label, units) : size;
+        ImGui::RenderTextEllipsis(draw,
+                                  {labelX, textY},
+                                  {start.x + labelWidth, textY + labelSize.y},
+                                  start.x + labelWidth,
+                                  label,
+                                  units,
+                                  &labelSize);
         ImGui::PopStyleColor();
+        if (changed)
+            ImGui::PopFont();
         ImGui::Dummy({labelWidth, height});
         if (options.Expanded && ImGui::IsItemClicked()) *options.Expanded = !*options.Expanded;
         if (ImGui::IsItemHovered() && (tooltip || size.x > labelWidth))
@@ -806,7 +845,7 @@ namespace Kans::PropertyGrid
             if (ImGui::ColorButton("##swatch", color, flags | ImGuiColorEditFlags_AlphaPreviewHalf,
                                    {std::min(Px(44.0f), avail), height}))
                 ImGui::OpenPopup("##picker");
-            // The values, dim and clipped to the cell.
+            // The swatch tooltip already gives the full numbers in a narrow cell.
             char text[64];
             if (components == 4)
                 std::snprintf(text, sizeof(text), "%.2f  %.2f  %.2f  %.2f", rgba[0], rgba[1], rgba[2], rgba[3]);
@@ -814,13 +853,8 @@ namespace Kans::PropertyGrid
                 std::snprintf(text, sizeof(text), "%.2f  %.2f  %.2f", rgba[0], rgba[1], rgba[2]);
             const ImVec2 at = {ImGui::GetItemRectMax().x + Px(8.0f), ImGui::GetItemRectMin().y + ImGui::GetStyle().FramePadding.y};
             const float  right = ImGui::GetItemRectMin().x + avail;
-            if (right > at.x)
-            {
-                const ImVec2 size = ImGui::CalcTextSize(text);
-                ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().TextDim);
-                ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(), at, {right, at.y + size.y}, right, text, nullptr, &size);
-                ImGui::PopStyleColor();
-            }
+            if (right - at.x >= ImGui::CalcTextSize(text).x)
+                ImGui::GetWindowDrawList()->AddText(at, ImGui::GetColorU32(EditorTheme::Colors().TextDim), text);
             bool changed = false;
             if (ImGui::BeginPopup("##picker"))
             {
