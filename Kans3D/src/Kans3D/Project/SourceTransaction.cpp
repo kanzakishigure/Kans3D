@@ -65,14 +65,14 @@ namespace Kans
         }
     } // namespace
 
-    void RecoverSourceTransaction(const fs::path& directory)
+    std::string RecoverSourceTransaction(const fs::path& directory)
     {
         const auto  journal = directory / JournalName;
         std::string restored, kept, problems;
         try
         {
             if (!fs::exists(fs::symlink_status(journal)))
-                return;
+                return {};
             if (fs::is_symlink(journal) || !fs::is_regular_file(journal))
                 throw std::runtime_error("Expected a regular save journal");
             std::ifstream input(journal, std::ios::binary);
@@ -122,25 +122,29 @@ namespace Kans
             if (kept.empty() && problems.empty())
             {
                 fs::remove(journal);
-                return;
             }
         }
         catch (const std::exception& error)
         {
             problems += error.what();
         }
-        auto archive = journal;
-        archive += "." + SourceAssetID::Generate().ToString();
-        std::error_code ec;
-        fs::rename(journal, archive, ec);
-        const auto message = "Interrupted save. Restored: " + (restored.empty() ? "none" : restored) +
-                             ". Kept external changes: " + (kept.empty() ? "none" : kept) + ". Journal: " +
-                             (ec ? journal.u8string() + " (cannot move: " + ec.message() + ")" : archive.u8string()) +
-                             ". " + problems;
+        std::string message = "Interrupted save. Restored: " + (restored.empty() ? "none" : restored) +
+                              ". Kept external changes: " + (kept.empty() ? "none" : kept);
+        if (!kept.empty() || !problems.empty())
+        {
+            auto archive = journal;
+            archive += "." + SourceAssetID::Generate().ToString();
+            std::error_code ec;
+            fs::rename(journal, archive, ec);
+            message += ". Journal: " +
+                       (ec ? journal.u8string() + " (cannot move: " + ec.message() + ")" : archive.u8string()) + ". " +
+                       problems;
+        }
         if (Log::GetCoreLogger())
             CORE_WARN("{}", message);
         else
             std::fprintf(stderr, "%s\n", message.c_str());
+        return message;
     }
 
     void SaveSources(const fs::path& directory, const std::vector<SourceChange>& changes)

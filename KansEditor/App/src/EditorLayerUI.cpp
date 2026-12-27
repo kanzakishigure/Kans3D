@@ -208,14 +208,20 @@ namespace Kans
                                PanelCategory::Assets,
                                PanelDock::Right,
                                false),
-                          [this] { m_RenderTexturePanel.Draw(m_ActiveScene.get()); });
+                          [this] {
+                              DrawSourceHistory(m_RenderTexturePanel.GetFile());
+                              m_RenderTexturePanel.Draw(m_ActiveScene.get());
+                          });
         m_Panels.Register(spec(PanelID::PhysicsMaterial,
                                "Physics Material",
                                ICON_FA_ATOM,
                                PanelCategory::Assets,
                                PanelDock::Right,
                                false),
-                          [this] { m_PhysicsMaterialPanel.Draw(); });
+                          [this] {
+                              DrawSourceHistory(m_PhysicsMaterialPanel.GetFile());
+                              m_PhysicsMaterialPanel.Draw();
+                          });
         m_Panels.Register(
             spec(PanelID::AudioMixer, "Audio Mixer", ICON_FA_SLIDERS, PanelCategory::Assets, PanelDock::Bottom, false),
             [this] { m_AudioMixerPanel.Draw(); });

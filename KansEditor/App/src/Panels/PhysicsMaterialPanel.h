@@ -20,6 +20,13 @@ namespace Kans
         void Draw();
         bool Save();
         bool IsDirty() const { return m_Dirty; }
+        void ApplySnapshot(const PhysicsMaterialValues& values, bool dirty)
+        {
+            m_Values = values;
+            if (!dirty)
+                m_Saved = values;
+            m_Dirty = dirty;
+        }
         // Ctrl+S saves the material instead of the scene while the panel has focus.
         bool                         HasFocus() const { return m_Focused; }
         const std::filesystem::path& GetFile() const { return m_File; }

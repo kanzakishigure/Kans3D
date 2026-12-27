@@ -256,13 +256,28 @@ namespace Kans
         void RetimeRange(TimelineData& data, const J& range)
         {
             const double length  = data.Length;
-            const J      options = {{"from", 0}, {"to", length}, {"offset", 0}, {"scale", 1}, {"tracks", J::array()}};
+            const J      options = {{"from", 0},
+                                    {"to", length},
+                                    {"offset", 0},
+                                    {"fromFrame", 0},
+                                    {"toFrame", 0},
+                                    {"offsetFrames", 0},
+                                    {"scale", 1},
+                                    {"tracks", J::array()}};
             Check(range.is_object(), "Write range with from, to, offset in seconds and a positive scale");
             for (const auto& key : range.items())
                 Check(options.contains(key.key()), "Unknown range field " + key.key() + Suggest(key.key(), options));
-            const auto from = range.value("from", 0.), to = range.value("to", length);
-            const auto offset = range.value("offset", 0.), scale = range.value("scale", 1.);
-            Check(from >= 0 && from <= to && to <= length && scale > 0 && std::isfinite(scale) && std::isfinite(offset),
+            auto seconds = [&](const char* key, const char* frames, double fallback) {
+                if (!range.contains(frames))
+                    return range.value(key, fallback);
+                Check(!range.contains(key) && range.at(frames).is_number_integer() && data.FrameRate > 0,
+                      std::string("Use either seconds in ") + key + " or whole frames in " + frames);
+                return range.at(frames).get<double>() / data.FrameRate;
+            };
+            const auto from = seconds("from", "fromFrame", 0), to = seconds("to", "toFrame", length);
+            const auto offset = seconds("offset", "offsetFrames", 0), scale = range.value("scale", 1.);
+            Check(from >= 0 && to >= 0 && from < to + 1e-6 && to < length + 1e-6 && scale > 0 && std::isfinite(scale) &&
+                      std::isfinite(offset),
                   "Use 0 <= from <= to <= Length, a finite offset and a positive scale");
             auto tracks    = range.value("tracks", std::vector<std::string> {});
             J    available = J::object();
@@ -270,7 +285,7 @@ namespace Kans
                 available[path] = true;
                 return tracks.empty() || std::find(tracks.begin(), tracks.end(), path) != tracks.end();
             };
-            auto inside  = [&](double time) { return time >= from && time <= to; };
+            auto inside  = [&](double time) { return time > from - 1e-6 && time < to + 1e-6; };
             auto mapTime = [&](double time) { return from + offset + (time - from) * scale; };
             auto change  = [&](auto& item) {
                 double time = TimelineTiming::ItemTime(item);
@@ -398,7 +413,7 @@ namespace Kans
             {
                 Check(item.contains("Time") || item.contains("Start"), "Choose a list with Time or Start and End");
                 auto start = item.contains("Time") ? item.at("Time").get<double>() : item.at("Start").get<double>();
-                if (start <= to && item.value("End", start) >= from && index++ % stride == 0)
+                if (start < to + 1e-6 && item.value("End", start) > from - 1e-6 && index++ % stride == 0)
                     selected.push_back(std::move(item));
             }
             list = std::move(selected);
@@ -648,7 +663,8 @@ namespace Kans
              "Use Keys[1s] or Keys[30f] to edit a key by time. Add {Time, Current: player name} for the scene value."},
             {"simulate", "Supply player (name or ID), fields [{Binding,Path}] and samples [{time}] in seconds."},
             {"range",
-             "Write range with {from,to,offset,scale,tracks}. Seconds, inclusive, anchored at from. Select clips "
+             "Write range with {from,to,offset,scale,tracks}. Seconds or fromFrame, toFrame, offsetFrames. Inclusive, "
+             "anchored at from. Select clips "
              "by start. Omit tracks for all or list paths like Properties[0]."},
             {"binding",
              "Add {ID, Name} to Bindings. Insert the ID and target entity into TimelinePlayerComponent.Bindings."}};

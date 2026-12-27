@@ -278,6 +278,7 @@ namespace Kans::CLI
                 m_RenderCache = m_Renderer->AcquireAssetCache(*m_Operations.GameAssets());
             return SceneQueries::MaterialPicture(m_Renderer, m_RenderCache, data, shader, args);
         };
+        m_Operations.AssetEdits.PreviewDevice = [this] { return m_Session.Device(); };
         m_Operations.AssetEdits.Imports = &m_Session.Imports();
         m_Operations.AssetEdits.Resolve = [this](const AssetPath& path) {
             return m_Session.GetProject().ResolveSourcePath(path);

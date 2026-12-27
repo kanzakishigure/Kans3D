@@ -2,6 +2,7 @@
 #include "AudioBusGraph.h"
 #include "AudioChannelRouting.h"
 #include "AudioGainRamp.h"
+#include "OfflineBusCapture.h"
 
 #include <algorithm>
 #include <array>
@@ -187,6 +188,8 @@ namespace Kans
                             outputs[i + 1][offset + channel] = frameSource[channel] * tap * level;
                     }
                 }
+                if (auto* capture = OfflineBusCapture::Active)
+                    capture->Samples(fader.ProfileKey.Index, dry, frames, channels);
                 fader.Sidechain.Publish(ma_node_graph_get_time(fader.Graph),
                                         *std::max_element(peak.begin(), peak.begin() + channels));
                 for (uint32_t channel = 0; channel < channels; ++channel)
@@ -220,6 +223,16 @@ namespace Kans
                                             MA_NODE_BUS_COUNT_UNKNOWN,
                                             MA_NODE_FLAG_CONTINUOUS_PROCESSING};
     } // namespace
+
+    double OfflineBusCapture::ChannelWeight(uint8_t speaker)
+    {
+        if (speaker == MA_CHANNEL_LFE)
+            return 0;
+        if (speaker == MA_CHANNEL_BACK_LEFT || speaker == MA_CHANNEL_BACK_RIGHT || speaker == MA_CHANNEL_SIDE_LEFT ||
+            speaker == MA_CHANNEL_SIDE_RIGHT)
+            return 1.41;
+        return 1;
+    }
 
     struct AudioBusGraph::Bus
     {

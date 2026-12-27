@@ -32,15 +32,17 @@
 #include "Kans3D/UI/StringTable.h"
 #include "Kans3D/UI/UIAsset.h"
 #include "Kans3D/UI/UIInstance.h"
+#include "Audio/OfflineLevels.h"
 #include "ColliderFields.h"
 #include "ControllerEditing.h"
-#include "TimelineEditing.h"
+#include "EditorAssetImportService.h"
 #include "EditorLink.h"
 #include "EntityCreation.h"
 #include "GeneratedScriptFields.h"
 #include "Physics/PhysicsEditing.h"
 #include "SceneFieldTypes.h"
 #include "ScriptTools.h"
+#include "TimelineEditing.h"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -2236,12 +2238,12 @@ namespace Kans
 {"name":"script_new","description":"Create a script from the project template","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},
 {"name":"test_run","description":"Run static [GameTest] Task methods in isolated Play sessions. Filter by name substring. Limit in frames.","access":"run","schema":{"type":"object","properties":{"filter":{"type":"string"},"limit":{"type":"integer"},"list":{"type":"boolean"},"exact":{"type":"boolean"}},"required":[],"additionalProperties":false}},
 {"name":"script_build","description":"Compile and load project scripts","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
-{"name":"play_start","description":"Start a game session. Missing ui means no screen or focus and keyboard/mouse input. Omitted errors and warning or error counts mean none.","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"play_start","description":"Start a game session. Optional layout selects a bus asset for offline Play. Missing ui means no screen or focus and keyboard/mouse input.","access":"run","schema":{"type":"object","properties":{"layout":{"type":"string"}},"required":[],"additionalProperties":false}},
 {"name":"play_stop","description":"stop game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"play_pause","description":"Pause the game session. Missing ui means no screen or focus and keyboard/mouse input. Omitted errors and warning or error counts mean none.","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"play_resume","description":"resume game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"play_step","description":"Advance 1 to 600 fixed frames and pause","access":"run","schema":{"type":"object","properties":{"frames":{"type":"integer"}},"required":[],"additionalProperties":false}},
-{"name":"play_mix","description":"Mix the next 1 to 600 frames into a new project-relative WAV and pause. Report final bus meters and voice occlusion.","access":"run","schema":{"type":"object","properties":{"frames":{"type":"integer"},"out":{"type":"string"}},"required":["frames","out"],"additionalProperties":false}},
+{"name":"play_mix","description":"Mix the next 1 to 600 frames into a new project-relative WAV and pause. Report peak, RMS, integrated LUFS per bus and voice occlusion.","access":"run","schema":{"type":"object","properties":{"frames":{"type":"integer"},"out":{"type":"string"}},"required":["frames","out"],"additionalProperties":false}},
 {"name":"play_state","description":"Report game session state. Missing ui means no screen or focus and keyboard/mouse input. Omitted errors and warning or error counts mean none.","access":"read","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 )ops" + R"ops(
 {"name":"search","description":"Find operations","access":"read","schema":{"type":"object","properties":{"query":{"type":"string"}},"required":[],"additionalProperties":false}},
@@ -3659,7 +3661,11 @@ namespace Kans
         }
     }
 
-    static void MixStep(ScenePlaySession& play, Scene& scene, double previous = 0, std::vector<float>* output = nullptr)
+    static void MixStep(ScenePlaySession&   play,
+                        Scene&              scene,
+                        double              previous = 0,
+                        std::vector<float>* output   = nullptr,
+                        OfflineLevels*      levels   = nullptr)
     {
         auto* audio = scene.GetAudioEngine();
         if (!audio || audio->GetMode() != AudioOutputMode::Offline || !play.GetFrameCount())
@@ -3673,31 +3679,41 @@ namespace Kans
         auto&              data   = output ? *output : scratch;
         auto               offset = data.size();
         data.resize(offset + count * audio->GetOutputFormat().Channels);
-        struct RestorePause
-        {
-            AudioEngine* Engine;
-            ~RestorePause()
-            {
-                if (Engine)
-                    Engine->SetGamePaused(true);
-            }
-        } restore {play.GetState() == ScenePlaySession::State::Paused ? audio : nullptr};
-        if (restore.Engine)
-            audio->SetGamePaused(false);
-        Require(audio->Render(data.data() + offset, count) == count, "Offline audio stopped before the frame ended");
+        const auto written =
+            levels ? levels->Render(*audio, data.data() + offset, count) : audio->Render(data.data() + offset, count);
+        Require(written == count, "Offline audio stopped before the frame ended");
     }
-    static void StepFrames(ScenePlaySession& play, Scene& scene, int frames, std::vector<float>* output)
+    static void StepFrames(ScenePlaySession&   play,
+                           Scene&              scene,
+                           int                 frames,
+                           std::vector<float>* output,
+                           OfflineLevels*      levels = nullptr)
     {
         Require(frames >= 1 && frames <= 600, "frames must be 1 to 600");
         Require(play.IsActive(), "Play stopped. Call play_start first");
         play.Pause();
+        // Events check bus pause at trigger time, during the scene step, before Render pulls samples.
+        struct RestorePause
+        {
+            AudioEngine* Engine;
+            ScenePlaySession& Play;
+            ~RestorePause()
+            {
+                if (Engine && Play.GetState() == ScenePlaySession::State::Paused)
+                    Engine->SetGamePaused(true);
+            }
+        } restore {scene.GetAudioEngine(), play};
+        if (restore.Engine && restore.Engine->GetMode() == AudioOutputMode::Offline)
+            restore.Engine->SetGamePaused(false);
+        else
+            restore.Engine = nullptr;
         for (int i = 0; i < frames; ++i)
         {
             const double previous = play.GetElapsedSeconds();
             play.Step();
             play.Update(scene, ScenePlaySession::FixedStep);
             Require(play.IsActive(), "Play stopped. " + play.GetLastUpdateError());
-            MixStep(play, scene, previous, output);
+            MixStep(play, scene, previous, output, levels);
         }
     }
     void SceneOperations::Advance(ScenePlaySession& play, Scene& scene, int frames)
@@ -3728,8 +3744,9 @@ namespace Kans
         std::ofstream stream(staged.File, std::ios::binary);
         Require(stream.is_open(), "Cannot open offline audio output " + file.generic_u8string());
         std::vector<float> samples;
+        OfflineLevels      levels(*audio);
         play.RunOfflineExport([&] {
-            StepFrames(play, scene, args.at("frames").get<int>(), &samples);
+            StepFrames(play, scene, args.at("frames").get<int>(), &samples, &levels);
             const uint32_t bytes = uint32_t(samples.size() * sizeof(float));
             auto           word  = [&](uint32_t value, int size = 4) {
                 for (int i = 0; i < size; ++i)
@@ -3779,6 +3796,7 @@ namespace Kans
                 {"endFrame", play.GetFrameCount()},
                 {"sampleRate", rate},
                 {"samples", samples.size() / channels},
+                {"levels", levels.Report()},
                 {"buses", meters},
                 {"voices", voices}};
     }
@@ -4463,6 +4481,23 @@ namespace Kans
                 config.Mode = AudioOutputMode::Offline;
                 if (auto error = Audio->Init(config))
                     throw std::runtime_error(*error);
+                auto layout = AssetEdits.Imports ? AssetEdits.Imports->GetConfig().AudioBusLayout : AssetID {};
+                if (args.contains("layout"))
+                {
+                    Require(bool(AssetRows), "Open the project to select a bus layout");
+                    auto match =
+                        MatchAssets(AssetRows(), "read", {{"asset", args.at("layout")}, {"type", "AudioBusLayout"}});
+                    layout = AssetID::FromString(match[0].at("id").get<std::string>());
+                }
+                if (layout.IsValid())
+                {
+                    Require(bool(GameAssets), "Open the project to load the bus layout");
+                    auto loaded = GameAssets()->Load<AudioBusLayoutAsset>(layout);
+                    if (auto* error = std::get_if<AssetError>(&loaded))
+                        throw std::invalid_argument(error->Message);
+                    if (auto error = Audio->ApplyBusLayout(std::get<0>(loaded)->GetData()))
+                        throw std::invalid_argument(*error);
+                }
                 scene.SetAudioEngine(Audio.get());
                 try
                 {

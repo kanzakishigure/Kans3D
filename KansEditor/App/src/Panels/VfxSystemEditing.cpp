@@ -1,12 +1,13 @@
 #include "VfxSystemEditing.h"
-#include "Components/ScriptFieldWidgets.h"
 #include <algorithm>
 #include <cmath>
-#include "KansEditorCore/UI/SourceBuild.h"
+#include <fstream>
 #include <functional>
 #include <sstream>
 #include <type_traits>
+#include "Components/ScriptFieldWidgets.h"
 #include "KansEditorCore/EditStamp.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 #include "Panels/VfxModuleEditing.h"
 
 namespace Kans::VfxSystemEditing
@@ -401,7 +402,11 @@ namespace Kans::VfxSystemEditing
     {
         try
         {
-            auto node = YAML::LoadFile(file.string());
+            std::ifstream input(file, std::ios::binary);
+            if (!input)
+                return "Cannot read " + file.u8string();
+            std::string bytes(std::istreambuf_iterator<char>(input), {});
+            auto        node = YAML::Load(bytes);
             if (file.extension() == ".vfxemitter")
             {
                 auto emitter = Vfx::DecodeEmitter(node);
@@ -411,6 +416,7 @@ namespace Kans::VfxSystemEditing
             }
             else
                 Reset(Vfx::DecodeSystem(node), file, Mode::System, IsBuiltin(file));
+            m_Source.Disk = std::move(bytes);
             return std::nullopt;
         }
         catch (const std::exception& e)
@@ -425,9 +431,8 @@ namespace Kans::VfxSystemEditing
         m_File      = std::move(file);
         m_Mode      = mode;
         m_ReadOnly  = readOnly;
-        m_Committed = m_Saved = Canonical();
-        m_Undo.clear();
-        m_Redo.clear();
+        m_Source.HistoryLimit = 200;
+        m_Source.Reset({}, Canonical());
         m_UndoStamps.clear();
         m_RedoStamps.clear();
         ++m_Revision;
@@ -455,48 +460,48 @@ namespace Kans::VfxSystemEditing
     bool SystemDocument::Commit()
     {
         auto text = Canonical();
-        if (text == m_Committed)
+        if (text == m_Source.Current)
             return false;
-        m_Undo.push_back(std::move(m_Committed));
+        m_Source.Commit(std::move(text));
+        m_Source.UserEdited = m_Source.Dirty();
         m_UndoStamps.push_back(NextEditStamp());
-        if (m_Undo.size() > 200)
-        {
-            m_Undo.erase(m_Undo.begin());
+        if (m_UndoStamps.size() > m_Source.HistoryLimit)
             m_UndoStamps.erase(m_UndoStamps.begin());
-        }
-        m_Redo.clear();
         m_RedoStamps.clear();
-        m_Committed = std::move(text);
         ++m_Revision;
         return true;
+    }
+
+    void SystemDocument::ApplySnapshot()
+    {
+        if (m_Source.Redo.size() > m_RedoStamps.size() && !m_UndoStamps.empty())
+            m_RedoStamps.push_back(m_UndoStamps.back());
+        if (m_Source.Undo.size() > m_UndoStamps.size())
+            m_UndoStamps.push_back(m_RedoStamps.empty() ? NextEditStamp() : m_RedoStamps.back());
+        m_UndoStamps.resize(m_Source.Undo.size());
+        m_RedoStamps.resize(m_Source.Redo.size());
+        Load(m_Source.Current);
+        ++m_Revision;
     }
 
     bool SystemDocument::Undo()
     {
         Commit();
-        if (m_Undo.empty())
+        if (!CanUndo())
             return false;
-        m_Redo.push_back(std::move(m_Committed));
-        m_RedoStamps.push_back(m_UndoStamps.back());
-        m_Committed = std::move(m_Undo.back());
-        m_Undo.pop_back();
-        m_UndoStamps.pop_back();
-        Load(m_Committed);
-        ++m_Revision;
+        m_Source.Step(false);
+        m_Source.UserEdited = m_Source.Dirty();
+        ApplySnapshot();
         return true;
     }
 
     bool SystemDocument::Redo()
     {
-        if (m_Redo.empty())
+        if (!CanRedo())
             return false;
-        m_Undo.push_back(std::move(m_Committed));
-        m_UndoStamps.push_back(m_RedoStamps.back());
-        m_Committed = std::move(m_Redo.back());
-        m_Redo.pop_back();
-        m_RedoStamps.pop_back();
-        Load(m_Committed);
-        ++m_Revision;
+        m_Source.Step(true);
+        m_Source.UserEdited = m_Source.Dirty();
+        ApplySnapshot();
         return true;
     }
 
@@ -510,7 +515,7 @@ namespace Kans::VfxSystemEditing
         return m_RedoStamps.empty() ? std::nullopt : std::optional<uint64_t>(m_RedoStamps.back());
     }
 
-    bool SystemDocument::IsDirty() const { return m_Committed != m_Saved; }
+    bool SystemDocument::IsDirty() const { return m_Source.Dirty(); }
 
     std::optional<std::string> SystemDocument::Save()
     {
@@ -519,9 +524,9 @@ namespace Kans::VfxSystemEditing
         if (m_File.empty())
             return std::string("The document has no file.");
         Commit();
-        if (auto error = WriteEditorSource(m_File, m_Committed))
-            return error->Message;
-        m_Saved = m_Committed;
+        if (m_Source.Dirty() || !fs::exists(m_File))
+            if (auto error = m_Source.Save(m_File, m_Source.Current))
+                return error->Message;
         return std::nullopt;
     }
 

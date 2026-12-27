@@ -200,6 +200,7 @@ namespace Kans
         const std::filesystem::path& GetSourceAssetCachePath() const { return m_SourceAssetCachePath; }
         const SourceAssetDatabase&   GetSourceAssetDatabase() const { return m_SourceAssetDatabase; }
         // 最近一次打开、刷新或修改过程中产生的警告。
+        const std::string&                       GetRecoveryNotice() const { return m_RecoveryNotice; }
         const std::vector<AssetError>& GetAssetWarnings() const { return m_AssetWarnings; }
         const std::map<std::string, AssetError>& GetScanFailures() const { return m_ScanFailures; }
 
@@ -223,6 +224,7 @@ namespace Kans
         ProjectConfig           m_Config;
         std::filesystem::path   m_SourceAssetCachePath;
         SourceAssetDatabase     m_SourceAssetDatabase;
+        std::string                                  m_RecoveryNotice;
         std::vector<AssetError> m_AssetWarnings;
         std::map<std::string, AssetError>            m_ScanFailures;
         Scope<ProductStoreLock> m_Lock;

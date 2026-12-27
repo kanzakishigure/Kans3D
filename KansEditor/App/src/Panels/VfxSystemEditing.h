@@ -9,6 +9,7 @@
 #include <vector>
 #include "Kans3D/Timeline/Timeline.h"
 #include "Kans3D/VFX/VfxCompiler.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "UI/NodeCanvas.h"
 
 // ImGui-free editing of a .vfxsystem (or of one .vfxemitter shown as a system with that emitter):
@@ -98,11 +99,13 @@ namespace Kans::VfxSystemEditing
 
         // Canonical YAML as Save writes it (the emitter alone in emitter mode).
         std::string Canonical() const;
+        AssetDocument& ToolDocument() { return m_Source; }
+        void           ApplySnapshot();
         bool        Commit(); // Records an undo step when something changed; false when unchanged.
         bool        Undo();
         bool        Redo();
-        bool        CanUndo() const { return !m_Undo.empty(); }
-        bool        CanRedo() const { return !m_Redo.empty(); }
+        bool           CanUndo() const { return !m_Source.Undo.empty(); }
+        bool           CanRedo() const { return !m_Source.Redo.empty(); }
         // When the step Undo (Redo) would apply was committed (NextEditStamp); nothing without one.
         std::optional<uint64_t> UndoStamp() const;
         std::optional<uint64_t> RedoStamp() const;
@@ -117,8 +120,7 @@ namespace Kans::VfxSystemEditing
         Mode                     m_Mode = Mode::System;
         std::filesystem::path    m_File;
         bool                     m_ReadOnly = false;
-        std::string              m_Committed, m_Saved;
-        std::vector<std::string> m_Undo, m_Redo;
+        AssetDocument            m_Source;
         std::vector<uint64_t>    m_UndoStamps, m_RedoStamps; // Parallel to m_Undo and m_Redo.
         size_t                   m_Revision = 0;
     };

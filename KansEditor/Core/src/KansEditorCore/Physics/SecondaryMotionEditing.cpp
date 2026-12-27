@@ -765,9 +765,26 @@ namespace Kans::SecondaryMotionEditing
         return true;
     }
 
+    void ClothPaintSession::ApplySnapshot(ClothData data, bool saved)
+    {
+        if (YAML::Dump(EncodeClothNode(m_Data)) != YAML::Dump(EncodeClothNode(data)))
+        {
+            m_Undo.push_back({ActiveMap, {}, {}, ++m_NextStep, std::make_shared<ClothData>(std::move(m_Data))});
+            m_Data = std::move(data);
+            m_Redo.clear();
+            ++m_Version;
+        }
+        if (saved)
+            m_SavedStep = CurrentStep();
+    }
+
     bool ClothPaintSession::Undo()
     {
-        if (m_Undo.empty() || !Write(m_Undo.back().Map, m_Undo.back().Before))
+        if (m_Undo.empty())
+            return false;
+        if (m_Undo.back().Snapshot)
+            std::swap(m_Data, *m_Undo.back().Snapshot);
+        else if (!Write(m_Undo.back().Map, m_Undo.back().Before))
             return false;
         m_Redo.push_back(std::move(m_Undo.back()));
         m_Undo.pop_back();
@@ -777,7 +794,11 @@ namespace Kans::SecondaryMotionEditing
 
     bool ClothPaintSession::Redo()
     {
-        if (m_Redo.empty() || !Write(m_Redo.back().Map, m_Redo.back().After))
+        if (m_Redo.empty())
+            return false;
+        if (m_Redo.back().Snapshot)
+            std::swap(m_Data, *m_Redo.back().Snapshot);
+        else if (!Write(m_Redo.back().Map, m_Redo.back().After))
             return false;
         m_Undo.push_back(std::move(m_Redo.back()));
         m_Redo.pop_back();

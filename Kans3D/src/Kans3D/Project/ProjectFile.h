@@ -5,6 +5,8 @@
 
 namespace Kans
 {
+    std::optional<AssetError> EnsureProjectIgnoreRules(const std::filesystem::path& root);
+
     // How the shipped game opens its window.
     enum class GameWindowMode : uint8_t
     {

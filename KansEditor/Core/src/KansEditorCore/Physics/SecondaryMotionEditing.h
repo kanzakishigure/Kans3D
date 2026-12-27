@@ -203,6 +203,7 @@ namespace Kans::SecondaryMotionEditing
         bool Redo();
         // Unsaved: the current step is not the one saved (undoing back to it is clean again).
         bool IsDirty() const { return CurrentStep() != m_SavedStep; }
+        void ApplySnapshot(ClothData data, bool saved);
         // Changes with every edit, undo and redo (the preview rebinds when it moves).
         uint64_t GetVersion() const { return m_Version; }
         // Writes the working copy to the .cloth file.
@@ -220,6 +221,7 @@ namespace Kans::SecondaryMotionEditing
             ClothMap           Map = ClothMap::MaxDistance;
             std::vector<float> Before, After;
             uint64_t           ID = 0;
+            std::shared_ptr<ClothData> Snapshot;
         };
         uint64_t CurrentStep() const { return m_Undo.empty() ? 0 : m_Undo.back().ID; }
         bool Write(ClothMap map, const std::vector<float>& values);

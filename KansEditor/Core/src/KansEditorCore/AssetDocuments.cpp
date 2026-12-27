@@ -13,13 +13,14 @@
 #include "Kans3D/Project/ModelMaterialOperations.h"
 #include "Kans3D/Project/SourceTransaction.h"
 #include "Kans3D/Scene/Scene.h"
+#include "Kans3D/Timeline/Import/TimelineImporter.h"
+#include "Kans3D/Timeline/TimelineProduct.h"
 #include "AssetFields.h"
 #include "Components/MaterialAssignment.h"
 #include "ControllerEditing.h"
-#include "TimelineEditing.h"
-#include "Kans3D/Timeline/Import/TimelineImporter.h"
-#include "Kans3D/Timeline/TimelineProduct.h"
 #include "Panels/ContentBrowser/AssetFileOperations.h"
+#include "SourceEditing.h"
+#include "TimelineEditing.h"
 #include "UI/SourceBuild.h"
 
 namespace Kans
@@ -58,9 +59,18 @@ namespace Kans
             return args.at(key).get<std::string>();
         }
 
+        uint64_t SourceSizeLimit(const fs::path& file)
+        {
+            const auto ext = file.extension();
+            return (ext == ".vfxmodule" || ext == ".vfxemitter" || ext == ".vfxsystem" || ext == ".cloth" ||
+                    ext == ".ragdoll") ?
+                       128 * 1024 * 1024 :
+                       1024 * 1024;
+        }
+
         std::string ReadSource(const fs::path& file)
         {
-            const auto data = Checked(ReadProductFile(file, 1024 * 1024));
+            const auto data = Checked(ReadProductFile(file, SourceSizeLimit(file)));
             if (data.empty())
                 return {};
             return {reinterpret_cast<const char*>(data.data()), data.size()};
@@ -605,7 +615,54 @@ namespace Kans
                 *Apply)(const AssetContext&, const std::string&, const J&, const std::string&, J&);
         };
 
+        template<EditableSource Kind>
+        AssetAdapter SourceAdapter(const char* name)
+        {
+            return {name,
+                    SourceExtensions[size_t(Kind)],
+                    [](const std::string& text) { return SourceEditing::Get(Kind).Snapshot(text); },
+                    [] { return SourceEditing::Describe(Kind); },
+                    [](const AssetContext& context,
+                       const std::string&  op,
+                       const J&            args,
+                       const std::string&  current,
+                       J&                  result) {
+                        SourceEditing::Access access {
+                            context.File,
+                            context.Tools,
+                            [&](const std::string& key, const std::string& type) {
+                                return AssetID::FromString(
+                                    Reference(context.Products(), key, type).at("id").get<std::string>());
+                            },
+                            [&](AssetID id, const std::string& type) {
+                                const auto      row = Reference(context.Products(), id.ToString(), type);
+                                const AssetPath path(fs::u8path(row.at("source_path").get<std::string>()));
+                                const auto file = ResolvePath(context.Tools.Resolve ? context.Tools.Resolve(path) :
+                                                                                      context.Root / path.GetPath());
+                                if (const auto* doc = context.Lookup(file); doc && !doc->Current.empty())
+                                    return doc->Current;
+                                return ReadSource(file);
+                            }};
+                        return SourceEditing::Apply(Kind, access, op, args, current, result);
+                    }};
+        }
+
         const AssetAdapter Adapters[] = {
+            SourceAdapter<EditableSource::VfxSystem>("vfxsystem"),
+            SourceAdapter<EditableSource::VfxEmitter>("vfxemitter"),
+            SourceAdapter<EditableSource::VfxModule>("vfxmodule"),
+            SourceAdapter<EditableSource::AudioEvent>("audioevent"),
+            SourceAdapter<EditableSource::AudioBus>("audiobus"),
+            SourceAdapter<EditableSource::Attenuation>("audioattenuation"),
+            SourceAdapter<EditableSource::MusicSet>("musicset"),
+            SourceAdapter<EditableSource::PhysicsMaterial>("physmat"),
+            SourceAdapter<EditableSource::Ragdoll>("ragdoll"),
+            SourceAdapter<EditableSource::Cloth>("cloth"),
+            SourceAdapter<EditableSource::Expression>("expression"),
+            SourceAdapter<EditableSource::Action>("action"),
+            SourceAdapter<EditableSource::Retarget>("retarget"),
+            SourceAdapter<EditableSource::Volume>("volume"),
+            SourceAdapter<EditableSource::RenderTexture>("rendertexture"),
             {"material",
              SourceExtensions[static_cast<size_t>(EditableSource::Material)],
              [](const std::string& disk) { return SerializeMaterialSource(Parse(disk)); },
@@ -658,6 +715,8 @@ namespace Kans
                                      result);
              }},
         };
+
+        static_assert(std::size(Adapters) == std::size(SourceExtensions));
 
         std::string Choices(const char* AssetAdapter::* member)
         {
@@ -747,7 +806,7 @@ namespace Kans
             return AssetError {AssetErrorCode::IoError, file.u8string() + ". " + ec.message()};
         if (replace)
         {
-            const auto disk = ReadProductFile(file, 1024 * 1024);
+            const auto disk = ReadProductFile(file, SourceSizeLimit(file));
             if (const auto* error = std::get_if<AssetError>(&disk))
                 return *error;
             const auto& bytes = std::get<std::vector<std::byte>>(disk);
@@ -838,6 +897,14 @@ namespace Kans
                      {"additionalProperties", false}}}}}}},
                {"required", {"asset", "samples"}},
                {"additionalProperties", false}}}});
+        catalog.push_back({{"name", "explain"},
+                           {"access", "read"},
+                           {"description", "Measure an effect for duration seconds."},
+                           {"schema",
+                            {{"type", "object"},
+                             {"properties", {{"duration", {{"type", "number"}}}}},
+                             {"required", {"asset"}},
+                             {"additionalProperties", false}}}});
         for (auto& entry : catalog)
         {
             const auto op = entry.at("name").get<std::string>();
@@ -857,10 +924,10 @@ namespace Kans
             if (op == "create" || op == "add" || op == "remove" || op == "move" || op == "duplicate")
                 properties["path"] = {{"type", "string"}};
             if (op == "create")
-                properties["source"] = {
-                    {"type", "string"},
-                    {"description",
-                     "Use a material path for inheritance or an embedded model material ID for an editable copy."}};
+                properties["source"] = {{"type", "string"},
+                                        {"description",
+                                         "Material parent, embedded material ID, effect template, skeleton for "
+                                         "ragdoll, mesh for cloth or clip for action or event."}};
             if (op == "describe")
                 properties["kind"] = {{"type", "string"}};
             if (op == "open" || op == "create" || op == "describe" || op == "add" || op == "remove" || op == "move" ||
@@ -874,7 +941,7 @@ namespace Kans
                 schema["anyOf"]    = std::move(alternatives);
                 schema["required"] = J::array();
             }
-            if (op == "add")
+            if (op == "add" || op == "create")
                 properties["value"] = J::object();
             if (op == "simulate")
             {
@@ -892,6 +959,10 @@ namespace Kans
                 properties["to"]     = {{"type", "number"}};
                 properties["stride"] = {{"type", "integer"}};
             }
+            if (op == "move")
+                properties["related"] = {{"type", "string"},
+                                         {"enum", {"together", "alone"}},
+                                         {"description", "Keep the group relative paths or move only this file."}};
             if (op == "capture")
                 properties["shape"] = {{"type", "string"}, {"enum", {"sphere", "cube", "plane"}}};
             if (op == "move" || op == "duplicate")
@@ -935,6 +1006,7 @@ namespace Kans
                                                        "redo",
                                                        "revert",
                                                        "validate",
+                                                       "explain",
                                                        "simulate",
                                                        "timeline_tracks",
                                                        "timeline_fade_set",
@@ -960,6 +1032,8 @@ namespace Kans
         SourceImportConfiguration Import;
         bool                      Copy = false, Reversed = false;
         std::vector<std::byte>    Source, Sidecar;
+        bool                      Alone = false;
+        std::vector<Path>         Related;
     };
 
     struct AssetDocuments::Batch
@@ -1154,7 +1228,7 @@ namespace Kans
         const bool transfer = op == "move" || op == "duplicate" || history != FileHistory.end();
         const bool create   = op == "create";
         const bool read = op == "read" || op == "open" || op == "describe" || op == "validate" || op == "simulate" ||
-                          op == "capture" || op == "timeline_tracks";
+                          op == "capture" || op == "explain" || op == "timeline_tracks";
         Require(!args.contains("entity") && !args.contains("scene") && !args.contains("component"),
                 "Choose either an asset or a scene target");
         if (op == "write" || op == "add" || op == "remove")
@@ -1185,6 +1259,7 @@ namespace Kans
         const auto* adapter  = AdapterFor(relative);
         Require(AssetPath(relative).IsValid() && (adapter || transfer) && path.find('\0') == path.npos,
                 "Choose an asset path relative to the asset folder ending in " + Choices(&AssetAdapter::Extension));
+        Require(op != "explain" || relative.extension() == ".vfxsystem", "Choose a .vfxsystem to explain");
         const AssetPath sourcePath(relative);
         path           = sourcePath.ToString();
         auto directory = ResolvePath(root);
@@ -1218,6 +1293,9 @@ namespace Kans
         J            result;
         if (transfer)
         {
+            Require(!args.contains("related") ||
+                        (op == "move" && (args.at("related") == "alone" || args.at("related") == "together")),
+                    "For a move choose related=together or related=alone");
             Require(Imports && args.contains("asset"), "Choose a source asset and a destination path");
             Browser::AssetFileOperations files(Imports);
             const bool                   stepping = history != FileHistory.end();
@@ -1227,6 +1305,7 @@ namespace Kans
                 edit->From = path;
                 edit->To   = AssetPath(fs::u8path(StringField(args, "path"))).ToString();
                 edit->Copy = op == "duplicate";
+                edit->Alone = args.value("related", "") == "alone";
             }
             else
             {
@@ -1311,8 +1390,44 @@ namespace Kans
                 edit->Source  = {};
                 edit->Sidecar = {};
             }
-            else
+            else if (edit->Copy || edit->Alone)
                 Checked(files.Transfer(file, target, edit->Copy));
+            else
+            {
+                const auto related = Checked(files.Related({file}));
+                if (stepping)
+                    Require(related == edit->Related, "Related files changed. Review the move again.");
+                if (related.empty())
+                    Checked(files.Transfer(file, target, false));
+                else
+                {
+                    std::string names;
+                    auto        base = file.parent_path();
+                    for (const auto& other : related)
+                    {
+                        names += "\n" + other.lexically_relative(directory).generic_u8string();
+                        while (RelativePathWithin(other, base).empty() && base != directory)
+                            base = base.parent_path();
+                    }
+                    Require(stepping || args.value("related", "") == "together",
+                            "These files use relative paths. Choose related=together or related=alone:" + names);
+                    auto       folder = target;
+                    const auto suffix = file.lexically_relative(base);
+                    for (const auto& part : suffix)
+                        folder = folder.parent_path();
+                    Require(!folder.empty() && folder / suffix == target,
+                            "Keep the relative path " + suffix.generic_u8string() + " or choose related=alone");
+                    for (const auto& other : related)
+                        for (const auto& location : {other, folder / other.lexically_relative(base)})
+                        {
+                            const auto* draft = context.Lookup(location);
+                            Require(!draft || !draft->Dirty(), "Save or revert " + location.u8string() + " first");
+                        }
+                    auto moved = Checked(files.MoveTogether({file}, folder, related));
+                    edit->Related.assign(moved.begin() + 1, moved.end());
+                    std::sort(edit->Related.begin(), edit->Related.end());
+                }
+            }
             if (!stepping)
             {
                 const auto transferred = files.FindSource(target);
@@ -1348,6 +1463,7 @@ namespace Kans
                         (!batch || !batch->Entries.count(file)),
                     "Choose an unused asset path. " + path + " already exists");
             created = adapter->Apply(context, op, args, {}, result).value();
+            Require(created.size() <= SourceSizeLimit(file), "Source exceeds the importer size limit for " + path);
             if (batch)
             {
                 if (!batch->Importers)
@@ -1429,6 +1545,7 @@ namespace Kans
         {
             if (auto next = adapter->Apply(context, op, args, doc.Current, result))
             {
+                Require(next->size() <= SourceSizeLimit(file), "Source exceeds the importer size limit for " + path);
                 if (entry)
                     doc.Current = std::move(*next);
                 else

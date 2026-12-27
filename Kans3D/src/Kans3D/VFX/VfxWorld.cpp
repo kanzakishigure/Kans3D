@@ -245,14 +245,7 @@ namespace Kans::Vfx
         }
         try
         {
-            RenderGraph graph;
-            auto        programs = m_World ? m_World->GetPrewarmedPrograms(*m_Asset, *device) : nullptr;
-            GpuEmitter::AddSystemPasses(graph, *this, *device, programs);
-            graph.Compile();
-            TransientTexturePool textures;
-            graph.Execute(*device, textures);
-            // Standalone submissions have no frame retirement to release their resources.
-            device->WaitIdle();
+            FlushSimulation(*device);
         }
         catch (const std::exception& error)
         {
@@ -261,6 +254,17 @@ namespace Kans::Vfx
                     e.Fail(std::string("Could not run particle simulation on the GPU. ") + error.what());
         }
         return true;
+    }
+    void SystemInstance::FlushSimulation(RenderHardware::Device& device)
+    {
+        RenderGraph graph;
+        auto        programs = m_World ? m_World->GetPrewarmedPrograms(*m_Asset, device) : nullptr;
+        GpuEmitter::AddSystemPasses(graph, *this, device, programs);
+        graph.Compile();
+        TransientTexturePool textures;
+        graph.Execute(device, textures);
+        // Standalone submissions have no frame retirement to release their resources.
+        device.WaitIdle();
     }
     // A float tick can round up by half an ulp. Its error accumulates over the requested duration.
     static double WholeTicks(double seconds, float tick)

@@ -24,6 +24,13 @@ namespace Kans
         void Draw(const Scene* scene = nullptr);
         bool Save();
         bool IsDirty() const { return m_Dirty; }
+        void ApplySnapshot(const RenderTextureSpecification& values, bool dirty)
+        {
+            m_Values = values;
+            if (!dirty)
+                m_Saved = values;
+            m_Dirty = dirty;
+        }
         const std::string& GetStatus() const { return m_Status; }
         bool HasFocus() const { return m_Focused; }
         const std::filesystem::path&      GetFile() const { return m_File; }

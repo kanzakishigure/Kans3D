@@ -10,6 +10,27 @@
 #include "Kans3D/VFX/VfxCompiler.h"
 namespace Kans
 {
+    AssetType VfxReferenceType(const std::string& key, const std::string& kind)
+    {
+        if (key == "Script" || key == "Function")
+            return AssetType::VfxModule;
+        if (key == "Reference" || key == "Parent")
+            return AssetType::VfxEmitter;
+        if (key == "Material")
+            return AssetType::Material;
+        if (key == "Mesh")
+            return AssetType::StaticMesh;
+        if (key == "Skeleton")
+            return AssetType::Skeleton;
+        if (key != "Asset")
+            return AssetType::None;
+        if (kind == "VectorField")
+            return AssetType::VectorField;
+        if (kind == "StaticMesh" || kind == "SkeletalMesh")
+            return AssetType::StaticMesh;
+        return kind.empty() || kind == "Texture2D" ? AssetType::Texture : AssetType::VfxModule;
+    }
+
     namespace
     {
         YAML::Node ReadVfx(const std::filesystem::path& path)
@@ -28,9 +49,8 @@ namespace Kans
                 for (const auto& p : n)
                 {
                     auto key = p.first.as<std::string>();
-                    if (p.second.IsScalar() &&
-                        (key == "Script" || key == "Function" || key == "Reference" || key == "Parent" ||
-                         key == "Material" || key == "Mesh" || key == "Asset" || key == "Skeleton"))
+                    auto type = VfxReferenceType(key, key == "Asset" ? n["Kind"].as<std::string>("") : "");
+                    if (p.second.IsScalar() && type != AssetType::None)
                     {
                         auto id = AssetID::FromString(p.second.as<std::string>());
                         if (!id.IsValid() || (key == "Material" && id == SixWaySmokeMaterialID()))
@@ -48,20 +68,7 @@ namespace Kans
                                 continue;
                             }
                         }
-                        inputs.ProductsWithDependencies[id] =
-                            key == "Script" || key == "Function"  ? AssetType::VfxModule :
-                            key == "Reference" || key == "Parent" ? AssetType::VfxEmitter :
-                            key == "Material"                     ? AssetType::Material :
-                            key == "Mesh"                         ? AssetType::StaticMesh :
-                            key == "Skeleton"                     ? AssetType::Skeleton :
-                            n["Kind"] && n["Kind"].as<std::string>() == "VectorField" ?
-                                                AssetType::VectorField :
-                            n["Kind"] && (n["Kind"].as<std::string>() == "StaticMesh" ||
-                                          n["Kind"].as<std::string>() == "SkeletalMesh") ?
-                                                AssetType::StaticMesh :
-                                                (n["Kind"] && n["Kind"].as<std::string>() != "Texture2D" ?
-                                                     AssetType::VfxModule :
-                                                     AssetType::Texture);
+                        inputs.ProductsWithDependencies[id] = type;
                     }
                     else
                         Dependencies(p.second, inputs, builtins);

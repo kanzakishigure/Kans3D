@@ -2,8 +2,10 @@
 #include <regex>
 #include <set>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Animation/AnimationProduct.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/Physics/PhysicsMaterial.h"
 #include "Kans3D/Project/SourceTransaction.h"
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
@@ -11,9 +13,11 @@
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "EditorLayer.h"
+#include "KansEditorCore/Animation/ActionMarkerEditing.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/SceneOperations.h"
 #include "KansEditorCore/SceneQueries.h"
+#include "KansEditorCore/SourceEditing.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 
@@ -238,6 +242,215 @@ namespace Kans
         if (m_WaitingPlay)
             result["waitingForImports"] = m_WaitingPlay->Pending;
         return result;
+    }
+
+    AssetDocument* EditorLayer::SourcePanel(const std::filesystem::path& file, bool editing, const std::string& refresh)
+    {
+        const auto ext   = file.extension();
+        auto*      draft = m_AssetTools.WorkingCopy(file, editing);
+        // An editor gesture or a newer mouse edit owns the working copy until saved or reverted.
+        auto sync = [&](bool dirty, auto encode, auto apply) {
+            if (!refresh.empty())
+            {
+                if (refresh == "open" && (dirty || encode() != draft->Saved))
+                    throw std::invalid_argument("The editor and tool have different copies of " + file.u8string());
+                apply(*draft);
+                return;
+            }
+            if (!dirty && (!draft || draft->Current.empty()))
+                return;
+            const auto current = encode();
+            if (draft && current != draft->Current)
+            {
+                // Mirror an undo or redo performed in the panel. A different mouse edit stays with the user.
+                if (!draft->Undo.empty() && std::get<std::string>(draft->Undo.back()) == current)
+                    draft->Step(false);
+                else if (!draft->Redo.empty() && std::get<std::string>(draft->Redo.back()) == current)
+                    draft->Step(true);
+            }
+            if (dirty && (!draft || !draft->Dirty() || draft->Current != current))
+                throw std::invalid_argument("Save or revert unsaved editor changes to " + file.u8string() + " first");
+            if (!dirty && draft && (draft->Dirty() || current != draft->Current))
+                draft->Reset({}, {});
+        };
+        auto typed = [&](auto& panel, auto encode, auto decode) {
+            if (panel.GetFile() != file)
+                return;
+            auto& document = panel.GetDocument();
+            sync(
+                panel.IsDirty(),
+                [&] { return encode(document.Get()); },
+                [&](const AssetDocument& source) {
+                    if (refresh == "undo")
+                        panel.Undo();
+                    else if (refresh == "redo")
+                        panel.Redo();
+                    if (encode(document.Get()) != source.Current)
+                    {
+                        auto data = decode(source.Current);
+                        if constexpr (std::is_same_v<decltype(document.Commit(data)), std::optional<std::string>>)
+                        {
+                            if (auto error = document.Commit(std::move(data)))
+                                throw std::invalid_argument(*error);
+                        }
+                        else
+                            document.Commit(std::move(data));
+                    }
+                    if (!source.Dirty())
+                        document.MarkSaved();
+                });
+        };
+        auto audio = [&](auto& panel, auto write, auto parse) {
+            typed(
+                panel,
+                [&](const auto& data) { return SourceEditing::Checked(write(data)); },
+                [&](const std::string& text) { return SourceEditing::Checked(parse(text)); });
+        };
+        if (ext == ".audioevent")
+        {
+            auto* event = editing ? m_AudioEvents.OpenInBackground(file) : m_AudioEvents.Find(file);
+            if (event && event->IsReordering())
+                throw std::invalid_argument("Finish reordering audio event entries first");
+            if (event && event->IsLoaded())
+                audio(*event, SerializeAudioEvent, ParseAudioEvent);
+        }
+        else if (ext == ".audiobus")
+            audio(m_AudioMixerPanel, SerializeAudioBusLayout, ParseAudioBusLayout);
+        else if (ext == ".audioattenuation")
+            audio(m_AudioAttenuationPanel, SerializeAudioAttenuation, ParseAudioAttenuation);
+        else if (ext == ".musicset")
+            audio(m_MusicSetPanel, SerializeMusicSet, ParseMusicSet);
+        else if (ext == ".action")
+            typed(m_ActionMarkersPanel, ActionMarkerEditing::ToText, [](const std::string& text) {
+                return DecodeActionNode(YAML::Load(text));
+            });
+        else if (ext == ".ragdoll")
+        {
+            auto* panel = editing ? m_Ragdolls.OpenInBackground(file) : m_Ragdolls.Find(file);
+            if (panel && panel->IsLoaded())
+            {
+                auto& session = panel->Session();
+                sync(
+                    panel->IsDirty(),
+                    [&] { return YAML::Dump(EncodeRagdollNode(session.GetData())) + "\n"; },
+                    [&](const AssetDocument& source) {
+                        if (refresh == "undo")
+                            panel->Undo();
+                        else if (refresh == "redo")
+                            panel->Redo();
+                        if (YAML::Dump(EncodeRagdollNode(session.GetData())) + "\n" != source.Current)
+                        {
+                            session.Change(DecodeRagdollNode(YAML::Load(source.Current)));
+                            session.Commit();
+                        }
+                        if (!source.Dirty())
+                            session.MarkSaved();
+                    });
+            }
+        }
+        else if (ext == ".physmat" && m_PhysicsMaterialPanel.GetFile() == file)
+            sync(
+                m_PhysicsMaterialPanel.IsDirty(),
+                [&] { return YAML::Dump(EncodePhysicsMaterialNode(m_PhysicsMaterialPanel.GetValues())) + "\n"; },
+                [&](const AssetDocument& source) {
+                    m_PhysicsMaterialPanel.ApplySnapshot(DecodePhysicsMaterialNode(YAML::Load(source.Current)),
+                                                         source.Dirty());
+                });
+        else if (ext == ".rendertexture" && m_RenderTexturePanel.GetFile() == file)
+            sync(
+                m_RenderTexturePanel.IsDirty(),
+                [&] { return SourceEditing::Checked(SerializeRenderTexture(m_RenderTexturePanel.GetValues())); },
+                [&](const AssetDocument& source) {
+                    m_RenderTexturePanel.ApplySnapshot(SourceEditing::Checked(ParseRenderTexture(source.Current)),
+                                                       source.Dirty());
+                });
+        else if (ext == ".retarget" && m_Retarget.Path == file)
+            sync(
+                IsRetargetDirty(),
+                [&] { return SerializeRetargetProfile(m_Retarget.Profile); },
+                [&](const AssetDocument& source) {
+                    m_Retarget.Profile = SourceEditing::Checked(ParseRetargetProfile(source.Current));
+                    m_Retarget.Baked.reset();
+                    if (!source.Dirty())
+                        m_SavedRetarget = source.Current;
+                });
+        else if (ext == ".volume" && m_VolumePath == file)
+            sync(
+                IsVolumeDirty(),
+                [&] { return SerializeVolumeProfile(m_VolumeProfile); },
+                [&](const AssetDocument& source) {
+                    m_VolumeProfile = SourceEditing::Checked(ParseVolumeProfile(source.Current));
+                    if (!source.Dirty())
+                        m_SavedVolume = m_VolumeProfile;
+                });
+        else if (ext == ".cloth")
+        {
+            auto& paint   = m_ViewportPanel.GetClothPaint();
+            auto& session = paint.Session();
+            if (paint.IsActive() && session.GetFile() == file)
+            {
+                if (session.InStroke())
+                    throw std::invalid_argument("Finish the cloth stroke first");
+                sync(
+                    paint.IsDirty(),
+                    [&] { return YAML::Dump(EncodeClothNode(session.GetData())) + "\n"; },
+                    [&](const AssetDocument& source) {
+                        if (refresh == "undo")
+                            session.Undo();
+                        else if (refresh == "redo")
+                            session.Redo();
+                        else
+                            session.ApplySnapshot(DecodeClothNode(YAML::Load(source.Current)), !source.Dirty());
+                    });
+            }
+            if (!refresh.empty() && m_ClothInfo == file)
+                m_ClothInfoData = DecodeClothNode(YAML::Load(draft->Current));
+        }
+        return draft;
+    }
+
+    void EditorLayer::ShowSourceDraft(const std::filesystem::path& file)
+    {
+        auto* draft = m_AssetTools.WorkingCopy(file, false);
+        if (!draft || !draft->Dirty())
+            return;
+        try
+        {
+            SourcePanel(file, false, "open");
+        }
+        catch (const std::exception& error)
+        {
+            m_SceneFileError = error.what();
+        }
+    }
+
+    void EditorLayer::DrawSourceHistory(const std::filesystem::path& file)
+    {
+        auto* draft = m_AssetTools.WorkingCopy(file, false);
+        if (!draft || (draft->Undo.empty() && draft->Redo.empty()))
+            return;
+        ImGui::PushID(draft);
+        for (bool redo : {false, true})
+        {
+            if (redo)
+                ImGui::SameLine();
+            ImGui::BeginDisabled(redo ? draft->Redo.empty() : draft->Undo.empty());
+            if (ImGui::Button(redo ? "Redo" : "Undo"))
+            {
+                try
+                {
+                    SourcePanel(file, false);
+                    draft->Step(redo);
+                    SourcePanel(file, false, redo ? "redo" : "undo");
+                }
+                catch (const std::exception& error)
+                {
+                    m_SceneFileError = error.what();
+                }
+            }
+            ImGui::EndDisabled();
+        }
+        ImGui::PopID();
     }
 
     void EditorLayer::PumpTools()
@@ -509,6 +722,11 @@ namespace Kans
                             return SceneQueries::MaterialPicture(
                                 m_Viewport->GetRenderer(), m_Viewport->GetAssetCache(), data, shader, args);
                         };
+                        documents.PreviewDevice = [this] {
+                            if (!m_Viewport || !m_Assets)
+                                throw std::runtime_error("Effect preview unavailable");
+                            return m_Viewport->GetRenderer()->GetDevice();
+                        };
                         documents.Resolve = [this](const AssetPath& path) {
                             return m_AssetImports->ResolveSourcePath(path);
                         };
@@ -518,21 +736,41 @@ namespace Kans
                         documents.Rows   = [this] { return m_AssetImports->ReferenceAssets(); };
                         documents.Assets = [this] { return m_Assets.get(); };
                         documents.Panel  = [this](const fs::path& file, bool editing) {
+                            auto effect = [&](auto& window) -> AssetDocument* {
+                                auto* panel = editing ? window.OpenInBackground(file) : window.Find(file);
+                                if (!panel || !panel->IsLoaded())
+                                    return nullptr;
+                                if (panel->EditInProgress())
+                                    throw std::invalid_argument("Finish the current edit in " + file.u8string());
+                                return &panel->Document().ToolDocument();
+                            };
+                            if (file.extension() == ".vfxsystem" || file.extension() == ".vfxemitter")
+                                return effect(m_VfxSystems);
+                            if (file.extension() == ".vfxmodule")
+                                return effect(m_VfxModules);
                             if (file.extension() == ".timeline")
                                 return m_TimelinePanel.ToolDocument(file, editing);
                             if (file.extension() == ".animcontroller")
                                 return m_Controllers.ToolDocument(file, editing);
                             if (file.extension() == ".matparams")
                                 return m_MaterialParameterCollectionPanel.ToolDocument(file, editing);
-                            return m_MaterialEditor.ToolDocument(file, editing);
+                            if (file.extension() == ".material")
+                                return m_MaterialEditor.ToolDocument(file, editing);
+                            return SourcePanel(file, editing);
                         };
-                        documents.RefreshPanel = [this](const fs::path& file) {
-                            if (file.extension() == ".timeline")
+                        documents.RefreshPanel = [this, op](const fs::path& file) {
+                            if (file.extension() == ".vfxsystem" || file.extension() == ".vfxemitter")
+                                m_VfxSystems.Find(file)->Document().ApplySnapshot();
+                            else if (file.extension() == ".vfxmodule")
+                                m_VfxModules.Find(file)->Document().ApplySnapshot();
+                            else if (file.extension() == ".timeline")
                                 m_TimelinePanel.RefreshPanel(file);
                             else if (file.extension() == ".animcontroller")
                                 m_Controllers.RefreshPanel(file);
                             else if (file.extension() == ".matparams")
                                 m_MaterialParameterCollectionPanel.RefreshPanel(file);
+                            else if (file.extension() != ".material")
+                                SourcePanel(file, true, op);
                             else if (auto* panel = m_MaterialEditor.Find(file))
                                 panel->ApplySnapshot();
                         };

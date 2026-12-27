@@ -10,51 +10,51 @@
 namespace Kans
 {
     namespace fs = std::filesystem;
-    namespace
+    std::optional<AssetError> EnsureProjectIgnoreRules(const fs::path& root)
     {
-        std::optional<AssetError> IgnoreProjectLock(const fs::path& root)
+        const auto      file = root / ".gitignore";
+        std::error_code ec;
+        const auto      status = fs::symlink_status(file, ec);
+        if (status.type() == fs::file_type::not_found)
         {
-            const auto      file = root / ".gitignore";
-            std::error_code ec;
-            const auto      status = fs::symlink_status(file, ec);
-            if (status.type() == fs::file_type::not_found)
-            {
-                const std::string rule    = ".kans-project.lock\n.kans-source-transaction\n";
-                const auto*       first   = reinterpret_cast<const std::byte*>(rule.data());
-                auto              written = WriteProductFile(file, {first, first + rule.size()});
-                if (auto* error = std::get_if<AssetError>(&written))
-                    return *error;
-                return {};
-            }
-            if (ec || !fs::is_regular_file(status))
-                return ProjectYaml::Error(AssetErrorCode::IoError, file, ec ? ec.message() : "Expected a regular file");
-            std::ifstream input(file, std::ios::binary);
-            std::string   line;
-            bool          lock = false, journal = false;
-            while (std::getline(input, line))
-            {
-                if (!line.empty() && line.back() == '\r')
-                    line.pop_back();
-                lock |= line == ".kans-project.lock" || line == "/.kans-project.lock";
-                journal |= line == ".kans-source-transaction" || line == "/.kans-source-transaction";
-            }
-            if (!input.eof() || input.bad())
-                return ProjectYaml::Error(AssetErrorCode::IoError, file, "Cannot read ignore rules");
-            input.close();
-            if (lock && journal)
-                return {};
-            std::ofstream output(file, std::ios::app | std::ios::binary);
-            output << '\n';
-            if (!lock)
-                output << ".kans-project.lock\n";
-            if (!journal)
-                output << ".kans-source-transaction\n";
-            output.close();
-            if (!output)
-                return ProjectYaml::Error(AssetErrorCode::IoError, file, "Cannot add the project lock to ignore rules");
+            const std::string rule    = ".kans-project.lock\n.kans-source-transaction*\n";
+            const auto*       first   = reinterpret_cast<const std::byte*>(rule.data());
+            auto              written = WriteProductFile(file, {first, first + rule.size()});
+            if (auto* error = std::get_if<AssetError>(&written))
+                return *error;
             return {};
         }
+        if (ec || !fs::is_regular_file(status))
+            return ProjectYaml::Error(AssetErrorCode::IoError, file, ec ? ec.message() : "Expected a regular file");
+        std::ifstream input(file, std::ios::binary);
+        std::string   line;
+        bool          lock = false, journal = false;
+        while (std::getline(input, line))
+        {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            lock |= line == ".kans-project.lock" || line == "/.kans-project.lock";
+            journal |= line == ".kans-source-transaction*" || line == "/.kans-source-transaction*";
+        }
+        if (!input.eof() || input.bad())
+            return ProjectYaml::Error(AssetErrorCode::IoError, file, "Cannot read ignore rules");
+        input.close();
+        if (lock && journal)
+            return {};
+        std::ofstream output(file, std::ios::app | std::ios::binary);
+        output << '\n';
+        if (!lock)
+            output << ".kans-project.lock\n";
+        if (!journal)
+            output << ".kans-source-transaction*\n";
+        output.close();
+        if (!output)
+            return ProjectYaml::Error(AssetErrorCode::IoError, file, "Cannot add the project lock to ignore rules");
+        return {};
+    }
 
+    namespace
+    {
         // Treat Windows separators/drive roots consistently even when reading a project on Linux.
         bool RelativePath(const fs::path& path)
         {
@@ -337,7 +337,7 @@ namespace Kans
         }
         out << YAML::EndMap;
         if (mode == ProjectFileMode::Create)
-            if (auto error = IgnoreProjectLock(kproj.parent_path()))
+            if (auto error = EnsureProjectIgnoreRules(kproj.parent_path()))
                 return error;
         return ProjectYaml::Save(kproj, out, mode == ProjectFileMode::Create);
     }
@@ -468,7 +468,7 @@ namespace Kans
             if (copied != renamed)
                 fs::rename(copied, renamed);
             project.Name = name;
-            auto error   = IgnoreProjectLock(target);
+            auto error   = EnsureProjectIgnoreRules(target);
             if (!error)
                 error = SaveProjectFile(renamed, project);
             if (error)

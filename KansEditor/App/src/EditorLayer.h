@@ -472,6 +472,9 @@ namespace Kans
         void DrawActivity();
         std::unique_ptr<EditorLink> m_Tools;
         AssetDocuments                                           m_AssetTools;
+        void                                                     DrawSourceHistory(const std::filesystem::path&);
+        void                                                     ShowSourceDraft(const std::filesystem::path&);
+        AssetDocument* SourcePanel(const std::filesystem::path&, bool editing, const std::string& refresh = {});
         struct Activity
         {
             std::string Time, Client, Label, Error;

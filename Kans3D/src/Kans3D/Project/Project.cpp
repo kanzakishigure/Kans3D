@@ -7,6 +7,7 @@
 #include "Kans3D/Asset/SourceAssetDatabaseSerializer.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Core/FileSystem/PathResolution.h"
+#include "ProjectFile.h"
 #include "SourceTransaction.h"
 
 namespace Kans
@@ -278,7 +279,9 @@ namespace Kans
                                             "Cannot write the project lock. Check that the project folder is writable: ") +
                                        error->Message};
             project->m_Lock = std::get<Scope<ProductStoreLock>>(std::move(lock));
-            RecoverSourceTransaction(resolved.RootDirectory);
+            project->m_RecoveryNotice = RecoverSourceTransaction(resolved.RootDirectory);
+            if (auto warning = EnsureProjectIgnoreRules(resolved.RootDirectory))
+                project->m_AssetWarnings.push_back(std::move(*warning));
             fs::create_directories(resolved.CacheDirectory);
 
             project->DiscoverPluginMounts();

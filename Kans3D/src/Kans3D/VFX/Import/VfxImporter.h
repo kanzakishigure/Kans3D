@@ -3,6 +3,7 @@
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 namespace Kans
 {
+    AssetType VfxReferenceType(const std::string& key, const std::string& kind);
     class VfxImporter final : public AssetImporterBase
     {
     public:

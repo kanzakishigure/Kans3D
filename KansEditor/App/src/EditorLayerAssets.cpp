@@ -50,7 +50,10 @@ namespace Kans
             return m_Panels.Open(id);
         ConfirmDocuments("opening " + file.filename().u8string(), [this, &panel, id, file] {
             if (panel.Open(file, true))
+            {
+                ShowSourceDraft(file);
                 m_Panels.Open(id);
+            }
             else
                 Record(AssetError {AssetErrorCode::InvalidData, panel.GetStatus()});
         }, id);
@@ -113,6 +116,8 @@ namespace Kans
                     CORE_ERROR("Cannot import the project's audio bus layout: {}", error->Message);
             }
         }
+        if (!project->GetRecoveryNotice().empty())
+            m_SceneFileError = project->GetRecoveryNotice();
         for (const auto& warning : project->GetAssetWarnings())
             CORE_WARN("Project asset cache: {}", warning.Message);
         for (const auto& panel : project->GetPluginHost().Panels())
@@ -177,7 +182,10 @@ namespace Kans
             else if (path.extension() == ".audiobus")
             {
                 if (m_AudioMixerPanel.Open(path))
+                {
+                    ShowSourceDraft(path);
                     m_Panels.Open(PanelID::AudioMixer);
+                }
             }
             else if (path.extension() == ".animcontroller")
                 m_Controllers.Open(path);
@@ -693,7 +701,10 @@ namespace Kans
             return m_Panels.Open(PanelID::Retarget);
         ConfirmDocuments("opening " + path.filename().u8string(), [this, path] {
             if (LoadRetarget(path))
+            {
+                ShowSourceDraft(path);
                 m_Panels.Open(PanelID::Retarget);
+            }
         }, PanelID::Retarget);
     }
 
@@ -757,6 +768,7 @@ namespace Kans
         auto contacts = entity && entity.HasComponent<AnimatorComponent>() ?
                             &entity.GetComponent<AnimatorComponent>().Retargets :
                             nullptr;
+        DrawSourceHistory(m_Retarget.Path);
         m_Retarget.Draw(
             m_PropertiesPanel,
             [this](const auto& path) {
@@ -779,10 +791,17 @@ namespace Kans
                 m_Panels.Open(PanelID::VolumeProfile);
             return;
         }
-        ConfirmDocuments("opening " + file.filename().u8string(), [this, file, inlineEdit] {
-            if (LoadVolumeProfile(file) && !inlineEdit)
-                m_Panels.Open(PanelID::VolumeProfile);
-        }, PanelID::VolumeProfile);
+        ConfirmDocuments(
+            "opening " + file.filename().u8string(),
+            [this, file, inlineEdit] {
+                if (LoadVolumeProfile(file))
+                {
+                    ShowSourceDraft(file);
+                    if (!inlineEdit)
+                        m_Panels.Open(PanelID::VolumeProfile);
+                }
+            },
+            PanelID::VolumeProfile);
     }
 
     bool EditorLayer::LoadVolumeProfile(const std::filesystem::path& file)
@@ -879,6 +898,7 @@ namespace Kans
             ImGui::TextDisabled("Open a volume profile");
             return;
         }
+        DrawSourceHistory(m_VolumePath);
         ImGui::Text("%s%s", m_VolumePath.filename().u8string().c_str(), IsVolumeDirty() ? " *" : "");
         if (ImGui::Button("Save"))
             SaveVolumeProfile();

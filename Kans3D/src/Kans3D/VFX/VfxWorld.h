@@ -91,6 +91,8 @@ namespace Kans::Vfx
         void            Set(const std::string& name, const Value&);
         Value           Get(const std::string& name, Type) const;
         uint32_t        ParticleCount() const;
+        // Finish a standalone batch without a view (prewarm and offline previews).
+        void                                    FlushSimulation(RenderHardware::Device& device);
         void            Tick(float delta, const glm::mat4& owner = glm::mat4(1), glm::vec3 camera = {});
         void            SeekAge(double                             age,
                                 float                              fixedTick,

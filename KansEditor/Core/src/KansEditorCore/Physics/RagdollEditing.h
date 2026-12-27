@@ -188,6 +188,7 @@ namespace Kans::RagdollEditing
         bool IsDirty() const { return CurrentStep() != m_SavedStep || !Equal(m_Data, m_Committed); }
         // Changes with every change, undo and redo.
         uint64_t GetVersion() const { return m_Version; }
+        void                      MarkSaved() { m_SavedStep = CurrentStep(); }
         std::optional<AssetError> Save();
         // Closing: at once when nothing is unsaved; otherwise the editor asks (IsAskingToClose) until
         // ResolveClose: Save closes once the file is written (by `save` when given, true on success),

@@ -10,6 +10,10 @@
 
 namespace Kans
 {
+    namespace RenderHardware
+    {
+        class Device;
+    }
     class AssetManager;
     class EditorAssetImportService;
     struct MaterialParameterDefinition;
@@ -67,11 +71,19 @@ namespace Kans
         std::function<Json(const Json&)>                                         Build;
         std::function<AssetManager*()>                                           Assets;
         std::function<Json(const MaterialData&, const ShaderData*, const Json&)> Preview;
+        std::function<std::shared_ptr<RenderHardware::Device>()>                 PreviewDevice;
         std::function<AssetDocument*(const Path&, bool)>                         Panel;
         std::function<void(const Path&)>                                         RefreshPanel;
 
         Json Call(const Path& root, Scene* scene, const std::string& op, const Json& args, bool playing);
         const AssetDocument* Find(const Path& file) const;
+        AssetDocument*       WorkingCopy(const Path& file, bool editing)
+        {
+            auto found = Documents.find(file);
+            if (found != Documents.end())
+                return &found->second;
+            return editing ? &Documents[file] : nullptr;
+        }
 
     private:
         struct Batch;
