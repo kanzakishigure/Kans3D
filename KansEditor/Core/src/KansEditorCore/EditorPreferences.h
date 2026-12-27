@@ -43,6 +43,8 @@ namespace Kans
     struct EditorPreferences
     {
         bool EditorTools = true;
+        bool Autosave = true;
+        int AutosaveMinutes = 5, AutosaveCopies = 10;
         bool AutoBuildScripts = true;
         bool        AutoImportAssets = true;
         std::string ScriptEditor = "VS Code";

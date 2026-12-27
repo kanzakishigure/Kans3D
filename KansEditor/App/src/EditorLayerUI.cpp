@@ -466,6 +466,7 @@ namespace Kans
         WatchAssetFolder();
         UpdateMaterialThumbnails();
         TrackSceneEdits();
+        TickAutosave();
         auto start = EditorLink::Clock::now();
         PumpTools();
         m_PumpMs = std::chrono::duration<double, std::milli>(EditorLink::Clock::now() - start).count();
@@ -509,7 +510,7 @@ namespace Kans
         auto& io = ImGui::GetIO();
         auto focus = ImGui::GetPlatformIO().Platform_GetWindowFocus;
         const bool active = !io.AppFocusLost && (!focus || focus(ImGui::GetMainViewport()));
-        bool prompt = m_Question || m_Unsaved.Asking() || m_SceneFileDialog.IsOpen();
+        bool prompt = m_Question || !m_Recovery.empty() || m_Unsaved.Asking() || m_SceneFileDialog.IsOpen();
         for (auto* editor : AssetEditors())
             prompt |= editor->IsAsking();
         const bool owned = m_GameInput.Owned;
@@ -684,6 +685,32 @@ namespace Kans
         }
         m_LeavingStartup = true;
         app.Close();
+    }
+
+    void EditorLayer::TickAutosave(bool beforePlay)
+    {
+        if (!m_Autosave || !m_Recovery.empty())
+            return;
+        const auto& preferences = m_Preferences.Get();
+        m_Autosave->Enabled     = preferences.Autosave;
+        m_Autosave->Every       = preferences.AutosaveMinutes;
+        m_Autosave->Copies      = preferences.AutosaveCopies;
+        const bool busy = ImGui::IsAnyItemActive() || ImGui::IsAnyMouseDown() || m_ViewportPanel.IsGizmoDragging() ||
+                          m_ViewportPanel.GetClothPaint().Session().InStroke() || m_Question ||
+                          ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup) || m_Unsaved.Asking() ||
+                          m_Unsaved.WaitingForSaveAs() || m_SceneDialog != SceneDialog::None ||
+                          m_SceneFileDialog.IsOpen() || m_OpeningScene || m_SceneOpen.IsOpening();
+        m_Autosave->Tick(busy, beforePlay, [this] {
+            AutosaveBatch batch;
+            for (auto& document : DirtyDocuments())
+                document.Capture(batch);
+            return batch;
+        });
+        m_Panels.Autosaved = m_Autosave->LastSaved != Autosave::Clock::time_point {} &&
+                             Autosave::Clock::now() - m_Autosave->LastSaved < std::chrono::seconds(3);
+        if (!m_Autosave->Error.empty() && !m_AutosaveErrorShown)
+            Record(AssetError {AssetErrorCode::IoError, "Autosave failed. " + m_Autosave->Error});
+        m_AutosaveErrorShown = !m_Autosave->Error.empty();
     }
 
     void EditorLayer::CommitSceneEdits()
@@ -873,6 +900,7 @@ namespace Kans
             // Pending edits become a step first; play itself is not recorded.
             m_History.Record(*m_ActiveScene);
             m_EditPending = false;
+            TickAutosave(true);
             // SceneManager.Load paths are relative to the project root.
             std::error_code error;
             m_Play.SetInitialScene(m_ScenePath);
@@ -1085,6 +1113,7 @@ namespace Kans
         SecondaryMotionEditing::SetPreview(*m_ActiveScene, false);
         m_History.Record(*m_ActiveScene);
         m_EditPending = false;
+        TickAutosave(true);
         m_Play.Simulate(*m_ActiveScene);
         m_PropertiesPanel.SetPlaying(m_Play.IsActive());
         if (!m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
@@ -1293,6 +1322,10 @@ namespace Kans
             case Item::SaveSceneAs:
                 if (DrawItem(entry, false, !m_Play.IsActive()))
                     m_SceneDialog = SceneDialog::Save;
+                break;
+            case Item::RecoverAutosave:
+                if (DrawItem(entry, false, m_Autosave && !m_Play.IsActive()))
+                    ShowAutosaves();
                 break;
             case Item::NewProject:
                 if (DrawItem(entry))

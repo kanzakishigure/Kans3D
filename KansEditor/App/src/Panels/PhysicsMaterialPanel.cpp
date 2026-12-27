@@ -4,6 +4,7 @@
 #include "Kans3D/Physics/PhysicsEquality.h"
 #include "Components/ComponentEditors.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
@@ -23,6 +24,9 @@ namespace Kans
             m_Status = error->Message;
             return false;
         }
+        if (discard && m_Sources && SameEditorSource(m_File, file))
+            if (auto* draft = m_Sources->WorkingCopy(file, false))
+                draft->Reset({}, {});
         m_File   = file;
         m_Values = m_Saved = std::get<PhysicsMaterialValues>(loaded);
         m_Dirty            = false;
@@ -37,7 +41,7 @@ namespace Kans
             m_Status = m_File.empty() ? "Open a physics material first." : "Plugin content is read-only.";
             return false;
         }
-        if (auto error = PhysicsEditing::SavePhysicsMaterialFile(m_File, m_Values))
+        if (auto error = PhysicsEditing::SavePhysicsMaterialFile(m_File, m_Values, m_Sources))
         {
             m_Status = error->Message;
             return false;
@@ -65,10 +69,7 @@ namespace Kans
             Save();
         ImGui::SameLine();
         if (ImGui::Button(ICON_FA_ROTATE_LEFT "  Revert"))
-        {
-            m_Values = m_Saved;
-            m_Dirty  = false;
-        }
+            Open(m_File, true);
         ImGui::EndDisabled();
         UpdateSavedStatus(m_Service, m_File, m_Status);
         if (!m_Status.empty())

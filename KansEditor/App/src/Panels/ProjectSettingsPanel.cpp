@@ -1,4 +1,5 @@
 #include "ProjectSettingsPanel.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "UI/AssetChoiceRow.h"
 #include "Kans3D/UI/UIAsset.h"
 #include <imgui.h>
@@ -42,6 +43,7 @@ namespace Kans
 
     void ProjectSettingsPanel::Bind(const std::filesystem::path& projectFile)
     {
+        m_RecoveredDisk.reset();
         m_Bound = false;
         m_ProjectFile   = projectFile;
         m_SavePending   = false;
@@ -275,6 +277,25 @@ namespace Kans
         return m_Bound;
     }
 
+    ProjectFile ProjectSettingsPanel::Snapshot() const
+    {
+        ProjectFile project;
+        project.Name = m_ProjectFile.stem().u8string();
+        project.Physics = m_Physics.Get();
+        const auto& audio = m_Audio.Get();
+        project.AudioHRTF = audio.HRTF;
+        project.DefaultAudioSpatializer = audio.DefaultSpatializer;
+        project.DefaultAudioOcclusion = audio.DefaultOcclusion;
+        project.MaxOcclusionRaysPerFrame = audio.MaxOcclusionRaysPerFrame;
+        project.OcclusionStaleFrames = audio.OcclusionStaleFrames;
+        project.UIStyles = m_UIStyles;
+        project.MeshLod = KansFileSystem::GetProjectMeshLodSettings();
+        project.TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
+        project.GameResolution = m_GameResolution;
+        project.WindowMode = GameWindowMode(m_WindowMode);
+        return project;
+    }
+
     bool ProjectSettingsPanel::Save()
     {
         // Schedule one attempt per interaction. Failed pages stay dirty for an explicit retry.
@@ -283,7 +304,19 @@ namespace Kans
             return true;
         if (m_RenderPending || m_GamePending)
         {
-            auto loaded = LoadProjectFile(m_ProjectFile);
+            bool create = false;
+            if (m_RecoveredDisk)
+            {
+                auto checked = CheckEditorSource(m_ProjectFile, *m_RecoveredDisk);
+                if (auto* error = std::get_if<AssetError>(&checked))
+                {
+                    m_RenderStatus = m_GameStatus = error->Message;
+                    return false;
+                }
+                create = !std::get<bool>(checked);
+            }
+            auto loaded =
+                create ? decltype(LoadProjectFile(m_ProjectFile))(Snapshot()) : LoadProjectFile(m_ProjectFile);
             std::optional<AssetError> error;
             if (auto* project = std::get_if<ProjectFile>(&loaded))
             {
@@ -298,7 +331,10 @@ namespace Kans
                     project->GameResolution = m_GameResolution;
                     project->WindowMode     = GameWindowMode(m_WindowMode);
                 }
-                error = SaveProjectFile(m_ProjectFile, *project);
+                error =
+                    SaveProjectFile(m_ProjectFile, *project, create ? ProjectFileMode::Create : ProjectFileMode::Save);
+                if (!error)
+                    m_RecoveredDisk.reset();
             }
             else
                 error = std::get<AssetError>(loaded);

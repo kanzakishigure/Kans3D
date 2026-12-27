@@ -1003,7 +1003,7 @@ namespace Kans
                 {
                     auto relative = temp.lexically_relative(entry.path());
                     if ((!relative.empty() && *relative.begin() != "..") || entry.path().filename() == ".git" ||
-                        entry.path().filename() == ".kans-project.lock")
+                        entry.path().filename() == ".kans-project.lock" || entry.path().filename() == ".kans-autosave")
                         continue;
                     fs::copy(entry.path(),
                              temp / entry.path().filename(),

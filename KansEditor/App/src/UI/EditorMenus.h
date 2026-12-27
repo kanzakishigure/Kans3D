@@ -16,6 +16,7 @@ namespace Kans::EditorMenus
         OpenScene,
         SaveScene,
         SaveSceneAs,
+        RecoverAutosave,
         BakeReflectionProbes,
         NewProject,
         OpenProject,

@@ -76,7 +76,7 @@ namespace Kans
             m_Status = "Plugin content is read-only";
             return false;
         }
-        if (auto error = m_Session.Save())
+        if (auto error = m_Session.Save(m_Sources))
         {
             m_Status = error->Message;
             return false;

@@ -150,7 +150,7 @@ namespace Kans
             m_Status = "Plugin content is read-only.";
             return false;
         }
-        if (auto error = SaveAttenuationFile(m_File, m_Document.Get()))
+        if (auto error = SaveAttenuationFile(m_File, m_Document.Get(), m_Sources))
         {
             m_Status = error->Message;
             return false;

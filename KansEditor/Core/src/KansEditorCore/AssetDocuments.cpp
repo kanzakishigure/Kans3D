@@ -749,6 +749,23 @@ namespace Kans
         }
     } // namespace
 
+    AssetDocument AssetDocuments::Recover(const Path& file, const std::string& text)
+    {
+        const auto* adapter = AdapterFor(file);
+        Require(adapter, "Unknown asset type for " + file.u8string());
+        AssetDocument doc;
+        auto          snapshot = adapter->Normalize(text);
+        if (fs::exists(file))
+        {
+            const auto disk = ReadSource(file);
+            doc.Reset(disk, adapter->Normalize(disk));
+            doc.Commit(std::move(snapshot));
+        }
+        else
+            doc.Current = std::move(snapshot);
+        return doc;
+    }
+
     void OpenControllerDocument(AssetDocument& doc, const fs::path& file)
     {
         const auto disk = ReadSource(file);
@@ -808,7 +825,7 @@ namespace Kans
         ++Generation;
     }
 
-    std::optional<AssetError> AssetDocument::WriteSource(const fs::path& file, const std::string& snapshot) const
+    std::variant<bool, AssetError> CheckEditorSource(const fs::path& file, const std::string& expected)
     {
         std::error_code ec;
         const bool      replace = fs::exists(file, ec);
@@ -816,14 +833,24 @@ namespace Kans
             return AssetError {AssetErrorCode::IoError, file.u8string() + ". " + ec.message()};
         if (replace)
         {
-            const auto disk = ReadProductFile(file, SourceSizeLimit(file));
+            const auto limit = SourceSizeLimit(file);
+            const auto disk  = ReadProductFile(file, expected.size() > limit ? expected.size() : limit);
             if (const auto* error = std::get_if<AssetError>(&disk))
                 return *error;
             const auto& bytes = std::get<std::vector<std::byte>>(disk);
-            if (bytes.size() != Disk.size() || (!bytes.empty() && std::memcmp(bytes.data(), Disk.data(), bytes.size())))
+            if (bytes.size() != expected.size() ||
+                (!bytes.empty() && std::memcmp(bytes.data(), expected.data(), bytes.size())))
                 return AssetError {AssetErrorCode::IoError, Conflict};
         }
-        return WriteEditorSource(file, snapshot, replace);
+        return replace;
+    }
+
+    std::optional<AssetError> AssetDocument::WriteSource(const fs::path& file, const std::string& snapshot) const
+    {
+        auto checked = CheckEditorSource(file, Disk);
+        if (auto* error = std::get_if<AssetError>(&checked))
+            return *error;
+        return WriteEditorSource(file, snapshot, std::get<bool>(checked));
     }
 
     std::optional<AssetError> AssetDocument::Save(const fs::path& file, std::string snapshot)
@@ -835,6 +862,15 @@ namespace Kans
         Saved = Disk = Current;
         ++Generation;
         return {};
+    }
+
+    std::optional<AssetError>
+    SaveEditorSource(AssetDocuments* sources, const fs::path& file, const std::string& text, bool replace)
+    {
+        if (sources && replace)
+            if (auto* doc = sources->WorkingCopy(file, false); doc && !doc->Current.empty())
+                return doc->Save(file, text);
+        return WriteEditorSource(file, text, replace);
     }
 
     std::string AssetDocument::Revision() const
@@ -1524,7 +1560,8 @@ namespace Kans
         Require(!Panel || read || panel || (entry && entry->Create), "Cannot open " + path + ". Check the source file");
         AssetDocument temporary;
         auto&         original = panel ? *panel : Panel || (entry && entry->Create) ? temporary : Documents[file];
-        const bool    missing  = original.Dirty() && (op == "save" || read) && !fs::exists(file);
+        const bool missing = original.Dirty() && (op == "save" || read || (original.Disk.empty() && op != "revert")) &&
+                             !fs::exists(file);
         const auto    disk     = create                 ? created :
                                  entry && entry->Create ? entry->Draft.Disk :
                                  missing                ? original.Disk :
@@ -1544,7 +1581,8 @@ namespace Kans
         const bool changed = doc.Disk != disk;
         if (!read && !create)
         {
-            Require(!doc.UserEdited, "Unsaved editor changes. Save or revert " + path + " in the editor first");
+            Require(!doc.UserEdited || op == "undo" || op == "redo",
+                    "Unsaved editor changes. Save or revert " + path + " in the editor first");
             Require(
                 (entry && entry->Create && !args.contains("revision")) ||
                     (args.contains("revision") && args.at("revision") == (entry ? entry->Revision : doc.Revision())),
@@ -1559,6 +1597,7 @@ namespace Kans
                 if (const auto* typed = std::get_if<AssetDocument::TimelineState>(&historySteps.back()))
                     historySteps.back() = TimelineImporter::SerializeSource(**typed);
             doc.Step(op == "redo");
+            doc.UserEdited = doc.UserEdited && doc.Dirty();
         }
         else if (op == "revert")
             doc.Reset(disk, adapter->Normalize(disk));

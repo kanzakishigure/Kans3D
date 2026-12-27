@@ -21,6 +21,7 @@ namespace Kans
         public:
             explicit StartPage(std::string title) : m_Title(std::move(title)) {}
             bool IsStartPage() const override { return true; }
+            AutosaveSource CaptureAutosave() override { return {}; }
             const std::filesystem::path& GetFile() const override { return m_Empty; }
             void SetFile(const std::filesystem::path&) override {}
             std::string GetName() const override { return m_Title; }

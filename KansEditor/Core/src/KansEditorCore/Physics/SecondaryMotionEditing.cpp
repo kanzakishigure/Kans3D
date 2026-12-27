@@ -1,4 +1,5 @@
 #include "KansEditorCore/Physics/SecondaryMotionEditing.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cctype>
@@ -36,14 +37,17 @@ namespace Kans::SecondaryMotionEditing
             return text.str();
         }
 
-        std::optional<AssetError> WriteText(const std::filesystem::path& file, const std::string& text, bool replace)
+        std::optional<AssetError> WriteText(const std::filesystem::path& file,
+                                            const std::string&           text,
+                                            bool                         replace,
+                                            AssetDocuments*              sources = nullptr)
         {
             std::error_code error;
             if (file.has_parent_path())
                 std::filesystem::create_directories(file.parent_path(), error);
             if (error)
                 return Error(AssetErrorCode::IoError, "Cannot create " + file.parent_path().u8string() + ". " + error.message());
-            return WriteEditorSource(file, text, replace);
+            return SaveEditorSource(sources, file, text, replace);
         }
 
         std::filesystem::path UniqueFile(const std::filesystem::path& directory,
@@ -806,13 +810,13 @@ namespace Kans::SecondaryMotionEditing
         return true;
     }
 
-    std::optional<AssetError> ClothPaintSession::Save()
+    std::optional<AssetError> ClothPaintSession::Save(AssetDocuments* sources)
     {
         if (!IsActive())
             return Error(AssetErrorCode::InvalidArgument, "Not painting");
         if (InStroke())
             return Error(AssetErrorCode::InvalidArgument, "Finish your stroke before saving.");
-        if (auto error = SaveClothFile(m_File, m_Data))
+        if (auto error = SaveClothFile(m_File, m_Data, true, sources))
             return error;
         m_SavedStep = CurrentStep();
         return std::nullopt;
@@ -862,7 +866,8 @@ namespace Kans::SecondaryMotionEditing
         }
     }
 
-    std::optional<AssetError> SaveClothFile(const std::filesystem::path& file, const ClothData& data, bool replace)
+    std::optional<AssetError>
+    SaveClothFile(const std::filesystem::path& file, const ClothData& data, bool replace, AssetDocuments* sources)
     {
         std::string text;
         try
@@ -877,7 +882,7 @@ namespace Kans::SecondaryMotionEditing
         {
             return Error(AssetErrorCode::InvalidData, e.what());
         }
-        return WriteText(file, text, replace);
+        return WriteText(file, text, replace, sources);
     }
 
     std::variant<std::filesystem::path, AssetError> CreateClothFile(const std::filesystem::path& directory,

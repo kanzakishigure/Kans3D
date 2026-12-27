@@ -17,6 +17,7 @@
 
 namespace Kans
 {
+    class AssetDocuments;
     class DebugDraw;
     class Scene;
 } // namespace Kans
@@ -187,6 +188,7 @@ namespace Kans::SecondaryMotionEditing
         UUID                         GetEntity() const { return m_Entity; }
         AssetID                      GetAsset() const { return m_Asset; }
         const std::filesystem::path& GetFile() const { return m_File; }
+        void                         SetFile(const std::filesystem::path& file) { m_File = file; }
         const ClothData&             GetData() const { return m_Data; }
         ClothMap                     ActiveMap = ClothMap::MaxDistance;
 
@@ -204,10 +206,11 @@ namespace Kans::SecondaryMotionEditing
         // Unsaved: the current step is not the one saved (undoing back to it is clean again).
         bool IsDirty() const { return CurrentStep() != m_SavedStep; }
         void ApplySnapshot(ClothData data, bool saved);
+        void MarkRecovered() { m_SavedStep = ++m_NextStep; }
         // Changes with every edit, undo and redo (the preview rebinds when it moves).
         uint64_t GetVersion() const { return m_Version; }
         // Writes the working copy to the .cloth file.
-        std::optional<AssetError> Save();
+        std::optional<AssetError> Save(AssetDocuments* sources = nullptr);
         // The asset of the working copy (carrying the component's ID) for preview binding.
         Ref<ClothAsset> MakeAsset() const;
 
@@ -245,7 +248,10 @@ namespace Kans::SecondaryMotionEditing
                                                                     const MeshData&              mesh,
                                                                     uint32_t                     section);
     std::variant<ClothData, AssetError>             LoadClothFile(const std::filesystem::path& file);
-    std::optional<AssetError> SaveClothFile(const std::filesystem::path& file, const ClothData& data, bool replace = true);
+    std::optional<AssetError>                       SaveClothFile(const std::filesystem::path& file,
+                                                                  const ClothData&             data,
+                                                                  bool                         replace = true,
+                                                                  AssetDocuments*              sources = nullptr);
     // The binding problem the engine reports, or empty when the asset fits the mesh section.
     std::string BindingProblem(const ClothData& data, AssetID meshID, const MeshData& mesh, uint32_t section, std::optional<bool> result = {});
     // "Section n  (slot name)" for each section of the mesh.

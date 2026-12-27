@@ -12,6 +12,7 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Project/ProjectFile.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
@@ -232,7 +233,7 @@ namespace Kans
             m_Status = error->Message;
             return false;
         }
-        if (auto error = WriteEditorSource(file, std::get<std::string>(text), !create))
+        if (auto error = SaveEditorSource(m_Sources, file, std::get<std::string>(text), !create))
         {
             m_Status = error->Message;
             return false;

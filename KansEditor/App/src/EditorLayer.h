@@ -153,6 +153,17 @@ namespace Kans
         // Loads and opens the project; an error message when it cannot.
         std::optional<std::string> OpenProject();
         std::filesystem::path m_ProjectFile, m_StartupScene, m_LayoutFile;
+        Scope<Autosave>            m_Autosave;
+        void                       TickAutosave(bool beforePlay = false);
+        std::vector<AutosaveCopy>  m_Recovery;
+        bool                       m_StartupRecovery = false;
+        void                       DrawRecovery();
+        void                       ResolveRecovery(bool recover);
+        void                       ApplyRecovery(std::vector<AutosaveCopy> rows, bool recover);
+        void                       RecoverDocument(const AutosaveCopy& row);
+        void                       LoadStartupScene();
+        void                       ShowAutosaves();
+        bool                       m_AutosaveErrorShown = false;
         std::string           m_ProjectName;
         // Points ImGui at the project's layout file and loads it.
         void LoadLayout();
@@ -183,7 +194,7 @@ namespace Kans
         void CreateAudioEventFromClips(const std::vector<std::filesystem::path>& files);
         // Content Browser: a new .audioattenuation (the built-in Inverse model) in `directory`, opened in its editor.
         RetargetEditor m_Retarget;
-        std::string m_SavedRetarget;
+        std::optional<RetargetProfileData> m_SavedRetarget;
         bool IsRetargetDirty() const;
         bool SaveRetarget();
         void OpenRetarget(const std::filesystem::path&);
@@ -197,6 +208,7 @@ namespace Kans
         bool SaveVolumeProfile();
         std::filesystem::path m_VolumePath;
         VolumeProfileData m_VolumeProfile, m_SavedVolume;
+        bool m_VolumeRecovered = false;
         std::string m_VolumeStatus;
         // Fills the Add menu of the Content Browser.
         void AddNewAssets();
@@ -414,13 +426,24 @@ namespace Kans
         // Runs `action` (described by `what`, e.g. "opening another scene") at once, or after
         // asking to save the scene's unsaved changes.
         void ConfirmDiscard(std::string what, std::function<void()> action, bool allDocuments = false);
-        struct DirtyDocument
+        struct SavePrompt
         {
-            std::string Name;
+            std::string           Name;
             std::function<bool()> Save;
             std::function<bool()> Discard;
         };
+        struct DirtyDocument : SavePrompt
+        {
+            DirtyDocument(std::function<void(AutosaveBatch&)> capture,
+                          std::string                         name,
+                          std::function<bool()>               save,
+                          std::function<bool()>               discard = {}) :
+                SavePrompt {std::move(name), std::move(save), std::move(discard)}, Capture(std::move(capture))
+            {}
+            std::function<void(AutosaveBatch&)> Capture;
+        };
         std::vector<DirtyDocument> DirtyDocuments(const std::string& panel = {}, bool closingPanel = false);
+        void ConfirmListed(std::vector<DirtyDocument> documents, std::string what, std::function<void()> action);
         void ConfirmDocuments(std::string what, std::function<void()> action, const std::string& panel,
                               bool closingPanel = false);
         bool LoadRetarget(const std::filesystem::path& path);
@@ -428,7 +451,7 @@ namespace Kans
         void ResolveUnsaved(UnsavedChanges::Choice choice);
         template<typename Panel>
         void OpenPanelDocument(Panel& panel, const std::string& id, const std::filesystem::path& file);
-        DirtyDocument m_PromptDocument;
+        SavePrompt m_PromptDocument;
         void DrawUnsavedPrompt();
         UnsavedChanges m_Unsaved;
         bool           m_UnsavedPromptRequested = false;
@@ -483,6 +506,7 @@ namespace Kans
         };
         std::deque<Activity> m_Activity;
         std::filesystem::file_time_type m_SceneDiskTime {};
+        bool                            m_RecoveredScene = false;
         bool m_LinkFailed = false, m_ErrorsOnly = false;
         uint64_t m_Question = 0;
         std::string m_QuestionText;

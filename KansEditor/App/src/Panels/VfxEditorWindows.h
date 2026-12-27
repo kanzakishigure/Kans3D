@@ -19,6 +19,7 @@ namespace Kans
     template <class Panel>
     class VfxDocument : public Panel, public AssetEditorDocument
     {
+        friend class EditorLayer;
     public:
         // Reads the file (false when it cannot be: Status says why).
         bool Load(const std::filesystem::path& file)
@@ -95,10 +96,14 @@ namespace Kans
     // A .vfxmodule open in the VFX Module editor.
     class VfxModuleDocument final : public VfxDocument<VfxModuleEditorPanel>
     {
+    public:
+        AutosaveSource CaptureAutosave() override;
     };
     // A .vfxsystem (or .vfxemitter) open in the VFX System editor.
     class VfxSystemDocument final : public VfxDocument<VfxSystemEditorPanel>
     {
+    public:
+        AutosaveSource CaptureAutosave() override;
     };
 
     // A VFX asset editor (AssetEditorWindow) with a document per open file, shown as a major tab of the main window or a

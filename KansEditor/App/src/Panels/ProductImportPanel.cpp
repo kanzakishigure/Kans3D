@@ -1,5 +1,6 @@
 #include "../CaptureControls.h"
 #include "ProductImportPanel.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include <imgui.h>
 #include <algorithm>
 #include <chrono>
@@ -124,6 +125,7 @@ namespace Kans
 
     void ProductImportPanel::Bind(EditorAssetImportService* service)
     {
+        m_RecoveredDisk.reset();
         m_Service = service;
         m_Sources.clear();
         m_DeletionPlan.reset();
@@ -205,6 +207,7 @@ namespace Kans
         }
         m_Error.clear();
         m_DeletionPlan.reset();
+        m_RecoveredDisk.reset();
         m_Selected = source.sourceAssetID;
         m_SavedImporter = m_Importer = source.Import.Importer;
         ImportSettingsSchema schema;
@@ -271,6 +274,7 @@ namespace Kans
 
     void ProductImportPanel::Discard()
     {
+        m_RecoveredDisk.reset();
         m_Draft.Revert();
         m_Importer = m_SavedImporter;
         m_Error.clear();
@@ -298,9 +302,19 @@ namespace Kans
             m_Error = "Fix the invalid key or value in Developer.";
             return false;
         }
+        if (m_RecoveredDisk)
+        {
+            auto checked = CheckEditorSource(SelectedFile() += ".kmeta", *m_RecoveredDisk);
+            if (auto* error = std::get_if<AssetError>(&checked))
+            {
+                m_Error = error->Message;
+                return false;
+            }
+        }
         Record(m_Service->SetSourceImportConfiguration(m_Selected, configuration));
         if (!m_Error.empty())
             return false;
+        m_RecoveredDisk.reset();
         m_SavedImporter = m_Importer;
         m_Draft.Reset(m_Draft.Schema(), m_Draft.Settings()); // Saved now.
         for (auto& source : m_Sources)

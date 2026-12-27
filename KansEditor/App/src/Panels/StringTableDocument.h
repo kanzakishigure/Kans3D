@@ -3,6 +3,7 @@
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/UI/StringTable.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/EditorAssetChoice.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
@@ -13,8 +14,10 @@ namespace Kans
 {
     class StringTableDocument final : public AssetEditorDocument
     {
+        friend class EditorLayer;
         std::filesystem::path m_File;
         StringTable           m_Data;
+        AssetDocument         m_SourceFile;
         std::string           m_Key, m_Query, m_NewKey, m_NewLocale, m_Status;
         bool                     m_FilterDirty = true;
         std::vector<std::string> m_Keys;
@@ -157,6 +160,15 @@ namespace Kans
         std::function<void()>        OnToolClose;
         const std::filesystem::path& GetFile() const override { return m_File; }
         void                         SetFile(const std::filesystem::path& file) override { m_File = file; }
+        AutosaveSource CaptureAutosave() override
+        {
+            return {m_File, "String table", [data = m_Data] {
+                auto encoded = SerializeStringTable(data);
+                if (auto* error = std::get_if<AssetError>(&encoded))
+                    throw std::runtime_error(error->Message);
+                return std::get<std::string>(std::move(encoded));
+            }};
+        }
         bool                         IsDirty() const override { return m_Saved != m_Index; }
         bool                         CanUndo() const override { return m_Index > 0; }
         bool                         CanRedo() const override { return m_Index < m_History.size(); }
@@ -193,6 +205,7 @@ namespace Kans
                 m_Status = error->Message;
                 return;
             }
+            m_SourceFile.Disk.assign(reinterpret_cast<const char*>(buffer.data()), buffer.size());
             m_Data   = std::get<StringTable>(std::move(parsed));
             m_FilterDirty = true;
             m_Loaded = true;
@@ -218,11 +231,12 @@ namespace Kans
                 m_Status = error->Message;
                 return false;
             }
-            if (auto error = WriteEditorSource(m_File, std::get<std::string>(encoded)))
+            if (auto error = m_SourceFile.WriteSource(m_File, std::get<std::string>(encoded)))
             {
                 m_Status = error->Message;
                 return false;
             }
+            m_SourceFile.Disk = std::get<std::string>(std::move(encoded));
             m_Saved  = m_Index;
             m_Edit   = 0;
             m_Status = BuildSavedSource(Service, m_File);

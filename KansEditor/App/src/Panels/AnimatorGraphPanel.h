@@ -16,6 +16,7 @@ namespace Kans
 
     class AnimationControllerDocument final : public AssetEditorDocument
     {
+        friend class EditorLayer;
     public:
         AnimationControllerDocument(AnimationControllerEditorWindow& editor, std::filesystem::path file);
         static constexpr auto Parameters = "ControllerParameters";
@@ -25,6 +26,7 @@ namespace Kans
         const std::filesystem::path& GetFile() const override { return m_File; }
         void SetFile(const std::filesystem::path& file) override { m_File = file; }
         bool                         IsLoaded() const { return !m_Document.Current.empty(); }
+        AutosaveSource CaptureAutosave() override;
         bool                         IsDirty() const override { return m_Holder || m_Document.Dirty(); }
         bool                         CanUndo() const override { return m_Holder || !m_Document.Undo.empty(); }
         bool                         CanRedo() const override { return !m_Holder && !m_Document.Redo.empty(); }

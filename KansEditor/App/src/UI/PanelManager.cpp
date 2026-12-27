@@ -583,6 +583,12 @@ namespace Kans
         }
         if (!ScriptStatus.empty() && Widgets::TextButton(ICON_FA_GEAR, ScriptStatus.c_str(), nullptr, false))
             ShowDrawer(ScriptConsole);
+        if (Autosaved)
+        {
+            if (!ScriptStatus.empty())
+                ImGui::SameLine();
+            ImGui::TextDisabled("Autosaved");
+        }
         ImGui::NewLine();
         host->DC.CursorPos    = cursor;
         host->DC.CursorMaxPos = bounds;

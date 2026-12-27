@@ -7,6 +7,7 @@
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
@@ -92,7 +93,7 @@ namespace Kans
             m_Status = "Cannot encode the action.";
             return false;
         }
-        if (auto error = WriteEditorSource(m_File, text))
+        if (auto error = SaveEditorSource(m_Sources, m_File, text))
         {
             m_Status = error->Message;
             return false;

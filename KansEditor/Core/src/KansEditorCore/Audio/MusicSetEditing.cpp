@@ -1,4 +1,5 @@
 #include "MusicSetEditing.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>
@@ -848,18 +849,21 @@ namespace Kans::MusicSetEditing
         return file;
     }
 
-    static std::optional<AssetError>
-    WriteMusicSetFile(const std::filesystem::path& file, const MusicSetData& data, bool replace)
+    static std::optional<AssetError> WriteMusicSetFile(const std::filesystem::path& file,
+                                                       const MusicSetData&          data,
+                                                       bool                         replace,
+                                                       AssetDocuments*              sources = nullptr)
     {
         auto text = SerializeMusicSet(data);
         if (const auto* error = std::get_if<AssetError>(&text))
             return *error;
-        return WriteEditorSource(file, std::get<std::string>(text), replace);
+        return SaveEditorSource(sources, file, std::get<std::string>(text), replace);
     }
 
-    std::optional<AssetError> SaveMusicSetFile(const std::filesystem::path& file, const MusicSetData& data)
+    std::optional<AssetError>
+    SaveMusicSetFile(const std::filesystem::path& file, const MusicSetData& data, AssetDocuments* sources)
     {
-        return WriteMusicSetFile(file, data, true);
+        return WriteMusicSetFile(file, data, true, sources);
     }
 
     std::variant<MusicSetData, AssetError> LoadMusicSetFile(const std::filesystem::path& file)

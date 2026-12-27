@@ -16,9 +16,11 @@ namespace Kans
 {
     class UIStyleDocument final : public AssetEditorDocument
     {
+        friend class EditorLayer;
         inline static constexpr const char* States[] = {"Normal", "Hovered", "Pressed", "Selected", "Disabled"};
         std::filesystem::path m_File;
         YAML::Node m_Source;
+        AssetDocument m_SourceFile;
         std::string m_Status, m_Saved, m_Current;
         std::vector<std::string> m_Undo, m_Redo;
         int m_State = 0;
@@ -181,6 +183,10 @@ namespace Kans
         std::function<void()>        OnToolClose;
         const std::filesystem::path& GetFile() const override { return m_File; }
         void SetFile(const std::filesystem::path& file) override { m_File = file; }
+        AutosaveSource CaptureAutosave() override
+        {
+            return {m_File, "UI style", [text = m_Current] { return text; }};
+        }
         bool IsDirty() const override { return m_Current != m_Saved; }
         bool CanUndo() const override { return !m_Undo.empty(); }
         bool CanRedo() const override { return !m_Redo.empty(); }
@@ -201,6 +207,7 @@ namespace Kans
                 m_Status = error->Message;
                 return;
             }
+            m_SourceFile.Disk.assign(reinterpret_cast<const char*>(buffer.data()), buffer.size());
             m_Source.reset(std::get<YAML::Node>(source));
             m_Current = m_Saved = YAML::Dump(m_Source);
             m_Status.clear();
@@ -232,11 +239,12 @@ namespace Kans
                 m_Status = error->Message;
                 return false;
             }
-            if (auto error = WriteEditorSource(m_File, std::get<std::string>(result)))
+            if (auto error = m_SourceFile.WriteSource(m_File, std::get<std::string>(result)))
             {
                 m_Status = error->Message;
                 return false;
             }
+            m_SourceFile.Disk = std::get<std::string>(std::move(result));
             m_Saved = m_Current;
             m_Status = BuildSavedSource(Service, m_File);
             return true;

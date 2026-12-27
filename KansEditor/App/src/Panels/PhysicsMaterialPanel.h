@@ -6,6 +6,7 @@
 
 namespace Kans
 {
+    class AssetDocuments;
     class EditorAssetImportService;
 
     // Edits a .physmat file: friction, bounciness and their combine modes, and the acoustic material
@@ -13,6 +14,9 @@ namespace Kans
     // YAML and rebuilds the asset; colliders using it (also while playing) pick up the change.
     class PhysicsMaterialPanel
     {
+        friend class EditorLayer;
+        AssetDocuments* m_Sources = nullptr;
+
     public:
         void Bind(EditorAssetImportService* service) { m_Service = service; }
         // Loads `file`; false (with the reason in the status) when it cannot be read.

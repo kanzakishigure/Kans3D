@@ -89,7 +89,7 @@ namespace Kans
 
     bool EditorLayer::RequestClose(std::string what, std::function<void()> close)
     {
-        if (m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs())
+        if (!m_Recovery.empty() || m_Question || m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs())
         {
             Record(AssetError {AssetErrorCode::InvalidArgument, "Skipped " + what + ". A dialog is open."});
             return false;
@@ -99,7 +99,7 @@ namespace Kans
         request.Editors       = AssetEditors();
         request.SceneModified = [this] {
             CommitSceneEdits();
-            return m_History.IsModified() || !DirtyDocuments().empty();
+            return !DirtyDocuments().empty();
         };
         request.ConfirmScene  = [this, what](std::function<void()> then) { ConfirmDiscard(what, std::move(then), true); };
         request.Close         = close ? std::move(close) : [] { Application::Get().Close(); };
@@ -134,16 +134,21 @@ namespace Kans
             return std::nullopt;
         });
         m_Startup.Add("Opening the startup scene", 3.0f, [this] {
-            if (!m_StartupScene.empty() && std::holds_alternative<std::monostate>(m_StartupAssets))
-                Record(OpenScene(KansFileSystem::GetProjectRoot() / m_StartupScene));
-            // Imports of what the scene misses run in the background, in the progress popup.
-            QueueMissingSceneAssets();
+            if (!m_StartupRecovery)
+                LoadStartupScene();
             return std::nullopt;
         });
         m_Startup.Add("Restoring the layout", 1.0f, [this] {
             LoadLayout();
             return std::nullopt;
         });
+    }
+
+    void EditorLayer::LoadStartupScene()
+    {
+        if (!m_StartupScene.empty() && std::holds_alternative<std::monostate>(m_StartupAssets))
+            Record(OpenScene(KansFileSystem::GetProjectRoot() / m_StartupScene, !m_StartupRecovery));
+        QueueMissingSceneAssets();
     }
 
     void EditorLayer::CreateDefaultScene()
@@ -273,6 +278,17 @@ namespace Kans
 
     void EditorLayer::OnDetach()
     {
+        if (m_Autosave)
+        {
+            try
+            {
+                m_Autosave->EndSession();
+            }
+            catch (const std::exception& error)
+            {
+                CORE_ERROR("Cannot close the autosave session: {}", error.what());
+            }
+        }
         ImGui::GetIO().ConfigFlags &= ~m_GameFlags;
         m_Tools.reset();
         m_TestStep = {};

@@ -57,6 +57,15 @@ namespace Kans
     void EditorPreferencesPanel::DrawGeneral(EditorPreferences& p)
     {
         const EditorPreferences defaults;
+        if (PropertyGrid::BeginGroup("Recovery"))
+        {
+            PropertyGrid::Checkbox("Autosave", p.Autosave, &defaults.Autosave);
+            ImGui::BeginDisabled(!p.Autosave);
+            PropertyGrid::Int("Every (minutes)", p.AutosaveMinutes, 1, 60, &defaults.AutosaveMinutes);
+            PropertyGrid::Int("Copies per file", p.AutosaveCopies, 1, 50, &defaults.AutosaveCopies);
+            ImGui::EndDisabled();
+            PropertyGrid::EndGroup();
+        }
         if (PropertyGrid::BeginGroup("AI Activity"))
         {
             PropertyGrid::Checkbox("Enable local tools", p.EditorTools, &defaults.EditorTools);

@@ -17,6 +17,7 @@
 
 namespace Kans
 {
+    class AssetDocuments;
     class AssetManager;
     class ViewportClient;
 
@@ -56,6 +57,9 @@ namespace Kans
     // ragdoll being generated (BeginCreate) is a document too, until Create writes its file and it becomes that file's.
     class RagdollEditorPanel : public AssetEditorDocument
     {
+        friend class EditorLayer;
+        AssetDocuments* m_Sources = nullptr;
+
     public:
         enum class Selection
         {
@@ -103,10 +107,16 @@ namespace Kans
 
         // ---- AssetEditorDocument ----
         const std::filesystem::path& GetFile() const override { return m_File; }
-        void SetFile(const std::filesystem::path& file) override { m_File = file; }
+        void                         SetFile(const std::filesystem::path& file) override
+        {
+            m_File = file;
+            m_Session.SetFile(file);
+        }
+        void Closed() override;
         // A new ragdoll is named after the stem it will be created as.
         std::string GetName() const override;
         // An edit in progress (a drag, a field, the gizmo, a modal G/R that changed the data) is unsaved too.
+        AutosaveSource CaptureAutosave() override;
         bool IsDirty() const override { return m_Session.IsOpen() && m_Session.IsDirty(); }
         // Save, Undo and Redo end an edit in progress first (Save writes it, Undo takes it back as one step).
         bool Save() override;

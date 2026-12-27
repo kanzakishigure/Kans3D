@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include "KansEditorCore/Autosave.h"
 #include <imgui.h>
 #include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 #include <imgui_internal.h>
@@ -35,6 +36,7 @@ namespace Kans
         // The tab's name: the file's name without its extension.
         virtual std::string GetName() const { return GetFile().stem().u8string(); }
         virtual bool        IsDirty() const = 0;
+        virtual AutosaveSource CaptureAutosave() = 0;
         // Writes the asset; false when it could not (the document stays unsaved).
         virtual bool Save()   = 0;
         virtual void Revert() = 0;

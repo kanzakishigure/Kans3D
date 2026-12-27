@@ -17,6 +17,7 @@
 
 namespace Kans
 {
+    class AssetDocuments;
     class EditorAssetImportService;
 
     // The Music Set editor: the open .musicset's segments (a list, and a timeline of the selected one with
@@ -31,6 +32,9 @@ namespace Kans
     // (states, parameters, stingers, a playhead with bar.beat and the pending transition on the timeline).
     class MusicSetEditorPanel
     {
+        friend class EditorLayer;
+        AssetDocuments* m_Sources = nullptr;
+
     public:
         enum class Tab
         {

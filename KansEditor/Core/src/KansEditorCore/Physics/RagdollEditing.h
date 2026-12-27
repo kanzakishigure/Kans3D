@@ -17,6 +17,7 @@
 
 namespace Kans
 {
+    class AssetDocuments;
     class AssetManager;
     class DebugDraw;
     class MeshAsset;
@@ -169,6 +170,7 @@ namespace Kans::RagdollEditing
         void Close();
         bool IsOpen() const { return m_Open; }
         const std::filesystem::path& GetFile() const { return m_File; }
+        void                         SetFile(const std::filesystem::path& file) { m_File = file; }
         const RagdollData&           GetData() const { return m_Data; }
 
         // Replaces the working copy without a step (a drag or a field being dragged).
@@ -186,10 +188,11 @@ namespace Kans::RagdollEditing
         std::vector<std::string> UndoLabels() const;
         // Unsaved: the current step is not the one saved (undoing back to it is clean again).
         bool IsDirty() const { return CurrentStep() != m_SavedStep || !Equal(m_Data, m_Committed); }
+        void MarkRecovered() { m_SavedStep = ++m_NextStep; }
         // Changes with every change, undo and redo.
         uint64_t GetVersion() const { return m_Version; }
         void                      MarkSaved() { m_SavedStep = CurrentStep(); }
-        std::optional<AssetError> Save();
+        std::optional<AssetError> Save(AssetDocuments* sources = nullptr);
         // Closing: at once when nothing is unsaved; otherwise the editor asks (IsAskingToClose) until
         // ResolveClose: Save closes once the file is written (by `save` when given, true on success),
         // Discard closes, Cancel keeps it open.

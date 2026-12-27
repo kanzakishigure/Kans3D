@@ -107,6 +107,7 @@ namespace Kans::AudioMixerEditing
         // one undo step, closed by EndGesture (the panel calls it once nothing is active).
         std::optional<std::string> Commit(AudioBusLayout next, bool continuous = false);
         void                       EndGesture() { m_GestureOpen = false; }
+        bool                       IsGestureOpen() const { return m_GestureOpen; }
 
         bool CanUndo() const { return !m_Undo.empty(); }
         bool CanRedo() const { return !m_Redo.empty(); }

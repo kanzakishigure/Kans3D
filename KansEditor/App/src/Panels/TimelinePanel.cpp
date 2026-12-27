@@ -1155,11 +1155,13 @@ namespace Kans
         m_Waveforms.clear();
         m_Taps.clear();
         m_History.Reset(m_Data, m_Source.Text);
-        if (m_Loaded)
+        if (!m_File.empty())
         {
             auto node = m_ToolDocuments.extract(Canonical(m_File));
-            if (node && (node.mapped().Dirty() || node.mapped().Disk == m_Source.Text))
+            if (node && (node.mapped().Dirty() || (m_Loaded && node.mapped().Disk == m_Source.Text)))
             {
+                m_Loaded = true;
+                m_Status.clear();
                 m_History.Document = std::move(node.mapped());
                 m_Data             = DecodeTimelineNode(YAML::Load(m_History.Document.Current));
                 m_Dirty            = m_History.Document.Dirty();
@@ -1244,6 +1246,8 @@ namespace Kans
             if (auto problem = ValidateTimelineTree(data, id, [this](AssetID child) { return ChildAsset(child); });
                 problem.index())
                 throw std::runtime_error(std::get<AssetError>(problem).Message);
+            const bool create = source.Text.empty() && !std::filesystem::exists(path);
+            if (!create)
             {
                 std::ifstream input(path, std::ios::binary);
                 if (!input || std::string(std::istreambuf_iterator<char>(input), {}) != source.Text)
@@ -1320,7 +1324,6 @@ namespace Kans
 
     void TimelinePanel::DiscardChanges()
     {
-        m_ToolDocuments.clear();
         StopPreview();
         std::error_code error;
         if (m_Scene == GetScene() && !m_File.empty() && std::filesystem::is_regular_file(m_File, error))

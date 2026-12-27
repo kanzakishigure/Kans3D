@@ -21,6 +21,7 @@ namespace Kans::EditorMenus
                 {Item::OpenScene, "Open Scene...", ICON_FA_FOLDER_OPEN, "Ctrl+O"},
                 {Item::SaveScene, "Save Scene", ICON_FA_FLOPPY_DISK, "Ctrl+S"},
                 {Item::SaveSceneAs, "Save Scene As...", ICON_FA_FLOPPY_DISK, "Ctrl+Shift+S"},
+                {Item::RecoverAutosave, "Recover Autosave...", ICON_FA_CLOCK_ROTATE_LEFT},
                 {Item::BakeReflectionProbes, "Bake Lighting", ICON_FA_CUBE}}},
               {"Project",
                {{Item::NewProject, "New Project...", ICON_FA_PLUS},

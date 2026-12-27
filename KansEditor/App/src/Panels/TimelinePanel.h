@@ -37,6 +37,7 @@ namespace Kans
     // Edits go into the window's own undo history (Ctrl+Z while it has focus); a drag is one step.
     class TimelinePanel
     {
+        friend class EditorLayer;
     public:
         explicit TimelinePanel(HierarchyPanel& hierarchy);
         ~TimelinePanel();

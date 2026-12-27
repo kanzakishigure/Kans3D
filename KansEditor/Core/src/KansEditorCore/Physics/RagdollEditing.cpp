@@ -1,4 +1,5 @@
 #include "KansEditorCore/Physics/RagdollEditing.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>
@@ -610,8 +611,10 @@ namespace Kans::RagdollEditing
         }
     }
 
-    static std::optional<AssetError>
-    WriteRagdollFile(const std::filesystem::path& file, const RagdollData& data, bool replace)
+    static std::optional<AssetError> WriteRagdollFile(const std::filesystem::path& file,
+                                                      const RagdollData&           data,
+                                                      bool                         replace,
+                                                      AssetDocuments*              sources = nullptr)
     {
         std::string text;
         try
@@ -626,7 +629,7 @@ namespace Kans::RagdollEditing
         {
             return AssetError {AssetErrorCode::InvalidArgument, e.what()};
         }
-        return WriteEditorSource(file, text, replace);
+        return SaveEditorSource(sources, file, text, replace);
     }
 
     std::optional<AssetError> SaveRagdollFile(const std::filesystem::path& file, const RagdollData& data)
@@ -740,12 +743,12 @@ namespace Kans::RagdollEditing
         return labels;
     }
 
-    std::optional<AssetError> RagdollSession::Save()
+    std::optional<AssetError> RagdollSession::Save(AssetDocuments* sources)
     {
         if (!m_Open)
             return AssetError {AssetErrorCode::InvalidArgument, "No ragdoll is open"};
         Commit();
-        if (auto error = SaveRagdollFile(m_File, m_Data))
+        if (auto error = WriteRagdollFile(m_File, m_Data, true, sources))
             return error;
         m_SavedStep = CurrentStep();
         return std::nullopt;

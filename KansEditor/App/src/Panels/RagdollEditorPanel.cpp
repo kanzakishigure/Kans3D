@@ -1,6 +1,7 @@
 #include "../CaptureControls.h"
 #include "UI/AssetChoiceRow.h"
 #include "RagdollEditorPanel.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
@@ -262,6 +263,13 @@ namespace Kans
         m_EditHolder = m_Session.HasPendingChange() ? active : 0;
     }
 
+    void RagdollEditorPanel::Closed()
+    {
+        if (m_Sources)
+            if (auto* draft = m_Sources->WorkingCopy(m_File, false); draft && draft->Dirty())
+                draft->Reset({}, {});
+    }
+
     bool RagdollEditorPanel::Save()
     {
         if (!m_Session.IsOpen())
@@ -272,7 +280,7 @@ namespace Kans
             return false;
         }
         EndEdit(true); // The edit in progress is part of what is written.
-        if (auto error = m_Session.Save())
+        if (auto error = m_Session.Save(m_Sources))
         {
             m_Status = error->Message;
             return false;

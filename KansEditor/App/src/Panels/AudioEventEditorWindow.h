@@ -51,6 +51,7 @@ namespace Kans
         std::string GetName() const override { return IsNew() ? m_Name : AssetEditorDocument::GetName(); }
         // Each edit applies as it is made (a drag, a typed value): an edit in progress is unsaved too, and so is an entry
         // being dragged to another row.
+        AutosaveSource CaptureAutosave() override;
         bool IsDirty() const override { return IsOpen() && (GetDocument().IsDirty() || IsReordering()); }
         bool Save() override { return AudioEventEditorPanel::Save(); }
         void Revert() override

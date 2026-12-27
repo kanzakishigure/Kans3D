@@ -11,6 +11,7 @@
 
 namespace Kans
 {
+    class AssetDocuments;
     class EditorAssetImportService;
 
     // The Action Markers window: the markers (animation events) of the open .action, each with its
@@ -20,6 +21,9 @@ namespace Kans
     // window's own undo history (a drag is one step); Save writes the .action and rebuilds it.
     class ActionMarkersPanel
     {
+        friend class EditorLayer;
+        AssetDocuments* m_Sources = nullptr;
+
     public:
         void Bind(EditorAssetImportService* service) { m_Service = service; }
         // The published assets; the AudioClips and AudioEvents are offered to Audio markers.

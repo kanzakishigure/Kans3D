@@ -177,6 +177,7 @@ namespace Kans
             return false;
         }
         m_File        = file;
+        m_SourceFile.Disk = std::move(text);
         m_Data        = std::get<UIData>(std::move(parsed));
         m_Loaded      = true;
         m_LayoutDirty = true;
@@ -500,21 +501,12 @@ namespace Kans
         }
         // Written beside the file first, every byte and the close checked, then put in its place: a failed write
         // (a full disk) leaves the file as it was.
-        const auto&                  written = std::get<std::string>(text);
-        const auto*                  first   = reinterpret_cast<const std::byte*>(written.data());
-        const std::vector<std::byte> bytes(first, first + written.size());
-        auto                         temporary = m_File;
-        temporary += "." + SourceAssetID::Generate().ToString() + ".tmp";
-        std::variant<std::monostate, AssetError> stored = WriteProductFile(temporary, bytes);
-        if (std::holds_alternative<std::monostate>(stored))
-            stored = ReplaceProductCatalog(temporary, m_File);
-        if (std::holds_alternative<AssetError>(stored))
+        if (auto error = m_SourceFile.WriteSource(m_File, std::get<std::string>(text)))
         {
-            std::error_code ignored;
-            std::filesystem::remove(temporary, ignored);
-            m_Status = "Cannot write " + m_File.filename().u8string() + ". " + std::get<AssetError>(stored).Message;
+            m_Status = error->Message;
             return false;
         }
+        m_SourceFile.Disk = std::get<std::string>(text);
         // Undoing past what was saved makes the document unsaved again.
         m_SavedText = std::get<std::string>(std::move(text));
         m_Dirty     = DumpUISource(m_Data) != m_SavedText;

@@ -30,7 +30,8 @@ namespace Kans
         if (!discard && IsDirty() && !Save())
             return false;
         const auto existing = m_Documents.find(file);
-        if (!discard && existing != m_Documents.end() && existing->second.Dirty())
+        // Discard applies to the previous file. Only Revert reloads the current draft.
+        if (existing != m_Documents.end() && existing->second.Dirty() && !(discard && SameEditorSource(m_File, file)))
         {
             m_File = file;
             RefreshPanel(file);

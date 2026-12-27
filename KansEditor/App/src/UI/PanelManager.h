@@ -160,6 +160,7 @@ namespace Kans
         static float StatusBarHeight();
         void         DrawStatusBar(bool* toolsStopped = nullptr, const char* worker = "");
         std::string ScriptStatus, ScriptConsole;
+        bool Autosaved = false;
         // Opens the panel's drawer (one at a time: another drawer closes), or closes it when it is open.
         void               ToggleDrawer(const std::string& id);
         void               CloseDrawer();

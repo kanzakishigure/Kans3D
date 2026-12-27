@@ -111,6 +111,7 @@ namespace Kans::VfxSystemEditing
         std::optional<uint64_t> RedoStamp() const;
         size_t      Revision() const { return m_Revision; }
         bool        IsDirty() const;
+        void                       MarkRecovered() { m_Source.Saved.clear(); }
         std::optional<std::string> Save();
 
     private:

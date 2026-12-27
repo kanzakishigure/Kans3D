@@ -49,6 +49,8 @@ namespace Kans
         Save,
         Create
     };
+    std::string ProjectSourceText(const ProjectFile& project);
+    std::variant<ProjectFile, AssetError> ReadProjectSource(const std::filesystem::path& kproj, std::istream& input);
     [[nodiscard]] std::variant<ProjectFile, AssetError> LoadProjectFile(const std::filesystem::path& kproj);
     [[nodiscard]] std::optional<AssetError>             SaveProjectFile(const std::filesystem::path& kproj,
                                                                         const ProjectFile&           project,

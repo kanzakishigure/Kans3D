@@ -9,6 +9,7 @@ namespace Kans
 
     class MaterialParameterCollectionPanel
     {
+        friend class EditorLayer;
     public:
         void Bind(EditorAssetImportService* service);
         bool Open(const std::filesystem::path& file, bool discard = false);

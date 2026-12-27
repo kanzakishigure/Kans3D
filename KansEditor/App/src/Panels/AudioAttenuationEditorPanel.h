@@ -11,6 +11,7 @@
 
 namespace Kans
 {
+    class AssetDocuments;
     class EditorAssetImportService;
 
     // The attenuation editor: the open .audioattenuation's curves in an interactive graph (distance
@@ -26,6 +27,9 @@ namespace Kans
     // the pointer, middle drag pans, Fit shows the whole curve again.
     class AudioAttenuationEditorPanel
     {
+        friend class EditorLayer;
+        AssetDocuments* m_Sources = nullptr;
+
     public:
         using CurveKind = AudioAttenuationEditing::CurveKind;
 

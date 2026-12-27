@@ -1,4 +1,5 @@
 #include "AudioAttenuationEditing.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>
@@ -469,18 +470,21 @@ namespace Kans::AudioAttenuationEditing
         return file;
     }
 
-    static std::optional<AssetError>
-    WriteAttenuationFile(const std::filesystem::path& file, const AudioAttenuationData& data, bool replace)
+    static std::optional<AssetError> WriteAttenuationFile(const std::filesystem::path& file,
+                                                          const AudioAttenuationData&  data,
+                                                          bool                         replace,
+                                                          AssetDocuments*              sources = nullptr)
     {
         auto text = SerializeAudioAttenuation(data);
         if (const auto* error = std::get_if<AssetError>(&text))
             return *error;
-        return WriteEditorSource(file, std::get<std::string>(text), replace);
+        return SaveEditorSource(sources, file, std::get<std::string>(text), replace);
     }
 
-    std::optional<AssetError> SaveAttenuationFile(const std::filesystem::path& file, const AudioAttenuationData& data)
+    std::optional<AssetError>
+    SaveAttenuationFile(const std::filesystem::path& file, const AudioAttenuationData& data, AssetDocuments* sources)
     {
-        return WriteAttenuationFile(file, data, true);
+        return WriteAttenuationFile(file, data, true, sources);
     }
 
     std::variant<AudioAttenuationData, AssetError> LoadAttenuationFile(const std::filesystem::path& file)

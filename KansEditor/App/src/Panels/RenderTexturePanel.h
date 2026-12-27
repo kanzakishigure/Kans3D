@@ -6,10 +6,14 @@
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
 namespace Kans
 {
+    class AssetDocuments;
     class EditorAssetImportService;
     class Scene;
     class RenderTexturePanel
     {
+        friend class EditorLayer;
+        AssetDocuments* m_Sources = nullptr;
+
     public:
         void Bind(EditorAssetImportService* service) { m_Service = service; }
         void SetAssetChoices(const std::vector<EditorAssetChoice>& choices)
@@ -27,8 +31,6 @@ namespace Kans
         void ApplySnapshot(const RenderTextureSpecification& values, bool dirty)
         {
             m_Values = values;
-            if (!dirty)
-                m_Saved = values;
             m_Dirty = dirty;
         }
         const std::string& GetStatus() const { return m_Status; }
@@ -44,7 +46,7 @@ namespace Kans
         EditorAssetImportService*         m_Service = nullptr;
         std::shared_ptr<RenderAssetCache> m_Cache;
         std::filesystem::path             m_File;
-        RenderTextureSpecification        m_Values, m_Saved;
+        RenderTextureSpecification        m_Values;
         std::string                       m_Status;
         bool                              m_Dirty = false, m_Focused = false;
     };

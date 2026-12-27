@@ -47,15 +47,25 @@ namespace Kans
         std::string               Revision() const;
     };
 
+    class AssetDocuments;
+    std::variant<bool, AssetError> CheckEditorSource(const std::filesystem::path& file, const std::string& disk);
+    std::optional<AssetError>      SaveEditorSource(AssetDocuments*              sources,
+                                                    const std::filesystem::path& file,
+                                                    const std::string&           text,
+                                                    bool                         replace = true);
+
     MaterialSource DeclaredValues(MaterialSource source, const MaterialSchema& schema);
     std::variant<std::filesystem::path, AssetError>
     CreateMaterialSource(const std::filesystem::path& directory, const std::string& stem, AssetID parent);
 
     class AssetDocuments
     {
+        friend class EditorLayer;
+
     public:
         using Json = nlohmann::json;
         using Path = std::filesystem::path;
+        static AssetDocument Recover(const Path& file, const std::string& text);
         static void ExtendCatalog(Json& catalog);
         static void CheckArguments(const std::string& op, const Json& args);
         static bool Handles(const std::string& op, const Json& args);

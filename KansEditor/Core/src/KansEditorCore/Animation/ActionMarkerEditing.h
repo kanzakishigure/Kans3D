@@ -58,6 +58,7 @@ namespace Kans::ActionMarkerEditing
         uint64_t          GetRevision() const { return m_Revision; }
         void              Commit(ActionData next, bool continuous = false);
         void              EndGesture() { m_GestureOpen = false; }
+        bool              IsGestureOpen() const { return m_GestureOpen; }
         bool              CanUndo() const { return !m_Undo.empty(); }
         bool              CanRedo() const { return !m_Redo.empty(); }
         bool              Undo();

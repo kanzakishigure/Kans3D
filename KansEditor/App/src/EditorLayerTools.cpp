@@ -279,10 +279,18 @@ namespace Kans
             if (panel.GetFile() != file)
                 return;
             auto& document = panel.GetDocument();
+            if (panel.m_Pending || document.IsGestureOpen())
+                throw std::invalid_argument("Finish editing " + file.u8string() + " first");
+            panel.m_Sources = &m_AssetTools;
             sync(
                 panel.IsDirty(),
                 [&] { return encode(document.Get()); },
                 [&](const AssetDocument& source) {
+                    if (refresh == "revert")
+                    {
+                        document.Reset(decode(source.Current));
+                        return;
+                    }
                     if (refresh == "undo")
                         panel.Undo();
                     else if (refresh == "redo")
@@ -330,6 +338,8 @@ namespace Kans
                             panel->Redo();
                     }
                     panel->ApplyToolSnapshot(source.Current, !source.Dirty());
+                    if (!source.Dirty())
+                        panel->m_SourceFile.Disk = source.Disk;
                 });
         };
         if (ext == ".kui")
@@ -362,10 +372,18 @@ namespace Kans
             if (panel && panel->IsLoaded())
             {
                 auto& session = panel->Session();
+                if (panel->m_EditHolder || session.HasPendingChange())
+                    throw std::invalid_argument("Finish editing the ragdoll first");
+                panel->m_Sources = &m_AssetTools;
                 sync(
                     panel->IsDirty(),
                     [&] { return YAML::Dump(EncodeRagdollNode(session.GetData())) + "\n"; },
                     [&](const AssetDocument& source) {
+                        if (refresh == "revert")
+                        {
+                            session.Begin(file, DecodeRagdollNode(YAML::Load(source.Current)));
+                            return;
+                        }
                         if (refresh == "undo")
                             panel->Undo();
                         else if (refresh == "redo")
@@ -385,6 +403,7 @@ namespace Kans
                 m_PhysicsMaterialPanel.IsDirty(),
                 [&] { return YAML::Dump(EncodePhysicsMaterialNode(m_PhysicsMaterialPanel.GetValues())) + "\n"; },
                 [&](const AssetDocument& source) {
+                    m_PhysicsMaterialPanel.m_Sources = &m_AssetTools;
                     m_PhysicsMaterialPanel.ApplySnapshot(DecodePhysicsMaterialNode(YAML::Load(source.Current)),
                                                          source.Dirty());
                 });
@@ -393,6 +412,7 @@ namespace Kans
                 m_RenderTexturePanel.IsDirty(),
                 [&] { return SourceEditing::Checked(SerializeRenderTexture(m_RenderTexturePanel.GetValues())); },
                 [&](const AssetDocument& source) {
+                    m_RenderTexturePanel.m_Sources = &m_AssetTools;
                     m_RenderTexturePanel.ApplySnapshot(SourceEditing::Checked(ParseRenderTexture(source.Current)),
                                                        source.Dirty());
                 });
@@ -404,7 +424,7 @@ namespace Kans
                     m_Retarget.Profile = SourceEditing::Checked(ParseRetargetProfile(source.Current));
                     m_Retarget.Baked.reset();
                     if (!source.Dirty())
-                        m_SavedRetarget = source.Current;
+                        m_SavedRetarget = m_Retarget.Profile;
                 });
         else if (ext == ".volume" && m_VolumePath == file)
             sync(
@@ -413,7 +433,10 @@ namespace Kans
                 [&](const AssetDocument& source) {
                     m_VolumeProfile = SourceEditing::Checked(ParseVolumeProfile(source.Current));
                     if (!source.Dirty())
+                    {
+                        m_VolumeRecovered = false;
                         m_SavedVolume = m_VolumeProfile;
+                    }
                 });
         else if (ext == ".cloth")
         {
@@ -421,6 +444,7 @@ namespace Kans
             auto& session = paint.Session();
             if (paint.IsActive() && session.GetFile() == file)
             {
+                paint.m_Sources = &m_AssetTools;
                 if (session.InStroke())
                     throw std::invalid_argument("Finish the cloth stroke first");
                 sync(
@@ -515,9 +539,10 @@ namespace Kans
         if (m_Tools->Stopped)
             m_Question = 0;
         m_Tools->Pump([&](EditorLink::Client&         user,
-                          const std::string&          op,
+                          const std::string&          operation,
                           const J&                    args,
                           EditorLink::Clock::duration elapsed) -> J {
+            const std::string op = operation == "project_open" ? "project_info" : operation;
             auto handlerStart = EditorLink::Clock::now();
             Activity row;
             row.Client = m_Worker = user.Name;
@@ -558,6 +583,9 @@ namespace Kans
                 row.Read   = read;
                 m_WorkTime = ImGui::GetTime();
                 EditorLink::Authorize(user.Access, !read, false, false, 0, elapsed);
+                if (!read && (!m_Recovery.empty() || m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs() ||
+                              m_SceneFileDialog.IsOpen()))
+                    throw std::runtime_error("Finish the open dialog first.");
                 if (!read && (m_SceneOpen.IsOpening() || m_OpeningScene || m_TimelinePanel.IsPreviewing()))
                     throw std::runtime_error("Scene busy");
                 // Poll publishes the registry on the editor thread. Retry before resolving
@@ -997,6 +1025,7 @@ namespace Kans
                     const auto identity =
                         RenderHardware::GetVulkanDeviceIdentity(*m_Viewport->GetRenderer()->GetDevice());
                     result = {{"mode", "editor"},
+                              {"recovery_available", m_StartupRecovery},
                               {"adapter", {{"name", identity.GPU}, {"reason", identity.SelectionReason}}},
                               {"project", m_ProjectFile.generic_u8string()},
                               {"scene", m_ScenePath.generic_u8string()}};

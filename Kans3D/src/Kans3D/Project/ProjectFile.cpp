@@ -17,7 +17,7 @@ namespace Kans
         const auto      status = fs::symlink_status(file, ec);
         if (status.type() == fs::file_type::not_found)
         {
-            const std::string rule    = ".kans-project.lock\n.kans-source-transaction*\n";
+            const std::string rule    = ".kans-project.lock\n.kans-source-transaction*\n.kans-autosave/\n";
             const auto*       first   = reinterpret_cast<const std::byte*>(rule.data());
             auto              written = WriteProductFile(file, {first, first + rule.size()});
             if (auto* error = std::get_if<AssetError>(&written))
@@ -28,18 +28,19 @@ namespace Kans
             return ProjectYaml::Error(AssetErrorCode::IoError, file, ec ? ec.message() : "Expected a regular file");
         std::ifstream input(file, std::ios::binary);
         std::string   line;
-        bool          lock = false, journal = false;
+        bool          lock = false, journal = false, autosave = false;
         while (std::getline(input, line))
         {
             if (!line.empty() && line.back() == '\r')
                 line.pop_back();
             lock |= line == ".kans-project.lock" || line == "/.kans-project.lock";
             journal |= line == ".kans-source-transaction*" || line == "/.kans-source-transaction*";
+            autosave |= line == ".kans-autosave/" || line == "/.kans-autosave/";
         }
         if (!input.eof() || input.bad())
             return ProjectYaml::Error(AssetErrorCode::IoError, file, "Cannot read ignore rules");
         input.close();
-        if (lock && journal)
+        if (lock && journal && autosave)
             return {};
         std::ofstream output(file, std::ios::app | std::ios::binary);
         output << '\n';
@@ -47,6 +48,8 @@ namespace Kans
             output << ".kans-project.lock\n";
         if (!journal)
             output << ".kans-source-transaction*\n";
+        if (!autosave)
+            output << ".kans-autosave/\n";
         output.close();
         if (!output)
             return ProjectYaml::Error(AssetErrorCode::IoError, file, "Cannot add the project lock to ignore rules");
@@ -126,9 +129,14 @@ namespace Kans
 
     std::variant<ProjectFile, AssetError> LoadProjectFile(const fs::path& kproj)
     {
+        std::ifstream input(kproj);
+        return ReadProjectSource(kproj, input);
+    }
+
+    std::variant<ProjectFile, AssetError> ReadProjectSource(const fs::path& kproj, std::istream& input)
+    {
         try
         {
-            std::ifstream input(kproj);
             if (!input)
                 return ProjectYaml::Error(AssetErrorCode::IoError, kproj, "Cannot read project file");
             const auto documents = YAML::LoadAll(input);
@@ -264,19 +272,8 @@ namespace Kans
         return extension == ".kproj";
     }
 
-    std::optional<AssetError> SaveProjectFile(const fs::path& kproj, const ProjectFile& project, ProjectFileMode mode)
+    static void EncodeProject(YAML::Emitter& out, const ProjectFile& project)
     {
-        if (auto error = Validate(kproj, project))
-            return error;
-        try
-        {
-            PhysicsYaml::Encode(project.Physics);
-        }
-        catch (const std::exception& e)
-        {
-            return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, e.what());
-        }
-        YAML::Emitter out;
         out.SetFloatPrecision(std::numeric_limits<float>::max_digits10);
         out.SetDoublePrecision(std::numeric_limits<double>::max_digits10);
         out << YAML::BeginMap << YAML::Key << "PhysicsSettings" << YAML::Value << PhysicsYaml::Encode(project.Physics)
@@ -336,6 +333,31 @@ namespace Kans
             out << YAML::EndMap;
         }
         out << YAML::EndMap;
+    }
+
+    std::string ProjectSourceText(const ProjectFile& project)
+    {
+        YAML::Emitter out;
+        EncodeProject(out, project);
+        if (!out.good())
+            throw std::runtime_error(out.GetLastError());
+        return out.c_str();
+    }
+
+    std::optional<AssetError> SaveProjectFile(const fs::path& kproj, const ProjectFile& project, ProjectFileMode mode)
+    {
+        if (auto error = Validate(kproj, project))
+            return error;
+        try
+        {
+            PhysicsYaml::Encode(project.Physics);
+        }
+        catch (const std::exception& e)
+        {
+            return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, e.what());
+        }
+        YAML::Emitter out;
+        EncodeProject(out, project);
         if (mode == ProjectFileMode::Create)
             if (auto error = EnsureProjectIgnoreRules(kproj.parent_path()))
                 return error;
@@ -451,7 +473,7 @@ namespace Kans
                 const auto local = it->path().lexically_relative(sourceRoot);
                 if (local == ".kans-project.lock")
                     continue;
-                if (it->is_directory() && (local == cache || local == "Scripts/bin" || local == "Scripts/obj"))
+                if (it->is_directory() && (local == cache || local == ".kans-autosave" || local == "Scripts/bin" || local == "Scripts/obj"))
                 {
                     it.disable_recursion_pending();
                     continue;

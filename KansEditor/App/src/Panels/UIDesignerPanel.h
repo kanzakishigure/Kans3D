@@ -10,6 +10,7 @@
 #include <vector>
 #include "Kans3D/Renderer/UIPreviewRenderer.h"
 #include "Kans3D/UI/UIInstance.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/EditorAssetChoice.h"
 #include "UI/AssetEditorWindow.h"
 
@@ -27,6 +28,7 @@ namespace Kans
     // on top.
     class UIDesignerPanel : public AssetEditorDocument
     {
+        friend class EditorLayer;
     public:
         static constexpr const char* AnimationsPanel = "UIDesigner.Animations";
         static constexpr const char* PalettePanel    = "UIDesigner.Palette";
@@ -105,6 +107,10 @@ namespace Kans
         }
         std::string                  ToolSnapshot() const;
         void                         ApplyToolSnapshot(const std::string& text, bool saved);
+        AutosaveSource CaptureAutosave() override
+        {
+            return {m_File, "UI", [data = m_Data] { return DumpUISource(data); }};
+        }
         bool                         IsDirty() const override { return m_Dirty; }
         bool                         Save() override;
         void                         Revert() override;
@@ -293,6 +299,7 @@ namespace Kans
         // text last saved.
         UIData                         m_Committed;
         std::string                    m_CommittedText, m_SavedText;
+        AssetDocument                  m_SourceFile;
         struct Selection
         {
             std::unordered_set<uint64_t> IDs;

@@ -1,4 +1,5 @@
 #include "KansEditorCore/Physics/PhysicsEditing.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>
@@ -468,8 +469,10 @@ namespace Kans::PhysicsEditing
         }
     }
 
-    static std::optional<AssetError>
-    WritePhysicsMaterialFile(const std::filesystem::path& file, const PhysicsMaterialValues& values, bool replace)
+    static std::optional<AssetError> WritePhysicsMaterialFile(const std::filesystem::path& file,
+                                                              const PhysicsMaterialValues& values,
+                                                              bool                         replace,
+                                                              AssetDocuments*              sources = nullptr)
     {
         std::string text;
         try
@@ -484,13 +487,14 @@ namespace Kans::PhysicsEditing
         {
             return AssetError {AssetErrorCode::InvalidArgument, e.what()};
         }
-        return WriteEditorSource(file, text, replace);
+        return SaveEditorSource(sources, file, text, replace);
     }
 
     std::optional<AssetError> SavePhysicsMaterialFile(const std::filesystem::path& file,
-                                                      const PhysicsMaterialValues& values)
+                                                      const PhysicsMaterialValues& values,
+                                                      AssetDocuments*              sources)
     {
-        return WritePhysicsMaterialFile(file, values, true);
+        return WritePhysicsMaterialFile(file, values, true, sources);
     }
 
     std::variant<std::filesystem::path, AssetError> 

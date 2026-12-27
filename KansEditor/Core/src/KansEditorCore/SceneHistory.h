@@ -50,6 +50,8 @@ namespace Kans
             }
             return 0;
         }
+        // Retain the edit state even when the live scene enters Play or receives another edit.
+        std::function<void(Scene&)> EditedScene() const;
         bool CanUndo() const { return !m_Undo.empty(); }
         bool CanRedo() const { return !m_Redo.empty(); }
         // Names of the steps, most recent first.
@@ -61,6 +63,7 @@ namespace Kans
         std::optional<uint64_t> RedoStamp() const;
 
         void     MarkSaved() { m_SavedVersion = m_Version; }
+        void     MarkRecovered() { m_SavedVersion = 0; }
         bool     IsModified() const { return m_Version != m_SavedVersion; }
         uint64_t Version() const { return m_Version; }
 
@@ -83,9 +86,16 @@ namespace Kans
         bool                                          m_TrackSnapshot = false;
         std::deque<Step>                              m_Undo; // Oldest first.
         std::vector<Step>                             m_Redo; // Next redo last.
-        SceneSnapshot                                 m_Current;
-        std::map<UUID, std::optional<EntitySnapshot>> m_Patches;
-        void                                          Materialize();
+        struct Baseline
+        {
+            SceneSnapshot Current;
+            std::map<UUID, std::optional<EntitySnapshot>> Patches;
+            std::map<UUID, std::vector<UUID>> AttachmentOrder;
+            void CaptureOrder(const Scene& scene);
+            void Materialize();
+        };
+        std::shared_ptr<Baseline> m_Baseline = std::make_shared<Baseline>();
+        Baseline& Writable();
         uint64_t                                      m_Version = 0, m_SavedVersion = 0, m_NextVersion = 1;
     };
 

@@ -13,6 +13,11 @@
 // bar.beat labels), the transition matrix (the explicit rule of a cell and the rule that wins for a
 // from/to pair, most specific first), the layer volume curves, the validation reasons attached to
 // the item they concern, the edited set with its undo history, and music set files.
+namespace Kans
+{
+    class AssetDocuments;
+}
+
 namespace Kans::MusicSetEditing
 {
     // ---- Names ----
@@ -166,6 +171,7 @@ namespace Kans::MusicSetEditing
         // False when `next` equals the current set (nothing recorded).
         bool Commit(MusicSetData next, bool continuous = false);
         void EndGesture() { m_GestureOpen = false; }
+        bool IsGestureOpen() const { return m_GestureOpen; }
         bool CanUndo() const { return !m_Undo.empty(); }
         bool CanRedo() const { return !m_Redo.empty(); }
         bool Undo();
@@ -187,7 +193,8 @@ namespace Kans::MusicSetEditing
     // `directory`/`stem`.musicset, or `stem` 2, 3... when taken.
     std::filesystem::path UniqueMusicSetFile(const std::filesystem::path& directory, const std::string& stem);
     // Writes `data` to `file`; refuses an invalid set without touching the file.
-    std::optional<AssetError> SaveMusicSetFile(const std::filesystem::path& file, const MusicSetData& data);
+    std::optional<AssetError>
+    SaveMusicSetFile(const std::filesystem::path& file, const MusicSetData& data, AssetDocuments* sources = nullptr);
     std::variant<MusicSetData, AssetError> LoadMusicSetFile(const std::filesystem::path& file);
     // One looping segment named `name` with the clips as its stems, and a state of the same name playing it.
     MusicSetData FromClips(const std::vector<AssetID>& clips, const std::string& name);

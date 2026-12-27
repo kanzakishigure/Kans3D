@@ -14,6 +14,9 @@ namespace Kans
     // material). Settings are edited as a draft and saved when importing.
     class ProductImportPanel
     {
+        friend class EditorLayer;
+        std::optional<std::string> m_RecoveredDisk;
+
     public:
         enum class Stage
         {

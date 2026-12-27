@@ -13,6 +13,11 @@
 // The AudioEvent editor's model, without ImGui: entry edits, selection shares, min-max range
 // fields, the edited event with its undo history, new event files and the rows the Stats panel
 // shows for voices and events.
+namespace Kans
+{
+    class AssetDocuments;
+}
+
 namespace Kans::AudioEventEditing
 {
     // ---- Entries ----
@@ -113,7 +118,8 @@ namespace Kans::AudioEventEditing
                                                                     const AudioEventData&        data,
                                                                     const PathTaken&             taken = {});
     // Writes `data` to `file`; refuses an invalid event without touching the file.
-    std::optional<AssetError> SaveEventFile(const std::filesystem::path& file, const AudioEventData& data);
+    std::optional<AssetError>
+    SaveEventFile(const std::filesystem::path& file, const AudioEventData& data, AssetDocuments* sources = nullptr);
     std::variant<AudioEventData, AssetError> LoadEventFile(const std::filesystem::path& file);
 
     // ---- Statistics ----

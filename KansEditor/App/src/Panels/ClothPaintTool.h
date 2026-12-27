@@ -10,6 +10,7 @@
 
 namespace Kans
 {
+    class AssetDocuments;
     class EditorCamera;
     class Scene;
 
@@ -20,6 +21,9 @@ namespace Kans
     // working copy, Save writes the .cloth file and Cancel drops the copy.
     class ClothPaintTool
     {
+        friend class EditorLayer;
+        AssetDocuments* m_Sources = nullptr;
+
     public:
         enum class Tool
         {

@@ -17,6 +17,7 @@ namespace Kans
     // so the scene updates. Its parts fill the window's inner panels (Details, Parameters, Preview, Used By).
     class MaterialEditorPanel : public AssetEditorDocument
     {
+        friend class EditorLayer;
     public:
         // The Material Editor window's inner panels.
         static constexpr const char* DetailsPanel    = "MaterialEditor.Details";
@@ -54,6 +55,7 @@ namespace Kans
         // file), the undo history, and the inner panels' contents.
         const std::filesystem::path& GetFile() const override { return m_File; }
         void SetFile(const std::filesystem::path& file) override { m_File = file; }
+        AutosaveSource CaptureAutosave() override;
         bool                         IsDirty() const override { return m_Dirty; }
         bool                         Save() override;
         void                         Revert() override { Open(m_File); }

@@ -14,6 +14,7 @@
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/Scene.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/Autosave.h"
 #include "KansEditorCore/SceneQueries.h"
 
 namespace Kans::CLI
@@ -166,6 +167,8 @@ namespace Kans::CLI
                    "scene_batch",
                    "Atomic steps with op and arguments. Use as on creation and $alias in later steps.",
                    "batch");
+            tools.push_back({Tool::ProjectInfo, "project_open",
+                             "Open the configured project and report recovery_available without recovering edits.", Schema()});
             return tools;
         }();
         return definitions;
@@ -387,7 +390,7 @@ namespace Kans::CLI
         {
             adapter = {{"error", error.what()}};
         }
-        return {{"name", config.Name},
+        Json result = {{"name", config.Name},
                 {"adapter", std::move(adapter)},
                 {"root", config.RootDirectory.generic_u8string()},
                 {"engine_version", PluginEngineVersion},
@@ -395,6 +398,15 @@ namespace Kans::CLI
                 {"asset_counts", std::move(counts)},
                 {"pending_imports", std::move(pending)},
                 {"failed_imports", std::move(failed)}};
+        try
+        {
+            result["recovery_available"] = !Autosave(config.RootDirectory).PendingRecovery().empty();
+        }
+        catch (const std::exception& error)
+        {
+            result["recovery_error"] = error.what();
+        }
+        return result;
     }
 
     Json HeadlessTools::Build(const std::vector<SourceAssetID>& sources, const Json& request)

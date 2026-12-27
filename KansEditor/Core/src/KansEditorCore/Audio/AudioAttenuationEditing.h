@@ -14,6 +14,11 @@
 // the editing modes (curve keys or a built-in model; air absorption off, a near-far range or a
 // curve), the probe readout, the ranges the viewport draws, the edited asset with its undo
 // history, and new attenuation files.
+namespace Kans
+{
+    class AssetDocuments;
+}
+
 namespace Kans::AudioAttenuationEditing
 {
     // ---- Curves ----
@@ -136,6 +141,7 @@ namespace Kans::AudioAttenuationEditing
         // joins the open gesture, so a drag is one undo step.
         bool Commit(AudioAttenuationData next, bool continuous = false);
         void EndGesture() { m_GestureOpen = false; }
+        bool IsGestureOpen() const { return m_GestureOpen; }
         bool CanUndo() const { return !m_Undo.empty(); }
         bool CanRedo() const { return !m_Redo.empty(); }
         bool Undo();
@@ -159,7 +165,9 @@ namespace Kans::AudioAttenuationEditing
     // `directory`/`stem`.audioattenuation, or `stem` 2, 3... when taken.
     std::filesystem::path UniqueAttenuationFile(const std::filesystem::path& directory, const std::string& stem);
     // Writes `data` to `file`; refuses an invalid asset without touching the file.
-    std::optional<AssetError> SaveAttenuationFile(const std::filesystem::path& file, const AudioAttenuationData& data);
+    std::optional<AssetError>                      SaveAttenuationFile(const std::filesystem::path& file,
+                                                                       const AudioAttenuationData&  data,
+                                                                       AssetDocuments*              sources = nullptr);
     std::variant<AudioAttenuationData, AssetError> LoadAttenuationFile(const std::filesystem::path& file);
     // A new file (the built-in Inverse model by default) beside the others; returns its path.
     std::variant<std::filesystem::path, AssetError> CreateAttenuationFile(const std::filesystem::path& directory,

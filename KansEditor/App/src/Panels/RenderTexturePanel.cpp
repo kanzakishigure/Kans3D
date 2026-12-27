@@ -8,6 +8,7 @@
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/Scene.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "KansEditorCore/Video/VideoEditing.h"
 #include "UI/PropertyGrid.h"
@@ -33,8 +34,11 @@ namespace Kans
             m_Status = e->Message;
             return false;
         }
+        if (discard && m_Sources && SameEditorSource(m_File, file))
+            if (auto* draft = m_Sources->WorkingCopy(file, false))
+                draft->Reset({}, {});
         m_File   = file;
-        m_Values = m_Saved = std::get<RenderTextureSpecification>(loaded);
+        m_Values           = std::get<RenderTextureSpecification>(loaded);
         m_Dirty            = false;
         m_Status.clear();
         return true;
@@ -52,12 +56,11 @@ namespace Kans
             m_Status = e->Message;
             return false;
         }
-        if (auto error = WriteEditorSource(m_File, std::get<std::string>(text)))
+        if (auto error = SaveEditorSource(m_Sources, m_File, std::get<std::string>(text)))
         {
             m_Status = error->Message;
             return false;
         }
-        m_Saved  = m_Values;
         m_Dirty  = false;
         m_Status = BuildSavedSource(m_Service, m_File);
         return true;
@@ -92,10 +95,7 @@ namespace Kans
             Save();
         ImGui::SameLine();
         if (ImGui::Button("Revert"))
-        {
-            m_Values = m_Saved;
-            m_Dirty  = false;
-        }
+            Open(m_File, true);
         ImGui::EndDisabled();
         UpdateSavedStatus(m_Service, m_File, m_Status);
         if (!m_Status.empty())

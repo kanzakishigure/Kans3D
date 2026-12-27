@@ -1,4 +1,5 @@
 #include "AudioEventEditorPanel.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "Panels/PanelFocus.h"
 #include "UI/AssetChoiceRow.h"
 #include <imgui_internal.h>
@@ -150,7 +151,7 @@ namespace Kans
             m_File = std::get<std::filesystem::path>(std::move(created));
             m_NewDirectory.clear();
         }
-        else if (auto error = SaveEventFile(m_File, m_Document.Get()))
+        else if (auto error = SaveEventFile(m_File, m_Document.Get(), m_Sources))
         {
             m_Status = error->Message;
             return false;
@@ -418,6 +419,9 @@ namespace Kans
 
     void AudioEventEditorPanel::Close()
     {
+        if (m_Sources)
+            if (auto* draft = m_Sources->WorkingCopy(m_File, false); draft && draft->Dirty())
+                draft->Reset({}, {});
         EndEdit(false);
         m_Preview.Stop();
         Bind(m_Service, nullptr, nullptr);

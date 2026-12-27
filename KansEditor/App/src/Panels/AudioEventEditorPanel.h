@@ -15,6 +15,7 @@
 
 namespace Kans
 {
+    class AssetDocuments;
     class EditorAssetImportService;
 
     // The AudioEvent editor: the open .audioevent's entries (clip, weight, volume and pitch offsets,
@@ -27,6 +28,9 @@ namespace Kans
     // are Entries and Details, its audition is on the kind's toolbar (DrawToolbarExtras).
     class AudioEventEditorPanel
     {
+        friend class EditorLayer;
+        AssetDocuments* m_Sources = nullptr;
+
     public:
         // The inner panels (AssetEditorWindow::InnerPanel IDs).
         static constexpr const char* EntriesPanel = "AudioEvent.Entries";

@@ -44,6 +44,7 @@ namespace Kans::VfxModuleEditing
         size_t Revision() const { return m_Revision; }
         // Committed changes differ from the saved file.
         bool   IsDirty() const;
+        void   MarkRecovered() { m_Source.Saved.clear(); }
         // Writes canonical YAML; the reason when it fails.
         std::optional<std::string> Save();
 

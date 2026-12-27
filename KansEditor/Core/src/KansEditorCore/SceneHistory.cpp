@@ -1,5 +1,6 @@
 #include "KansEditorCore/SceneHistory.h"
 #include <algorithm>
+#include <set>
 #include "Kans3D/Scene/Entity.h"
 #include "KansEditorCore/EditStamp.h"
 
@@ -22,60 +23,139 @@ namespace Kans
 
     void SceneHistory::Reset(const Scene& scene)
     {
-        m_Patches.clear();
+        m_Baseline = std::make_shared<Baseline>();
         m_TrackSnapshot = true;
         m_Undo.clear();
         m_Redo.clear();
-        m_Current      = scene.Capture();
+        m_Baseline->Current = scene.Capture();
+        m_Baseline->CaptureOrder(scene);
         m_Version      = m_NextVersion++;
         m_SavedVersion = m_Version;
     }
 
-    // Merge insertions and removals only when a mouse edit needs a sorted baseline.
-    void SceneHistory::Materialize()
+    // The serializer walks through generated parts but writes only ordinary entities.
+    // A scratch scene may expand cached parts or park branches under the nearest loaded instance.
+    void SceneHistory::Baseline::CaptureOrder(const Scene& scene)
     {
-        if (m_Patches.empty())
+        AttachmentOrder.clear();
+        auto remember = [&](const EntitySnapshot& item) {
+            if (!item.PrefabParent)
+                return;
+            const auto& link = *item.PrefabParent;
+            const auto id = link.Ancestors.empty() ? link.Instance : link.Ancestors.front();
+            auto [it, inserted] = AttachmentOrder.try_emplace(id);
+            if (!inserted)
+                return;
+            auto& order = it->second;
+            auto visit = [&](auto&& self, Entity parent) -> void {
+                for (Entity child : scene.GetChildren(parent))
+                {
+                    order.push_back(child.GetUUID());
+                    if (child.HasComponent<PrefabOwnedComponent>())
+                        self(self, child);
+                }
+            };
+            if (auto root = scene.GetEntityByUUID(id))
+                visit(visit, root);
+        };
+        for (const auto& item : Current.Entities)
+            if (item.PrefabParent && !Patches.count(item.ID))
+                remember(item);
+        for (const auto& [id, item] : Patches)
+            if (item)
+                remember(*item);
+    }
+
+    // Merge insertions and removals only when a mouse edit needs a sorted baseline.
+    void SceneHistory::Baseline::Materialize()
+    {
+        if (Patches.empty())
             return;
-        auto& entities = m_Current.Entities;
+        auto& entities = Current.Entities;
         entities.erase(std::remove_if(entities.begin(),
                                       entities.end(),
-                                      [&](const auto& item) { return m_Patches.count(item.ID) != 0; }),
+                                      [&](const auto& item) { return Patches.count(item.ID) != 0; }),
                        entities.end());
-        for (auto& [id, value] : m_Patches)
+        for (auto& [id, value] : Patches)
             if (value)
                 entities.push_back(std::move(*value));
         std::sort(entities.begin(), entities.end(), [](auto& left, auto& right) { return left.ID < right.ID; });
-        m_Patches.clear();
+        Patches.clear();
+    }
+
+    SceneHistory::Baseline& SceneHistory::Writable()
+    {
+        if (!m_Baseline.unique())
+            m_Baseline = std::make_shared<Baseline>(*m_Baseline);
+        return *m_Baseline;
+    }
+
+    std::function<void(Scene&)> SceneHistory::EditedScene() const
+    {
+        return [base = std::shared_ptr<const Baseline>(m_Baseline)](Scene& scene) {
+            if (base->Patches.empty())
+                scene.Restore(base->Current);
+            else
+            {
+                auto merged = *base;
+                merged.Materialize();
+                scene.Restore(merged.Current);
+            }
+            for (const auto& [id, order] : base->AttachmentOrder)
+                if (auto root = scene.GetEntityByUUID(id))
+                {
+                    std::map<UUID, size_t> rank;
+                    for (size_t i = 0; i < order.size(); ++i)
+                        rank.emplace(order[i], i);
+                    const size_t count = order.size();
+                    auto index = [&](UUID child) {
+                        const auto found = rank.find(child);
+                        return found == rank.end() ? count : found->second;
+                    };
+                    auto arrange = [&](auto&& self, Entity parent) -> void {
+                        auto& children = parent.GetComponent<RelationshipComponent>().Children;
+                        std::stable_sort(children.begin(), children.end(), [&](UUID a, UUID b) {
+                            return index(a) < index(b);
+                        });
+                        for (UUID child : children)
+                            if (auto part = scene.GetEntityByUUID(child); part && part.HasComponent<PrefabOwnedComponent>())
+                                self(self, part);
+                    };
+                    arrange(arrange, root);
+                }
+        };
     }
 
     bool SceneHistory::Record(const Scene& scene)
     {
-        Materialize();
+        if (!m_Baseline->Patches.empty())
+            Writable().Materialize();
+        auto& current = m_Baseline->Current;
         auto state = scene.Capture();
-        if (state == m_Current)
+        if (state == current)
             return false;
         Step step;
-        step.Label         = DescribeChange(m_Current, state);
+        step.Label         = DescribeChange(current, state);
         step.Stamp         = NextEditStamp();
         step.BeforeVersion = m_Version;
         step.AfterVersion  = m_NextVersion++;
-        bool local = state.Entities.size() == m_Current.Entities.size() && state.RootOrder == m_Current.RootOrder &&
-                     state.Environment == m_Current.Environment && state.PostProcess == m_Current.PostProcess &&
-                     state.Name == m_Current.Name &&
-                     state.MaterialParameterCollections == m_Current.MaterialParameterCollections;
+        bool local = state.Entities.size() == current.Entities.size() && state.RootOrder == current.RootOrder &&
+                     state.Environment == current.Environment && state.PostProcess == current.PostProcess &&
+                     state.Name == current.Name &&
+                     state.MaterialParameterCollections == current.MaterialParameterCollections;
         auto field = [&](const std::string& path) {
             if (step.Fields.size() < 16)
                 step.Fields.push_back(path.substr(0, 128));
         };
-        if (state.Environment != m_Current.Environment)
+        if (state.Environment != current.Environment)
             field("Environment");
-        if (!(state.PostProcess == m_Current.PostProcess))
+        if (!(state.PostProcess == current.PostProcess))
             field("PostProcess");
-        if (state.RootOrder != m_Current.RootOrder)
+        if (state.RootOrder != current.RootOrder)
             field("RootOrder");
         for (const auto& item : state.Entities)
         {
-            auto* old = m_Current.Find(item.ID);
+            auto* old = current.Find(item.ID);
             if (!old)
             {
                 field("Create " + item.Tag);
@@ -143,10 +223,12 @@ namespace Kans
         {
             step.Changes.clear();
             step.Expected.clear();
-            step.Before = std::move(m_Current);
+            step.Before = m_Baseline.unique() ? std::move(current) : current;
             step.After  = state;
         }
-        m_Current = std::move(state);
+        m_Baseline = std::make_shared<Baseline>();
+        m_Baseline->Current = std::move(state);
+        m_Baseline->CaptureOrder(scene);
         m_Version = step.AfterVersion;
         m_Undo.push_back(std::move(step));
         if (m_Undo.size() > Limit)
@@ -157,6 +239,10 @@ namespace Kans
 
     void SceneHistory::Refresh(Scene& scene, Step& step)
     {
+        auto& baseline = Writable();
+        auto& current = baseline.Current;
+        std::set<UUID> owners;
+        bool attachments = !baseline.AttachmentOrder.empty();
         for (auto& [id, item] : step.Expected)
         {
             auto entity = scene.GetEntityByUUID(id);
@@ -164,15 +250,33 @@ namespace Kans
                 item = CaptureEntity(scene, id);
             else
                 item.reset();
-            if (!m_TrackSnapshot || (entity && entity.HasComponent<PrefabOwnedComponent>()))
+            if (!m_TrackSnapshot)
                 continue;
-            if (item && m_Current.Find(id) && !m_Patches.count(id))
-                *const_cast<EntitySnapshot*>(m_Current.Find(id)) = *item;
+            if (entity && entity.HasComponent<PrefabOwnedComponent>())
+            {
+                do
+                    entity = scene.GetPrefabInstanceRoot(entity);
+                while (entity && entity.HasComponent<PrefabOwnedComponent>());
+                if (entity)
+                    owners.insert(entity.GetUUID());
+                continue;
+            }
+            attachments |= item && item->PrefabParent.has_value();
+            if (item && current.Find(id) && !baseline.Patches.count(id))
+                *const_cast<EntitySnapshot*>(current.Find(id)) = *item;
             else
-                m_Patches[id] = item;
+                baseline.Patches[id] = item;
         }
+        if (!owners.empty())
+            scene.CapturePrefabOverrides();
+        for (auto id : owners)
+            baseline.Patches[id] = CaptureEntity(scene, id);
         if (m_TrackSnapshot && step.Structural)
-            m_Current.RootOrder = scene.RootOrder();
+        {
+            current.RootOrder = scene.RootOrder();
+            if (attachments)
+                baseline.CaptureOrder(scene);
+        }
         if (step.Settings)
         {
             step.After.Environment.reset();
@@ -181,8 +285,8 @@ namespace Kans
             step.After.PostProcess = scene.GetPostProcessSettings();
             if (m_TrackSnapshot)
             {
-                m_Current.Environment = step.After.Environment;
-                m_Current.PostProcess = step.After.PostProcess;
+                current.Environment = step.After.Environment;
+                current.PostProcess = step.After.PostProcess;
             }
         }
     }
@@ -203,9 +307,12 @@ namespace Kans
         {
             step.After  = scene.Capture();
             step.Before = std::move(before);
-            m_Patches.clear();
+            m_Baseline = std::make_shared<Baseline>();
             if (m_TrackSnapshot)
-                m_Current = step.After;
+            {
+                m_Baseline->Current = step.After;
+                m_Baseline->CaptureOrder(scene);
+            }
         }
         else
         {
@@ -246,9 +353,12 @@ namespace Kans
                 return false;
             const auto& state = redo ? step.After : step.Before;
             scene.Restore(state);
-            m_Patches.clear();
+            m_Baseline = std::make_shared<Baseline>();
             if (m_TrackSnapshot)
-                m_Current = state;
+            {
+                m_Baseline->Current = state;
+                m_Baseline->CaptureOrder(scene);
+            }
         }
         else
         {

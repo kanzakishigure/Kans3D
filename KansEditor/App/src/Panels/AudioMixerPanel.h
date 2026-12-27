@@ -14,6 +14,7 @@
 
 namespace Kans
 {
+    class AssetDocuments;
     class EditorAssetImportService;
 
     // The Audio Mixer: one strip per bus of the edited .audiobus layout (name, parent, fader with
@@ -24,6 +25,9 @@ namespace Kans
     // Play mode stay after Play stops.
     class AudioMixerPanel
     {
+        friend class EditorLayer;
+        AssetDocuments* m_Sources = nullptr;
+
     public:
         // The editor's engine (may be null), the project's import service and .kproj (may be empty).
         void Bind(AudioEngine* engine, EditorAssetImportService* service, std::filesystem::path projectFile);

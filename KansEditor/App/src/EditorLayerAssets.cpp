@@ -40,6 +40,8 @@
 #include "UI/EditorIcons.h"
 #include "UI/Picker.h"
 #include "UI/PropertyGrid.h"
+#include "AutosaveSources.inl"
+#include "AutosaveRecovery.inl"
 
 namespace Kans
 {
@@ -102,6 +104,12 @@ namespace Kans
             return "Cannot open the project: " + error->Message;
         }
         auto project = std::move(std::get<std::unique_ptr<Project>>(opened));
+        if (m_Placements && !OffscreenSession::Current)
+        {
+            m_Autosave = CreateScope<Autosave>(config.RootDirectory);
+            m_Recovery = m_Autosave->BeginSession();
+            m_StartupRecovery = !m_Recovery.empty();
+        }
         // A fresh checkout can have the source and its kmeta before the first Product build.
         const auto layout = config.AudioBusLayout;
         if (layout.IsValid() && !project->GetRuntimeAssetRegistry()->Find(layout, EditorAssetTarget))
@@ -681,6 +689,13 @@ namespace Kans
 
     void EditorLayer::FileMoved(const std::filesystem::path& from, const std::filesystem::path& to)
     {
+        if (m_Autosave)
+            m_Autosave->FileMoved(from, to);
+        auto&                            drafts = m_AssetTools.Documents;
+        decltype(m_AssetTools.Documents) moved;
+        for (auto& [path, doc] : drafts)
+            moved.emplace(Browser::FollowMove(path, from, to).value_or(path), std::move(doc));
+        drafts = std::move(moved);
         for (auto* window : AssetEditors())
             window->FileMoved(from, to);
         const auto follow = [&](auto& panel) {
@@ -695,6 +710,7 @@ namespace Kans
         follow(m_MusicSetPanel);
         follow(m_PhysicsMaterialPanel);
         follow(m_RenderTexturePanel);
+        follow(m_ViewportPanel.GetClothPaint().Session());
         m_TimelinePanel.FileMoved(from, to);
         for (auto* path : {&m_Retarget.Path, &m_VolumePath, &m_ScenePath})
             if (const auto file = Browser::FollowMove(*path, from, to))
@@ -731,13 +747,38 @@ namespace Kans
         m_Retarget         = {};
         m_Retarget.Path    = path;
         m_Retarget.Profile = std::get<RetargetProfileData>(std::move(data));
-        m_SavedRetarget    = SerializeRetargetProfile(m_Retarget.Profile);
+        m_SavedRetarget    = m_Retarget.Profile;
         return true;
     }
 
     bool EditorLayer::IsRetargetDirty() const
     {
-        return !m_Retarget.Path.empty() && SerializeRetargetProfile(m_Retarget.Profile) != m_SavedRetarget;
+        if (m_Retarget.Path.empty())
+            return false;
+        if (!m_SavedRetarget)
+            return true;
+        const auto sameRig = [](const RetargetRig& a, const RetargetRig& b) {
+            return a.Skeleton == b.Skeleton && a.Root == b.Root && a.Pelvis == b.Pelvis &&
+                   std::equal(a.Chains.begin(),
+                              a.Chains.end(),
+                              b.Chains.begin(),
+                              b.Chains.end(),
+                              [](const RetargetChain& x, const RetargetChain& y) {
+                                  return x.Name == y.Name && x.Start == y.Start && x.End == y.End;
+                              });
+        };
+        const auto& a = m_Retarget.Profile;
+        const auto& b = *m_SavedRetarget;
+        return !sameRig(a.Source, b.Source) || !sameRig(a.Target, b.Target) || a.Joints != b.Joints ||
+               a.Pose != b.Pose || a.HeightRatio != b.HeightRatio || a.Scale != b.Scale ||
+               !std::equal(a.Maps.begin(),
+                           a.Maps.end(),
+                           b.Maps.begin(),
+                           b.Maps.end(),
+                           [](const ChainMapping& x, const ChainMapping& y) {
+                               return x.Source == y.Source && x.Target == y.Target && x.Mode == y.Mode &&
+                                      x.IK == y.IK && x.Blend == y.Blend;
+                           });
     }
 
     bool EditorLayer::SaveRetarget()
@@ -756,13 +797,13 @@ namespace Kans
             Record(*error);
             return false;
         }
-        if (auto error = WriteEditorSource(m_Retarget.Path, text))
+        if (auto error = SaveEditorSource(&m_AssetTools, m_Retarget.Path, text))
         {
             m_Retarget.Status = error->Message;
             Record(*error);
             return false;
         }
-        m_SavedRetarget = std::move(text);
+        m_SavedRetarget = m_Retarget.Profile;
         m_Retarget.Status = BuildSavedSource(m_AssetImports.get(), m_Retarget.Path);
         return true;
     }
@@ -826,6 +867,7 @@ namespace Kans
         }
         m_VolumeProfile = std::get<VolumeProfileData>(std::move(result));
         m_SavedVolume = m_VolumeProfile;
+        m_VolumeRecovered = false;
         m_VolumePath = file;
         m_VolumeStatus.clear();
         return true;
@@ -833,7 +875,7 @@ namespace Kans
 
     bool EditorLayer::IsVolumeDirty() const
     {
-        return !m_VolumePath.empty() && (m_VolumeProfile.Overrides != m_SavedVolume.Overrides ||
+        return !m_VolumePath.empty() && (m_VolumeRecovered || m_VolumeProfile.Overrides != m_SavedVolume.Overrides ||
                                          m_VolumeProfile.Unknown != m_SavedVolume.Unknown);
     }
 
@@ -847,7 +889,7 @@ namespace Kans
         }
         auto data = m_VolumeProfile;
         data.Validate();
-        if (auto error = WriteEditorSource(m_VolumePath, SerializeVolumeProfile(data)))
+        if (auto error = SaveEditorSource(&m_AssetTools, m_VolumePath, SerializeVolumeProfile(data)))
         {
             m_VolumeStatus = error->Message;
             Record(*error);
@@ -855,6 +897,7 @@ namespace Kans
         }
         m_VolumeProfile = std::move(data);
         m_SavedVolume = m_VolumeProfile;
+        m_VolumeRecovered = false;
         m_VolumeStatus = BuildSavedSource(m_AssetImports.get(), m_VolumePath);
         return true;
     }
@@ -1939,6 +1982,7 @@ namespace Kans
         m_ScenePath          = std::move(path);
         std::error_code timeError;
         m_SceneDiskTime = std::filesystem::last_write_time(m_ScenePath, timeError);
+        m_RecoveredScene = false;
         m_History.Reset(*m_ActiveScene);
         if (firstView)
         {
@@ -2127,12 +2171,24 @@ namespace Kans
         if (const auto* error = std::get_if<AssetError>(&resolved))
             return *error;
         auto fullPath = std::get<std::filesystem::path>(std::move(resolved));
+        if (m_RecoveredScene && SameEditorSource(m_ScenePath, fullPath))
+        {
+            std::error_code ec;
+            const auto      stamp = std::filesystem::last_write_time(fullPath, ec);
+            if (ec && ec != std::errc::no_such_file_or_directory)
+                return AssetError {AssetErrorCode::IoError, fullPath.u8string() + ". " + ec.message()};
+            if (!ec && stamp != m_SceneDiskTime)
+                return AssetError {AssetErrorCode::IoError, "Scene changed on disk. Open it again or use Save As."};
+        }
         auto saved    = SceneSerializer(m_ActiveScene).SerializeChecked(fullPath);
         if (const auto* error = std::get_if<AssetError>(&saved))
             return *error;
+        if (m_Autosave)
+            m_Autosave->SceneSaved(m_ScenePath);
         m_ScenePath = std::move(fullPath);
         std::error_code timeError;
         m_SceneDiskTime = std::filesystem::last_write_time(m_ScenePath, timeError);
+        m_RecoveredScene    = false;
         const auto sceneKey = EditorVisibilityStore::ProjectKey(m_ScenePath, KansFileSystem::GetProjectRoot());
         if (m_Viewport)
         {
@@ -2193,97 +2249,252 @@ namespace Kans
     std::vector<EditorLayer::DirtyDocument> EditorLayer::DirtyDocuments(const std::string& panel, bool closingPanel)
     {
         std::vector<DirtyDocument> documents;
-        const auto include = [&](const char* id) { return panel.empty() || panel == id; };
-        const auto reload = [](auto& editor) { return editor.Open(editor.GetFile(), true); };
-        const auto discard = [](auto& editor) { return editor.Discard(); };
-        const auto standalone = [&](const char* id, auto& editor, auto restore) {
-            if (!include(id) || !editor.IsDirty())
-                return;
-            const auto name = editor.GetFile().empty() ? "the new mixer layout" : editor.GetFile().filename().u8string();
-            documents.push_back({name, [this, &editor, id] {
-                if (editor.Save())
+        const auto                 include    = [&](const char* id) { return panel.empty() || panel == id; };
+        const auto                 reload     = [](auto& editor) { return editor.Open(editor.GetFile(), true); };
+        const auto                 discard    = [](auto& editor) { return editor.Discard(); };
+        const auto                 hideDraft  = [&](const std::filesystem::path& file) {
+            if (closingPanel && file == m_MaterialParameterCollectionPanel.GetFile())
+            {
+                const auto& drafts = m_MaterialParameterCollectionPanel.m_Documents;
+                auto        it     = drafts.find(file);
+                if (it != drafts.end() && it->second.Dirty() && !it->second.UserEdited)
                     return true;
-                m_Panels.Open(id);
-                Record(AssetError {AssetErrorCode::IoError, editor.GetStatus()});
-                return false;
-            }});
-            if (closingPanel)
-                documents.back().Discard = [this, &editor, restore] {
-                    if (restore(editor))
-                        return true;
-                    Record(AssetError {AssetErrorCode::IoError, editor.GetStatus()});
-                    return false;
+            }
+            const auto* doc = m_AssetTools.WorkingCopy(file, false);
+            return closingPanel && doc && doc->Dirty();
+        };
+        auto discardSource = [&](const std::filesystem::path& file, auto restore) {
+            if (closingPanel || m_AssetTools.WorkingCopy(file, false) ||
+                m_MaterialParameterCollectionPanel.m_Documents.count(file))
+                documents.back().Discard = [this, file, closingPanel, restore] {
+                    if (closingPanel && !restore())
+                        return false;
+                    if (auto* doc = m_AssetTools.WorkingCopy(file, false))
+                        doc->Reset({}, {});
+                    if (!closingPanel)
+                        if (auto& drafts = m_MaterialParameterCollectionPanel.m_Documents; drafts.count(file))
+                            drafts.at(file).Reset({}, {});
+                    return true;
                 };
         };
-        if (panel.empty())
-            for (const auto& file : m_MaterialEditor.UnsavedDrafts())
-                documents.push_back({file.u8string(), [this, file] {
-                    auto& draft = m_MaterialEditor.Open(file);
-                    if (draft.Save())
+        const auto standalone = [&](const char* id, auto& editor, auto restore, auto capture) {
+            if (!include(id) || !editor.IsDirty() || hideDraft(editor.GetFile()))
+                return;
+            const auto name =
+                editor.GetFile().empty() ? "the new mixer layout" : editor.GetFile().filename().u8string();
+            documents.push_back({[&editor, capture](AutosaveBatch& batch) { batch.push_back(capture(editor)); },
+                                 name,
+                                 [this, &editor, id] {
+                                     if (editor.Save())
+                                         return true;
+                                     m_Panels.Open(id);
+                                     Record(AssetError {AssetErrorCode::IoError, editor.GetStatus()});
+                                     return false;
+                                 }});
+            discardSource(editor.GetFile(), [this, &editor, restore] {
+                if (restore(editor))
+                    return true;
+                Record(AssetError {AssetErrorCode::IoError, editor.GetStatus()});
+                return false;
+            });
+        };
+        auto draft = [&](const std::filesystem::path& file, const char* kind, auto lookup) {
+            documents.emplace_back(
+                [file, kind, lookup](AutosaveBatch& batch) { batch.push_back(CopyText(file, kind, *lookup(file))); },
+                file.filename().u8string(),
+                [this, file, lookup] {
+                    auto* doc = lookup(file);
+                    if (!doc || !doc->Dirty())
                         return true;
-                    Record(AssetError {AssetErrorCode::IoError, draft.GetStatus()});
-                    return false;
-                }});
+                    if (m_AssetImports && m_AssetImports->IsReadOnly(file))
+                    {
+                        Record(AssetError {AssetErrorCode::InvalidArgument, "Plugin content is read-only."});
+                        return false;
+                    }
+                    if (auto error = doc->Save(file, doc->Current))
+                    {
+                        Record(*error);
+                        return false;
+                    }
+                    if (m_AssetImports)
+                        Record(StartSavedSource(*m_AssetImports, file));
+                    return true;
+                },
+                [file, lookup] {
+                    if (auto* doc = lookup(file))
+                        doc->Reset({}, {});
+                    return true;
+                });
+        };
         if (panel.empty())
+        {
+            for (const auto& file : m_MaterialEditor.UnsavedDrafts())
+                draft(
+                    file, "Material", [this](const auto& path) { return m_MaterialEditor.ToolDocument(path, false); });
             for (const auto& file : m_MaterialParameterCollectionPanel.UnsavedDrafts())
-                documents.push_back({file.u8string(), [this, file] {
-                                         auto& panel = m_MaterialParameterCollectionPanel;
-                                         if (panel.Open(file) && panel.Save())
-                                             return true;
-                                         Record(AssetError {AssetErrorCode::IoError, panel.GetStatus()});
-                                         return false;
-                                     }});
-        standalone(PanelID::PhysicsMaterial, m_PhysicsMaterialPanel, reload);
-        standalone(PanelID::RenderTexture, m_RenderTexturePanel, reload);
-        standalone(PanelID::MaterialParameterCollections, m_MaterialParameterCollectionPanel, reload);
-        standalone(PanelID::AudioMixer, m_AudioMixerPanel, discard);
-        standalone(PanelID::MusicSet, m_MusicSetPanel, reload);
-        standalone(PanelID::AudioAttenuation, m_AudioAttenuationPanel, reload);
-        standalone(PanelID::ActionMarkers, m_ActionMarkersPanel, reload);
-        standalone(PanelID::ProjectSettings, m_ProjectSettingsPanel, discard);
+                draft(file, "Parameter collection", [this](const auto& path) {
+                    return m_MaterialParameterCollectionPanel.ToolDocument(path, false);
+                });
+            for (const auto& [file, timeline] : m_TimelinePanel.m_ToolDocuments)
+                if (timeline.Dirty())
+                    draft(file, "Timeline draft", [this](const auto& path) {
+                        return m_TimelinePanel.ToolDocument(path, false);
+                    });
+        }
+        standalone(PanelID::PhysicsMaterial, m_PhysicsMaterialPanel, reload, [](const auto& item) {
+            return CopySource(item.GetFile(), "Physics material", item.GetValues(), [](const auto& data) {
+                return YAML::Dump(EncodePhysicsMaterialNode(data));
+            });
+        });
+        standalone(PanelID::RenderTexture, m_RenderTexturePanel, reload, [](const auto& item) {
+            return CopySource(item.GetFile(), "Render texture", item.GetValues(), SerializeRenderTexture);
+        });
+        standalone(
+            PanelID::MaterialParameterCollections, m_MaterialParameterCollectionPanel, reload, [](const auto& item) {
+                const auto& draft = item.m_Documents.at(item.GetFile());
+                if (draft.Dirty() && !ImGui::IsAnyItemActive())
+                    return CopyText(item.GetFile(), "Parameter collection", draft);
+                return CopySource(
+                    item.GetFile(), "Parameter collection", item.m_Data, SerializeMaterialParameterCollection);
+            });
+        standalone(PanelID::AudioMixer, m_AudioMixerPanel, discard, [](const auto& item) {
+            return CopySource(item.GetFile(), "Audio mixer", item.GetDocument().Get(), AudioMixerEditing::ToText);
+        });
+        standalone(PanelID::MusicSet, m_MusicSetPanel, reload, [](const auto& item) {
+            return CopySource(item.GetFile(), "Music set", item.GetDocument().Get(), SerializeMusicSet);
+        });
+        standalone(PanelID::AudioAttenuation, m_AudioAttenuationPanel, reload, [](const auto& item) {
+            return CopySource(item.GetFile(), "Audio attenuation", item.GetDocument().Get(), SerializeAudioAttenuation);
+        });
+        standalone(PanelID::ActionMarkers, m_ActionMarkersPanel, reload, [](const auto& item) {
+            return CopySource(item.GetFile(), "Action markers", item.GetDocument().Get(), ActionMarkerEditing::ToText);
+        });
+        standalone(PanelID::ProjectSettings, m_ProjectSettingsPanel, discard, [](const auto& item) {
+            return CopySource(item.GetFile(), "Project settings", item.Snapshot(), ProjectSourceText);
+        });
         if (include(PanelID::AssetImporter) && m_ProductImportPanel.IsDirty())
         {
-            documents.push_back({m_ProductImportPanel.SelectedFile().filename().u8string() + " import settings", [this] {
-                if (m_ProductImportPanel.Save())
-                    return true;
-                m_Panels.Open(PanelID::AssetImporter);
-                Record(AssetError {AssetErrorCode::IoError, m_ProductImportPanel.GetError()});
-                return false;
-            }});
+            documents.push_back({[this](AutosaveBatch& batch) {
+                                     batch.push_back(
+                                         CopySource(m_ProductImportPanel.SelectedFile(),
+                                                    "Import settings",
+                                                    m_ProductImportPanel.GetDraft().Settings(),
+                                                    [importer = m_ProductImportPanel.m_Importer,
+                                                     source = m_ProductImportPanel.m_Selected](const auto& value) {
+                                                        YAML::Node node;
+                                                        node["Source"] = source.ToString();
+                                                        node["Importer"] = importer;
+                                                        node["Settings"] = value;
+                                                        return YAML::Dump(node);
+                                                    }));
+                                 },
+                                 m_ProductImportPanel.SelectedFile().filename().u8string() + " import settings",
+                                 [this] {
+                                     if (m_ProductImportPanel.Save())
+                                         return true;
+                                     m_Panels.Open(PanelID::AssetImporter);
+                                     Record(AssetError {AssetErrorCode::IoError, m_ProductImportPanel.GetError()});
+                                     return false;
+                                 }});
             if (closingPanel)
                 documents.back().Discard = [this] {
                     m_ProductImportPanel.Discard();
                     return true;
                 };
         }
-        if (include(PanelID::VolumeProfile) && IsVolumeDirty())
+        if (include(PanelID::VolumeProfile) && IsVolumeDirty() && !hideDraft(m_VolumePath))
         {
-            documents.push_back({m_VolumePath.filename().u8string(), [this] { return SaveVolumeProfile(); }});
-            if (closingPanel)
-                documents.back().Discard = [this] { return LoadVolumeProfile(m_VolumePath); };
-        }
-        if (include(PanelID::Retarget) && IsRetargetDirty())
-        {
-            documents.push_back({m_Retarget.Path.filename().u8string(), [this] { return SaveRetarget(); }});
-            if (closingPanel)
-                documents.back().Discard = [this, path = m_Retarget.Path] { return LoadRetarget(path); };
-        }
-        if (include(PanelID::Timeline) && m_TimelinePanel.HasChanges())
-        {
-            documents.push_back({"the timeline",
-                                 [this] {
-                                     if (m_TimelinePanel.SaveChanges(true))
-                                         return true;
-                                     m_Panels.Open(PanelID::Timeline);
-                                     Record(AssetError {AssetErrorCode::IoError, m_TimelinePanel.GetStatus()});
-                                     return false;
+            documents.push_back({[this](AutosaveBatch& batch) {
+                                     batch.push_back(
+                                         CopySource(m_VolumePath, "Volume", m_VolumeProfile, SerializeVolumeProfile));
                                  },
-                                 [this] {
-                                     m_TimelinePanel.DiscardChanges();
-                                     if (!m_TimelinePanel.IsLoaded())
-                                         m_Panels.Close(PanelID::Timeline);
-                                     return true;
-                                 }});
+                                 m_VolumePath.filename().u8string(),
+                                 [this] { return SaveVolumeProfile(); }});
+            discardSource(m_VolumePath, [this] { return LoadVolumeProfile(m_VolumePath); });
+        }
+        if (include(PanelID::Retarget) && IsRetargetDirty() && !hideDraft(m_Retarget.Path))
+        {
+            documents.push_back({[this](AutosaveBatch& batch) {
+                                     batch.push_back(CopySource(
+                                         m_Retarget.Path, "Retarget", m_Retarget.Profile, SerializeRetargetProfile));
+                                 },
+                                 m_Retarget.Path.filename().u8string(),
+                                 [this] { return SaveRetarget(); }});
+            discardSource(m_Retarget.Path, [this, path = m_Retarget.Path] { return LoadRetarget(path); });
+        }
+        if (include(PanelID::Timeline))
+        {
+            auto& timeline = m_TimelinePanel;
+            auto  add      = [&](const std::filesystem::path&         file,
+                                 const TimelineData&                  data,
+                                 const TimelineAudioEditing::History& history,
+                                 size_t                               depth) {
+                if (closingPanel && history.Document.Dirty() && !history.Document.UserEdited && !history.HasPending())
+                    return;
+                documents.emplace_back(
+                    [file, &data, &history, depth](AutosaveBatch& batch) {
+                        if (history.HasPending() || !history.Document.Dirty())
+                            batch.push_back(CopySource(file, "Timeline", data, TimelineImporter::SerializeSource));
+                        else
+                            batch.push_back(CopyText(file, "Timeline", history.Document));
+                        batch.back().Depth = depth;
+                    },
+                    file.filename().u8string(),
+                    [this, file] {
+                        auto& panel = m_TimelinePanel;
+                        panel.StopPreview();
+                        bool saved = false;
+                        if (file == panel.m_File)
+                            saved = panel.SaveChanges(false);
+                        else
+                            for (auto& parent : panel.m_Parents)
+                                if (parent.File == file)
+                                {
+                                    saved = panel.Write(file, parent.Data, parent.ID, parent.Original);
+                                    if (saved)
+                                        parent.Dirty = false;
+                                    break;
+                                }
+                        if (!saved)
+                        {
+                            m_Panels.Open(PanelID::Timeline);
+                            Record(AssetError {AssetErrorCode::IoError, panel.GetStatus()});
+                        }
+                        return saved;
+                    },
+                    [this, file] {
+                        auto& panel = m_TimelinePanel;
+                        panel.StopPreview();
+                        if (file == panel.m_File)
+                            panel.Reload(false);
+                        for (auto& parent : panel.m_Parents)
+                            if (parent.File == file)
+                            {
+                                const auto& disk = parent.Original.Text;
+                                parent.Data = disk.empty() ? TimelineData {} : DecodeTimelineNode(YAML::Load(disk));
+                                parent.History.Reset(parent.Data, disk);
+                                parent.Dirty = false;
+                            }
+                        if (!panel.m_Dirty && std::none_of(panel.m_Parents.begin(),
+                                                           panel.m_Parents.end(),
+                                                           [](const auto& parent) { return parent.Dirty; }))
+                        {
+                            panel.DiscardChanges();
+                            if (!panel.IsLoaded())
+                                m_Panels.Close(PanelID::Timeline);
+                        }
+                        return true;
+                    });
+            };
+            size_t depth = timeline.m_Parents.size();
+            if (timeline.m_Dirty)
+                add(timeline.m_File, timeline.Data(), timeline.m_History, depth);
+            for (auto it = timeline.m_Parents.rbegin(); it != timeline.m_Parents.rend(); ++it)
+            {
+                --depth;
+                if (it->Dirty)
+                    add(it->File, it->Data, it->History, depth);
+            }
         }
         if (panel.empty())
             for (auto* window : AssetEditors())
@@ -2291,36 +2502,94 @@ namespace Kans
                     if (tab->IsDirty())
                     {
                         const auto file = tab->GetFile();
-                        documents.push_back({file.filename().u8string(), [this, window, file] {
-                            // Resolve again after the dialog. Tabs may have moved or closed in another host.
-                            auto* current = window->Find(file);
-                            if (current && current->Save())
-                                return true;
-                            window->Focus(file);
-                            Record(AssetError {AssetErrorCode::IoError, "Could not save " + file.filename().u8string()});
-                            return false;
-                        }});
+                        documents.push_back({[tab](AutosaveBatch& batch) { batch.push_back(tab->CaptureAutosave()); },
+                                             file.filename().u8string(),
+                                             [this, window, file] {
+                                                 // Resolve again after the dialog. Tabs may have moved or closed in
+                                                 // another host.
+                                                 auto* current = window->Find(file);
+                                                 if (current && current->Save())
+                                                     return true;
+                                                 window->Focus(file);
+                                                 Record(AssetError {AssetErrorCode::IoError,
+                                                                    "Could not save " + file.filename().u8string()});
+                                                 return false;
+                                             }});
                     }
         auto& paint = m_ViewportPanel.GetClothPaint();
         if (include(PanelID::Viewport) && paint.IsDirty())
-            documents.push_back({paint.Session().GetFile().filename().u8string(), [this, &paint] {
-                if (paint.Save())
-                    return true;
-                Record(AssetError {AssetErrorCode::IoError, paint.Status()});
-                return false;
-            }, [this, &paint] {
-                paint.Cancel(m_ActiveScene.get());
-                return true;
-            }});
+            documents.push_back({[&paint](AutosaveBatch& batch) {
+                                     batch.push_back(CopySource(paint.Session().GetFile(),
+                                                                "Cloth",
+                                                                paint.Session().GetData(),
+                                                                [entity = paint.Session().GetEntity(),
+                                                                 asset = paint.Session().GetAsset()](const auto& data) {
+                                                                    YAML::Node node;
+                                                                    node["Entity"] = uint64_t(entity);
+                                                                    node["Asset"]  = asset.ToString();
+                                                                    node["Data"]   = EncodeClothNode(data);
+                                                                    return YAML::Dump(node);
+                                                                }));
+                                 },
+                                 paint.Session().GetFile().filename().u8string(),
+                                 [this, &paint] {
+                                     if (paint.Save())
+                                         return true;
+                                     Record(AssetError {AssetErrorCode::IoError, paint.Status()});
+                                     return false;
+                                 },
+                                 [this, &paint] {
+                                     if (auto* doc = m_AssetTools.WorkingCopy(paint.Session().GetFile(), false))
+                                         doc->Reset({}, {});
+                                     paint.Cancel(m_ActiveScene.get());
+                                     return true;
+                                 }});
+        if (panel.empty())
+        {
+            // A typed editor owns its live gesture and its save callback. The tools mirror it by path.
+            std::set<std::filesystem::path> open {m_ActionMarkersPanel.GetFile(),
+                                                  m_AudioAttenuationPanel.GetFile(),
+                                                  m_AudioMixerPanel.GetFile(),
+                                                  m_MusicSetPanel.GetFile(),
+                                                  m_PhysicsMaterialPanel.GetFile(),
+                                                  m_RenderTexturePanel.GetFile(),
+                                                  m_Retarget.Path,
+                                                  m_VolumePath};
+            if (paint.IsActive())
+                open.insert(paint.Session().GetFile());
+            for (auto* window : AssetEditors())
+                for (auto* tab : window->FileDocuments<AssetEditorDocument>())
+                    open.insert(tab->GetFile());
+            for (const auto& [file, doc] : m_AssetTools.Documents)
+                if (doc.Dirty() && !open.count(file))
+                    draft(file, "Asset", [this](const auto& path) { return m_AssetTools.WorkingCopy(path, false); });
+        }
+        if (panel.empty() && m_History.IsModified())
+            documents.push_back({[this](AutosaveBatch& batch) {
+                                     batch.push_back({m_ScenePath, "Scene", [restore = m_History.EditedScene()] {
+                                                          auto scene = CreateRef<Scene>();
+                                                          restore(*scene);
+                                                          return AutosaveText(SceneSerializer(scene).EncodeChecked());
+                                                      }});
+                                 },
+                                 "Scene",
+                                 {}});
         return documents;
     }
 
-    void EditorLayer::ConfirmDocuments(std::string what, std::function<void()> action,
-                                       const std::string& panel, bool closingPanel)
+    void EditorLayer::ConfirmDocuments(std::string           what,
+                                       std::function<void()> action,
+                                       const std::string&    panel,
+                                       bool                  closingPanel)
     {
-        if (m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs())
+        if (!m_Recovery.empty() || m_Question || m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs())
             return Record(AssetError {AssetErrorCode::InvalidArgument, "Skipped " + what + ". A dialog is open."});
-        auto documents = DirtyDocuments(panel, closingPanel);
+        ConfirmListed(DirtyDocuments(panel, closingPanel), std::move(what), std::move(action));
+    }
+
+    void
+    EditorLayer::ConfirmListed(std::vector<DirtyDocument> documents, std::string what, std::function<void()> action)
+    {
         // Use the same save/discard/cancel continuation for each open document. Neither Cancel nor
         // a failed save advances to the next prompt.
         for (auto it = documents.rbegin(); it != documents.rend(); ++it)
@@ -2337,20 +2606,23 @@ namespace Kans
         // Play mode edits a copy; stopping restores the scene whose changes are at stake.
         if (m_Play.IsActive())
             StopPlay();
+        if (allDocuments)
+        {
+            CommitSceneEdits();
+            ConfirmDocuments(what, std::move(action), "");
+            return;
+        }
         auto next = [this, what, action = std::move(action)]() mutable {
             CommitSceneEdits();
             m_Unsaved.Request(m_History.IsModified(), what, std::move(action));
             m_UnsavedPromptRequested = m_Unsaved.Asking();
         };
-        if (allDocuments)
-            ConfirmDocuments(what, std::move(next), "");
-        else
-            ConfirmDocuments(
-                what,
-                [this, what, next = std::move(next)]() mutable {
-                    ConfirmDocuments(what, std::move(next), PanelID::Timeline);
-                },
-                PanelID::Viewport);
+        ConfirmDocuments(
+            what,
+            [this, what, next = std::move(next)]() mutable {
+                ConfirmDocuments(what, std::move(next), PanelID::Timeline);
+            },
+            PanelID::Viewport);
     }
 
     void EditorLayer::DrawUnsavedPrompt()
@@ -2439,6 +2711,7 @@ namespace Kans
             m_Unsaved.SavedAs();
         else if (m_Unsaved.WaitingForSaveAs() && !m_SceneFileDialog.IsOpen() && m_SceneDialog == SceneDialog::None)
             m_Unsaved.SaveCancelled();
+        DrawRecovery();
         DrawUnsavedPrompt();
     }
     void EditorLayer::OpenPhysicsMaterial(const std::filesystem::path& file)

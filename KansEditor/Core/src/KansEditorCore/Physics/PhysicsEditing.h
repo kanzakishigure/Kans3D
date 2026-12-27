@@ -14,6 +14,7 @@
 
 namespace Kans
 {
+    class AssetDocuments;
     class DebugDraw;
     class Scene;
 } // namespace Kans
@@ -133,7 +134,8 @@ namespace Kans::PhysicsEditing
 
     std::variant<PhysicsMaterialValues, AssetError> LoadPhysicsMaterialFile(const std::filesystem::path& file);
     std::optional<AssetError>                       SavePhysicsMaterialFile(const std::filesystem::path& file,
-                                                                            const PhysicsMaterialValues& values);
+                                                                            const PhysicsMaterialValues& values,
+                                                                            AssetDocuments*              sources = nullptr);
     // Writes "NewPhysicsMaterial.physmat" (numbered when taken) with default values; the file, or the error.
     std::variant<std::filesystem::path, AssetError> 
     CreatePhysicsMaterialFile(const std::filesystem::path& directory, const std::string& stem = "NewPhysicsMaterial");

@@ -12,6 +12,7 @@
 
 namespace Kans
 {
+    struct ProjectFile;
     class AudioEngine;
     class AssetManager;
 
@@ -19,6 +20,9 @@ namespace Kans
     // copy, and the editor's audio engine) and are written to the project file when the interaction ends.
     class ProjectSettingsPanel
     {
+        friend class EditorLayer;
+        std::optional<std::string> m_RecoveredDisk;
+        ProjectFile Snapshot() const;
     public:
         enum class Page
         {

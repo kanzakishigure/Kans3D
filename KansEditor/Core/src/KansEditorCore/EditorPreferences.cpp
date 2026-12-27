@@ -123,6 +123,7 @@ namespace Kans
     bool operator==(const EditorPreferences& a, const EditorPreferences& b)
     {
         return a.Mode == b.Mode && a.NewWindowResolution == b.NewWindowResolution && a.EditorTools == b.EditorTools &&
+               a.Autosave == b.Autosave && a.AutosaveMinutes == b.AutosaveMinutes && a.AutosaveCopies == b.AutosaveCopies &&
                a.AutoImportAssets == b.AutoImportAssets && a.AutoBuildScripts == b.AutoBuildScripts &&
                a.ScriptEditor == b.ScriptEditor && a.ScriptCommand == b.ScriptCommand &&
                a.CentreNewWindow == b.CentreNewWindow && a.NewWindowPosition == b.NewWindowPosition &&
@@ -182,6 +183,11 @@ namespace Kans
                 return;
             auto& p = m_Preferences;
             Read(root,"EditorTools",p.EditorTools);
+            Read(root, "Autosave", p.Autosave);
+            Read(root, "AutosaveMinutes", p.AutosaveMinutes);
+            Read(root, "AutosaveCopies", p.AutosaveCopies);
+            p.AutosaveMinutes = std::clamp(p.AutosaveMinutes, 1, 60);
+            p.AutosaveCopies = std::clamp(p.AutosaveCopies, 1, 50);
             Read(root,"AutoBuildScripts",p.AutoBuildScripts);
             Read(root, "AutoImportAssets", p.AutoImportAssets);
             Read(root,"ScriptEditor",p.ScriptEditor);
@@ -280,6 +286,9 @@ namespace Kans
             out.SetFloatPrecision(9); // Floats read back bit-exact.
             out << YAML::BeginMap << YAML::Key << "Version" << YAML::Value << Version;
             out << YAML::Key << "EditorTools" << YAML::Value << p.EditorTools;
+            out << YAML::Key << "Autosave" << YAML::Value << p.Autosave;
+            out << YAML::Key << "AutosaveMinutes" << YAML::Value << p.AutosaveMinutes;
+            out << YAML::Key << "AutosaveCopies" << YAML::Value << p.AutosaveCopies;
             out << YAML::Key << "AutoBuildScripts" << YAML::Value << p.AutoBuildScripts;
             out << YAML::Key << "AutoImportAssets" << YAML::Value << p.AutoImportAssets;
             out << YAML::Key << "ScriptEditor" << YAML::Value << p.ScriptEditor;

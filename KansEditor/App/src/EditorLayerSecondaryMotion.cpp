@@ -185,6 +185,7 @@ namespace Kans
             if (!FinishClothPaint())
                 return;
             m_ViewportPanel.GetClothPaint().Begin(target, asset, std::get<ClothData>(std::move(loaded)), file);
+            ShowSourceDraft(file);
             m_HierarchyPanel.SetSelected(target);
         }, PanelID::Viewport);
     }
