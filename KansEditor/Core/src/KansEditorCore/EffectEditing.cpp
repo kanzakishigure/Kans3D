@@ -198,6 +198,15 @@ namespace Kans::SourceEditing
 
         void Preview(const Access& access, const std::string& op, const J& args, const J& model, J& result)
         {
+            auto validTime = [](double time) {
+                Check(std::isfinite(time) && time >= 0 && time <= 60,
+                      "Choose a time from 0 to 60 seconds for an effect preview");
+            };
+            if (op == "capture")
+                for (double time : args.value("times", std::vector<double> {1}))
+                    validTime(time);
+            else
+                validTime(args.value("duration", 1.));
             auto                system = Vfx::DecodeSystem(YAML::Load(model.dump()));
             VfxPreview::Session preview;
             const auto&         library = VfxModuleEditing::BuiltinLibrary();
@@ -228,10 +237,6 @@ namespace Kans::SourceEditing
                 throw std::invalid_argument(preview.OutdatedReason());
             preview.Pause();
             result["seed"] = system.Seed;
-            auto validTime = [&](double time) {
-                Check(std::isfinite(time) && time >= 0 && time / preview.FixedStep() < double(UINT64_MAX),
-                      "Choose a finite time in seconds");
-            };
             if (op == "capture")
             {
                 auto* assets = access.Tools.Assets ? access.Tools.Assets() : nullptr;
@@ -254,7 +259,6 @@ namespace Kans::SourceEditing
                 std::vector<J> requests;
                 for (double time : times)
                 {
-                    validTime(time);
                     auto output = file;
                     if (times.size() > 1)
                         output = file.parent_path() /
@@ -290,7 +294,6 @@ namespace Kans::SourceEditing
             }
             Check(op == "explain", "Use explain or capture for an effect");
             const auto duration = args.value("duration", 1.);
-            validTime(duration);
             Check(duration > 0, "Choose a positive duration");
             const auto frames = std::max(uint64_t(1), uint64_t(std::round(duration / preview.FixedStep())));
             using Clock       = std::chrono::steady_clock;

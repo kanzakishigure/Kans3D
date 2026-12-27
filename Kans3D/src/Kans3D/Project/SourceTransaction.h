@@ -26,27 +26,16 @@ namespace Kans
         Action,
         Retarget,
         Volume,
-        RenderTexture
+        RenderTexture,
+        UI,
+        UIStyle,
+        Strings
     };
-    inline constexpr const char* SourceExtensions[] = {".material",
-                                                       ".matparams",
-                                                       ".animcontroller",
-                                                       ".timeline",
-                                                       ".vfxsystem",
-                                                       ".vfxemitter",
-                                                       ".vfxmodule",
-                                                       ".audioevent",
-                                                       ".audiobus",
-                                                       ".audioattenuation",
-                                                       ".musicset",
-                                                       ".physmat",
-                                                       ".ragdoll",
-                                                       ".cloth",
-                                                       ".expression",
-                                                       ".action",
-                                                       ".retarget",
-                                                       ".volume",
-                                                       ".rendertexture"};
+    inline constexpr const char* SourceExtensions[] = {
+        ".material",      ".matparams",  ".animcontroller", ".timeline",         ".vfxsystem", ".vfxemitter",
+        ".vfxmodule",     ".audioevent", ".audiobus",       ".audioattenuation", ".musicset",  ".physmat",
+        ".ragdoll",       ".cloth",      ".expression",     ".action",           ".retarget",  ".volume",
+        ".rendertexture", ".kui",        ".kuistyle",       ".kstrings"};
 
     struct SourceChange
     {

@@ -97,6 +97,14 @@ namespace Kans
         // made it ends (one drag, one slider edit); the view (resolution, background, preview state, zoom) is not.
         const std::filesystem::path& GetFile() const override { return m_File; }
         void SetFile(const std::filesystem::path& file) override { m_File = file; }
+        std::function<void()>        OnToolClose;
+        void                         Closed() override
+        {
+            if (OnToolClose)
+                OnToolClose();
+        }
+        std::string                  ToolSnapshot() const;
+        void                         ApplyToolSnapshot(const std::string& text, bool saved);
         bool                         IsDirty() const override { return m_Dirty; }
         bool                         Save() override;
         void                         Revert() override;
@@ -254,6 +262,7 @@ namespace Kans
         bool                   m_SavePart = false;
         AssetID                m_Placing;
         void                   DrawDetails();
+        void                   KeyWidget(uint64_t id, const std::string& property, glm::vec4 value);
         void                   DrawAnimations();
         bool                   AnimationChoice(const char* label, std::string& name);
         UIAnimation*           SelectedAnimation();

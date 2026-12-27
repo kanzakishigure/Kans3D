@@ -18,6 +18,8 @@
 #include "KansEditorCore/SceneOperations.h"
 #include "KansEditorCore/SceneQueries.h"
 #include "KansEditorCore/SourceEditing.h"
+#include "Panels/StringTableDocument.h"
+#include "Panels/UIStyleDocument.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 
@@ -306,7 +308,37 @@ namespace Kans
                 [&](const auto& data) { return SourceEditing::Checked(write(data)); },
                 [&](const std::string& text) { return SourceEditing::Checked(parse(text)); });
         };
-        if (ext == ".audioevent")
+        auto ui = [&](auto* panel) {
+            if (!panel)
+                return;
+            panel->OnToolClose = [this, file] {
+                if (auto* copy = m_AssetTools.WorkingCopy(file, false))
+                    copy->Reset({}, {});
+            };
+            auto current = panel->ToolSnapshot();
+            if (refresh == "open" && current == draft->Current)
+                return;
+            sync(
+                panel->IsDirty(),
+                [&] { return current; },
+                [&](const AssetDocument& source) {
+                    if (current != source.Current)
+                    {
+                        if (refresh == "undo")
+                            panel->Undo();
+                        else if (refresh == "redo")
+                            panel->Redo();
+                    }
+                    panel->ApplyToolSnapshot(source.Current, !source.Dirty());
+                });
+        };
+        if (ext == ".kui")
+            ui(m_UIDesigner.Find(file));
+        else if (ext == ".kuistyle")
+            ui(static_cast<UIStyleDocument*>(m_UIDesigner.Styles().Find(file)));
+        else if (ext == ".kstrings")
+            ui(static_cast<StringTableDocument*>(m_UIDesigner.Tables().Find(file)));
+        else if (ext == ".audioevent")
         {
             auto* event = editing ? m_AudioEvents.OpenInBackground(file) : m_AudioEvents.Find(file);
             if (event && event->IsReordering())
@@ -535,7 +567,7 @@ namespace Kans
                                       std::any_of(args.at("steps").begin(), args.at("steps").end(), [](const J& step) {
                                           return step.is_object() && step.value("op", "") == "place";
                                       }));
-                const bool assetEdit = AssetDocuments::Handles(op, args);
+                const bool assetEdit = AssetDocuments::Handles(op, args) || SceneOperations::IsUIFile(op);
                 if (m_AssetImports && (placesModel || assetEdit || op == "assets_import" || op == "assets_list"))
                 {
                     auto snapshot = m_AssetImports->GetSnapshot();
@@ -774,8 +806,21 @@ namespace Kans
                             else if (auto* panel = m_MaterialEditor.Find(file))
                                 panel->ApplySnapshot();
                         };
-                        result = documents.Call(
-                            m_AssetImports->GetConfig().AssetDirectory, &scene, op, args, m_Play.IsActive());
+                        if (SceneOperations::IsUIFile(op))
+                        {
+                            if (!read && m_Play.IsActive())
+                                throw std::invalid_argument("Stop Play before editing UI");
+                            result = SceneOperations::UIFile(
+                                m_AssetImports->GetConfig().AssetDirectory, op, args, m_Assets.get(), {}, &documents);
+                            if (result.value("changed", false))
+                                result["saved"] =
+                                    J::array({fs::u8path(result.at("file").get<std::string>())
+                                                  .lexically_relative(m_AssetImports->GetConfig().AssetDirectory)
+                                                  .generic_u8string()});
+                        }
+                        else
+                            result = documents.Call(
+                                m_AssetImports->GetConfig().AssetDirectory, &scene, op, args, m_Play.IsActive());
                         if (op == "save" || op == "create" || result.contains("saved"))
                         {
                             *user.Pending = result;
@@ -986,29 +1031,6 @@ namespace Kans
                         return result;
                     row.Label = op == "watch" ? "Recorded " + std::to_string(result.at("rows").size()) + " samples" :
                                 result.at("timeout") == true ? "Wait timed out" : "Wait condition met";
-                }
-                else if (op.rfind("strings_", 0) == 0 || op == "ui_validate" || op == "ui_new" ||
-                         op == "ui_visual_get" || op == "ui_visual_set" || op == "ui_animations" ||
-                         op == "ui_animation_sample" || op == "ui_animation_set")
-                {
-                    if ((m_Play.IsActive() && op != "ui_validate" && op != "strings_get" && op != "strings_check" &&
-                         op != "strings_missing" && op != "ui_visual_get" && op != "ui_animations" &&
-                         op != "ui_animation_sample") ||
-                        !m_AssetImports)
-                        throw std::runtime_error("Open a project and stop Play before editing UI");
-                    AssetEditorDocument* document = nullptr;
-                    result                        = SceneOperations::UIFile(m_AssetImports->GetConfig().AssetDirectory,
-                                                     op,
-                                                     args,
-                                                     m_Assets.get(),
-                                                     [&](const std::filesystem::path& file) {
-                                                         document = file.extension() == ".kstrings" ?
-                                                                                               m_UIDesigner.Tables().Find(file) :
-                                                                                               m_UIDesigner.Find(file);
-                                                         return document && document->IsDirty();
-                                                     });
-                    if (document && result.at("changed") == true)
-                        document->Revert();
                 }
                 else if (op == "script_new")
                 {

@@ -31,6 +31,7 @@ namespace Kans
             std::string                        Key, Locale;
             std::optional<std::string>         Before, After;
             std::map<std::string, std::string> Column;
+            std::shared_ptr<const StringTable> Previous, Replacement;
         };
         std::vector<Change>   m_History;
         size_t                m_Index = 0;
@@ -40,6 +41,13 @@ namespace Kans
         void Apply(const Change& change, bool forward)
         {
             m_FilterDirty     = true;
+            if (change.Replacement)
+            {
+                m_Data = forward ? *change.Replacement : *change.Previous;
+                if (!m_Data.Entries.count(m_Key))
+                    m_Key = m_Data.Entries.empty() ? "" : m_Data.Entries.begin()->first;
+                return;
+            }
             const auto& value = forward ? change.After : change.Before;
             if (!change.Key.empty() && change.Locale.empty())
             {
@@ -99,6 +107,31 @@ namespace Kans
         }
 
     public:
+        std::string ToolSnapshot() const
+        {
+            if (m_Edit && ImGui::GetCurrentContext() && ImGui::GetActiveID() == m_Edit)
+                throw std::invalid_argument("Finish editing the translation first");
+            auto text = SerializeStringTable(m_Data);
+            if (auto* error = std::get_if<AssetError>(&text))
+                throw std::invalid_argument(error->Message);
+            return std::get<std::string>(text);
+        }
+        void ApplyToolSnapshot(const std::string& text, bool saved)
+        {
+            if (text != ToolSnapshot())
+            {
+                auto table = ParseStringTable(reinterpret_cast<const std::byte*>(text.data()), text.size());
+                if (auto* error = std::get_if<AssetError>(&table))
+                    throw std::invalid_argument(error->Message);
+                Change change;
+                change.Previous    = std::make_shared<StringTable>(m_Data);
+                change.Replacement = std::make_shared<StringTable>(std::get<StringTable>(std::move(table)));
+                Record(std::move(change));
+            }
+            if (saved)
+                m_Saved = m_Index;
+            Publish();
+        }
         EditorAssetImportService* Service = nullptr;
         explicit StringTableDocument(std::filesystem::path path) : m_File(std::move(path)) {}
         void BindID(const std::vector<EditorAssetChoice>& choices)
@@ -108,14 +141,20 @@ namespace Kans
                 {
                     if (m_ID != choice.ID)
                     {
-                        Closed();
+                        PublishStringTableEdit(m_ID, {});
                         m_ID = choice.ID;
                         Publish();
                     }
                     return;
                 }
         }
-        void                         Closed() override { PublishStringTableEdit(m_ID, {}); }
+        void Closed() override
+        {
+            PublishStringTableEdit(m_ID, {});
+            if (OnToolClose)
+                OnToolClose();
+        }
+        std::function<void()>        OnToolClose;
         const std::filesystem::path& GetFile() const override { return m_File; }
         void                         SetFile(const std::filesystem::path& file) override { m_File = file; }
         bool                         IsDirty() const override { return m_Saved != m_Index; }

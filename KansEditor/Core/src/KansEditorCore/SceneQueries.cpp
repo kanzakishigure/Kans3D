@@ -1,6 +1,12 @@
 #include "SceneQueries.h"
+#include "Kans3D/Renderer/UIPreviewRenderer.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
+#include "Kans3D/UI/StringTable.h"
+#include "Kans3D/UI/UIInstance.h"
+#include "AssetFields.h"
+#include "SourceEditing.h"
 #include "TimelineEditing.h"
+#include "UI/StyleExample.h"
 
 #include <stb_image.h>
 #include <cmath>
@@ -343,14 +349,17 @@ namespace Kans::SceneQueries
         }
     }
 
-    Json
-    WritePng(RH::Device& device, const ViewTarget& target, glm::uvec2 size, const fs::path& file, const Json& arguments)
+    Json WritePng(RH::Device&                    device,
+                  const RH::Handle<RH::Texture>& texture,
+                  glm::uvec2                     size,
+                  const fs::path&                file,
+                  const Json&                    arguments)
     {
         const size_t stride = size_t(size.x) * 4;
         const auto   bytes  = stride * size.y;
         auto         buffer = device.CreateBuffer({bytes, RH::BufferUsage::CopyDestination, RH::MemoryUsage::Readback});
         auto         commands = device.CreateCommandList();
-        commands->CopyTextureToBuffer(target.GetColors().at(0), {}, buffer);
+        commands->CopyTextureToBuffer(texture, {}, buffer);
         device.Submit(commands);
         device.WaitIdle();
         auto pixels = buffer->Read(0, bytes);
@@ -414,7 +423,7 @@ namespace Kans::SceneQueries
         auto                    image = preview.RenderImage(material, shader, options);
         if (!image.Target || !image.Complete)
             throw std::runtime_error("Material preview incomplete. Check the shader and texture imports");
-        WritePng(*renderer->GetDevice(), preview.GetViewTarget(), options.Size, file, Json::object());
+        WritePng(*renderer->GetDevice(), preview.GetViewTarget().GetColors().at(0), options.Size, file, Json::object());
         return {{"path", file.generic_u8string()}, {"shape", shape}, {"size", size}};
     }
 
@@ -622,7 +631,7 @@ namespace Kans::SceneQueries
                     timelines.push_back({{"entity", EntityID(entity)}, {"seconds", timeline->Time()}});
         }
         const auto file     = fs::absolute(fs::u8path(arguments["out"].get<std::string>())).lexically_normal();
-        auto       stats    = WritePng(*device, *target, size, file, arguments);
+        auto       stats    = WritePng(*device, target->GetColors().at(0), size, file, arguments);
         const auto position = view.Scene.sceneCamera.Position;
         Json       answer   = {{"path", file.generic_u8string()},
                                {"time", arguments.value("snapshotTime", time)},
@@ -641,3 +650,150 @@ namespace Kans::SceneQueries
         return answer;
     }
 } // namespace Kans::SceneQueries
+
+namespace Kans::SourceEditing
+{
+    namespace
+    {
+        void InspectLayout(const std::vector<UIRuntimeWidget>& nodes, glm::vec2 size, float scale, J& result)
+        {
+            std::vector<const UIRuntimeWidget*> visible;
+            for (const auto& node : nodes)
+            {
+                if (!node.Visible)
+                    continue;
+                const auto box = node.Bounds;
+                if (box.x < -.01f || box.y < -.01f || box.z > size.x + .01f || box.w > size.y + .01f)
+                    result["outside"].push_back(node.Path);
+                if (node.Data.Type == UIWidgetType::Text || node.Data.Type == UIWidgetType::InputField)
+                {
+                    auto bounds  = node.Text.Bounds;
+                    auto request = node.TextRequest(node.Size, scale);
+                    if (request.Overflow == TextOverflow::Ellipsis)
+                    {
+                        request.Overflow = TextOverflow::Overflow;
+                        request.Font     = node.Font;
+                        bounds           = Layout(request).Bounds;
+                    }
+                    if (bounds.x < -.01f || bounds.y < -.01f || bounds.z > node.Size.x + .01f ||
+                        bounds.w > node.Size.y + .01f)
+                        result["overflow"].push_back(node.Path);
+                }
+                visible.push_back(&node);
+                InspectLayout(node.Children, size, scale, result);
+            }
+            // Compare siblings, excluding intentional containment of a label in its control.
+            std::sort(
+                visible.begin(), visible.end(), [](const auto* a, const auto* b) { return a->Bounds.y < b->Bounds.y; });
+            for (size_t i = 0; i < visible.size(); ++i)
+            {
+                const auto& a = *visible[i];
+                for (size_t j = i + 1; j < visible.size() && visible[j]->Bounds.y < a.Bounds.w; ++j)
+                {
+                    const auto& b      = *visible[j];
+                    const auto  left   = std::max({a.Bounds.x, b.Bounds.x, a.Clip.x, b.Clip.x});
+                    const auto  top    = std::max({a.Bounds.y, b.Bounds.y, a.Clip.y, b.Clip.y});
+                    const auto  right  = std::min({a.Bounds.z, b.Bounds.z, a.Clip.z, b.Clip.z});
+                    const auto  bottom = std::min({a.Bounds.w, b.Bounds.w, a.Clip.w, b.Clip.w});
+                    if (right - left > .01f && bottom - top > .01f)
+                        result["overlaps"].push_back({a.Path, b.Path});
+                }
+            }
+        }
+    } // namespace
+
+    void PreviewUI(const Access& access, const std::string& op, const J& args, const J& model, J& result)
+    {
+        using AssetFields::Check;
+        Check(op == "capture", "Use capture for a UI preview");
+        const bool style = access.File.extension() == ".kuistyle";
+        const auto size  = args.value("size", style ? "160x68" : "1920x1080");
+        Check(std::regex_match(size, std::regex("[1-9][0-9]{0,3}x[1-9][0-9]{0,3}")) && std::stoul(size) <= 4096 &&
+                  std::stoul(size.substr(size.find('x') + 1)) <= 4096,
+              "Choose a UI preview size from 1x1 to 4096x4096");
+        UIPreviewOptions options;
+        options.Size = {std::stoul(size), std::stoul(size.substr(size.find('x') + 1))};
+        auto file    = std::filesystem::absolute(std::filesystem::u8path(args.value("out", "ui.png")));
+        SceneQueries::CheckPictureFiles({{{"out", file.generic_u8string()}}}, access.File);
+        auto* assets = access.Tools.Assets ? access.Tools.Assets() : nullptr;
+        Check(assets && access.Tools.PreviewDevice, "Open the project before capturing UI");
+        const auto                            text = model.dump();
+        std::shared_ptr<UIInstance>           screen;
+        std::map<AssetID, Ref<const UIAsset>> nested;
+        auto                                  resolve = [&](AssetID id) {
+            auto& item = nested[id];
+            if (!item)
+                item = Checked(assets->Load<UIAsset>(id));
+            return item;
+        };
+        if (style)
+        {
+            auto type = UIWidgetType::Button;
+            if (model.contains("WidgetTypes") && !model.at("WidgetTypes").empty())
+                for (int i = 0; i <= int(UIWidgetType::Tabs); ++i)
+                    if (model.at("WidgetTypes").front() == UITypeName(UIWidgetType(i)))
+                        type = UIWidgetType(i);
+            screen             = StyleExample(type, YAML::Load(text));
+            options.LayoutSize = glm::uvec2(160, 68);
+        }
+        else
+        {
+            auto data = Checked(ParseUISource(reinterpret_cast<const std::byte*>(text.data()), text.size()));
+            screen    = std::make_shared<UIInstance>(CreateRef<UIAsset>(data), resolve);
+            screen->SetStyles([assets](AssetID id) { return Checked(assets->Load<UIStyle>(id)); }, *ProjectUIStyles());
+            for (const auto& [id, type] : UIDependencies(data, [&](AssetID id) { return &resolve(id)->GetData(); }))
+                if (type == AssetType::StringTable)
+                    Checked(assets->Load<StringTableAsset>(id));
+        }
+        screen->SetTableAssets(assets);
+        const auto locale = args.value("locale", "");
+        if (!locale.empty())
+            screen->SetPreviewLocale(locale);
+        Checked(screen->Refresh());
+        if (args.contains("state") || args.contains("widget"))
+        {
+            static const std::map<std::string, UIVisualState> states {{"Normal", UIVisualState::Normal},
+                                                                      {"Hovered", UIVisualState::Hover},
+                                                                      {"Pressed", UIVisualState::Pressed},
+                                                                      {"Selected", UIVisualState::Selected},
+                                                                      {"Disabled", UIVisualState::Disabled}};
+            const auto                                        state  = args.value("state", "Normal");
+            const auto                                        widget = args.value("widget", style ? "Example" : "");
+            Check(screen->Find(widget) && states.count(state),
+                  "Choose a widget path and Normal, Hovered, Pressed, Selected or Disabled");
+            options.StateOverride = UIStateOverride {widget, states.at(state)};
+        }
+        auto         animation = args.value("animation", screen->Data()->OnOpen);
+        const double seconds   = args.value("seconds", 0.);
+        Check(std::isfinite(seconds) && seconds >= 0 && seconds <= 3600,
+              "Choose a UI animation time from 0 to 3600 seconds");
+        options.Time = float(seconds);
+        if (!animation.empty() && (args.contains("animation") || args.contains("seconds")))
+        {
+            Check(screen->PlayAnimation(animation), "Unknown animation " + animation);
+            screen->AdvanceAnimations(seconds);
+        }
+        auto              renderer = Renderer::Acquire(access.Tools.PreviewDevice());
+        auto              cache    = renderer->AcquireAssetCache(*assets);
+        UIPreviewRenderer preview(renderer, cache);
+        auto              image = preview.Render(screen, options);
+        if (!image.Complete)
+        {
+            FontSystem::Default().Rasterize(SIZE_MAX);
+            image = preview.Render(screen, options);
+        }
+        Check(image.Complete && image.Texture && preview.Snapshot(),
+              "UI preview incomplete. Check fonts and referenced assets");
+        result = {{"path", file.generic_u8string()},
+                  {"size", size},
+                  {"locale", locale},
+                  {"outside", J::array()},
+                  {"overlaps", J::array()},
+                  {"overflow", J::array()}};
+        InspectLayout(preview.Snapshot()->Widgets(),
+                      glm::vec2(options.LayoutSize.value_or(image.Size)),
+                      preview.Snapshot()->PixelScale(),
+                      result);
+        SceneQueries::WritePng(*renderer->GetDevice(), image.Texture, image.Size, file, J::object());
+    }
+} // namespace Kans::SourceEditing

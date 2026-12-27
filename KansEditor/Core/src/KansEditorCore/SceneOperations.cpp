@@ -42,6 +42,7 @@
 #include "Physics/PhysicsEditing.h"
 #include "SceneFieldTypes.h"
 #include "ScriptTools.h"
+#include "SourceEditing.h"
 #include "TimelineEditing.h"
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -2668,20 +2669,6 @@ namespace Kans
             return result;
         }
 
-        void StoreSource(const fs::path& file, const std::string& source)
-        {
-            auto temporary = file;
-            temporary += "." + SourceAssetID::Generate().ToString() + ".tmp";
-            const auto* bytes   = reinterpret_cast<const std::byte*>(source.data());
-            auto        written = WriteProductFile(temporary, {bytes, bytes + source.size()});
-            if (!std::holds_alternative<AssetError>(written))
-                written = ReplaceProductCatalog(temporary, file);
-            if (const auto* error = std::get_if<AssetError>(&written))
-            {
-                fs::remove(temporary);
-                throw std::runtime_error(error->Message);
-            }
-        }
         void CheckAnimationMaterials(const UIData& data, const std::string& name, AssetManager* assets)
         {
             LookProducts products {assets, {}, {}};
@@ -2736,15 +2723,15 @@ namespace Kans
             }
         }
 
-        J AnimationFile(const fs::path&               file,
-                        const std::string&            op,
-                        const J&                      args,
-                        UIData&                       data,
-                        const std::vector<std::byte>& bytes,
-                        AssetManager*                 assets)
+        J AnimationFile(const fs::path&                                       file,
+                        const std::string&                                    op,
+                        const J&                                              args,
+                        UIData&                                               data,
+                        std::string                                           revision,
+                        const std::function<std::string(const std::string&)>& save,
+                        AssetManager*                                         assets)
         {
             const bool  edit     = op == "ui_animation_set";
-            std::string revision = ComputeContentDigest(bytes);
             bool        changed  = false;
             if (edit)
             {
@@ -2818,11 +2805,7 @@ namespace Kans
                 const auto source = CheckedUI(SerializeUISource(data));
                 changed           = source != before;
                 if (changed)
-                {
-                    const auto* start = reinterpret_cast<const std::byte*>(source.data());
-                    revision          = ComputeContentDigest({start, start + source.size()});
-                    StoreSource(file, source);
-                }
+                    revision = save(source);
             }
             J result = {{"file", file.generic_u8string()}, {"changed", changed}, {"revision", revision}};
             if (op == "ui_animation_sample")
@@ -2893,14 +2876,229 @@ namespace Kans
         }
     } // namespace
 
+    static J CheckScreen(const UIData& data, AssetManager* assets, const J& args)
+    {
+        UIInstance expanded(CreateRef<UIAsset>(data), [assets](AssetID id) { return UIProduct<UIAsset>(assets, id); });
+        CheckedUI(expanded.Refresh());
+        J      errors = J::array(), missing = J::array(), dependencies = J::array();
+        size_t count = 0;
+        std::map<AssetID, Ref<const StringTableAsset>> tables;
+        std::map<AssetID, Ref<const UIAsset>>          sources;
+        for (const auto& [id, type] : UIDependencies(data, [&](AssetID child) {
+                 auto& asset = sources[child];
+                 if (!asset)
+                     asset = UIProduct<UIAsset>(assets, child);
+                 return &asset->GetData();
+             }))
+            dependencies.push_back(id.ToString());
+        auto visit = [&](auto&& self, const std::vector<UIRuntimeWidget>& nodes, AssetID parent) -> void {
+            for (const auto& node : nodes)
+            {
+                ++count;
+                auto id = AssetID::FromString(UIProperty<std::string>(node.Data, "StringTable", ""));
+                if (!id.IsValid())
+                    id = parent;
+                auto checkKey = [&](const std::string& key, const std::string& fallback) {
+                    if (key.empty() || (!id.IsValid() && !fallback.empty()))
+                        return;
+                    if (id.IsValid() && !tables.count(id))
+                        tables[id] = UIProduct<StringTableAsset>(assets, id);
+                    if (!tables[id] || !tables[id]->Data.Entries.count(key))
+                    {
+                        missing.push_back(key);
+                        errors.push_back(node.Path + ": unknown key " + key);
+                    }
+                };
+                checkKey(UIProperty<std::string>(node.Data, "TooltipKey", ""),
+                         UIProperty<std::string>(node.Data, "Tooltip", ""));
+                checkKey(UIProperty<std::string>(node.Data, "TabKey", ""),
+                         UIProperty<std::string>(node.Data, "TabTitle", ""));
+                if (const YAML::Node items = node.Data.Properties["Items"])
+                    for (const YAML::Node item : items)
+                        if (item.IsMap())
+                            checkKey(item["TextKey"].as<std::string>(""), item["Text"].as<std::string>(""));
+                if (node.Data.Type == UIWidgetType::Text)
+                {
+                    auto key   = UIProperty<std::string>(node.Data, "TextKey", "");
+                    bool rich  = UIProperty<bool>(node.Data, "RichText", false);
+                    auto check = [&](const std::string& value, const std::string& field) {
+                        if (rich && !ParseRichText(value))
+                            errors.push_back(node.Path + " " + field + ": invalid markup");
+                    };
+                    check(UIProperty<std::string>(node.Data, "Text", ""), "Text");
+                    if (!key.empty())
+                    {
+                        if (id.IsValid() && !tables.count(id))
+                            tables[id] = UIProduct<StringTableAsset>(assets, id);
+                        auto table = tables[id];
+                        if (!table || !table->Data.Entries.count(key))
+                        {
+                            missing.push_back(key);
+                            errors.push_back(node.Path + " TextKey: unknown key " + key);
+                        }
+                        else if (args.contains("locale"))
+                            check(table->Data.Lookup(key, args.at("locale").get<std::string>())->second, key);
+                        else
+                            for (const auto& [tag, value] : table->Data.Entries.at(key))
+                                check(value, key + " " + tag);
+                    }
+                }
+                self(self, node.Children, id);
+            }
+        };
+        visit(visit, expanded.Widgets(), {});
+        return {{"valid", errors.empty()},
+                {"errors", errors},
+                {"warnings", J::array()},
+                {"dependencies", dependencies},
+                {"widgetCount", count},
+                {"missingKeys", missing},
+                {"changed", false}};
+    }
+
+    J SourceEditing::CheckUIFile(const Access&      access,
+                                 Kind               kind,
+                                 const std::string& current,
+                                 const std::string& snapshot,
+                                 const J&           args,
+                                 bool               validate)
+    {
+        if (kind == Kind::Strings)
+        {
+            J missing = J::array();
+            if (validate)
+            {
+                auto table =
+                    CheckedUI(ParseStringTable(reinterpret_cast<const std::byte*>(snapshot.data()), snapshot.size()));
+                for (const auto& [key, row] : table.Entries)
+                    for (const auto& tag : table.Locales)
+                        if (!row.count(tag))
+                            missing.push_back({{"key", key}, {"locale", tag}});
+            }
+            return {{"valid", true}, {"missing", missing}};
+        }
+        auto*        assets = access.Tools.Assets ? access.Tools.Assets() : nullptr;
+        LookProducts products {assets, {}, {}};
+        if (kind == Kind::UIStyle)
+        {
+            products.Validate(UIStyleDependencies(YAML::Load(snapshot)));
+            return {{"valid", true}};
+        }
+        auto parse = [](const std::string& text) {
+            return CheckedUI(ParseUISource(reinterpret_cast<const std::byte*>(text.data()), text.size()));
+        };
+        auto                                  data = parse(snapshot);
+        auto                                  old  = UIDependencies(current.empty() ? UIData {} : parse(current));
+        std::map<AssetID, Ref<const UIAsset>> screens;
+        auto                                  load = [&](AssetID id) -> Ref<const UIAsset> {
+            auto& child = screens[id];
+            if (!child && validate)
+                child = UIProduct<UIAsset>(assets, id);
+            if (!child)
+            {
+                auto asset     = CreateRef<UIAsset>(parse(access.Source(id, "UI")));
+                asset->assetID = id;
+                child          = asset;
+            }
+            return child;
+        };
+        for (const auto& [id, type] : UIDependencies(data, [&](AssetID id) { return &load(id)->GetData(); }))
+        {
+            if (type == AssetType::UI)
+                load(id);
+            else if (validate)
+                products.Validate({{id, type}});
+            else if (!old.count(id) || old.at(id) != type)
+            {
+                if (type == AssetType::UIStyle || type == AssetType::StringTable)
+                {
+                    const auto text = access.Source(id, AssetTypeName(type));
+                    Get(type == AssetType::UIStyle ? Kind::UIStyle : Kind::Strings).Snapshot(text);
+                }
+                else
+                    products.Validate({{id, type}});
+            }
+        }
+        if (!screens.empty())
+        {
+            UIInstance expanded(CreateRef<UIAsset>(data), load);
+            CheckedUI(expanded.Refresh());
+            auto visit = [&](auto&& self, const std::vector<UIRuntimeWidget>& nodes, bool row) -> void {
+                for (const auto& node : nodes)
+                {
+                    if (node.List)
+                    {
+                        Require(!row, "An item template cannot contain another List View: " + node.Path);
+                        auto id = AssetID::FromString(UIProperty<std::string>(node.Data, "ItemTemplate", ""));
+                        if (id.IsValid())
+                        {
+                            UIInstance item(load(id), load);
+                            CheckedUI(item.Refresh());
+                            self(self, item.Widgets(), true);
+                        }
+                    }
+                    self(self, node.Children, row);
+                }
+            };
+            visit(visit, expanded.Widgets(), false);
+        }
+        for (const auto& clip : data.Animations)
+            CheckAnimationMaterials(data, clip.Name, assets);
+        if (validate)
+            return CheckScreen(data, assets, args);
+        return {{"valid", true}};
+    }
+
+    bool SceneOperations::IsUIFile(const std::string& op)
+    {
+        return op.rfind("strings_", 0) == 0 || op == "ui_validate" || op == "ui_new" || op == "ui_visual_get" ||
+               op == "ui_visual_set" || op == "ui_animations" || op == "ui_animation_sample" ||
+               op == "ui_animation_set";
+    }
+
     J SceneOperations::UIFile(const fs::path&                             directory,
                               const std::string&                          op,
                               const J&                                    args,
                               AssetManager*                               assets,
-                              const std::function<bool(const fs::path&)>& dirty)
+                              const std::function<bool(const fs::path&)>& dirty,
+                              AssetDocuments*                             shared)
     {
         Check(op, args, OperationAccess::Edit);
         Require(!directory.empty(), "Open a project first");
+        auto newFile = [&](const std::string& extension) {
+            const auto name = args.at("name").get<std::string>();
+            Require(!name.empty() && name.find_first_of("/\\:") == name.npos && name.find('\0') == name.npos,
+                    "Choose a file name without a folder");
+            return fs::canonical(directory) / fs::u8path(name + extension);
+        };
+        AssetDocuments localDocuments;
+        localDocuments.Assets = [assets] { return assets; };
+        auto& documents       = shared ? *shared : localDocuments;
+        auto  relativeName    = [&](const fs::path& file) {
+            return file.lexically_relative(fs::canonical(directory)).generic_u8string();
+        };
+        J    read;
+        auto load = [&](const fs::path& file) {
+            read = documents.Call(directory, nullptr, "read", {{"asset", relativeName(file)}}, false);
+            return read.at("value").dump();
+        };
+        auto save = [&](const fs::path& file, const std::string& text) {
+            auto path  = relativeName(file);
+            auto value = SourceEditing::UIFields(text);
+            if (read.is_null())
+                return documents.Call(directory,
+                                      nullptr,
+                                      "create",
+                                      {{"kind", file.extension().string().substr(1)}, {"path", path}, {"value", value}},
+                                      false);
+            Require(!read.at("dirty").get<bool>(), "Save or revert the UI draft first");
+            J step = {{"op", "write"},
+                      {"asset", path},
+                      {"path", "source"},
+                      {"value", value},
+                      {"revision", read.at("revision")}};
+            return documents.Call(directory, nullptr, "batch", {{"steps", J::array({step})}, {"save", true}}, false);
+        };
         if (op.rfind("strings_", 0) == 0)
         {
             bool        createTable = op == "strings_new";
@@ -2908,13 +3106,7 @@ namespace Kans
             fs::path    path;
             if (createTable)
             {
-                auto name = args.at("name").get<std::string>();
-                Require(!name.empty() && name.size() <= 100 &&
-                            name.find_first_not_of(
-                                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == name.npos,
-                        "Choose a file name using letters, digits, - or _");
-                path = directory / (name + ".kstrings");
-                Require(!fs::exists(fs::symlink_status(path)), "String table already exists");
+                path = newFile(".kstrings");
             }
             else
             {
@@ -2931,8 +3123,8 @@ namespace Kans
                             fs::is_regular_file(path),
                         "Choose a string table inside the asset folder");
                 Require(!dirty || !dirty(path), "Save or revert unsaved changes first");
-                auto bytes = CheckedUI(ReadProductFile(path, 16 * 1024 * 1024));
-                table      = CheckedUI(ParseStringTable(bytes.data(), bytes.size()));
+                auto text = load(path);
+                table     = CheckedUI(ParseStringTable(reinterpret_cast<const std::byte*>(text.data()), text.size()));
             }
             const bool write = createTable || op == "strings_set";
             if (write)
@@ -2966,7 +3158,7 @@ namespace Kans
                 }
                 auto text = CheckedUI(SerializeStringTable(table));
                 table     = CheckedUI(ParseStringTable(reinterpret_cast<const std::byte*>(text.data()), text.size()));
-                StoreSource(path, text);
+                save(path, text);
             }
             J result = {{"file", path.generic_u8string()},
                         {"source_path", path.lexically_relative(fs::canonical(directory)).generic_u8string()},
@@ -2978,12 +3170,9 @@ namespace Kans
                 result["entries"] = table.Entries;
             if (op == "strings_missing" || op == "strings_check")
             {
-                J missing = J::array();
-                for (const auto& [key, row] : table.Entries)
-                    for (const auto& tag : table.Locales)
-                        if (!row.count(tag))
-                            missing.push_back({{"key", key}, {"locale", tag}});
-                result["missing"] = std::move(missing);
+                result["missing"] =
+                    documents.Call(directory, nullptr, "validate", {{"asset", relativeName(path)}}, false)
+                        .at("missing");
             }
             return result;
         }
@@ -2993,21 +3182,17 @@ namespace Kans
         fs::path        file;
         UIWidget*       selected = nullptr;
         const UIWidget* control  = nullptr;
-        bool            changed  = create;
+        bool                         changed  = false;
         std::map<AssetID, AssetType> introduced;
         if (create)
         {
-            const auto name = args.at("name").get<std::string>();
-            Require(!name.empty() && name.size() <= 100 &&
-                        name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") ==
-                            name.npos,
-                    "Choose a file name using letters, digits, - or _");
-            file = directory / (name + ".kui");
-            Require(!fs::exists(fs::symlink_status(file)), "UI file already exists");
+            file           = newFile(".kui");
             data.ScaleMode = UIScaleMode::ScaleWithScreenSize;
             uint64_t next  = 1;
             for (const auto& item : args.at("widgets"))
                 data.Widgets.push_back(NewWidget(item, next, 1));
+            save(file, DumpUISource(data));
+            return {{"file", file.generic_u8string()}, {"changed", true}};
         }
         else
         {
@@ -3025,71 +3210,19 @@ namespace Kans
             Require(!local.empty() && *local.begin() != ".." && file.extension() == ".kui" && fs::is_regular_file(file),
                     "Choose a UI file inside the asset folder");
             Require(!dirty || !dirty(file), "Save or revert unsaved changes to " + path + " first");
-            auto bytes            = CheckedUI(ReadProductFile(file, 16 * 1024 * 1024));
-            data                  = CheckedUI(ParseUISource(bytes.data(), bytes.size()));
             if (op == "ui_validate")
-            {
-                UIInstance expanded(CreateRef<UIAsset>(data),
-                                    [assets](AssetID id) { return UIProduct<UIAsset>(assets, id); });
-                CheckedUI(expanded.Refresh());
-                J      errors = J::array(), missing = J::array(), dependencies = J::array();
-                size_t count = 0;
-                std::map<AssetID, Ref<const StringTableAsset>> tables;
-                std::map<AssetID, Ref<const UIAsset>>          sources;
-                for (const auto& [id, type] : UIDependencies(data, [&](AssetID child) {
-                         auto& asset = sources[child];
-                         if (!asset)
-                             asset = UIProduct<UIAsset>(assets, child);
-                         return &asset->GetData();
-                     }))
-                    dependencies.push_back(id.ToString());
-                auto visit = [&](auto&& self, const std::vector<UIRuntimeWidget>& nodes, AssetID parent) -> void {
-                    for (const auto& node : nodes)
-                    {
-                        ++count;
-                        auto id = AssetID::FromString(UIProperty<std::string>(node.Data, "StringTable", ""));
-                        if (!id.IsValid())
-                            id = parent;
-                        if (node.Data.Type == UIWidgetType::Text)
-                        {
-                            auto key   = UIProperty<std::string>(node.Data, "TextKey", "");
-                            bool rich  = UIProperty<bool>(node.Data, "RichText", false);
-                            auto check = [&](const std::string& value, const std::string& field) {
-                                if (rich && !ParseRichText(value))
-                                    errors.push_back(node.Path + " " + field + ": invalid markup");
-                            };
-                            check(UIProperty<std::string>(node.Data, "Text", ""), "Text");
-                            if (!key.empty())
-                            {
-                                if (id.IsValid() && !tables.count(id))
-                                    tables[id] = UIProduct<StringTableAsset>(assets, id);
-                                auto table = tables[id];
-                                if (!table || !table->Data.Entries.count(key))
-                                {
-                                    missing.push_back(key);
-                                    errors.push_back(node.Path + " TextKey: unknown key " + key);
-                                }
-                                else if (args.contains("locale"))
-                                    check(table->Data.Lookup(key, args.at("locale").get<std::string>())->second, key);
-                                else
-                                    for (const auto& [tag, value] : table->Data.Entries.at(key))
-                                        check(value, key + " " + tag);
-                            }
-                        }
-                        self(self, node.Children, id);
-                    }
-                };
-                visit(visit, expanded.Widgets(), {});
-                return {{"valid", errors.empty()},
-                        {"errors", errors},
-                        {"warnings", J::array()},
-                        {"dependencies", dependencies},
-                        {"widgetCount", count},
-                        {"missingKeys", missing},
-                        {"changed", false}};
-            }
+                return documents.Call(directory, nullptr, "validate", args, false);
+            auto text = load(file);
+            data      = CheckedUI(ParseUISource(reinterpret_cast<const std::byte*>(text.data()), text.size()));
             if (animations)
-                return AnimationFile(file, op, args, data, bytes, assets);
+                return AnimationFile(
+                    file,
+                    op,
+                    args,
+                    data,
+                    read.at("revision").get<std::string>(),
+                    [&](const std::string& source) { return save(file, source).at("revision").get<std::string>(); },
+                    assets);
             const auto widgetPath = args.at("widget").get<std::string>();
             auto*      nodes      = &data.Widgets;
             size_t     start      = 0;
@@ -3119,12 +3252,22 @@ namespace Kans
                 const auto before = YAML::Dump(selected->Properties);
                 const auto state  = args.value("state", "");
                 Require(!args.contains("state") || !state.empty(), "Choose a visual state");
+                J                look  = args;
                 const YAML::Node props = selected->Properties;
                 for (const std::string key : {"style", "material"})
                 {
                     if (!args.contains(key) || !args.at(key).is_string())
                         continue;
-                    const auto       value = args.at(key).get<std::string>();
+                    auto value = args.at(key).get<std::string>();
+                    if (!value.empty() && value != AssetID().ToString() && !AssetID::FromString(value).IsValid() &&
+                        documents.Rows)
+                    {
+                        value =
+                            SourceEditing::Reference(documents.Rows(), value, key == "style" ? "UIStyle" : "Material")
+                                .at("id")
+                                .get<std::string>();
+                        look[key] = value;
+                    }
                     const auto       id    = AssetID::FromString(value);
                     const YAML::Node block = state.empty()   ? props :
                                              props["States"] ? props["States"][state] :
@@ -3133,42 +3276,32 @@ namespace Kans
                         (!block || block[key == "style" ? "Style" : "Material"].as<std::string>("") != value))
                         introduced[id] = key == "style" ? AssetType::UIStyle : AssetType::Material;
                 }
-                SetLook(*selected, args, state);
+                SetLook(*selected, look, state);
                 changed = before != YAML::Dump(selected->Properties);
             }
         }
         const auto   source = CheckedUI(SerializeUISource(data));
         LookProducts products {assets, {}, {}};
         const auto   dependencies = UIDependencies(data);
-        products.Validate(create ? dependencies : introduced);
+        products.Validate(introduced);
         J missing = J::object();
-        if (!create)
-            for (const auto& ref : dependencies)
-                try
-                {
-                    products.Validate({ref});
-                }
-                catch (const std::exception& error)
-                {
-                    missing[ref.first.ToString()] = error.what();
-                }
-        if (create && std::any_of(dependencies.begin(), dependencies.end(), [](const auto& ref) {
-                return ref.second == AssetType::UI;
-            }))
-        {
-            UIInstance expanded(CreateRef<UIAsset>(data),
-                                [assets](AssetID id) { return UIProduct<UIAsset>(assets, id); });
-            CheckedUI(expanded.Refresh());
-        }
-        J result          = selected ? DescribeLook(*selected, control, products) : J::object();
+        for (const auto& ref : dependencies)
+            try
+            {
+                products.Validate({ref});
+            }
+            catch (const std::exception& error)
+            {
+                missing[ref.first.ToString()] = error.what();
+            }
+        J result = DescribeLook(*selected, control, products);
         if (!missing.empty())
             result["missingAssets"] = std::move(missing);
         result["file"]    = file.generic_u8string();
         result["changed"] = changed;
-        if (selected)
-            result["id"] = selected->ID;
+        result["id"]      = selected->ID;
         if (changed)
-            StoreSource(file, source);
+            save(file, source);
         return result;
     }
 
@@ -4321,7 +4454,7 @@ namespace Kans
     J SceneOperations::Call(const std::string& name, const J& args)
     {
         Check(name, args, Level);
-        if (AssetDocuments::Handles(name, args))
+        if (AssetDocuments::Handles(name, args) || IsUIFile(name))
         {
             AssetEdits.Moved = [this](const fs::path& from, const fs::path& to) {
                 for (auto it = Documents.begin(); it != Documents.end(); ++it)
@@ -4358,6 +4491,12 @@ namespace Kans
                 };
             AssetEdits.Rows = AssetRows;
             AssetEdits.Assets = GameAssets;
+            if (IsUIFile(name))
+            {
+                Require(!Play.IsActive() || Check(name, args, Level).at("access") == "read",
+                        "Stop Play before editing UI");
+                return UIFile(AssetDirectory, name, args, GameAssets ? GameAssets() : nullptr, {}, &AssetEdits);
+            }
             return AssetEdits.Call(AssetDirectory, Documents.count(Selected) ? Documents.at(Selected).Current.get() : nullptr,
                                    name, args, Play.IsActive());
         }
@@ -4402,16 +4541,6 @@ namespace Kans
             return Stats(Play, args);
         if (name == "log_read")
             return LogRead(args);
-        if (name.rfind("strings_", 0) == 0 || name == "ui_validate" || name == "ui_new" || name == "ui_visual_get" ||
-            name == "ui_visual_set" || name == "ui_animations" || name == "ui_animation_sample" ||
-            name == "ui_animation_set")
-        {
-            Require(!Play.IsActive() || name == "ui_validate" || name == "strings_check" || name == "strings_get" ||
-                        name == "strings_missing" || name == "ui_visual_get" || name == "ui_animations" ||
-                        name == "ui_animation_sample",
-                    "Stop Play before editing UI");
-            return UIFile(AssetDirectory, name, args, GameAssets ? GameAssets() : nullptr);
-        }
         if (name == "script_new")
         {
             Require(!Play.IsActive(), "Stop Play before creating a script");

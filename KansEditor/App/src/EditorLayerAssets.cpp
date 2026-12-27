@@ -215,9 +215,15 @@ namespace Kans
             else if (path.extension() == ".ragdoll")
                 OpenRagdollFile(path, m_HierarchyPanel.GetSelected());
             else if (path.extension() == ".kstrings")
+            {
                 m_UIDesigner.OpenTable(path);
+                ShowSourceDraft(path);
+            }
             else if (path.extension() == ".kuistyle")
+            {
                 m_UIDesigner.OpenStyle(path);
+                ShowSourceDraft(path);
+            }
             else if (path.extension() == ".kui")
                 OpenUIAsset(path);
             else

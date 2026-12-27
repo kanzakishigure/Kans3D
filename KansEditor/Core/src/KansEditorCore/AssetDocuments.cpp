@@ -62,6 +62,8 @@ namespace Kans
         uint64_t SourceSizeLimit(const fs::path& file)
         {
             const auto ext = file.extension();
+            if (ext == ".kui" || ext == ".kuistyle" || ext == ".kstrings")
+                return 16 * 1024 * 1024;
             return (ext == ".vfxmodule" || ext == ".vfxemitter" || ext == ".vfxsystem" || ext == ".cloth" ||
                     ext == ".ragdoll") ?
                        128 * 1024 * 1024 :
@@ -188,39 +190,44 @@ namespace Kans
             }
         };
 
-        J Reference(const J& rows, const std::string& key, const std::string& type)
-        {
-            J match;
-            for (const auto& row : rows)
-            {
-                const auto path = row.at("source_path").get<std::string>();
-                if (row.at("id") != key && (!row.contains("alias") || row.at("alias") != key) && path != key &&
-                    fs::u8path(path).stem().u8string() != key)
-                    continue;
-                if (row.at("type") != type)
-                    continue;
-                Require(match.is_null(), "Ambiguous " + type + " " + key + ". Use a product ID");
-                match = row;
-            }
-            if (match.is_null() || match.at("id").get<std::string>().empty())
-            {
-                size_t      score = SIZE_MAX;
-                std::string closest;
-                for (const auto& row : rows)
-                    if (row.at("type") == type)
-                    {
-                        const auto path     = row.at("source_path").get<std::string>();
-                        const auto distance = YamlFields::Distance(key, path);
-                        if (distance < score)
-                            score = distance, closest = path;
-                    }
-                throw std::invalid_argument("Expected a built " + type + " at " + key +
-                                            ". Check its type or import it first" +
-                                            (closest.empty() ? "" : ". Did you mean " + closest + "?"));
-            }
-            return match;
-        }
+    } // namespace
 
+    J SourceEditing::Reference(const J& rows, const std::string& key, const std::string& type)
+    {
+        J match;
+        for (const auto& row : rows)
+        {
+            const auto path = row.at("source_path").get<std::string>();
+            if (row.at("id") != key && (!row.contains("alias") || row.at("alias") != key) && path != key &&
+                fs::u8path(path).stem().u8string() != key)
+                continue;
+            if (row.at("type") != type)
+                continue;
+            Require(match.is_null(), "Ambiguous " + type + " " + key + ". Use a product ID");
+            match = row;
+        }
+        if (match.is_null() || match.at("id").get<std::string>().empty())
+        {
+            size_t      score = SIZE_MAX;
+            std::string closest;
+            for (const auto& row : rows)
+                if (row.at("type") == type)
+                {
+                    const auto path     = row.at("source_path").get<std::string>();
+                    const auto distance = YamlFields::Distance(key, path);
+                    if (distance < score)
+                        score = distance, closest = path;
+                }
+            throw std::invalid_argument("Expected a built " + type + " at " + key +
+                                        ". Check its type or import it first" +
+                                        (closest.empty() ? "" : ". Did you mean " + closest + "?"));
+        }
+        return match;
+    }
+
+    namespace
+    {
+        using SourceEditing::Reference;
         void Edit(J& values, const J& fields, const J& args, const std::string& op, const J& rows)
         {
             const auto path = StringField(args, "path");
@@ -648,6 +655,9 @@ namespace Kans
         }
 
         const AssetAdapter Adapters[] = {
+            SourceAdapter<EditableSource::UI>("kui"),
+            SourceAdapter<EditableSource::UIStyle>("kuistyle"),
+            SourceAdapter<EditableSource::Strings>("kstrings"),
             SourceAdapter<EditableSource::VfxSystem>("vfxsystem"),
             SourceAdapter<EditableSource::VfxEmitter>("vfxemitter"),
             SourceAdapter<EditableSource::VfxModule>("vfxmodule"),
@@ -950,6 +960,8 @@ namespace Kans
                 entry["description"] = "Sample a controller or evaluate a timeline silently. For timelines choose "
                                        "player, fields [{Binding,Path}] and samples [{time}] in seconds.";
             }
+            if (op == "validate" || op == "capture")
+                properties["locale"] = {{"type", "string"}};
             if (op == "simulate" || op == "validate")
                 properties["skeleton"] = {{"type", "string"}};
             if (op == "read")
@@ -964,7 +976,12 @@ namespace Kans
                                          {"enum", {"together", "alone"}},
                                          {"description", "Keep the group relative paths or move only this file."}};
             if (op == "capture")
+            {
                 properties["shape"] = {{"type", "string"}, {"enum", {"sphere", "cube", "plane"}}};
+                for (auto key : {"state", "widget", "animation"})
+                    properties[key] = {{"type", "string"}};
+                properties["seconds"] = {{"type", "number"}};
+            }
             if (op == "move" || op == "duplicate")
                 entry["description"] =
                     entry["description"].get<std::string>() +
@@ -1272,6 +1289,10 @@ namespace Kans
             Require(directory != ResolvePath(root / prefix.GetPath()), "Unknown plugin " + prefix.ToString());
         }
         Require(read || !playing || relative.extension() != ".timeline", "Stop Play before editing a timeline");
+        Require(read || !playing ||
+                    (relative.extension() != ".kui" && relative.extension() != ".kuistyle" &&
+                     relative.extension() != ".kstrings"),
+                "Stop Play before editing UI");
         Require(read || !ReadOnly || !ReadOnly(sourcePath), "Plugin content is read-only. Choose a project asset");
         const auto requested = Resolve ? Resolve(sourcePath) : root / relative;
         const auto file      = ResolvePath(requested);

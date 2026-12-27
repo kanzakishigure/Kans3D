@@ -387,6 +387,29 @@ namespace Kans
         m_Dirty         = m_CommittedText != m_SavedText;
     }
 
+    std::string UIDesignerPanel::ToolSnapshot() const
+    {
+        if (m_Pending || m_Drag != Drag::None || (m_ExternalEdits && DumpUISource(m_Data) != m_CommittedText))
+            throw std::invalid_argument("Finish the current UI edit first");
+        return m_CommittedText;
+    }
+
+    void UIDesignerPanel::ApplyToolSnapshot(const std::string& text, bool saved)
+    {
+        if (text != m_CommittedText)
+        {
+            auto parsed = ParseUISource(reinterpret_cast<const std::byte*>(text.data()), text.size());
+            if (auto* error = std::get_if<AssetError>(&parsed))
+                throw std::invalid_argument(error->Message);
+            m_Before = CurrentSelection();
+            m_Data   = std::get<UIData>(std::move(parsed));
+            TrackEdits(true);
+        }
+        if (saved)
+            m_SavedText = text;
+        Restored();
+    }
+
     void UIDesignerPanel::EndInteraction()
     {
         // The edit in progress becomes a step, and the control lets go (a held slider or a text field would write
@@ -1441,7 +1464,12 @@ namespace Kans
             glm::vec2 delta(0);
             delta[axis] =
                 distribute ? cursor - item.Box[axis] : GuideAt(frame, axis, edge) - GuideAt(item.Box, axis, edge);
-            Translate(Find(item.ID)->Rect, delta / group.Scale);
+            auto rect = item.Before;
+            Translate(rect, delta / group.Scale);
+            if (m_Recording && SelectedAnimation())
+                KeyWidget(item.ID, "Rect.Position", {rect.Position, 0, 0});
+            else
+                Find(item.ID)->Rect = rect;
             cursor += item.Box[axis + 2] - item.Box[axis] + gap;
         }
         Changed();
@@ -1559,9 +1587,9 @@ namespace Kans
                         rect.Position[i] += pivot[i] / g.Scale;
                     }
             }
-            if (m_Recording && SelectedAnimation() && g.Items.size() == 1)
+            if (m_Recording && SelectedAnimation())
             {
-                KeyProperty(resize ? "Rect.Size" : "Rect.Position", {resize ? rect.Size : rect.Position, 0, 0});
+                KeyWidget(item.ID, resize ? "Rect.Size" : "Rect.Position", {resize ? rect.Size : rect.Position, 0, 0});
                 continue;
             }
             auto* widget = Find(item.ID);
@@ -3510,16 +3538,22 @@ namespace Kans
 
     void UIDesignerPanel::KeyProperty(const std::string& property, glm::vec4 value)
     {
+        KeyWidget(m_Selected, property, value);
+        TrackEdits();
+    }
+
+    void UIDesignerPanel::KeyWidget(uint64_t id, const std::string& property, glm::vec4 value)
+    {
         auto clip = SelectedAnimation();
-        if (!clip || !Find(m_Selected))
+        if (!clip || !Find(id))
             return;
         auto& tracks = clip->Tracks;
         auto  it     = std::find_if(tracks.begin(), tracks.end(), [&](const UIAnimationTrack& t) {
-            return t.WidgetID == m_Selected && t.Property == property;
+            return t.WidgetID == id && t.Property == property;
         });
         if (it == tracks.end())
         {
-            tracks.push_back({m_Selected, property, {}});
+            tracks.push_back({id, property, {}});
             it = std::prev(tracks.end());
         }
         m_TrackIndex = size_t(it - tracks.begin());
@@ -3533,7 +3567,6 @@ namespace Kans
         m_KeySelection = {{m_TrackIndex, m_KeyIndex}};
         m_Sampling     = true;
         Changed();
-        TrackEdits();
     }
 
     bool UIDesignerPanel::AnimationChoice(const char* label, std::string& name)

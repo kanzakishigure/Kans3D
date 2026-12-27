@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 #include "StringTable.h"
+#include "UIPropertySchema.h"
 namespace Kans
 {
     UIWidget::UIWidget(const UIWidget& w) :
@@ -191,32 +192,67 @@ namespace Kans
         }
         using PropertyCheck = std::function<void(const UIWidget&, const std::string&, const YAML::Node&)>;
         // Every property a widget can have, with the check of its value.
-        const std::map<std::string, PropertyCheck>& PropertyChecks()
+        struct Property
+        {
+            UIPropertyInfo Info;
+            PropertyCheck  Check;
+        };
+        const std::map<std::string, Property>& PropertyChecks()
         {
             static const auto checks = [] {
-                std::map<std::string, PropertyCheck> all;
-                const auto add = [&](std::initializer_list<const char*> names, PropertyCheck check) {
+                std::map<std::string, Property> all;
+                const auto add = [&](const char* type, std::initializer_list<const char*> names, PropertyCheck check) {
                     for (const auto* name : names)
-                        all.emplace(name, check);
+                        all.emplace(name, Property {{type, {}}, check});
                 };
                 const auto choice = [&](const char* name, std::vector<std::string> values) {
-                    all.emplace(name, [values](const UIWidget&, const std::string& p, const YAML::Node& v) {
-                        const auto value = v.as<std::string>();
-                        if (std::find(values.begin(), values.end(), value) == values.end())
-                            throw std::runtime_error("Invalid " + p + ": " + value);
-                    });
+                    all.emplace(name,
+                                Property {{"string", values},
+                                          [values](const UIWidget&, const std::string& p, const YAML::Node& v) {
+                                              const auto value = v.as<std::string>();
+                                              if (std::find(values.begin(), values.end(), value) == values.end())
+                                                  throw std::runtime_error("Invalid " + p + ": " + value);
+                                          }});
                 };
-                add({"Interactable", "BlockPointer", "IsOn", "WholeNumbers", "Horizontal", "Vertical", "Inertia",
-                     "Multiline", "IgnoreLayout", "ControlWidth", "ControlHeight", "ForceExpandWidth",
-                     "ForceExpandHeight", "FitWidth", "FitHeight", "ClipChildren", "PreserveAspect"},
+                add("boolean",
+                    {"Interactable",
+                     "BlockPointer",
+                     "IsOn",
+                     "WholeNumbers",
+                     "Horizontal",
+                     "Vertical",
+                     "Inertia",
+                     "Multiline",
+                     "IgnoreLayout",
+                     "ControlWidth",
+                     "ControlHeight",
+                     "ForceExpandWidth",
+                     "ForceExpandHeight",
+                     "FitWidth",
+                     "FitHeight",
+                     "ClipChildren",
+                     "PreserveAspect"},
                     [](const UIWidget&, const std::string&, const YAML::Node& v) { (void)v.as<bool>(); });
-                add({"Min", "Max", "Value", "Step", "WheelSpeed", "BorderWidth", "TransitionDuration", "Spacing", "MinWidth",
-                     "MinHeight", "PreferredWidth", "PreferredHeight", "FlexibleWidth", "FlexibleHeight"},
+                add("number",
+                    {"Min",
+                     "Max",
+                     "Value",
+                     "Step",
+                     "WheelSpeed",
+                     "BorderWidth",
+                     "TransitionDuration",
+                     "Spacing",
+                     "MinWidth",
+                     "MinHeight",
+                     "PreferredWidth",
+                     "PreferredHeight",
+                     "FlexibleWidth",
+                     "FlexibleHeight"},
                     [](const UIWidget&, const std::string& p, const YAML::Node& v) {
                         if (!std::isfinite(v.as<float>()))
                             throw std::runtime_error("Non-finite " + p);
                     });
-                add({"Items"}, [](const UIWidget&, const std::string&, const YAML::Node& v) {
+                add("array", {"Items"}, [](const UIWidget&, const std::string&, const YAML::Node& v) {
                     if (!v.IsSequence())
                         throw std::runtime_error("Items must be a sequence");
                     for (const YAML::Node item : v)
@@ -229,29 +265,36 @@ namespace Kans
                             throw std::runtime_error("An item needs text or a text key");
                     }
                 });
-                add({"RowHeight", "HeaderHeight"}, [](const UIWidget&, const std::string&, const YAML::Node& v) {
-                    if (!std::isfinite(v.as<float>()) || v.as<float>() <= 0)
-                        throw std::runtime_error("Row height must be positive");
-                });
-                add({"SelectedIndex", "ItemCount"}, [](const UIWidget&, const std::string& p, const YAML::Node& v) {
-                    if (v.as<int>() < (p == "ItemCount" ? 0 : -1))
-                        throw std::runtime_error("Invalid " + p);
-                });
-                add({"BlurRadius"}, [](const UIWidget& w, const std::string&, const YAML::Node& v) {
+                add("number",
+                    {"RowHeight", "HeaderHeight"},
+                    [](const UIWidget&, const std::string&, const YAML::Node& v) {
+                        if (!std::isfinite(v.as<float>()) || v.as<float>() <= 0)
+                            throw std::runtime_error("Row height must be positive");
+                    });
+                add("integer",
+                    {"SelectedIndex", "ItemCount"},
+                    [](const UIWidget&, const std::string& p, const YAML::Node& v) {
+                        if (v.as<int>() < (p == "ItemCount" ? 0 : -1))
+                            throw std::runtime_error("Invalid " + p);
+                    });
+                add("integer", {"BlurRadius"}, [](const UIWidget& w, const std::string&, const YAML::Node& v) {
                     if (w.Type == UIWidgetType::BackgroundBlur && (v.as<int>() < 0 || v.as<int>() > 32))
                         throw std::runtime_error("Blur radius must be a whole number from 0 to 32.");
                 });
-                add({"CharacterLimit", "ConstraintCount"},
+                add("integer",
+                    {"CharacterLimit", "ConstraintCount"},
                     [](const UIWidget&, const std::string& p, const YAML::Node& v) {
                         if (v.as<int>() < 0)
                             throw std::runtime_error("Negative " + p);
                     });
-                add({"ScrollPosition", "CursorHotspot", "CellSize", "ChildAlignment", "ShadowOffset"},
+                add("vec2",
+                    {"ScrollPosition", "CursorHotspot", "CellSize", "ChildAlignment", "ShadowOffset"},
                     [](const UIWidget&, const std::string& p, const YAML::Node& v) {
                         if (!Finite({UIVec2(v), 0, 0}))
                             throw std::runtime_error("Non-finite " + p);
                     });
-                add({"Padding",
+                add("vec4",
+                    {"Padding",
                      "FillColor",
                      "TextColor",
                      "Color",
@@ -266,14 +309,21 @@ namespace Kans
                         if (!Finite(UIVec4(v)))
                             throw std::runtime_error("Non-finite " + p);
                     });
-                add({"Opacity", "Size", "LineSpacing", "LetterSpacing", "OutlineWidth", "ShadowSoftness",
+                add("number",
+                    {"Opacity",
+                     "Size",
+                     "LineSpacing",
+                     "LetterSpacing",
+                     "OutlineWidth",
+                     "ShadowSoftness",
                      "MinimumSize"},
                     [](const UIWidget&, const std::string& p, const YAML::Node& v) {
                         auto f = v.as<float>();
                         if (!std::isfinite(f) || (p != "LetterSpacing" && f < 0) || (p == "Opacity" && f > 1))
                             throw std::runtime_error("Invalid numeric property: " + p);
                     });
-                add({"Tooltip",
+                add("string",
+                    {"Tooltip",
                      "TooltipKey",
                      "TabTitle",
                      "TabKey",
@@ -297,7 +347,8 @@ namespace Kans
                     if (!s.empty() && s != AssetID().ToString() && !AssetID::FromString(s).IsValid())
                         throw std::runtime_error("Invalid asset reference: " + p);
                 };
-                add({"Texture",
+                add("asset",
+                    {"Texture",
                      "GamepadTexture",
                      "CursorTexture",
                      "Font",
@@ -306,7 +357,8 @@ namespace Kans
                      "Style",
                      "StringTable"},
                     reference);
-                add({"TextKey", "RichText", "Icons"},
+                add("string",
+                    {"TextKey", "RichText", "Icons"},
                     [reference](const UIWidget& w, const std::string& p, const YAML::Node& v) {
                         if (w.Type != UIWidgetType::Text)
                             throw std::runtime_error(p + " requires a text widget");
@@ -332,12 +384,16 @@ namespace Kans
                             }
                         }
                     });
-                add({"Material"}, [reference](const UIWidget& w, const std::string& key, const YAML::Node& value) {
-                    if (!value.IsScalar() || w.Type == UIWidgetType::Text || w.Type == UIWidgetType::UIInstance)
-                        throw std::runtime_error("Invalid widget Material");
-                    reference(w, key, value);
-                });
-                add({"States"}, [](const UIWidget& w, const std::string&, const YAML::Node& v) {
+                all.at("RichText").Info.Type = "boolean";
+                all.at("Icons").Info.Type    = "object";
+                add("asset",
+                    {"Material"},
+                    [reference](const UIWidget& w, const std::string& key, const YAML::Node& value) {
+                        if (!value.IsScalar() || w.Type == UIWidgetType::Text || w.Type == UIWidgetType::UIInstance)
+                            throw std::runtime_error("Invalid widget Material");
+                        reference(w, key, value);
+                    });
+                add("object", {"States"}, [](const UIWidget& w, const std::string&, const YAML::Node& v) {
                     if (!v.IsMap())
                         throw std::runtime_error("States must be a map");
                     for (auto state : v)
@@ -351,10 +407,10 @@ namespace Kans
                                 throw std::runtime_error("Duplicate state Material");
                         for (const auto& key : UIStyleKeys())
                             if (const YAML::Node value = block[key])
-                                PropertyChecks().at(key)(w, key, value);
+                                PropertyChecks().at(key).Check(w, key, value);
                     }
                 });
-                add({"Overrides"}, [](const UIWidget&, const std::string&, const YAML::Node& v) {
+                add("object", {"Overrides"}, [](const UIWidget&, const std::string&, const YAML::Node& v) {
                     if (!v.IsMap())
                         throw std::runtime_error("Overrides must be a map");
                 });
@@ -376,7 +432,7 @@ namespace Kans
         {
             const auto check = PropertyChecks().find(p);
             if (check != PropertyChecks().end() && (p != "Overrides" || w.Type == UIWidgetType::UIInstance))
-                check->second(w, p, v);
+                check->second.Check(w, p, v);
             else if (strict)
                 throw std::runtime_error("Unknown property: " + p);
         }
@@ -527,6 +583,31 @@ namespace Kans
         CollectStates(result, source["States"]);
         return result;
     }
+    const std::map<std::string, AssetType>& UIAssetProperties()
+    {
+        static const std::map<std::string, AssetType> fields {{"Font", AssetType::Font},
+                                                              {"Texture", AssetType::Texture},
+                                                              {"GamepadTexture", AssetType::Texture},
+                                                              {"CursorTexture", AssetType::Texture},
+                                                              {"Material", AssetType::Material},
+                                                              {"Style", AssetType::UIStyle},
+                                                              {"StringTable", AssetType::StringTable},
+                                                              {"ItemTemplate", AssetType::UI},
+                                                              {"UI", AssetType::UI}};
+        return fields;
+    }
+
+    const std::map<std::string, UIPropertyInfo>& UIPropertySchema()
+    {
+        static const auto schema = [] {
+            std::map<std::string, UIPropertyInfo> result;
+            for (const auto& [name, property] : PropertyChecks())
+                result.emplace(name, property.Info);
+            return result;
+        }();
+        return schema;
+    }
+
     std::vector<std::string> UIPropertyNames()
     {
         std::vector<std::string> names;
@@ -833,15 +914,7 @@ namespace Kans
             {
                 if (auto it = defaults->find(w.Type); it != defaults->end())
                     AddReference(out, it->second, AssetType::UIStyle);
-                static const std::pair<const char*, AssetType> fields[] {{"Font", AssetType::Font},
-                                                                         {"Texture", AssetType::Texture},
-                                                                         {"GamepadTexture", AssetType::Texture},
-                                                                         {"CursorTexture", AssetType::Texture},
-                                                                         {"Material", AssetType::Material},
-                                                                         {"Style", AssetType::UIStyle},
-                                                                         {"StringTable", AssetType::StringTable},
-                                                                         {"ItemTemplate", AssetType::UI},
-                                                                         {"UI", AssetType::UI}};
+                const auto& fields = UIAssetProperties();
                 for (const auto& entry : fields)
                 {
                     auto id = AssetID::FromString(UIProperty<std::string>(w, entry.first, ""));

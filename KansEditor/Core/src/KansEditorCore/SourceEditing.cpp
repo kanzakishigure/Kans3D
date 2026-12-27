@@ -1,6 +1,8 @@
 #include "SourceEditing.h"
 #include <set>
 #include "Kans3D/Scene/VolumeProfile.h"
+#include "Kans3D/UI/UIAsset.h"
+#include "Kans3D/UI/UIPropertySchema.h"
 #include "AssetFields.h"
 #include "Audio/AudioMixerEditing.h"
 
@@ -9,7 +11,7 @@ namespace Kans::SourceEditing
     using AssetFields::Check;
     namespace
     {
-        J Fields(const YAML::Node& node, const std::string& key = {})
+        J Fields(const YAML::Node& node, const std::string& key = {}, bool ui = false, bool literal = false)
         {
             if (node.IsMap())
             {
@@ -17,7 +19,7 @@ namespace Kans::SourceEditing
                 for (const auto& pair : node)
                 {
                     const auto name = pair.first.as<std::string>();
-                    result[name]    = Fields(pair.second, name);
+                    result[name]    = Fields(pair.second, name, ui, literal || (ui && key == "Entries"));
                 }
                 return result;
             }
@@ -25,7 +27,7 @@ namespace Kans::SourceEditing
             {
                 auto result = J::array();
                 for (const YAML::Node& child : node)
-                    result.push_back(Fields(child, key));
+                    result.push_back(Fields(child, key, ui, literal));
                 return result;
             }
             if (!node.IsScalar())
@@ -43,6 +45,14 @@ namespace Kans::SourceEditing
                                                      "Root",      "Pelvis",    "ConcurrencyGroup",
                                                      "SourceBus", "OutputBus"};
             const auto                         value = node.Scalar();
+            if (ui)
+            {
+                const auto& schema = UIPropertySchema();
+                const auto  found  = schema.find(key);
+                if (literal || key == "Items" || key == "OnOpen" || key == "OnClose" || key == "Animation" ||
+                    (found != schema.end() && found->second.Type == "string"))
+                    return value;
+            }
             if (!text.count(key))
             {
                 auto parsed = J::parse(value, nullptr, false);
@@ -130,6 +140,8 @@ namespace Kans::SourceEditing
         }
     } // namespace
 
+    J UIFields(const std::string& text) { return Fields(YAML::Load(text), {}, true); }
+
     const Codec& Get(Kind kind)
     {
         if (kind >= Kind::AudioEvent && kind <= Kind::MusicSet)
@@ -138,6 +150,8 @@ namespace Kans::SourceEditing
             return CharacterCodec(kind);
         if (kind >= Kind::Volume && kind <= Kind::RenderTexture)
             return RenderCodec(kind);
+        if (kind >= Kind::UI)
+            return UICodec(kind);
         return Effect(kind);
     }
 
@@ -172,6 +186,25 @@ namespace Kans::SourceEditing
                                                           {"BendMultiplier", "array"},
                                                           {"StretchMultiplier", "array"}};
             return result;
+        }
+        if (kind >= Kind::UI)
+        {
+            DescribeUI(kind, result);
+            if (kind == Kind::UI)
+            {
+                UIData   sample;
+                UIWidget widget;
+                widget.Name               = "Title";
+                widget.ID                 = 1;
+                widget.Type               = UIWidgetType::Text;
+                widget.Properties["Text"] = "Start";
+                sample.Widgets.push_back(widget);
+                sample.Exposed.push_back({"Caption", 1, "Text"});
+                sample.Animations.push_back({"Show", 1, 30, {{1, "Opacity", {}}}});
+                sample.Animations.front().Tracks.front().Curve.Keys.emplace_back();
+                sample.OnOpen = sample.OnClose = "Show";
+                DescribeFields(result["fields"], UIFields(DumpUISource(sample)), "");
+            }
         }
         AssetDocuments              tools;
         const std::filesystem::path file("New");
@@ -231,10 +264,39 @@ namespace Kans::SourceEditing
     {
         const auto& codec  = Get(kind);
         const bool  create = op == "create";
-        J           model  = create ? Fields(codec.Create(access, args)) : Fields(YAML::Load(current));
+        const bool  ui     = kind >= Kind::UI;
+        auto        source = create ? codec.Create(access, args) : YAML::Load(current);
+        auto        model  = Fields(source, {}, ui);
+        const auto  before = ui ? model : J();
+        auto        locate = [&](const std::string& path, bool writing) {
+            auto key = kind == Kind::UI ? WidgetPath(model, path) : path;
+            if (writing && (kind == Kind::UI || kind == Kind::UIStyle) && !key.empty() && key.front() != '/')
+            {
+                const auto properties = key.find(".Properties.");
+                if (properties != key.npos || kind == Kind::UIStyle)
+                {
+                    auto first = properties == key.npos ? 0 : properties + 12;
+                    auto field = key.substr(first, key.find('.', first) - first);
+                    if (field == "States" || field == "Overrides" || field == "Icons")
+                    {
+                        for (auto end = key.find('.', first); end != key.npos; end = key.find('.', end + 1))
+                        {
+                            auto* block = Locate(model, key.substr(0, end), true).Value;
+                            if (block->is_null())
+                                *block = J::object();
+                            if (field != "States" || end > first + field.size())
+                                break;
+                        }
+                    }
+                }
+            }
+            return Locate(model, key, writing);
+        };
         if (op == "describe")
         {
             result = {{"extension", SourceExtensions[size_t(kind)]}};
+            if (kind >= Kind::UI)
+                DescribeUI(kind, result);
             DescribeFields(result["fields"], model, "");
             return {};
         }
@@ -242,9 +304,9 @@ namespace Kans::SourceEditing
         {
             if (args.contains("paths"))
                 for (const auto& path : args.at("paths"))
-                    result["values"][path.get<std::string>()] = *Locate(model, path.get<std::string>(), false).Value;
+                    result["values"][path.get<std::string>()] = *locate(path.get<std::string>(), false).Value;
             else
-                result["value"] = *Locate(model, args.value("path", ""), false).Value;
+                result["value"] = *locate(args.value("path", ""), false).Value;
             return {};
         }
         if (op == "capture" || op == "simulate" || op == "explain")
@@ -258,6 +320,7 @@ namespace Kans::SourceEditing
             Check(args.at("value").is_object(), "Use an object for the initial fields");
             model.update(args.at("value"), true);
         }
+        bool changedID = false;
         if (!create && op != "validate" && op != "save")
         {
             const auto path = args.at("path").get<std::string>();
@@ -272,8 +335,36 @@ namespace Kans::SourceEditing
                 if (op == "write")
                     model.emplace(path, nullptr);
             }
-            auto field = Locate(model, path, op == "write");
-            if (kind != Kind::AudioBus || !EditBus(model, field, op, args))
+            if (kind == Kind::UI && op == "add" && (path == "Exposed" || path == "Animations"))
+                model.emplace(path, J::array());
+            auto field = locate(path, op == "write");
+            if (kind == Kind::UI && op == "write" && field.Key == "ID" && field.Parent &&
+                field.Parent->contains("Rect"))
+            {
+                changedID     = true;
+                auto retarget = [&](J& items) {
+                    for (auto& row : items)
+                        if (row.at("WidgetID") == *field.Value)
+                            row["WidgetID"] = args.at("value");
+                };
+                if (model.contains("Exposed"))
+                    retarget(model.at("Exposed"));
+                if (model.contains("Animations"))
+                    for (auto& clip : model.at("Animations"))
+                        retarget(clip.at("Tracks"));
+            }
+            if (kind == Kind::UI && model.contains("Animations") && (op == "write" || op == "remove"))
+                for (auto& clip : model.at("Animations"))
+                {
+                    bool rename = field.Parent == &clip && field.Key == "Name" && op == "write";
+                    bool remove = field.Value == &clip && op == "remove";
+                    if (rename || remove)
+                        UpdateTriggers(model,
+                                       clip.at("Name").get<std::string>(),
+                                       rename ? args.at("value").get<std::string>() : "");
+                }
+            if (!(kind == Kind::AudioBus && EditBus(model, field, op, args)) &&
+                !(kind == Kind::UI && op == "add" && TransferWidget(model, path, args.at("value"))))
             {
                 if (op == "write")
                     *field.Value = args.at("value");
@@ -296,12 +387,25 @@ namespace Kans::SourceEditing
                     throw std::invalid_argument("Unsupported asset operation " + op);
             }
         }
+        if (kind == Kind::UI && !changedID && !create && op != "save" && op != "validate" &&
+            args.value("path", "") != "source")
+            UpdateWidgetReferences(before, model);
+        if (kind == Kind::UI && (args.value("path", "") == "Version" || args.value("path", "") == "/Version") &&
+            model.at("Version") != before.at("Version"))
+            throw std::invalid_argument("The UI version follows the animation list");
         codec.Validate(access, model);
-        auto snapshot = codec.Snapshot(model.dump());
-        CheckStored(model, Fields(YAML::Load(snapshot)), "source");
+        auto snapshot = codec.Snapshot(ui ? EncodeUIFields(source, before, model) : model.dump());
+        CheckStored(model, Fields(YAML::Load(snapshot), {}, ui), "source");
+        if (ui)
+        {
+            auto checks = CheckUIFile(access, kind, current, snapshot, args, op == "validate");
+            if (op == "validate")
+                result = std::move(checks);
+        }
         if (op == "validate" || op == "save")
         {
-            result["valid"] = true;
+            if (!result.contains("valid"))
+                result["valid"] = true;
             return {};
         }
         return snapshot;

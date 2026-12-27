@@ -1,15 +1,16 @@
 #pragma once
-#include "UIDesignerPanel.h"
 #include <imgui_internal.h>
-#include "UIStyleValue.h"
-#include "Kans3D/UI/UIStyleEdits.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/UI/UIStyleEdits.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
+#include "KansEditorCore/UI/StyleExample.h"
 #include "UI/AssetChoiceRow.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
+#include "UIDesignerPanel.h"
+#include "UIStyleValue.h"
 
 namespace Kans
 {
@@ -65,35 +66,7 @@ namespace Kans
                 return;
             if (!m_Screen)
             {
-                UIData data;
-                UIWidget w;
-                w.Name = "Example";
-                w.ID = 1;
-                w.Type = m_Type;
-                w.Rect.Pivot = {0, 0};
-                w.Rect.Position = {6, 8};
-                w.Rect.Size = {148, 52};
-                auto id = AssetID(SourceAssetID::Generate(), 1);
-                w.Properties["Style"] = id.ToString();
-                if (m_Type == UIWidgetType::Text || m_Type == UIWidgetType::InputField)
-                    w.Properties["Text"] = "Example";
-                else if (UIInteractive(m_Type) && m_Type != UIWidgetType::ScrollView)
-                {
-                    UIWidget label;
-                    label.Name = "Caption";
-                    label.Type = UIWidgetType::Text;
-                    label.ID = 2;
-                    label.Rect.Pivot = {0, 0};
-                    label.Rect.Position = {12, 10};
-                    label.Rect.Size = {124, 36};
-                    label.Properties["Text"] = "Example";
-                    w.Children.push_back(label);
-                }
-                data.Widgets.push_back(w);
-                auto screen = std::make_shared<UIInstance>(CreateRef<UIAsset>(data));
-                screen->SetStyles([id, style = CreateRef<UIStyle>(m_Source)](AssetID key) {
-                    return key == id ? style : nullptr;
-                });
+                auto screen = StyleExample(m_Type, m_Source);
                 auto result = screen->Refresh();
                 if (auto error = std::get_if<AssetError>(&result))
                 {
@@ -158,6 +131,27 @@ namespace Kans
         }
 
     public:
+        std::string ToolSnapshot() const
+        {
+            if (m_Edit && ImGui::GetCurrentContext() && ImGui::GetActiveID() == m_Edit)
+                throw std::invalid_argument("Finish editing the style first");
+            return m_Current;
+        }
+        void ApplyToolSnapshot(const std::string& text, bool saved)
+        {
+            if (text != m_Current)
+            {
+                m_Undo.push_back(m_Current);
+                m_Redo.clear();
+                m_Current = text;
+                m_Source.reset(YAML::Load(text));
+                m_Edit = 0;
+                RestoreType();
+            }
+            if (saved)
+                m_Saved = text;
+            Publish();
+        }
         EditorAssetImportService* Service = nullptr;
         std::vector<EditorAssetChoice> Choices;
         explicit UIStyleDocument(const std::filesystem::path& file) : m_File(file) {}
@@ -178,7 +172,13 @@ namespace Kans
                     break;
                 }
         }
-        void Closed() override { PublishUIStyleEdit(m_ID, {}); }
+        void Closed() override
+        {
+            PublishUIStyleEdit(m_ID, {});
+            if (OnToolClose)
+                OnToolClose();
+        }
+        std::function<void()>        OnToolClose;
         const std::filesystem::path& GetFile() const override { return m_File; }
         void SetFile(const std::filesystem::path& file) override { m_File = file; }
         bool IsDirty() const override { return m_Current != m_Saved; }
@@ -224,6 +224,8 @@ namespace Kans
                 m_Status = "Plugin content is read-only.";
                 return false;
             }
+            if (!IsDirty())
+                return !m_Current.empty();
             auto result = SerializeUIStyle(m_Source);
             if (auto error = std::get_if<AssetError>(&result))
             {

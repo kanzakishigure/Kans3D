@@ -272,7 +272,10 @@ namespace Kans
         // A tab even for a file that cannot be read: it shows why where the user opened it (the console has it too).
         UIDesignerPanel* document = m_UIDesigner.Open(file);
         if (document && document->IsLoaded())
+        {
+            ShowSourceDraft(file);
             return true;
+        }
         Record(AssetError {AssetErrorCode::InvalidData, m_UIDesigner.LastError()});
         return false;
     }

@@ -82,6 +82,7 @@ namespace Kans
         ~UIPreviewRenderer();
         UIPreviewResult Render(const std::shared_ptr<UIInstance>&, const UIPreviewOptions& = {});
         UIPreviewResult RenderMaterial(const GpuShader&, const GpuMaterialBindings&, glm::uvec2 size, float time = 0);
+        const UIInstance* Snapshot() const { return m_Snapshot.get(); }
         uint64_t        GetRenderCount() const { return m_RenderCount; }
 
     private:
