@@ -413,10 +413,36 @@ namespace Kans
             fill("SpriteRendererComponent", "CastShadows", true);
             fill("SpriteRendererComponent", "ReceiveShadows", true);
             fill("SpriteRendererComponent", "Sprite", AssetID {}.ToString());
+            fill("SpriteRendererComponent", "Billboard", "Off");
+            if (const auto sprite = row["SpriteRendererComponent"])
+                fill("SpriteRendererComponent",
+                     "BothSides",
+                     sprite["CastShadows"].as<bool>(true) && !sprite["ShadowOnly"].as<bool>(false));
+            fill("SpriteRendererComponent", "ShadowOnly", false);
+            fill("SpriteRendererComponent", "ShadowFacesLight", false);
+            fill("SpriteRendererComponent", "FixedNormal", false);
+            fill("SpriteRendererComponent", "Normal", std::vector<float> {0, 1, 0});
             fill("SpriteRendererComponent", "DrawMode", "Simple");
             fill("SpriteRendererComponent", "Size", std::vector<float> {1, 1});
             fill("SpriteRendererComponent", "Repeat", false);
             fill("TransformComponent", "Mobility", "Movable");
+            fill("TransformComponent", "RenderLayers", 0u);
+            fill("TransformComponent", "CastWhenHidden", false);
+            for (const char* component : {"DirLightComponent",
+                                          "SpotLightComponent",
+                                          "PointLightComponent",
+                                          "AreaLightComponent",
+                                          "CameraComponent"})
+                fill(component, "RenderLayers", UINT32_MAX);
+            if (const YAML::Node camera = row["CameraComponent"])
+                fill("CameraComponent", "Draw", camera["Primary"].as<bool>(false) || bool(camera["Output"]));
+            fill("CameraComponent", "Order", 0);
+            fill("CameraComponent", "Clear", 0);
+            fill("CameraComponent", "ClearColour", std::vector<float> {0, 0, 0, 0});
+            fill("CameraComponent", "Rectangle", std::vector<float> {0, 0, 1, 1});
+            fill("CameraComponent", "Output", "");
+            fill("CameraComponent", "PostEffects", true);
+            fill("CameraComponent", "FullQuality", false);
             fill("AnimatorComponent", "RetargetProfile", AssetID {}.ToString());
             fill("AnimatorComponent", "ClockSource", "Game");
             fill("AnimatorComponent", "ClockEntity", 0);
@@ -740,6 +766,8 @@ namespace Kans
             }
             if (pattern == "CameraComponent.OrthographicSize")
                 result["unit"] = "m";
+            if (pattern == "CameraComponent.Clear")
+                range(0, uint32_t(CameraClear::Nothing));
             if (kind == "layer mask")
                 range(0, UINT32_MAX);
             if (pattern.size() > 6 && pattern.substr(pattern.size() - 6) == ".Layer")
@@ -1473,7 +1501,10 @@ namespace Kans
                     }
                 }
                 if (kind == "Camera" || kind == "CameraComponent")
-                    e.PatchComponent<CameraComponent>([&](CameraComponent& c) { c.Primary = firstCamera; });
+                    e.PatchComponent<CameraComponent>([&](CameraComponent& c) {
+                        c.Primary = firstCamera;
+                        c.Draw    = true;
+                    });
                 return {{"id", Id(e)}, {"old", nullptr}, {"new", {{"name", name}, {"kind", kind}}}};
             }
             if (op == "place")
@@ -1926,6 +1957,17 @@ namespace Kans
                 }
                 if (!cleanup && old == next)
                     return {{"old", old}, {"new", old}};
+                if (path == "SpriteRendererComponent.CastShadows" && next == false)
+                {
+                    row[top]["ShadowOnly"] = false;
+                    row[top]["BothSides"]  = false;
+                }
+                if ((path == "SpriteRendererComponent.ShadowOnly" || path == "SpriteRendererComponent.BothSides") &&
+                    next == true)
+                {
+                    row[top]["CastShadows"]                                                             = true;
+                    row[top][path == "SpriteRendererComponent.ShadowOnly" ? "BothSides" : "ShadowOnly"] = false;
+                }
                 if (auto envelope = ScriptEnvelope(node, pattern); !envelope.is_null())
                     node = scriptStorage(codecs.contains(fieldKey) ? script : "", fieldKey, envelope, next);
                 else if (target == "ScriptComponent.Entries.*.Fields")
@@ -1986,6 +2028,10 @@ namespace Kans
                         }
                         for (auto k : {"Entity", "TagComponent", "TransformComponent", top.c_str()})
                             edit[k] = row[k];
+                        // Inspection expands legacy defaults. Only a direct edit opts into explicit drawing.
+                        if (top == "CameraComponent" && path != "CameraComponent.Draw" &&
+                            !e.GetComponent<CameraComponent>().Draw.has_value())
+                            edit[top].remove("Draw");
                         if (top == "TransformComponent" && path != "TransformComponent.Mobility" &&
                             path != "TransformComponent.Matrix")
                             edit[top].remove("Matrix");
@@ -2065,7 +2111,10 @@ namespace Kans
                         }
                         // A field replay cannot recover regenerated geometry, variant payloads,
                         // material slots or runtime state omitted from the authored representation.
-                        const bool whole = path == "AnimatorComponent.Controller" || top == "ScriptComponent" ||
+                        const bool whole = path == "SpriteRendererComponent.CastShadows" ||
+                                           path == "SpriteRendererComponent.ShadowOnly" ||
+                                           path == "SpriteRendererComponent.BothSides" ||
+                                           path == "AnimatorComponent.Controller" || top == "ScriptComponent" ||
                                            top == "EditableMeshComponent" || top == "MeshComponent" ||
                                            top == "MotionColliderComponent" || top == "PrefabInstanceComponent" ||
                                            top == "IKComponent" || top == "MaterialParameterDriversComponent";
@@ -2094,6 +2143,8 @@ namespace Kans
                                 transform.Rotation       = decoded.Rotation;
                                 transform.Scale          = decoded.Scale;
                                 transform.RenderMobility = decoded.RenderMobility;
+                                transform.RenderLayers   = decoded.RenderLayers;
+                                transform.CastWhenHidden = decoded.CastWhenHidden;
                             });
                         }
                         else if (path == "AnimatorComponent.Parameters" || pattern == "AnimatorComponent.Parameters.*")

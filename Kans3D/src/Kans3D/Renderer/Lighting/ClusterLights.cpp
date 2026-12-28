@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Lighting/ClusterLights.h"
 #include "Kans3D/Renderer/RenderFrame.h"
+#include "Kans3D/Renderer/CameraWork.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
 
@@ -136,7 +137,7 @@ void main()
         return {{light.Position, (std::max)(0.f, light.Range)},
                 {LightRadiance(light, ToCandela(light.Intensity, light.Unit)), contact.Enabled ? contact.Length : 0.f},
                 {glm::vec3(light.SpecularScale), contact.Enabled ? contact.Thickness : 0.f},
-                {light.DiffuseScale, -1.f, 0.f, 0.f}};
+                {light.DiffuseScale, -1.f, float(light.RenderLayers & 65535u), float(light.RenderLayers >> 16)}};
     }
 
     Handle<RenderHardware::Buffer> CreateEmptyClusterLights(Device& device)
@@ -240,6 +241,21 @@ void main()
         const size_t boundsOffset = sizeof(inputs) + ExtraPointCount * sizeof(ClusterPointLight);
         const size_t boundsBytes  = size_t(lightCount) * sizeof(LightBounds);
         const size_t uploadBytes  = boundsOffset + boundsBytes;
+        if (auto work = frame.View.SharedCameraWork)
+        {
+            // Compare only initialized inputs, including every extra light and its mask.
+            std::vector<unsigned char> key(uploadBytes);
+            std::memcpy(key.data(), &inputs, sizeof(inputs));
+            if (extraCount)
+                std::memcpy(key.data() + sizeof(inputs), extra.data(), extraCount * sizeof(ClusterPointLight));
+            std::memcpy(key.data() + boundsOffset, bounds.data(), boundsBytes);
+            auto [entry, inserted] = work->LightLists.try_emplace(std::move(key), storage->BufferResource);
+            if (!inserted)
+            {
+                frame.ClusterLights = entry->second;
+                return;
+            }
+        }
         // Recorded and in-flight commands hold the group until its upload is safe to rewrite.
         auto slot = std::find_if(storage->Uploads.begin(), storage->Uploads.end(), [](const auto& upload) {
             return upload.Group.use_count() <= 1;

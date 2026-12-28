@@ -252,6 +252,39 @@ namespace Kans
                     }
                     PropertyGrid::EndGroup();
                 }
+                if (PropertyGrid::BeginGroup("Render layers"))
+                {
+                    auto& layers = KansFileSystem::RenderLayers();
+                    for (unsigned i = 0; i < layers.Order.size(); ++i)
+                    {
+                        unsigned slot = layers.Order[i];
+                        ImGui::PushID(int(slot));
+                        if (PropertyGrid::Row(("Layer " + std::to_string(slot)).c_str()))
+                        {
+                            if (!slot)
+                                ImGui::TextUnformatted("Default");
+                            else
+                            {
+                                auto buffer = layers.Names[slot];
+                                ImGui::SetNextItemWidth(-45);
+                                if (ImGui::InputText("##Name", &buffer, ImGuiInputTextFlags_EnterReturnsTrue) &&
+                                    !buffer.empty() && !layers.Find(buffer))
+                                {
+                                    layers.Names[slot] = buffer;
+                                    m_RenderPending = m_SavePending = true;
+                                }
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton("Up") && i > 1)
+                                {
+                                    std::swap(layers.Order[i], layers.Order[i - 1]);
+                                    m_RenderPending = m_SavePending = true;
+                                }
+                            }
+                        }
+                        ImGui::PopID();
+                    }
+                    PropertyGrid::EndGroup();
+                }
             }
             else
                 DrawPhysics();
@@ -303,6 +336,7 @@ namespace Kans
         {
             SetProjectUIStyles(project.UIStyles);
             KansFileSystem::SetProjectMeshLodSettings(project.MeshLod);
+            KansFileSystem::RenderLayers() = project.RenderLayers;
             KansFileSystem::SetProjectTextureStreamingSettings(project.TextureStreaming);
         }
         Bind(m_ProjectFile);
@@ -324,6 +358,7 @@ namespace Kans
         project.ExportKeyId   = m_ExportKeyId;
         project.UIStyles = m_UIStyles;
         project.MeshLod = KansFileSystem::GetProjectMeshLodSettings();
+        project.RenderLayers             = KansFileSystem::RenderLayers();
         project.TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
         project.GameResolution = m_GameResolution;
         project.WindowMode = GameWindowMode(m_WindowMode);
@@ -358,6 +393,7 @@ namespace Kans
                 {
                     project->UIStyles = m_UIStyles;
                     project->MeshLod = KansFileSystem::GetProjectMeshLodSettings();
+                    project->RenderLayers     = KansFileSystem::RenderLayers();
                     project->TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
                 }
                 if (m_ExportPending)

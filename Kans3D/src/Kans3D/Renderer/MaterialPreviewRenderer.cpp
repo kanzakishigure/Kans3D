@@ -213,8 +213,9 @@ void main() {
         environment.Reflections.Method = ReflectionMethod::None;
     }
 
-    void MaterialPreviewRenderer::SetMeshes(std::vector<RenderWorld::DrawProxy> draws)
+    void MaterialPreviewRenderer::SetMeshes(std::vector<RenderWorld::DrawProxy> draws, std::vector<ViewSprite> sprites)
     {
+        m_Sprites = std::move(sprites);
         SetPreviewLight(m_World);
         m_World.Environment->BackgroundColor = {};
         m_World.SetProceduralDraws(std::move(draws));
@@ -259,6 +260,9 @@ void main() {
             view.AntiAliasing      = AntiAliasing::None;
             view.Exposure          = PreviewExposure;
             view.Scene.sceneCamera = std::move(camera);
+            view.Sprites             = m_Sprites;
+            if (!view.Sprites.empty())
+                view.ImmediateOrder.push_back({ViewImmediateKind::Sprites, 0});
             auto       preparing   = m_Assets->PrepareAsyncMaterials();
             const auto result      = m_Renderer->Render(m_World, view, *m_Target);
             for (const auto& [id, error] : result.MissingAssets.Items)

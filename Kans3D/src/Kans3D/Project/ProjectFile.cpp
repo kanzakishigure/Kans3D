@@ -252,6 +252,25 @@ namespace Kans
                 if (auto halfRate = rendering["HalfRateSpotShadows"])
                     project.MeshLod.HalfRateSpotShadows = halfRate.as<bool>();
             }
+            if (const YAML::Node layers = node["RenderLayers"])
+            {
+                uint32_t seen  = 0;
+                unsigned index = 0;
+                for (const YAML::Node entry : layers)
+                {
+                    unsigned slot = entry["Slot"].as<unsigned>();
+                    auto     name = entry["Name"].as<std::string>();
+                    if (slot >= 32 || (seen & (1u << slot)) || (!slot && name != "Default") ||
+                        (slot && project.RenderLayers.Find(name)))
+                        return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid render layer");
+                    seen |= 1u << slot;
+                    project.RenderLayers.Order[index++] = slot;
+                    project.RenderLayers.Names[slot]    = name;
+                }
+                for (unsigned i = 0; i < 32; ++i)
+                    if (!(seen & (1u << i)))
+                        project.RenderLayers.Order[index++] = i;
+            }
             if (node["MeshLodBias"])
                 project.MeshLod.Bias = node["MeshLodBias"].as<float>();
             if (node["ShadowLodBias"])
@@ -327,6 +346,15 @@ namespace Kans
                 << YAML::Key << "ClusterThreshold" << YAML::Value << project.MeshLod.ClusterThreshold
                 << YAML::Key << "MaxShadowedSpotLights" << YAML::Value << std::clamp(project.MeshLod.MaxShadowedSpotLights, 0, 32)
                 << YAML::Key << "HalfRateSpotShadows" << YAML::Value << project.MeshLod.HalfRateSpotShadows << YAML::EndMap;
+        if (project.RenderLayers.Known() != 1)
+        {
+            out << YAML::Key << "RenderLayers" << YAML::Value << YAML::BeginSeq;
+            for (unsigned slot : project.RenderLayers.Order)
+                if (!project.RenderLayers.Names[slot].empty())
+                    out << YAML::BeginMap << YAML::Key << "Slot" << YAML::Value << slot << YAML::Key << "Name"
+                        << YAML::Value << project.RenderLayers.Names[slot] << YAML::EndMap;
+            out << YAML::EndSeq;
+        }
         if (project.MeshLod.Bias != 0.f)
             out << YAML::Key << "MeshLodBias" << YAML::Value << project.MeshLod.Bias;
         if (project.MeshLod.ShadowBias != 1)
@@ -463,6 +491,7 @@ namespace Kans
         config.OcclusionStaleFrames     = project.OcclusionStaleFrames;
         config.Physics        = project.Physics;
         config.MeshLod                  = project.MeshLod;
+        config.RenderLayers             = project.RenderLayers;
         config.TextureStreaming         = project.TextureStreaming;
         config.Name           = project.Name;
         config.RootDirectory  = fs::absolute(root).lexically_normal();

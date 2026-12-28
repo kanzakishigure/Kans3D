@@ -58,7 +58,8 @@ namespace Kans
         for (const auto& track : d.Properties)
             for (const auto& key : track.Curve.Keys)
                 if (key.Sprite && key.Sprite->IsValid())
-                    inputs.ProductsWithDependencies.emplace(*key.Sprite, AssetType::Sprite);
+                    inputs.ProductsWithDependencies.emplace(
+                        *key.Sprite, track.Path == "Camera.Output" ? AssetType::Texture : AssetType::Sprite);
         for (const auto& track : d.Patterns)
             for (const auto& clip : track.Clips)
                 if (clip.Preset.IsValid())

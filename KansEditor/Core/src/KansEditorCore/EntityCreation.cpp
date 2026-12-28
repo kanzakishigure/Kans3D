@@ -150,7 +150,13 @@ namespace Kans
     {
         static const std::vector<EntityPreset> presets = {
             {typeid(TextComponent), "Text", AddEditorText},
-            {typeid(CameraComponent), "Camera", [](Entity e) { e.AddComponent<CameraComponent>().Primary = false; }},
+            {typeid(CameraComponent),
+             "Camera",
+             [](Entity e) {
+                 auto& camera   = e.AddComponent<CameraComponent>();
+                 camera.Primary = false;
+                 camera.Draw    = true;
+             }},
             {typeid(PrefabInstanceComponent), "Model", [](Entity e) { e.AddComponent<PrefabInstanceComponent>(); }},
             {typeid(AimConstraintComponent),
              "Aim Constraint",

@@ -139,10 +139,42 @@ namespace Kans
         camera.viewMatrix = glm::mat4(1);
         if (runtime)
             camera = runtime->Scene.sceneCamera;
-        auto surfaces = GetRenderWorld().CollectUIs(camera);
-        if (!runtime)
-            surfaces.erase(std::remove_if(surfaces.begin(), surfaces.end(), [](auto& ui) { return !ui.Screen; }),
-                           surfaces.end());
+        auto& world    = GetRenderWorld();
+        auto  surfaces = world.CollectUIs(camera);
+        surfaces.erase(std::remove_if(surfaces.begin(), surfaces.end(), [](const auto& ui) { return !ui.Screen; }),
+                       surfaces.end());
+        const auto size = glm::uvec2(viewport.Pixels());
+        if (runtime)
+        {
+            const auto               passes = world.Cameras();
+            std::unordered_set<UUID> seen;
+            int                      rank = int(passes.size());
+            for (auto it = passes.rbegin(); it != passes.rend(); ++it, --rank)
+            {
+                const auto rect  = it->Pixels(size);
+                const auto local = input.Pointer - glm::vec2(rect);
+                if (it->Settings.Output.IsValid() || local.x < 0 || local.y < 0 || local.x >= rect.z ||
+                    local.y >= rect.w)
+                    continue;
+                RenderView visible;
+                auto&      eye = visible.Scene.sceneCamera;
+                eye            = it->CameraFor({rect.z, rect.w});
+                glm::mat4 placement(1);
+                placement[0][0] = float(rect.z) / size.x;
+                placement[1][1] = float(rect.w) / size.y;
+                placement[3][0] = (2.f * rect.x + rect.z) / size.x - 1.f;
+                placement[3][1] = 1.f - (2.f * rect.y + rect.w) / size.y;
+                for (auto& ui : world.CollectUIs(eye, world.ResolveVisibility(visible)))
+                    if (!ui.Screen && seen.insert(ui.EntityID).second)
+                    {
+                        ui.CameraRank      = rank;
+                        ui.InputProjection = placement * eye.camera.GetProjectionMatrix() * eye.viewMatrix;
+                        surfaces.push_back(std::move(ui));
+                    }
+                if (it->Settings.Clear == CameraClear::Sky || it->Settings.Clear == CameraClear::Colour)
+                    break;
+            }
+        }
         auto assets = GetRenderWorld().GetAssetManager();
         for (const auto& surface : surfaces)
             surface.Instance->SetTableAssets(assets);

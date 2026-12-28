@@ -4,6 +4,7 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/ClothSolver.h"
 #include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Scene/Entity.h"
@@ -503,6 +504,80 @@ namespace Kans
                 return true;
         return false;
     }
+    uint32_t RenderWorld::LayersOf(UUID id) const
+    {
+        return m_Scene ? m_Scene->EffectiveRenderLayers(m_Scene->GetEntityByUUID(id)) : 1u;
+    }
+
+    std::vector<CameraPass> RenderWorld::Cameras() const
+    {
+        std::vector<CameraPass> passes;
+        if (!m_Scene)
+            return passes;
+        auto primary = m_Scene->GetCameraEntity();
+        for (auto handle : m_Scene->m_Registry.view<CameraComponent>())
+        {
+            Entity      entity {handle, m_Scene};
+            const auto& settings = entity.GetComponent<CameraComponent>();
+            if (!settings.Draw.value_or(entity == primary || settings.Output.IsValid()) ||
+                !m_Scene->IsEntityActive(entity))
+                continue;
+            passes.push_back({entity.GetUUID(),
+                              entity.GetComponent<TagComponent>().Tag,
+                              settings,
+                              m_Scene->GetWorldTransform(entity)});
+        }
+        std::sort(passes.begin(), passes.end(), [](const CameraPass& a, const CameraPass& b) {
+            return a.Settings.Order == b.Settings.Order ? uint64_t(a.EntityID) < uint64_t(b.EntityID) :
+                                                          a.Settings.Order < b.Settings.Order;
+        });
+        return passes;
+    }
+
+    std::unordered_set<UUID> RenderWorld::ResolveVisibility(RenderView& view) const
+    {
+        auto hidden = ResolveHiddenEntities(view.HiddenEntities);
+        view.ShadowOnly.clear();
+        if (!m_Scene)
+            return hidden;
+        auto camera = m_Scene->GetEntityByUUID(view.Scene.sceneCamera.SourceEntity);
+        if (!view.OverrideCameraLayers && camera && camera.HasComponent<CameraComponent>())
+            view.RenderLayers &= camera.GetComponent<CameraComponent>().RenderLayers;
+        if (view.RenderLayers == UINT32_MAX && !view.ShowOnly)
+            return hidden;
+
+        const auto known = KansFileSystem::RenderLayers().Known();
+        for (auto handle : m_Scene->m_Registry.view<TransformComponent, IDComponent>())
+        {
+            Entity     entity {handle, m_Scene};
+            const auto id = entity.GetUUID();
+            if (hidden.count(id))
+                continue;
+            if (view.ShowOnly && !view.ShowOnly->count(id))
+            {
+                hidden.insert(id);
+                continue;
+            }
+            const auto mask = m_Scene->EffectiveRenderLayers(entity);
+            if (const auto missing = mask & ~known)
+            {
+                if (Log::GetCoreLogger())
+                    for (unsigned bit = 0; bit < 32; ++bit)
+                        if (missing & ~ReportedLayers & (1u << bit))
+                            CORE_WARN("Unknown render layer {} on object {}, drawing it", bit, uint64_t(id));
+                ReportedLayers |= missing;
+                continue;
+            }
+            if (!(mask & view.RenderLayers))
+            {
+                hidden.insert(id);
+                if (entity.GetComponent<TransformComponent>().CastWhenHidden)
+                    view.ShadowOnly.insert(id);
+            }
+        }
+        return hidden;
+    }
+
     std::unordered_set<UUID> RenderWorld::ResolveHiddenEntities(const std::unordered_set<UUID>& hidden) const
     {
         auto result = hidden;
@@ -694,7 +769,10 @@ namespace Kans
                 m_UIRecords.erase(key);
                 return {};
             }
-            const bool inactive = !m_Scene->IsEntityActive(entity) || hidden.count(entity.GetUUID());
+            // A different camera can still own input on this surface.
+            if (hidden.count(entity.GetUUID()))
+                return {};
+            const bool inactive = !m_Scene->IsEntityActive(entity); // Shared across all cameras.
             if (inactive || !visible)
             {
                 auto found = m_UIRecords.find(key);
@@ -1071,7 +1149,7 @@ namespace Kans
     }
     void RenderWorld::Extract(RenderView& output, const RenderResource& settings) const
     {
-        Extract(output, settings, ResolveHiddenEntities(output.HiddenEntities));
+        Extract(output, settings, ResolveVisibility(output));
     }
     void RenderWorld::Extract(RenderView&                     output,
                               const RenderResource&           settings,
@@ -1086,6 +1164,14 @@ namespace Kans
                 *m_Scene, output.Scene.sceneCamera.viewMatrix);
         output.HiddenHierarchy = hidden;
         CollectLights(output.Scene, hidden);
+        auto restricted    = [](const auto& light) { return light.RenderLayers != UINT32_MAX; };
+        auto any           = [&](const auto& lights) { return std::any_of(lights.begin(), lights.end(), restricted); };
+        output.LayerLights = restricted(output.Scene.dirLight) || any(output.Scene.pointLights) ||
+                             any(output.Scene.spotLights) || any(output.Scene.areaLights);
+        if (output.LayerLights)
+            output.CacheStaticShadows = false;
+        if (output.LayerLights || output.LayerColours || !output.ShadowOnly.empty())
+            output.BatchStaticMeshes = false;
         if (m_Scene)
         {
             std::vector<ViewFogVolume> volumes;
@@ -1287,7 +1373,7 @@ namespace Kans
             };
             return rank(a) < rank(b);
         });
-        CollectSprites(output.Sprites, hidden, output.Assets.get());
+        CollectSprites(output.Sprites, hidden, output.Assets.get(), false, &output.ShadowOnly);
         if (!output.Sprites.empty())
             output.ImmediateOrder.push_back({ViewImmediateKind::Sprites, 0});
         if (state.EnableGridShader)
@@ -1297,7 +1383,9 @@ namespace Kans
     }
     void RenderWorld::CollectSprites(std::vector<ViewSprite>&        output,
                                      const std::unordered_set<UUID>& hidden,
-                                     RenderAssetCache*               cache) const
+                                     RenderAssetCache*               cache,
+                                     bool                            materialDrop,
+                                     const std::unordered_set<UUID>* shadowOnly) const
     {
         if (m_SpriteOrder.empty())
             return;
@@ -1307,20 +1395,42 @@ namespace Kans
         for (auto it = m_SpriteOrder.rbegin(); it != m_SpriteOrder.rend(); ++it)
         {
             const auto& record = *it->second.Proxy;
-            if (!hidden.empty() && hidden.count(record.Sort.EntityID))
-                continue;
-            auto&       draw      = output.emplace_back(*record.Sprite);
             const auto& component = sprites.get(it->second.Handle);
+            const bool  excluded  = hidden.count(record.Sort.EntityID);
+            if (excluded && (!shadowOnly || !shadowOnly->count(record.Sort.EntityID) ||
+                             !component.Material.IsValid() || !component.CastShadows))
+                continue;
+            auto& draw      = output.emplace_back(*record.Sprite);
+            draw.LayerOwner = record.Sort.EntityID;
             const auto* animator  = m_Scene->m_Registry.try_get<SpriteAnimatorComponent>(it->second.Handle);
             const auto  id        = animator ? animator->Current(component.Sprite) : component.Sprite;
             draw.Material         = component.Material;
+            draw.Facing           = component.Facing;
+            draw.Facing.ShadowOnly |= excluded;
+            // Match mesh submission: an active instance-root table owns the slot.
+            // An empty table after clearing falls back to the child's own drivers.
+            auto parameters = [&](entt::entity handle) -> Ref<const InstanceMaterialParameters> {
+                if (const auto* drivers = m_Scene->m_Registry.try_get<MaterialParameterDriversComponent>(handle))
+                {
+                    const auto slot   = drivers->SlotValues.find(0);
+                    auto       values = slot == drivers->SlotValues.end() ? drivers->Values : slot->second;
+                    if (values && !values->empty())
+                        return values;
+                }
+                return {};
+            };
+            if (draw.InstanceRoot)
+                if (auto root = m_Scene->GetEntityByUUID(draw.InstanceRoot))
+                    draw.Parameters = parameters(entt::entity(root));
+            if (!draw.Parameters)
+                draw.Parameters = parameters(it->second.Handle);
             draw.CastShadows      = component.CastShadows;
             draw.ReceiveShadows   = component.ReceiveShadows;
             auto&      displayed = record.DisplayedSprite;
             if (!id.IsValid())
             {
                 displayed.reset();
-                if (!component.Material.IsValid())
+                if (!component.Material.IsValid() && !(materialDrop && component.Texture.IsValid()))
                     draw.EntityID = UUID::None; // Texture-only renderers keep their original picking behaviour.
             }
             else if (assets)

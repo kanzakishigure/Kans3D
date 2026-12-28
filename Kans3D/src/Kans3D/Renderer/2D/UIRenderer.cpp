@@ -217,7 +217,7 @@ void main() {
         auto       previous = m_Geometry.find(ui.Instance.get());
         const Geometry*   reuse    = nullptr;
         std::set<AssetID> stale;
-        if (!preview && previous != m_Geometry.end())
+        if (!preview && !ui.LayerColour && previous != m_Geometry.end())
         {
             const auto& cached = previous->second;
             if (cached.Instance.lock() == ui.Instance && cached.PromptRevision == ui.Instance->PromptRevision() &&
@@ -225,7 +225,9 @@ void main() {
                 cached.Transform == ui.Transform && cached.Viewport == viewport && cached.PriorBlurs == m_Stats.Blurs)
             {
                 // The lookup also renews streaming demand and schedules render textures.
-                reuse = &cached;
+                // Complete widget ranges survive a pending image in a neighbouring widget.
+                if (!cached.Ranges.empty())
+                    reuse = &cached;
                 if (cached.AssetRevision != changes)
                     for (auto id : cached.Pictures)
                         if (!cached.Textures.count(id) || !cached.Textures.at(id))
@@ -488,7 +490,8 @@ void main() {
             if (!w.Visible)
                 return;
             const size_t first = vertices.size(), pictures = g.Pictures.size();
-            const bool   cacheable = !preview && w.GeometryToken && w.Data.Type != UIWidgetType::BackgroundBlur;
+            const bool   cacheable = !preview && !ui.LayerColour && w.GeometryToken &&
+                                     w.Data.Type != UIWidgetType::BackgroundBlur;
             if (reuse && cacheable && (!w.Material().IsValid() || reuseMaterials))
             {
                 auto it = reuse->Ranges.find(w.GeometryToken);
@@ -941,13 +944,16 @@ void main() {
         }
         if (!vertices.empty())
         {
+            if (ui.LayerColour)
+                for (auto& vertex : vertices)
+                    vertex.Color = glm::vec4(*ui.LayerColour, vertex.Color.a);
             g.Vertices = m_Renderer.GetDevice()->CreateBuffer(
                 {vertices.size() * sizeof(Vertex), RH::BufferUsage::Vertex, RH::MemoryUsage::Upload});
             g.Vertices->Write(0, vertices.data(), vertices.size() * sizeof(Vertex));
         }
         m_Stats.Batches += g.Batches.size();
         g.Quads                       = m_Stats.Quads - start;
-        g.Reusable                    = !preview && complete;
+        g.Reusable                    = !preview && !ui.LayerColour && complete;
         m_Geometry[ui.Instance.get()] = std::move(g);
         return complete;
     }

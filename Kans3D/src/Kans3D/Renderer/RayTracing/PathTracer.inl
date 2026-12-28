@@ -61,6 +61,7 @@ namespace Kans
             if constexpr (std::is_base_of_v<ShadowedLightEmission, std::decay_t<decltype(l)>>)
                 row.Scales.w = medium && !l.VolumetricShadow ? 1.f : 0.f;
             row.Info.x = type;
+            row.Info.y = l.RenderLayers;
             return row;
         };
         const auto& sun = view.Scene.dirLight;
@@ -144,6 +145,9 @@ namespace Kans
         }
         for (auto& instance : scene->Instances())
             mix(instance.Mask);
+        if (view.LayerLights)
+            for (const auto& record : scene->Records())
+                mix(record.RenderLayers);
         for (auto& light : lights)
             mix(light);
         for (auto& image : scene->AlphaImages())
@@ -271,7 +275,7 @@ namespace Kans
         uint32_t phase  = allocate || hash != state.SkyHash ? 1u : 2u;
         state.SkyHash   = hash;
         auto  materials = scene->MaterialGroup();
-        if (subsurface)
+        // Each section needs its instance for layer filtering and subsurface walks.
         {
             uint32_t owner = 0;
             for (size_t i = 0; i < surfaces.size(); ++i)

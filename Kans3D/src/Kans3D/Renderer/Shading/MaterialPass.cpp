@@ -314,6 +314,13 @@ namespace Kans
             blend.Enabled           = false;
             blend.WriteMask         = 15;
         }
+        if (data.DepthPrepass && data.ColorFormats.size() == 1 && data.ColorFormats.front() == Format::R8Unorm)
+        {
+            desc.HasDepthStencil = desc.DepthStencil.DepthTest = data.SelectionDepth.has_value();
+            if (data.SelectionDepth)
+                desc.DepthStencilFormat = *data.SelectionDepth;
+            desc.DepthStencil.DepthWrite = false;
+        }
         // Picking and motion use the same fragment program as the depth prepass.
         if (data.DepthPrepass && data.ColorFormats.size() == 1 && data.ColorFormats.front() == Format::RGBA8Unorm)
             desc.DepthStencilFormat = Format::Depth32Float;
@@ -407,6 +414,8 @@ namespace Kans
         flags |= uint64_t(data.Scatter) << 11;
         const bool fog = data.Fog && !data.ShadowDepth && !data.CustomDepth && !data.DepthPrepass;
         flags |= uint64_t(fog) << 38;
+        if (data.SelectionDepth)
+            flags |= (uint64_t(*data.SelectionDepth) + 1) << 39;
         key.Instanced = bool(data.Instances.Buffer);
         key.Pass = extraPass ? size_t(extraPass - shader.Passes.data()) + 1 : 0;
         std::string depthKey;

@@ -3,6 +3,7 @@
 #include <optional>
 #include <unordered_set>
 #include <glm/glm.hpp>
+#include <glm/gtc/packing.hpp>
 #include "Kans3D/Core/TimeStep.h"
 #include "Kans3D/Renderer/Camera/Camera.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
@@ -13,9 +14,9 @@
 #include "Graph/GraphCapture.h"
 #include "ImmediatePassState.h"
 #include "Lighting/Fog.h"
+#include "MeshLodSettings.h"
 #include "RenderSettings.h"
 #include "RenderStatistics.h"
-#include "MeshLodSettings.h"
 
 namespace Kans
 {
@@ -133,6 +134,20 @@ namespace Kans
     };
     // A quad has only one local normal. Its instance normal matrix can carry
     // the colour, atlas region and repeat count alongside that transformed normal.
+    // Rotate about the entity pivot so off-centre frames and sliced pieces stay together.
+    inline glm::mat4 FaceSprite(const glm::mat4& pose, glm::vec3 toward, glm::vec3 up)
+    {
+        const auto right = glm::cross(up, toward);
+        if (glm::dot(right, right) < 1e-12f)
+            return pose;
+        const auto axis    = glm::normalize(right);
+        const auto forward = glm::normalize(glm::cross(axis, up));
+        return {glm::vec4(axis * glm::length(glm::vec3(pose[0])), 0),
+                glm::vec4(glm::normalize(up) * glm::length(glm::vec3(pose[1])), 0),
+                glm::vec4(forward * glm::length(glm::vec3(pose[2])), 0),
+                pose[3]};
+    }
+
     struct SpriteSurface
     {
         glm::vec4 Color, Rect;
@@ -140,12 +155,69 @@ namespace Kans
         bool      Unlit;
         uint32_t  Piece;
         glm::mat4 EntityTransform {1};
+        SpriteFacing                          Facing;
+        glm::mat4                             SourceTransform {1};
+        Ref<const InstanceMaterialParameters> Parameters;
+        // Values starting at 64 select a reflected float vector in a custom Surface block.
+        // Pack tint and value together to leave the pick and velocity words available.
+        uint32_t  CustomWord = 0;
+        glm::vec4 CustomValue {0};
+        glm::mat4 InstanceData(glm::vec3 normal) const
+        {
+            glm::vec4 tint  = Color, emission(0);
+            unsigned  flags = Unlit ? 2 : 1;
+            if (Facing.FixedNormal && glm::dot(Facing.Normal, Facing.Normal) > 0)
+                flags |= 32;
+            if (Parameters && !CustomWord)
+                for (const auto& value : *Parameters)
+                {
+                    if (!value.Resolved)
+                        continue;
+                    const auto& v = value.Value;
+                    if (value.Parameter == "BaseColor")
+                    {
+                        flags |= 4;
+                        tint = Color * glm::vec4(v[0], v[1], v[2], v[3]);
+                    }
+                    if (value.Parameter == "EmissiveColor")
+                    {
+                        flags |= 8;
+                        emission.x = v[0];
+                        emission.y = v[1];
+                        emission.z = v[2];
+                    }
+                    if (value.Parameter == "EmissiveIntensity" && value.RuntimeOverride)
+                    {
+                        flags |= 16;
+                        emission.w = v[0];
+                    }
+                }
+            // Picking and motion reuse the two emission words. Neither needs radiance.
+            const auto pack = [](float x, float y) { return glm::uintBitsToFloat(glm::packHalf2x16({x, y})); };
+            if (CustomWord)
+            {
+                tint  = {pack(Color.r, Color.g),
+                         pack(Color.b, Color.a),
+                         pack(CustomValue.x, CustomValue.y),
+                         pack(CustomValue.z, CustomValue.w)};
+                flags = 63 + CustomWord;
+            }
+            return {tint,
+                    Rect,
+                    glm::vec4(normal, pack(emission.x, emission.y)),
+                    glm::vec4(Repeat, pack(emission.z, emission.w), -float(flags))};
+        }
         glm::mat4 Instance(const glm::mat4& transform) const
         {
-            return {Color,
-                    Rect,
-                    glm::vec4(glm::transpose(glm::inverse(glm::mat3(transform)))[2], 0),
-                    glm::vec4(Repeat, 0, Unlit ? -2.f : -1.f)};
+            auto normal = glm::transpose(glm::inverse(glm::mat3(transform)))[2];
+            if (Facing.FixedNormal && glm::dot(Facing.Normal, Facing.Normal) > 0)
+            {
+                const glm::mat3 axes(glm::normalize(glm::vec3(transform[0])),
+                                     glm::normalize(glm::vec3(transform[1])),
+                                     glm::normalize(glm::vec3(transform[2])));
+                normal = axes * Facing.Normal;
+            }
+            return InstanceData(normal);
         }
     };
     struct ViewShaderDraw
@@ -224,10 +296,13 @@ namespace Kans
         AssetID        TextureAsset;
         UUID           EntityID = 0, InstanceRoot = 0;
         bool           Pending = false;
+        UUID                                LayerOwner = 0;
         std::shared_ptr<const SpriteLayout> Layout;
         AssetID                             Material;
         bool                                CastShadows = true, ReceiveShadows = true;
         std::optional<glm::mat4>            EntityTransform;
+        SpriteFacing                          Facing;
+        Ref<const InstanceMaterialParameters> Parameters;
     };
     struct ViewUI
     {
@@ -238,6 +313,9 @@ namespace Kans
         UUID                        EntityID  = 0;
         Bounds                      WorldBounds;
         int                         StackRank = 0;
+        int                         CameraRank = 0;
+        std::optional<glm::mat4>    InputProjection;
+        std::optional<glm::vec3>    LayerColour;
     };
     struct GridSettings
     {
@@ -316,8 +394,24 @@ namespace Kans
         float FireflyClamp = 0;
         uint32_t Environment = 1, Strategy = 0; // 0 MIS, 1 light only, 2 BSDF only
     };
+    struct CameraPass
+    {
+        UUID            EntityID = 0;
+        std::string     Name;
+        CameraComponent Settings;
+        glm::mat4       Transform {1};
+        glm::uvec4      Pixels(glm::uvec2 size) const;
+        RenderCamera    CameraFor(glm::uvec2 size) const;
+    };
+
     struct RenderView
     {
+        bool                               GameCameras = false, LightweightCapture = false, SkipPostEffects = false;
+        std::shared_ptr<struct CameraWork> SharedCameraWork;
+        std::optional<bool>                SaveParticleDepth;
+        bool                               PreserveCameraDepth = false, LinearCapture = false, LinearResult = false;
+        bool                               PostOnly = false, DeferScreen = false;
+        std::optional<glm::vec4>           ClearColour;
         bool CapturingIrradiance = false;
         Ref<const TextureAsset> PreviousIrradiance;
         UUID CapturingProbe = 0;
@@ -328,6 +422,8 @@ namespace Kans
         std::array<RenderHardware::Handle<RenderHardware::Texture>, 8> VolumeTextures;
         PostProcessSettings GetPostProcessSettings() const
         {
+            if (SkipPostEffects)
+                return PostProcessSettings {};
             auto settings = Scene.sceneCamera.camera.ResolvePostProcess(Scene.PostProcess);
             if (ResolvedFocusDistance)
                 settings.DepthOfField.FocusDistance = *ResolvedFocusDistance;
@@ -418,6 +514,11 @@ namespace Kans
         ViewHighlights                       Highlights;
         // Opt-in view intent; never stored in Scene or its persistent render records.
         std::unordered_set<UUID> HiddenEntities;
+        uint32_t                                RenderLayers         = UINT32_MAX;
+        bool                                    OverrideCameraLayers = false;
+        bool                                    LayerColours = false, LayerLights = false;
+        std::optional<std::unordered_set<UUID>> ShowOnly;
+        std::unordered_set<UUID>                ShadowOnly;
         // Flattened once per extraction, also used by shadows, VFX and selection overlays.
         std::unordered_set<UUID>             HiddenHierarchy;
         std::vector<ViewShaderDraw>        Draws;

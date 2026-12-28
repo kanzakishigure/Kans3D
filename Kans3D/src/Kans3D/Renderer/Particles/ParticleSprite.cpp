@@ -72,7 +72,7 @@ namespace Kans
                         for (const auto& varying : varyings)
                         {
                             const auto slot = cross.get_decoration(varying.id, spv::DecorationLocation);
-                            if (slot == 11 || slot == 12)
+                            if (slot == 11 || slot == 12 || slot == 13)
                                 cross.set_decoration(varying.id, spv::DecorationLocation, slot + 6);
                         }
                     }

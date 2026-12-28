@@ -30,6 +30,7 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Texture>                Reflections;
         std::array<RenderHardware::Handle<RenderHardware::Texture>, 3> Environment;
         RenderHardware::Handle<RenderHardware::Sampler>                EnvironmentSampler;
+        std::optional<RenderHardware::Format>                          SelectionDepth;
         std::vector<RenderHardware::Format> ColorFormats {RenderHardware::Format::RGBA8Unorm};
         std::string                                                    DebugName {};
         bool                                Wireframe = false, WriteStencil = false;

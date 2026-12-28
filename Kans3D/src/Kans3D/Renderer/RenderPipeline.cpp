@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "CameraWork.h"
 #include "RenderPipeline.h"
 #include <map>
 #include <stdexcept>
@@ -116,7 +117,7 @@ namespace Kans
         graph.ExportTexture(depth);
         if (view.EffectiveAA == AntiAliasing::TAA)
             clear.push_back({graph.ImportTexture("SceneHDR", renderer.Output.GetHDR()), GraphAccess::ColorWrite});
-        if (view.CapturingProbe)
+        if (view.CapturingProbe || (view.LinearCapture && view.EffectiveAA != AntiAliasing::TAA))
         {
             auto hdr = graph.ImportTexture("SceneHDR",renderer.Output.GetHDR());
             graph.ExportTexture(hdr);
@@ -124,11 +125,19 @@ namespace Kans
             renderer.PostProcessHDR = true;
         }
         graph.AddPass("Clear", clear, [&renderer](auto& context) {
-            context.Commands.BeginRendering(renderer.SceneTarget(LoadOp::Clear));
+            auto initial = renderer.SceneTarget(LoadOp::Clear);
+            if (renderer.View.PreserveCameraDepth)
+                initial.Depth.Load = LoadOp::Load;
+            context.Commands.BeginRendering(initial);
             context.Commands.EndRendering();
-            if (renderer.View.CapturingProbe)
+            if (renderer.View.CapturingProbe ||
+                (renderer.View.LinearCapture && renderer.View.EffectiveAA != AntiAliasing::TAA))
             {
-                context.Commands.BeginRendering({{{renderer.Output.GetHDR()}}});
+                RenderingDesc hdr;
+                hdr.Colors.push_back({renderer.Output.GetHDR(), {}, LoadOp::Clear});
+                if (renderer.View.LinearCapture)
+                    hdr.Colors.front().ClearColor = initial.Colors.front().ClearColor;
+                context.Commands.BeginRendering(hdr);
                 context.Commands.EndRendering();
             }
             if (renderer.View.EffectiveAA == AntiAliasing::TAA)
@@ -357,6 +366,35 @@ namespace Kans
             KANS_PROFILE_SCOPE("Forward build Post materials");
             PreparePostMaterials(renderer);
         }
+        if (renderer.View.PostOnly)
+        {
+            if (renderer.View.SkipPostEffects)
+            {
+                graph.ExportTexture(graph.ImportTexture("SceneColor0", renderer.Output.GetColors().front()));
+                AddScreenUI(graph, renderer);
+                return;
+            }
+            // The camera views resolve to display colour. Use the usual inverse
+            // conversion at the boundary before running the shared HDR passes.
+            auto source = graph.ImportTexture("SceneColor0", renderer.Output.GetColors().front());
+            auto hdr    = graph.ImportTexture("SceneHDR", renderer.Output.GetHDR());
+            graph.AddPass("Camera picture",
+                          {{source, GraphAccess::SampledRead}, {hdr, GraphAccess::ColorWrite}},
+                          [&renderer](auto& context) {
+                              const PostProcessSettings base;
+                              renderer.Services.GetToneMapping().Record(context.Device,
+                                                                        context.Commands,
+                                                                        renderer.Output.GetColors().front(),
+                                                                        {renderer.Output.GetHDR()},
+                                                                        base.Exposure,
+                                                                        true,
+                                                                        base.ToneMapping,
+                                                                        base.ColorGrading);
+                          });
+            renderer.DeferToneMapping = renderer.PostProcessHDR = true;
+            Finish(graph, renderer);
+            return;
+        }
         if (renderer.View.DebugMode == SceneViewMode::PathTraced)
         {
             if (!TraceReference(graph, renderer)) return;
@@ -388,10 +426,12 @@ namespace Kans
         const bool ssr         = renderer.HasReflections();
         if (!renderer.HasSubsurface)
             renderer.Output.DiffusionTargets = {};
-        const bool reconstruct = (view.EnvironmentMaps.Skybox && !view.EnvironmentMaps.Source.empty() &&
+        const bool reconstruct = view.LinearCapture ||
+                                 (view.EnvironmentMaps.Skybox && !view.EnvironmentMaps.Source.empty() &&
                                   view.DrawEnvironment && view.Environment.ShowSkybox) ||
-                                 renderer.HasSubsurface || ssr || view.CapturingProbe || renderer.ReconstructsHDR() || renderer.View.Environment.Fog.Enabled ||
-                                 view.Environment.AmbientOcclusion.Enabled || contact;
+                                 renderer.HasSubsurface || ssr || view.CapturingProbe || renderer.ReconstructsHDR() ||
+                                 renderer.View.Environment.Fog.Enabled || view.Environment.AmbientOcclusion.Enabled ||
+                                 contact;
         if (reconstruct)
             renderer.DeferToneMapping = true;
         if (renderer.Samples > 1)
@@ -1092,9 +1132,11 @@ namespace Kans
             m_CustomDepth = BuildCustomDepthPass(graph, renderer);
         AddPostMaterials(graph, renderer, PostProcessStage::BeforeToneMap);
         AddAutoExposure(graph, renderer);
-        Inject(RenderExtensionPoint::BeforePostProcess, featureContext);
+        if (!view.SkipPostEffects)
+            Inject(RenderExtensionPoint::BeforePostProcess, featureContext);
         if (renderer.DeferToneMapping && renderer.PostProcessHDR)
         {
+            renderer.View.LinearResult = view.LinearCapture;
             auto uses = target;
             uses.pop_back(); // The final resolve does not access depth/stencil.
             uses.push_back({graph.ImportTexture("SceneHDR", renderer.Output.GetHDR()), GraphAccess::SampledRead});
@@ -1355,11 +1397,37 @@ namespace Kans
         auto clear = scene;
         for (auto& use : clear)
             use.Access = use.Texture == frame.MSDepth ? GraphAccess::DepthWrite : GraphAccess::ColorWrite;
+        if (view.PreserveCameraDepth)
+            clear.push_back({depth, GraphAccess::SampledRead});
         append("Clear MSAA", clear, [&frame](auto& c) {
             frame.DeferToneMapping = true;
             frame.PostProcessHDR   = false;
             c.Commands.BeginRendering(frame.SceneTarget(LoadOp::Clear));
             c.Commands.EndRendering();
+            if (frame.View.PreserveCameraDepth)
+            {
+                // Seed every sample before opaque and transparent draws test the preceding view.
+                auto layout = c.Device.CreateBindGroupLayout({0, {{0, BindingType::CombinedTextureSampler}}});
+                SamplerDesc point;
+                point.Min = point.Mag = point.Mip = Filter::Nearest;
+                auto group = c.Device.CreateBindGroup(
+                    {layout, {{0, {}, 0, 0, frame.Output.GetDepth(), c.Device.CreateSampler(point)}}});
+                PipelineDesc pipeline;
+                pipeline.Program = Shaders::CameraPicture(6).Program(frame.Services);
+                pipeline.GroupLayouts = {layout};
+                ConfigureCameraDepth(pipeline, frame.Samples);
+                RenderingDesc seed;
+                seed.Depth.Target = c.Texture(frame.MSDepth);
+                seed.Depth.Load = LoadOp::Load;
+                c.Commands.BeginRendering(seed);
+                const auto size = frame.View.Viewport;
+                c.Commands.SetViewport({0, 0, float(size.x), float(size.y)});
+                c.Commands.SetScissor({0, 0, size.x, size.y});
+                c.Commands.BindPipeline(frame.Services.CachedPipeline(pipeline));
+                c.Commands.BindGroup(group);
+                c.Commands.Draw(3);
+                c.Commands.EndRendering();
+            }
             RenderingDesc hdr;
             hdr.Colors.push_back({frame.HDR(), {}, LoadOp::Clear});
             c.Commands.BeginRendering(hdr);
@@ -1574,7 +1642,8 @@ namespace Kans
             m_CustomDepth = BuildCustomDepthPass(graph, frame);
         AddPostMaterials(graph, frame, PostProcessStage::BeforeToneMap);
         AddAutoExposure(graph, frame);
-        Inject(RenderExtensionPoint::BeforePostProcess, postFeatures);
+        if (!frame.View.SkipPostEffects)
+            Inject(RenderExtensionPoint::BeforePostProcess, postFeatures);
         auto toneUses = resolved;
         toneUses.pop_back();
         toneUses.push_back({hdr, GraphAccess::SampledRead});

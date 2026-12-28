@@ -633,7 +633,16 @@ namespace Kans
             if (std::abs(glm::determinant(ui.Transform)) < 1e-10f)
                 return false;
             auto inv = glm::inverse(ui.Transform);
-            auto o = glm::vec3(inv * glm::vec4(origin, 1)), d = glm::vec3(inv * glm::vec4(ray, 0));
+            auto start = origin, direction = ray;
+            if (ui.InputProjection)
+            {
+                const auto unproject = glm::inverse(*ui.InputProjection);
+                auto       front     = unproject * glm::vec4(ndc, -1, 1);
+                auto       back      = unproject * glm::vec4(ndc, 1, 1);
+                start                = glm::vec3(front) / front.w;
+                direction            = glm::normalize(glm::vec3(back) / back.w - start);
+            }
+            auto o = glm::vec3(inv * glm::vec4(start, 1)), d = glm::vec3(inv * glm::vec4(direction, 0));
             if (std::abs(d.z) < 1e-8f || (!ui.DoubleSided && d.z > 0))
                 return false;
             distance = -o.z / d.z;
@@ -655,6 +664,8 @@ namespace Kans
         std::sort(candidates.begin(), candidates.end(), [](auto& a, auto& b) {
             if (a.UI->Screen != b.UI->Screen)
                 return a.UI->Screen;
+            if (a.UI->CameraRank != b.UI->CameraRank)
+                return a.UI->CameraRank > b.UI->CameraRank;
             if (!a.UI->Screen && a.Distance != b.Distance)
                 return a.Distance < b.Distance;
             if (a.UI->SortOrder != b.UI->SortOrder)

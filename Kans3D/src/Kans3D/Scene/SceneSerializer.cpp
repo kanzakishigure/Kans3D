@@ -624,6 +624,10 @@ namespace Kans
             value["Position"] = Vector(transform.Position, 3);
             value["Rotation"] = Vector(transform.Rotation, 3);
             value["Scale"]    = Vector(transform.Scale, 3);
+            if (transform.RenderLayers)
+                value["RenderLayers"] = transform.RenderLayers;
+            if (transform.CastWhenHidden)
+                value["CastWhenHidden"] = true;
             if (transform.RenderMobility == Mobility::Static)
                 value["Mobility"] = "Static";
             // Preserve an imported matrix without a TRS round trip.
@@ -638,9 +642,11 @@ namespace Kans
         }
         TransformComponent DecodeTransform(const YAML::Node& value)
         {
-            Keys(value, {"Position", "Rotation", "Scale", "Matrix", "Mobility"});
+            Keys(value, {"Position", "Rotation", "Scale", "Matrix", "Mobility", "RenderLayers", "CastWhenHidden"});
             TransformComponent result {Vec3(value["Position"]), Vec3(value["Rotation"]), Vec3(value["Scale"])};
             result.RenderMobility = DecodeMobility(value["Mobility"]);
+            result.RenderLayers   = value["RenderLayers"].as<uint32_t>(0);
+            result.CastWhenHidden = value["CastWhenHidden"].as<bool>(false);
             if (const auto matrix = value["Matrix"])
             {
                 Require(matrix.IsSequence() && matrix.size() == 16, "Invalid transform matrix");
@@ -698,6 +704,8 @@ namespace Kans
         void EncodeEmission(YAML::Node& n, const Light& light)
         {
             n["Color"] = Vector(light.Color, 3);
+            if (light.RenderLayers != UINT32_MAX)
+                n["RenderLayers"] = light.RenderLayers;
             if constexpr (std::is_base_of_v<ShadowedLightEmission, Light>)
                 n["VolumetricShadow"] = light.VolumetricShadow;
             for (const auto& field : EmissionFields)
@@ -712,6 +720,7 @@ namespace Kans
         template<class Light>
         bool DecodeEmission(const YAML::Node& n, Light& light)
         {
+            light.RenderLayers = n["RenderLayers"].as<uint32_t>(UINT32_MAX);
             if constexpr (std::is_base_of_v<ShadowedLightEmission, Light>)
             {
                 if (n["VolumetricShadow"])
@@ -2784,6 +2793,24 @@ namespace Kans
                     value["AntiAliasing"] = uint32_t(camera.GetAntiAliasing());
                 value["Primary"]          = component.Primary;
                 value["FixedAspectRatio"] = component.FixedAspectRatio;
+                if (component.Draw)
+                    value["Draw"] = *component.Draw;
+                if (component.RenderLayers != UINT32_MAX)
+                    value["RenderLayers"] = component.RenderLayers;
+                if (component.Order)
+                    value["Order"] = component.Order;
+                if (component.Clear != CameraClear::Sky)
+                    value["Clear"] = int(component.Clear);
+                if (component.ClearColour != glm::vec4(0))
+                    value["ClearColour"] = Vector(component.ClearColour, 4);
+                if (component.Rectangle != glm::vec4(0, 0, 1, 1))
+                    value["Rectangle"] = Vector(component.Rectangle, 4);
+                if (!component.PostEffects)
+                    value["PostEffects"] = false;
+                if (component.FullQuality)
+                    value["FullQuality"] = true;
+                if (component.Output.IsValid())
+                    value["Output"] = IdentityText(component.Output);
             }
             if (entity.HasComponent<DirLightComponent>())
             {
@@ -2905,6 +2932,19 @@ namespace Kans
                 value.reset(node["SpriteRendererComponent"]);
                 if (sprite.Material.IsValid())
                     value["Material"] = IdentityText(sprite.Material);
+                const auto& facing = sprite.Facing;
+                if (facing.Billboard != SpriteBillboard::Off)
+                    value["Billboard"] = facing.Billboard == SpriteBillboard::Camera ? "Camera" : "Vertical";
+                if (sprite.CastShadows && !facing.ShadowOnly && !facing.BothSides)
+                    value["BothSides"] = false;
+                if (facing.ShadowOnly)
+                    value["ShadowOnly"] = true;
+                if (facing.ShadowFacesLight)
+                    value["ShadowFacesLight"] = true;
+                if (facing.FixedNormal)
+                    value["FixedNormal"] = true;
+                if (facing.Normal != glm::vec3(0, 1, 0))
+                    value["Normal"] = Vector(facing.Normal, 3);
                 if (!sprite.CastShadows)
                     value["CastShadows"] = false;
                 if (!sprite.ReceiveShadows)
@@ -3387,7 +3427,8 @@ namespace Kans
                 if (node["Parent"])
                     parents.emplace_back(id, UInt(node["Parent"]));
                 Keys(node["TagComponent"], {"Tag"});
-                Keys(node["TransformComponent"], {"Position", "Rotation", "Scale", "Matrix", "Mobility"});
+                Keys(node["TransformComponent"],
+                     {"Position", "Rotation", "Scale", "Matrix", "Mobility", "RenderLayers", "CastWhenHidden"});
                 auto tag       = Text(node["TagComponent"]["Tag"]);
                 context = "Entity " + std::to_string(id) + " (" + tag.substr(0, 128) + ") ";
                 auto textBytes = tag.size();
@@ -3789,6 +3830,15 @@ namespace Kans
                           "AntiAliasing",
                           "Upscaling",
                           "Primary",
+                          "Draw",
+                          "RenderLayers",
+                          "Order",
+                          "Clear",
+                          "ClearColour",
+                          "Rectangle",
+                          "PostEffects",
+                          "FullQuality",
+                          "Output",
                           "FixedAspectRatio"});
                     auto&      component = entity.AddComponent<CameraComponent>();
                     auto&      camera    = component.SceneCamera;
@@ -3848,6 +3898,21 @@ namespace Kans
                         component.Primary = primary.as<bool>();
                     if (const YAML::Node fixed = field("FixedAspectRatio"))
                         component.FixedAspectRatio = fixed.as<bool>();
+                    if (value["Draw"])
+                        component.Draw = value["Draw"].as<bool>();
+                    component.RenderLayers = value["RenderLayers"].as<uint32_t>(UINT32_MAX);
+                    component.Order        = value["Order"].as<int>(0);
+                    const auto clear       = value["Clear"].as<unsigned>(0);
+                    Require(clear <= unsigned(CameraClear::Nothing), "Invalid camera clear mode");
+                    component.Clear = CameraClear(clear);
+                    if (value["ClearColour"])
+                        component.ClearColour = Vec4(value["ClearColour"]);
+                    if (value["Rectangle"])
+                        component.Rectangle = Vec4(value["Rectangle"]);
+                    component.PostEffects = value["PostEffects"].as<bool>(true);
+                    component.FullQuality = value["FullQuality"].as<bool>(false);
+                    if (value["Output"])
+                        component.Output = Identity(value["Output"]);
                     context = entityContext;
                     ValidateCamera(camera);
                 }
@@ -3862,6 +3927,7 @@ namespace Kans
                           "Temperature",
                           "DiffuseScale",
                           "SpecularScale",
+                          "RenderLayers",
                           "VolumetricScattering",
                           "VolumetricShadow",
                           "Diffuse_Intensity",
@@ -3885,6 +3951,7 @@ namespace Kans
                           "Temperature",
                           "DiffuseScale",
                           "SpecularScale",
+                          "RenderLayers",
                           "VolumetricScattering",
                           "VolumetricShadow",
                           "Unit",
@@ -3916,6 +3983,7 @@ namespace Kans
                           "Temperature",
                           "DiffuseScale",
                           "SpecularScale",
+                          "RenderLayers",
                           "VolumetricScattering",
                           "VolumetricShadow",
                           "Unit",
@@ -4031,6 +4099,7 @@ namespace Kans
                           "Temperature",
                           "DiffuseScale",
                           "SpecularScale",
+                          "RenderLayers",
                           "VolumetricScattering",
                           "Shape",
                           "Unit",
@@ -4091,26 +4160,30 @@ namespace Kans
                 if (node["SpriteRendererComponent"])
                 {
                     value.reset(node["SpriteRendererComponent"]);
-                    Keys(value,
-                         {"Color",
-                          "TilingFactor",
-                          "Texture",
-                          "TextureAsset",
-                          "Material",
-                          "CastShadows",
-                          "ReceiveShadows",
-                          "Sprite",
-                          "UVRect",
-                          "FlipX",
-                          "FlipY",
-                          "SortingOrder",
-                          "DrawMode",
-                          "Size",
-                          "Repeat"});
+                    Keys(value, {"Color",       "TilingFactor", "Texture",        "TextureAsset", "Material",
+                                 "CastShadows", "Billboard",    "BothSides",      "ShadowOnly",   "ShadowFacesLight",
+                                 "FixedNormal", "Normal",       "ReceiveShadows", "Sprite",       "UVRect",
+                                 "FlipX",       "FlipY",        "SortingOrder",   "DrawMode",     "Size",
+                                 "Repeat"});
                     auto& sprite        = entity.AddComponent<SpriteRendererComponent>();
                     if (value["Material"])
                         sprite.Material = Identity(value["Material"]);
+                    auto&      facing    = sprite.Facing;
+                    const auto billboard = value["Billboard"].as<std::string>("Off");
+                    Require(billboard == "Off" || billboard == "Camera" || billboard == "Vertical",
+                            "Invalid sprite billboard");
+                    facing.Billboard        = billboard == "Camera"   ? SpriteBillboard::Camera :
+                                              billboard == "Vertical" ? SpriteBillboard::Vertical :
+                                                                        SpriteBillboard::Off;
+                    facing.BothSides        = value["BothSides"].as<bool>(true);
+                    facing.ShadowOnly       = value["ShadowOnly"].as<bool>(false);
+                    facing.ShadowFacesLight = value["ShadowFacesLight"].as<bool>(false);
+                    facing.FixedNormal      = value["FixedNormal"].as<bool>(false);
+                    if (value["Normal"])
+                        facing.Normal = Vec3(value["Normal"]);
                     sprite.CastShadows    = value["CastShadows"].as<bool>(true);
+                    facing.ShadowOnly &= sprite.CastShadows;
+                    facing.BothSides      = !sprite.CastShadows || (!facing.ShadowOnly && facing.BothSides);
                     sprite.ReceiveShadows = value["ReceiveShadows"].as<bool>(true);
                     sprite.Color        = Vec4(value["Color"]);
                     sprite.TilingFactor = Number(value["TilingFactor"]);

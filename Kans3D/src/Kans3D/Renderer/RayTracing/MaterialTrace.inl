@@ -44,6 +44,9 @@ struct HitPayload {
     uint front;
 #endif
 #endif
+#ifndef PATH_PAYLOAD
+    uint renderLayers;
+#endif
 };
 )";
     constexpr char RayCalls[]  = R"(
@@ -155,6 +158,14 @@ KansSurfaceInput reconstruct(KansGeometry g) {
     mat3 normalMatrix=transpose(mat3(gl_WorldToObjectEXT));
     vec3 geom=normalize(normalMatrix*cross(positions[1]-positions[0],positions[2]-positions[0]));
     n=normalize(normalMatrix*n);
+    if(g.spriteRepeat.z!=0.) {
+        color=vec4(1);
+        uv=KansHitUV(g,uv);
+        vec2 flip=sign((g.spriteRect.zw-g.spriteRect.xy)*g.spriteRepeat.xy);
+        tangent.xyz*=flip.x;
+        tangent.w*=flip.x*flip.y;
+        if(g.spriteNormal.w>0.) n=normalize(g.spriteNormal.xyz);
+    }
     if(dot(n,gl_WorldRayDirectionEXT)>0.) n=-n;
     vec3 t=mat3(gl_ObjectToWorldEXT)*tangent.xyz;
     t-=n*dot(n,t);
@@ -172,6 +183,10 @@ layout(location=1) rayPayloadInEXT HitPayload result;
 #endif
 void main(){
     KansGeometry g=sections[records[gl_InstanceCustomIndexEXT].z+gl_GeometryIndexEXT];
+#ifdef ANY_HIT
+    if(g.spriteRepeat.w!=0. && (gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT)!=0u &&
+       gl_HitKindEXT==gl_HitKindFrontFacingTriangleEXT) ignoreIntersectionEXT;
+#endif
 #if defined(ANY_HIT) && defined(PATH_PAYLOAD)
 #ifdef NON_CASTER
     #define seedIn result.randomState
@@ -192,7 +207,7 @@ void main(){
         uint first=3u*gl_PrimitiveID;
         vec2 uv=KansUV(g,first)*(1.-bary.x-bary.y)+KansUV(g,first+1)*bary.x+KansUV(g,first+2)*bary.y;
         KansStandardMaterial row=kans_Materials[g.alphaMaterial];
-        uv=KansStandardUV(uv,row.Parameters.UVTiling,row.Parameters.UVOffset);
+        uv=KansStandardUV(KansHitUV(g,uv),row.Parameters.UVTiling,row.Parameters.UVOffset);
         float alpha=g.factor*textureLod(kans_MaterialTextures[nonuniformEXT(row.Textures.x)],uv,0.).a;
         float threshold=fract(52.982*fract(dot(vec2(gl_LaunchIDEXT.xy),vec2(.06711,.00583))+g.time));
         if(alpha<threshold) ignoreIntersectionEXT;
@@ -219,6 +234,20 @@ void main(){
     KansSurfaceInput i=reconstruct(g);
 #ifdef KANS_EVALUATE
     KansSurface s=KANS_EVALUATE(i);
+#ifdef KANS_CUSTOM_SURFACE
+    if(g.spriteRepeat.z!=0.) {
+        vec4 tint=g.spriteColor;
+#ifdef KANS_SPRITE_TEXTURES
+        if(g.alphaMaterial!=0xffffffffu) {
+            uint image=kans_Materials[g.alphaMaterial].Textures.x;
+            tint*=textureLod(kans_MaterialTextures[nonuniformEXT(image)],i.UV0,0.);
+        }
+#endif
+        s.BaseColor*=tint.rgb;
+        s.Opacity*=tint.a;
+        s.AlphaClip=max(s.AlphaClip,g.cutoff);
+    }
+#endif
 #else
     KansSurface s=KansDefaultSurface(i);
     s.BaseColor=g.baseColor.rgb;
@@ -240,6 +269,9 @@ void main(){
     if(s.Opacity<threshold) ignoreIntersectionEXT;
 #endif
 #if !defined(ANY_HIT) || defined(NON_CASTER)
+#ifndef PATH_PAYLOAD
+    result.renderLayers=records[gl_InstanceCustomIndexEXT].w;
+#endif
 #ifdef PROBE_PAYLOAD
     result.baseXY=packHalf2x16(s.BaseColor.xy);
     result.baseZnx=packHalf2x16(vec2(s.BaseColor.z,s.Normal.x));
@@ -325,6 +357,9 @@ void main(){
         std::string code = header + HitInput;
         if (custom)
         {
+            code += "#define KANS_CUSTOM_SURFACE\n";
+            if (textures)
+                code += "#define KANS_SPRITE_TEXTURES\n";
             auto body = key->RaySurfaceSource;
             // A material's std140 block follows the 16-byte record prefix.
             // Preserve its field offsets and instance name (including Toon).
@@ -398,8 +433,14 @@ KansSurface SurfaceRayTraced(KansSurfaceInput i) {
     KansGeometry g=sections[records[i.InstanceIndex].z+gl_GeometryIndexEXT];
     KansStandardMaterial row=kans_Materials[materialIndex];
     vec2 st=KansStandardUV(i.UV0,row.Parameters.UVTiling,row.Parameters.UVOffset);
-    vec3 tint=KansStandardTint(i.VertexColor,row.Parameters.VertexColorStrength).rgb;
+    vec3 tint=g.spriteRepeat.z!=0.?g.spriteColor.rgb:KansStandardTint(i.VertexColor,row.Parameters.VertexColorStrength).rgb;
     s.BaseColor=row.Parameters.BaseColor.rgb*tint*textureLod(kans_MaterialTextures[nonuniformEXT(row.Textures.x)],st,0.).rgb;
+    if(g.spriteRepeat.z==2.) {
+        s.Emission=s.BaseColor;
+        s.BaseColor=vec3(0);
+        s.F0=vec3(0);
+        return s;
+    }
     s.Emission=row.Parameters.EmissiveColor*row.Parameters.EmissiveIntensity;
     if(g.emissionTexture!=0xffffffffu)
         s.Emission*=textureLod(kans_MaterialTextures[nonuniformEXT(g.emissionTexture)],st,0.).rgb;
@@ -493,7 +534,7 @@ KansSurface SurfaceRayTraced(KansSurfaceInput i) {
 
 uint32_t RayPayloadSize(RayTracingScene::TraceKind kind)
 {
-    return kind == RayKind::Path ? 80 : kind == RayKind::Probe ? 28 : kind == RayKind::Reflection ? 72 : 4;
+    return kind == RayKind::Path ? 80 : kind == RayKind::Probe ? 32 : kind == RayKind::Reflection ? 76 : 4;
 }
 
 static RaySources TraceProgram(RayKind kind, bool textures, bool reorder, uint32_t flags)

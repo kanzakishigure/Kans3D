@@ -831,7 +831,8 @@ namespace Kans
                                                                      draw.LocalBounds.Transformed(draw.Transform));
         };
         DrawPreparationCache::BatchEntry* entry = nullptr;
-        if (cache && (!surfaces || surfaces == &PrepassDraws || surfaces == &VelocitySurfaceDraws))
+        if (!view.LayerLights && !view.LayerColours && cache &&
+            (!surfaces || surfaces == &PrepassDraws || surfaces == &VelocitySurfaceDraws))
         {
             KANS_PROFILE_SCOPE("Validate cached material batches");
             // Each variant has its own material coverage and visibility requirements.
@@ -939,8 +940,7 @@ namespace Kans
                          uint32_t(draw.Render.ReceiveShadows) << 25 | uint32_t(draw.Render.TemporalResponse) << 26 |
                          (specialize ? uint32_t(material->Features) << 28 : 0u) :
                      0);
-            // Coverage is evaluated with this piece's own previous transform.
-            if (requireSurface && draw.Sprite)
+            if (view.LayerLights || view.LayerColours)
             {
                 batches.Add(i);
                 continue;
@@ -1116,7 +1116,7 @@ namespace Kans
                 continue;
             ++objectSlots;
             const auto mode = view.Draws[item.DrawIndex].ViewMode;
-            if (!previousMode || *previousMode != mode)
+            if (view.LayerLights || view.LayerColours || !previousMode || *previousMode != mode)
                 ++frameSlots;
             previousMode = mode;
         }
@@ -1269,10 +1269,47 @@ namespace Kans
                                     draw.ViewMode == SceneViewMode::IndirectDiffuse ? 6.0f :
                                     draw.ViewMode == SceneViewMode::ReflectionProbeWeights ? 5.0f :
                                                                                      0.0f;
-            if (!uploadedDebugView || *uploadedDebugView != debugView)
+            if (view.LayerLights || view.LayerColours || !uploadedDebugView || *uploadedDebugView != debugView)
             {
                 frame           = litFrame;
                 frame.DebugView = debugView;
+                if (view.LayerLights || view.LayerColours)
+                {
+                    const auto  mask  = World.LayersOf(draw.EntityID);
+                    const auto& scene = view.Scene;
+                    // The unused scale lanes carry two exact 16-bit halves for clustered receivers.
+                    frame.DirectionalScales.y = -1.f;
+                    frame.DirectionalScales.z = float(mask & 65535u);
+                    frame.DirectionalScales.w = float(mask >> 16);
+                    if (!(scene.dirLight.RenderLayers & mask))
+                    {
+                        frame.DirectionalRadiance = frame.DirectionalSpecular = glm::vec4(0);
+                        frame.DirectionalDirection                            = glm::vec4(0);
+                    }
+                    for (size_t i = 0; i < scene.pointLights.size() && i < EnginePointUniformLimit; ++i)
+                        if (!(scene.pointLights[i].RenderLayers & mask))
+                        {
+                            frame.PointRadiance[i] = frame.PointSpecular[i] = glm::vec4(0);
+                            if (i < EngineLightCount)
+                                frame.LightDiffuse[i] = frame.LightColors[i] = glm::vec4(0);
+                        }
+                    for (size_t i = 0; i < scene.spotLights.size() && i < EngineSpotLightLimit; ++i)
+                        if (!(scene.spotLights[i].RenderLayers & mask))
+                            frame.SpotRadianceInner[i] = glm::vec4(0, 0, 0, frame.SpotRadianceInner[i].w);
+                    for (size_t i = 0; i < scene.areaLights.size() && i < EngineAreaLightLimit; ++i)
+                        if (!(scene.areaLights[i].RenderLayers & mask))
+                            frame.AreaRadiance[i] = glm::vec4(0);
+                    if (view.LayerColours)
+                    {
+                        auto hash = mask * 2654435761u;
+                        hash ^= hash >> 16;
+                        frame.DebugView = 8;
+                        frame.DirectionalRadiance =
+                            glm::vec4(
+                                float(hash & 255u), float((hash >> 8) & 255u), float((hash >> 16) & 255u), 255.f) /
+                            255.f;
+                    }
+                }
                 if (draw.ViewMode == SceneViewMode::Wireframe)
                 {
                     // The wireframe diagnostic intentionally retains its phase-one appearance.
@@ -1397,7 +1434,8 @@ namespace Kans
             if (draw.Material.IsValid() && GetShaderLibrary())
                 pass.DebugName = draw.Material.ToString();
             // Normal opaque passes mask alpha. Capture needs the back-face flag there.
-            pass.WriteCoverage = View.CapturingIrradiance && !IsTransparentMaterial(render.AlphaMode);
+            pass.WriteCoverage =
+                View.ClearColour.has_value() || (View.CapturingIrradiance && !IsTransparentMaterial(render.AlphaMode));
             pass.Parameters   = draw.Parameters;
             pass.Samples      = SceneTarget(LoadOp::Load, nextHDR).Colors[0].Target->GetDesc().Samples;
             pass.Section      = draw.Section;

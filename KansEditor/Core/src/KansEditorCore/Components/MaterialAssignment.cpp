@@ -34,6 +34,11 @@ namespace Kans
             });
             return true;
         }
+        if (slot == 0 && entity.HasComponent<SpriteRendererComponent>())
+        {
+            entity.PatchComponent<SpriteRendererComponent>([&](auto& sprite) { sprite.Material = material; });
+            return true;
+        }
         return false;
     }
 
@@ -106,6 +111,9 @@ namespace Kans
         if (!material.IsValid())
             return uses;
         const auto visit = [&](auto&& self, Entity entity) -> void {
+            if (entity.HasComponent<SpriteRendererComponent>() &&
+                entity.GetComponent<SpriteRendererComponent>().Material == material)
+                uses.push_back({entity.GetUUID(), 0, entity.GetComponent<TagComponent>().Tag, "Sprite", true});
             const std::vector<AssetID>* own = nullptr;
             // What a slot draws when nothing is assigned here: a prefab part's imported
             // materials, otherwise the mesh's own.

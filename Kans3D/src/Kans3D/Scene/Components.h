@@ -99,6 +99,8 @@ namespace Kans
         {}
 
         // Imported matrices remain exact (including shear) until a TRS field is edited.
+        uint32_t                 RenderLayers   = 0; // Zero inherits, roots use Default.
+        bool                     CastWhenHidden = false;
         Mobility                 RenderMobility = Mobility::Movable;
         std::optional<glm::mat4> ImportedMatrix;
         glm::vec3                ImportedPosition {0}, ImportedRotation {0}, ImportedScale {1};
@@ -493,11 +495,26 @@ namespace Kans
         }
     };
 
+    enum class CameraClear
+    {
+        Sky,
+        Colour,
+        Depth,
+        Nothing
+    };
     struct CameraComponent
     {
         Kans::SceneCamera SceneCamera;
         bool              Primary               = true;
         bool              FixedAspectRatio      = false;
+        uint32_t            RenderLayers          = UINT32_MAX;
+        int                 Order                 = 0;
+        CameraClear         Clear                 = CameraClear::Sky;
+        glm::vec4           ClearColour {0};
+        glm::vec4           Rectangle {0, 0, 1, 1};
+        std::optional<bool> Draw; // Missing in legacy scenes: follow Primary.
+        bool                PostEffects = true, FullQuality = false;
+        AssetID             Output;
         CameraComponent()                       = default;
         CameraComponent(const CameraComponent&) = default;
     };
@@ -508,8 +525,28 @@ namespace Kans
         Sliced,
         Tiled
     };
+    enum class SpriteBillboard
+    {
+        Off,
+        Camera,
+        Vertical
+    };
+    struct SpriteFacing
+    {
+        SpriteBillboard Billboard        = SpriteBillboard::Off;
+        bool            ShadowFacesLight = false, BothSides = true, ShadowOnly = false;
+        bool            FixedNormal = false;
+        glm::vec3       Normal {0, 1, 0};
+        bool            operator==(const SpriteFacing& other) const
+        {
+            return Billboard == other.Billboard && ShadowFacesLight == other.ShadowFacesLight &&
+                   BothSides == other.BothSides && ShadowOnly == other.ShadowOnly && FixedNormal == other.FixedNormal &&
+                   Normal == other.Normal;
+        }
+    };
     struct SpriteRendererComponent
     {
+        SpriteFacing   Facing;
         SpriteDrawMode DrawMode = SpriteDrawMode::Simple;
         glm::vec2      Size {1};
         bool           Repeat = false;
@@ -526,10 +563,11 @@ namespace Kans
     };
     inline bool operator==(const SpriteRendererComponent& a, const SpriteRendererComponent& b)
     {
-        return a.Material == b.Material && a.CastShadows == b.CastShadows && a.ReceiveShadows == b.ReceiveShadows &&
-               a.Sprite == b.Sprite && a.Texture == b.Texture && a.Color == b.Color && a.UVRect == b.UVRect &&
-               a.TilingFactor == b.TilingFactor && a.FlipX == b.FlipX && a.FlipY == b.FlipY &&
-               a.SortingOrder == b.SortingOrder && a.DrawMode == b.DrawMode && a.Size == b.Size && a.Repeat == b.Repeat;
+        return a.Facing == b.Facing && a.Material == b.Material && a.CastShadows == b.CastShadows &&
+               a.ReceiveShadows == b.ReceiveShadows && a.Sprite == b.Sprite && a.Texture == b.Texture &&
+               a.Color == b.Color && a.UVRect == b.UVRect && a.TilingFactor == b.TilingFactor && a.FlipX == b.FlipX &&
+               a.FlipY == b.FlipY && a.SortingOrder == b.SortingOrder && a.DrawMode == b.DrawMode && a.Size == b.Size &&
+               a.Repeat == b.Repeat;
     }
 
     // can't be serialize

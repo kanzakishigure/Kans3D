@@ -19,6 +19,7 @@ namespace Kans::SceneFields
         {"AudioSourceComponent.Clip", AssetType::AudioClip},
         {"AudioSourceComponent.Event", AssetType::AudioEvent},
         {"BoxColliderComponent.Material.Asset", AssetType::PhysicsMaterial},
+        {"CameraComponent.Output", AssetType::Texture},
         {"CapsuleColliderComponent.Material.Asset", AssetType::PhysicsMaterial},
         {"ClothComponent.Asset", AssetType::Cloth},
         {"EditableMeshComponent.Materials.*", AssetType::Material},

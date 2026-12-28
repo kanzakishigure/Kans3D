@@ -665,9 +665,10 @@ namespace Kans
             auto desc  = frame->Output.GetDepth()->GetDesc();
             desc.Usage = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::CopyDestination;
             Vfx::CollisionDepthSnapshot temporary;
-            if (!frame->View.ReadOnlyParticles && !world->Depth)
+            const bool saveDepth = frame->View.SaveParticleDepth.value_or(!frame->View.ReadOnlyParticles);
+            if (saveDepth && !world->Depth)
                 world->Depth = std::make_shared<Vfx::CollisionDepthSnapshot>();
-            auto& snapshot = frame->View.ReadOnlyParticles ? temporary : *world->Depth;
+            auto& snapshot = saveDepth ? *world->Depth : temporary;
             if (!snapshot.Texture || snapshot.Texture->GetDesc().Width != desc.Width ||
                 snapshot.Texture->GetDesc().Height != desc.Height ||
                 snapshot.Texture->GetDesc().PixelFormat != desc.PixelFormat)

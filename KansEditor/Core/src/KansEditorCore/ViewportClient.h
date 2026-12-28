@@ -10,6 +10,7 @@
 #include "Kans3D/Renderer/RenderFeature.h"
 #include "Kans3D/Renderer/RenderView.h"
 #include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/Resource/Texture.h"
 #include "Kans3D/Renderer/ViewTarget.h"
 #include "Kans3D/Scene/Scene.h"
 #include "KansEditorCore/EditorCamera.h"
@@ -66,10 +67,12 @@ namespace Kans
         std::optional<float> PreviewExposure;
         void       Resize(glm::uvec2 size);
         glm::uvec2 GetSize() const { return m_Size; }
-        uintptr_t  GetOutput() const { return m_Target->GetColors().empty() ? 0 : m_Target->GetOutput(0); }
+        uintptr_t            GetOutput() const;
         // The image GetOutput shows, for sampling in another render.
         RenderHardware::Handle<RenderHardware::Texture> GetOutputTexture() const
         {
+            if (m_CameraPicture)
+                return m_CameraPicture->GetResource();
             return m_Target->GetColors().empty() ? RenderHardware::Handle<RenderHardware::Texture>() :
                                                    m_Target->GetColors()[0];
         }
@@ -86,6 +89,9 @@ namespace Kans
         double PathSeconds() const { return m_Target->PathSeconds; }
         uint32_t ShadowMaskSlice = 0;
         bool UseProjectSpotShadows = true;
+        bool               LayerColours          = false;
+        uint32_t           VisibleRenderLayers   = UINT32_MAX;
+        UUID               SoloCamera            = 0;
         void              SetViewMode(SceneViewMode mode) { m_ViewMode = mode; }
         // The editor view's grid look; its plane follows the camera (see RenderEditor).
         void              SetGrid(const GridSettings& grid) { m_Grid = grid; }
@@ -128,7 +134,7 @@ namespace Kans
         // Snapshot shared by app-side overlay gatherers; includes descendants, empty in play/simulate.
         const std::unordered_set<UUID>& HiddenInEditor() const;
 
-        ScenePickHit        Pick(const glm::mat4& viewProjection, glm::uvec2 pixel);
+        ScenePickHit        Pick(const glm::mat4& viewProjection, glm::uvec2 pixel, bool materialDrop = false);
         const RenderResult& GetLastResult() const { return m_Last; }
         bool                IsOpeningScene() const { return m_Scene && m_Preparing.lock() == m_Scene; }
         void                BeginSceneRenderPreparation();
@@ -142,6 +148,7 @@ namespace Kans
 
         std::shared_ptr<Renderer>            m_Renderer;
         std::unique_ptr<ViewTarget>          m_Target;
+        Ref<Texture2D>                                  m_CameraPicture;
         RenderFeatureSet                     m_Features;
         Ref<Scene>                           m_Scene;
         std::weak_ptr<Scene>                            m_Preparing;

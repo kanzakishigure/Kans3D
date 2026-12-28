@@ -1893,6 +1893,7 @@ namespace Kans
         DestroyNativeScriptInstances();
         if (ScriptEngine::GetSceneContext() == this)
             ScriptEngine::OnRuntimeEnd();
+        m_RenderWorld->Pictures.reset();
         m_RenderWorld->m_UIRecords.clear();
         if (!m_Registry.view<SpringBoneComponent>().empty() || !m_Registry.view<ClothComponent>().empty() ||
             !m_Registry.view<RagdollComponent>().empty())
@@ -1901,6 +1902,15 @@ namespace Kans
             SetSpringBonePreviewEnabled(false);
             m_SpringBonePreview = preview;
         }
+    }
+
+    uint32_t Scene::EffectiveRenderLayers(Entity entity) const
+    {
+        for (; entity; entity = GetParent(entity))
+            if (entity.HasComponent<TransformComponent>())
+                if (uint32_t mask = entity.GetComponent<TransformComponent>().RenderLayers)
+                    return mask;
+        return 1;
     }
 
     Kans::Entity Scene::GetCameraEntity()

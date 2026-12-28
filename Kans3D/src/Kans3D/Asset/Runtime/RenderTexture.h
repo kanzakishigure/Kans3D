@@ -30,6 +30,7 @@ namespace Kans
         RenderTextureUpdate  Update = RenderTextureUpdate::Realtime;
         double               Rate   = 0;
         std::array<float, 4> ClearColor {0, 0, 0, 0};
+        bool                 Camera = false, OnlyWhenVisible = true;
     };
     std::variant<RenderTextureSpecification, AssetError> ParseRenderTexture(const std::string& text);
     std::variant<std::string, AssetError>    SerializeRenderTexture(const RenderTextureSpecification& specification);

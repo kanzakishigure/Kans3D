@@ -227,6 +227,16 @@ namespace Kans
                                       uint64_t                                                frame,
                                       double                                                  time,
                                       const std::shared_ptr<const MaterialParameterUniforms>& parameters = {});
+        void     SetCameraDemand(AssetID id, bool visible)
+        {
+            if (visible)
+                m_CameraDemand.insert(id);
+            else
+                m_CameraDemand.erase(id);
+        }
+        bool     CameraDue(AssetID id, uint64_t frame, double time, glm::uvec2& size, uint64_t& requests);
+        void     ReleaseRuntimeTexture(AssetID id);
+        void     CameraComplete(AssetID id, uint64_t frame, double time, uint64_t requests);
         uint64_t GetRenderTextureUpdateCount(AssetID id) const;
         void     BeginVideoTextures();
         void     PresentVideoTexture(AssetID,
@@ -377,6 +387,7 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Buffer>  m_EmptyClusterLights;
         RenderHardware::Handle<RenderHardware::Texture> m_EmptyVolume;
         std::unordered_set<AssetID>                     m_PendingRenderTextures;
+        std::unordered_set<AssetID>                     m_CameraDemand;
         std::unordered_set<AssetID> m_WarnedPost, m_WarnedMesh, m_WarnedNormalMaps;
         struct BindingsEntry
         {

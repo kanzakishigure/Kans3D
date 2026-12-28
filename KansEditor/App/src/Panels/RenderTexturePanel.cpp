@@ -7,6 +7,7 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/Scene.h"
+#include "Kans3D/Renderer/RenderWorld.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
@@ -104,7 +105,21 @@ namespace Kans
         if (PropertyGrid::BeginGroup("Texture"))
         {
             // A Video target's image comes from a Video Player, not from a material.
-            if (video)
+            if (!video)
+            {
+                int         source    = m_Values.Camera ? 1 : 0;
+                const char* sources[] = {"Material", "Camera"};
+                if (PropertyGrid::Combo("Source", sources, 2, source))
+                {
+                    m_Values.Camera = source == 1;
+                    if (m_Values.Camera)
+                        m_Values.Material = {};
+                    m_Dirty = true;
+                }
+            }
+            if (m_Values.Camera)
+                m_Dirty |= PropertyGrid::Checkbox("Only when visible", m_Values.OnlyWhenVisible);
+            else if (video)
                 PropertyGrid::Text("Material", "Not used: a Video Player writes the frames", true);
             else if (PropertyGrid::Row("Material"))
             {
@@ -154,6 +169,8 @@ namespace Kans
             const char* modes[] = {"On Load", "Realtime", "On Demand", "Video"};
             m_Dirty |= PropertyGrid::Combo("Mode", modes, 4, mode);
             m_Values.Update = RenderTextureUpdate(mode);
+            if (m_Values.Update == RenderTextureUpdate::Video)
+                m_Values.Camera = false;
             if (m_Values.Update == RenderTextureUpdate::Realtime)
             {
                 float rate = float(m_Values.Rate);
@@ -191,6 +208,15 @@ namespace Kans
                             cpu->RequestUpdate();
                     const auto* app  = Application::TryGet();
                     const float time = app ? app->GetTime() : float(ImGui::GetTime());
+                    if (scene && m_Values.Camera)
+                    {
+                        auto&      world    = scene->GetRenderWorld();
+                        const auto frame    = app ? app->GetFrameNumber() : uint64_t(ImGui::GetFrameCount());
+                        auto       renderer = Renderer::Acquire(m_Cache->GetDevice());
+                        for (const auto& pass : world.Cameras())
+                            if (pass.Settings.Output == id)
+                                renderer->PreviewCamera(world, pass, m_Cache, frame, time);
+                    }
                     m_Cache->UpdateRenderTextures(*Renderer::Acquire(m_Cache->GetDevice()),
                                                   app ? app->GetFrameNumber() : uint64_t(ImGui::GetFrameCount()),
                                                   time,

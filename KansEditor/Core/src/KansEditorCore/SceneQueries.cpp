@@ -510,6 +510,14 @@ namespace Kans::SceneQueries
                 projection.SetViewportSize(size.x, size.y);
         }
         view.Scene.sceneCamera.camera = projection;
+        view.GameCameras                    = !arguments.contains("camera") && !arguments.contains("view");
+        view.Scene.sceneCamera.SourceEntity = camera.GetUUID();
+        const auto& cameraSettings          = camera.GetComponent<CameraComponent>();
+        if (!view.GameCameras && !arguments.contains("view") && cameraSettings.Clear != CameraClear::Sky)
+        {
+            view.DrawEnvironment = false;
+            view.ClearColour = cameraSettings.Clear == CameraClear::Colour ? cameraSettings.ClearColour : glm::vec4(0);
+        }
         view.Scene.sceneCamera.Position   = glm::vec3(transform[3]);
         view.Scene.sceneCamera.viewMatrix = glm::inverse(transform);
         if (arguments.contains("view"))
@@ -532,7 +540,7 @@ namespace Kans::SceneQueries
             world.Synchronize(false);
             view.ExtractWorldUI = false;
             view.Fade           = scene.TimelineFade();
-            view.UIs = world.CollectUIs(view.Scene.sceneCamera);
+            view.UIs            = world.CollectUIs(view.Scene.sceneCamera, world.ResolveVisibility(view));
             for (auto& ui : view.UIs)
                 if (ui.Instance)
                     ui.Instance = ui.Instance->CreatePreviewSnapshot();

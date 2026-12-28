@@ -153,7 +153,7 @@ namespace Kans
                     view.Culling.InFrustum += draw.SectionCount;
                     KANS_FRAME_STAT(++view.Culling.BoundsVisible;)
                 }
-                if (!draw.Ready)
+                if (!draw.Ready || (draw.Sprite && draw.Sprite->Facing.ShadowOnly))
                     continue;
                 if (IsTransparentMaterial(draw.Render.AlphaMode))
                 {
@@ -307,6 +307,25 @@ namespace Kans
         view.HalfRateSpotShadows = settings.HalfRateSpotShadows;
     }
 
+    glm::uvec4 CameraPass::Pixels(glm::uvec2 size) const
+    {
+        const auto rect = Settings.Rectangle;
+        if (!std::isfinite(rect.x) || !std::isfinite(rect.y) || !std::isfinite(rect.z) || !std::isfinite(rect.w))
+            return {};
+        auto pixel = [&](glm::vec2 uv) { return glm::uvec2(glm::round(glm::clamp(uv, 0.f, 1.f) * glm::vec2(size))); };
+        auto start = pixel(glm::vec2(rect));
+        auto end   = pixel(glm::vec2(rect) + glm::vec2(rect.z, rect.w));
+        return {start, glm::max(start, end) - start};
+    }
+
+    RenderCamera CameraPass::CameraFor(glm::uvec2 size) const
+    {
+        auto camera = Settings.SceneCamera;
+        if (!Settings.FixedAspectRatio && size.x && size.y)
+            camera.SetViewportSize(size.x, size.y);
+        return {camera, glm::inverse(Transform), glm::vec3(Transform[3]), EntityID};
+    }
+
     std::optional<RenderView> MakeRuntimeView(Scene& scene, glm::uvec2 viewport)
     {
         const auto entity = scene.GetCameraEntity();
@@ -315,6 +334,7 @@ namespace Kans
         const auto transform = scene.GetWorldTransform(entity);
         RenderView view;
         ApplyProjectSpotShadows(view);
+        view.GameCameras                    = true;
         view.Scene.PostProcess            = scene.GetPostProcessSettings();
         view.Fade                           = scene.TimelineFade();
         view.FrameTimeDelta               = scene.GetFrameTimeDelta();

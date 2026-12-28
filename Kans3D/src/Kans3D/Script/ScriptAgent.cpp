@@ -1,13 +1,17 @@
 #include "kspch.h"
 #include "ScriptAgent.h"
+#include "Kans3D/Asset/Runtime/MeshData.h"
+#include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
-#include "Kans3D/Project/PlayerSettings.h"
-#include "Kans3D/Renderer/RenderWorld.h"
-#include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Core/Input/Input.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Physics/PhysicsWorld.h"
+#include "Kans3D/Project/PlayerSettings.h"
+#include "Kans3D/RHI/Backend.h"
+#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/AuthoredPrefab.h"
+#include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ScriptAnimation.h"
@@ -15,13 +19,13 @@
 #include "ScriptEngine.h"
 #include "ScriptInput.h"
 #include "ScriptPhysics.h"
-#include "Kans3D/Physics/PhysicsWorld.h"
 #include "ScriptTimeline.h"
 #include "ScriptUI.h"
 #include "ScriptVfx.h"
 
 namespace Kans
 {
+#include "ScriptPictures.inl"
     namespace
     {
         Entity Resolve(uint64_t id)

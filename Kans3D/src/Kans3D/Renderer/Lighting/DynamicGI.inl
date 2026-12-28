@@ -198,7 +198,7 @@ namespace Kans
             {
                 auto i = ClusterPointShadowIndices[slot];
                 if (i < View.Scene.pointLights.size() && u.PointShadowPositionRange[slot].w > 0)
-                    candidates[i].Shadow = {slot, u.PointShadowPositionRange[slot].w, u.PointShadowParams[slot].z, 0};
+                    candidates[i].Shadow = {slot, u.PointShadowPositionRange[slot].w, u.PointShadowParams[slot].z, candidates[i].Shadow.w};
             }
             for (size_t i = 0; i < View.Scene.spotLights.size() && i < 64; ++i)
                 if (maps.Rects[i].z > 0)
@@ -301,7 +301,7 @@ namespace Kans
             glm::vec4  Sun, Power, Settings;
             glm::ivec4 Limits;
         } pc {rotation,
-              {glm::length(sun.Dirction)>1e-6f ? glm::normalize(sun.Dirction) : glm::vec3(0), 0},
+              {glm::length(sun.Dirction)>1e-6f ? glm::normalize(sun.Dirction) : glm::vec3(0), glm::uintBitsToFloat(sun.RenderLayers)},
               {LightRadiance(sun) * sun.DiffuseScale, View.Environment.DiffuseIntensity},
               {World.Settings.DynamicGI.MaxRayDistance, std::clamp(cfg.Hysteresis, 0.f, s.AdaptingSky ? .6f : 1.f), std::cos(angle), std::sin(angle)},
               {n, limit, cfg.Bounces, reuse ? int(View.LightingUniforms->ShadowInfo.x) : 0}};

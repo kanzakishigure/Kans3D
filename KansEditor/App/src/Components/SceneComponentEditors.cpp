@@ -14,6 +14,7 @@
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "ScriptFieldWidgets.h"
 #include "UI/PropertyRow.h"
 #include <misc/cpp/imgui_stdlib.h>
@@ -30,6 +31,37 @@
 
 namespace Kans::ComponentEditors
 {
+    static void LayerPicker(const char* label, uint32_t& mask)
+    {
+        if (!PropertyGrid::Row(label))
+            return;
+        const auto& layers = KansFileSystem::RenderLayers();
+        std::string summary;
+        if (!mask)
+            summary = "None";
+        else if (mask == UINT32_MAX)
+            summary = "All";
+        else
+            for (unsigned slot : layers.Order)
+                if (mask & (1u << slot))
+                {
+                    if (!summary.empty())
+                        summary += ", ";
+                    summary += layers.Names[slot].empty() ? "Unknown " + std::to_string(slot) : layers.Names[slot];
+                }
+        if (ImGui::BeginCombo("##RenderLayers", summary.c_str()))
+        {
+            if (ImGui::Selectable("None", !mask))
+                mask = 0;
+            if (ImGui::Selectable("All", mask == UINT32_MAX))
+                mask = UINT32_MAX;
+            for (unsigned slot : layers.Order)
+                if (!layers.Names[slot].empty())
+                    ImGui::CheckboxFlags(layers.Names[slot].c_str(), &mask, 1u << slot);
+            ImGui::EndCombo();
+        }
+    }
+
     void DrawTransform(Entity entity, ComponentUI&)
     {
         const int buttons = entity.GetComponent<TransformComponent>().Scale == glm::vec3(1.0f) ? 1 : 2;
@@ -47,6 +79,7 @@ namespace Kans::ComponentEditors
             int         mobility = int(c.RenderMobility);
             if (PropertyGrid::Combo("Mobility", names, 2, mobility))
                 c.RenderMobility = Mobility(mobility);
+            PropertyGrid::Checkbox("Cast when hidden", c.CastWhenHidden);
             PropertyGrid::Vec3("Position", c.Position, 0.0f, 0.1f, nullptr, buttons);
             glm::vec3 rotation = glm::degrees(c.Rotation);
             if (PropertyGrid::Vec3("Rotation", rotation, 0.0f, 0.5f, nullptr, buttons))
@@ -89,6 +122,26 @@ namespace Kans::ComponentEditors
             if (PropertyGrid::BeginGroup("Basics"))
             {
                 PropertyGrid::Checkbox("Primary", c.Primary);
+                bool draw = c.Draw.value_or(c.Primary || c.Output.IsValid());
+                if (PropertyGrid::Checkbox("Draw", draw))
+                    c.Draw = draw;
+                LayerPicker("Show layers", c.RenderLayers);
+                if (PropertyGrid::Row("Order"))
+                    ImGui::InputInt("##Order", &c.Order);
+                const char* options[] = {"Sky", "Colour", "Only depth", "Nothing"};
+                int         clear     = int(c.Clear);
+                if (PropertyGrid::Combo("Clear", options, 4, clear))
+                    c.Clear = CameraClear(clear);
+                if (c.Clear == CameraClear::Colour && PropertyGrid::Row("Colour"))
+                    ImGui::ColorEdit4("##Clear", &c.ClearColour.x);
+                if (PropertyGrid::Row("Rectangle", "Left, top, width and height as fractions of the picture."))
+                    ImGui::DragFloat4("##Rectangle", &c.Rectangle.x, .005f, 0, 1, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                if (PropertyGrid::Row("Post effects",
+                                      "Effects run once on the whole picture and skip cameras with this option off."))
+                    ImGui::Checkbox("##PostEffects", &c.PostEffects);
+                ui.AssetPicker("Output", AssetType::Texture, c.Output);
+                if (c.Output.IsValid())
+                    PropertyGrid::Checkbox("Full quality", c.FullQuality);
                 static const bool fixedDefault = false;
                 PropertyGrid::Checkbox("Constrain aspect ratio", c.FixedAspectRatio, &fixedDefault);
                 // Width over height the camera keeps while constrained (the viewport letterboxes to it).
@@ -195,6 +248,7 @@ namespace Kans::ComponentEditors
     {
         void DrawEmission(LightEmission& c, const LightEmission& defaults, const char* unit)
         {
+            LayerPicker("Light layers", c.RenderLayers);
             PropertyGrid::Color3("Color (linear)", c.Color, &defaults.Color);
             PropertyGrid::Checkbox("Use temperature", c.UseTemperature, &defaults.UseTemperature);
             if (c.UseTemperature)

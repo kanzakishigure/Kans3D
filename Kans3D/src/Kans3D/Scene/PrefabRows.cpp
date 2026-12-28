@@ -52,6 +52,18 @@ namespace Kans
                     sprite["CastShadows"] = true;
                 if (!sprite["ReceiveShadows"])
                     sprite["ReceiveShadows"] = true;
+                if (!sprite["Billboard"])
+                    sprite["Billboard"] = "Off";
+                if (!sprite["BothSides"])
+                    sprite["BothSides"] = sprite["CastShadows"].as<bool>(true) && !sprite["ShadowOnly"].as<bool>(false);
+                if (!sprite["ShadowOnly"])
+                    sprite["ShadowOnly"] = false;
+                if (!sprite["ShadowFacesLight"])
+                    sprite["ShadowFacesLight"] = false;
+                if (!sprite["FixedNormal"])
+                    sprite["FixedNormal"] = false;
+                if (!sprite["Normal"])
+                    sprite["Normal"] = YAML::Load("[0, 1, 0]");
                 if (!sprite["DrawMode"])
                     sprite["DrawMode"] = "Simple";
                 if (!sprite["Size"])

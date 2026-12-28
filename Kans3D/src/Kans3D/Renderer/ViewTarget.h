@@ -140,6 +140,8 @@ namespace Kans
         std::shared_ptr<MeshLodHistory>                              m_MeshLodHistory;
         std::shared_ptr<DrawPreparationCache>                        m_DrawPreparation;
         friend struct RenderFrame;
+        friend class Renderer;
+        std::map<uint64_t, std::shared_ptr<ViewTarget>>              m_CameraTargets;
         TransientTexturePool                                         m_Pool;
         RenderGraph::CompileCache                                    m_GraphCompileCache;
         uint64_t                                                     m_FrameNumber = 0;

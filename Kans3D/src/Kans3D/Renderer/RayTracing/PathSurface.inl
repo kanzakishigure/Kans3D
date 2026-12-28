@@ -15,7 +15,7 @@ layout(set=0,binding=4,std430) readonly buffer Instances { Surface surfaces[]; }
 #ifdef KANS_CDF
 )"
 #include "PathRandom.inl"
-R"(
+    R"(
 #endif
 #include <Kans3D/RayQuery.glsl>
 layout(local_size_x=8,local_size_y=8) in;
@@ -74,7 +74,7 @@ vec2 coords(uint k,uint i,vec3 w){
     KansGeometry g=sections[k];
     vec2 uv=KansUV(g,i)*w.x+KansUV(g,i+1)*w.y+KansUV(g,i+2)*w.z;
     KansStandardParameters p=kans_Materials[pathMaterial(k)].Parameters;
-    return KansStandardUV(uv,p.UVTiling,p.UVOffset);
+    return KansStandardUV(KansHitUV(g,uv),p.UVTiling,p.UVOffset);
 }
 #endif
 #if defined(PATH_STANDARD) || defined(PATH_SUBSURFACE)
@@ -93,6 +93,12 @@ BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v,vec3 world){
     }
     mat3 m=mat3(surfaces[k].model);
     n=normalize(transpose(inverse(m))*n);
+    if(g.spriteRepeat.z!=0.) {
+        vec2 flip=sign((g.spriteRect.zw-g.spriteRect.xy)*g.spriteRepeat.xy);
+        tangent.xyz*=flip.x;
+        tangent.w*=flip.x*flip.y;
+        if(g.spriteNormal.w>0.) n=normalize(g.spriteNormal.xyz);
+    }
     if(dot(n,v)<0.) n=-n;
     BSDF b=BSDF(n,n,g.baseColor.rgb,g.emission.rgb*g.emission.a,vec3(0),-1.,1.,0.,1.,1.,0.,1.,vec3(0),env.y,vec3(.04));
 #ifdef MATERIALS
@@ -102,7 +108,14 @@ BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v,vec3 world){
         vec2 uv=coords(k,first,w);
         if(p.TransmissionEnabled>=.5)
             b.backlight=p.TransmissionColor*p.TransmissionStrength*TEX(r.SurfaceTextures.w,uv).rgb;
-        b.base=p.BaseColor.rgb*TEX(r.Textures.x,uv).rgb*KansStandardTint(color,p.VertexColorStrength).rgb;
+        b.base=p.BaseColor.rgb*TEX(r.Textures.x,uv).rgb*(g.spriteRepeat.z!=0.?g.spriteColor.rgb:KansStandardTint(color,p.VertexColorStrength).rgb);
+        if(g.spriteRepeat.z==2.) {
+            b.emission=b.base;
+            b.base=vec3(0);
+            b.metal=1.;
+            b.backlight=vec3(0);
+            return b;
+        }
         b.emission=p.EmissiveColor*p.EmissiveIntensity*TEX(r.EmissiveTexture.x,uv).rgb;
         vec4 mr=TEX(r.Textures.z,uv);
         b.metal=p.Metallic*mr.b;

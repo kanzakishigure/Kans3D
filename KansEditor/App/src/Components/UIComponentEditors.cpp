@@ -190,12 +190,40 @@ namespace Kans::ComponentEditors
                 PropertyGrid::BeginFree();
                 const float width = ImGui::CalcTextSize("Receive shadows").x + ImGui::GetStyle().ItemSpacing.x + 4;
                 PropertyGrid::Begin("##spriteFlags", width / EditorTheme::Scale());
-                if (PropertyGrid::Row("Cast shadows", nullptr, !c.CastShadows))
-                    changed |= ImGui::Checkbox("##cast", &c.CastShadows);
+                auto& facing = c.Facing;
+                int   cast   = !c.CastShadows ? 0 : facing.ShadowOnly ? 3 : facing.BothSides ? 2 : 1;
+                if (PropertyGrid::Row("Cast shadows", nullptr, cast != 1) &&
+                    ImGui::Combo("##cast", &cast, "Off\0On\0Both sides\0Shadow only\0"))
+                {
+                    c.CastShadows     = cast != 0;
+                    facing.BothSides  = cast == 2;
+                    facing.ShadowOnly = cast == 3;
+                    changed           = true;
+                }
+                if (c.CastShadows && PropertyGrid::Row("Face light",
+                                                       "Turn each shadow toward its light around the sprite's vertical "
+                                                       "axis. Ray tracing uses the visible pose."))
+                    changed |= ImGui::Checkbox("##faceLight", &facing.ShadowFacesLight);
+                int billboard = int(facing.Billboard);
+                if (PropertyGrid::Row("Billboard") &&
+                    ImGui::Combo("##billboard", &billboard, "Off\0Camera\0Vertical\0"))
+                {
+                    facing.Billboard = SpriteBillboard(billboard);
+                    changed          = true;
+                }
+                int normal = facing.FixedNormal;
+                if (PropertyGrid::Row("Normal") && ImGui::Combo("##normal", &normal, "Surface\0Fixed\0"))
+                {
+                    facing.FixedNormal = normal != 0;
+                    changed            = true;
+                }
+                if (facing.FixedNormal && PropertyGrid::Row("Direction"))
+                    changed |= ImGui::DragFloat3("##direction", &facing.Normal.x, .01f);
                 if (PropertyGrid::Row("Receive shadows", nullptr, !c.ReceiveShadows))
                     changed |= ImGui::Checkbox("##receive", &c.ReceiveShadows);
             }
-            changed |= PropertyGrid::Int("Sorting order", c.SortingOrder, -1000, 1000, &defaults.SortingOrder);
+            if (!c.Material.IsValid())
+                changed |= PropertyGrid::Int("Sorting order", c.SortingOrder, -1000, 1000, &defaults.SortingOrder);
             if (c.Material.IsValid())
             {
                 PropertyGrid::End();

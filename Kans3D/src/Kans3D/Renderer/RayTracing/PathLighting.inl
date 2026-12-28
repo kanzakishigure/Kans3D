@@ -87,7 +87,7 @@ float mis(float p,float q){
     return 1./(1.+square(q/max(p,1e-20)));
 }
 vec3 direct(BSDF b,vec3 x,vec3 v,vec3 d,float t,vec3 energy,vec2 scale,float p,bool delta,bool unshadowed){
-    if(p<=0.||(!delta&&counts.z==2)||(!unshadowed&&KansAnyHit(scene,3u,x,EPS,d,t-EPS)))return vec3(0);
+    if(p<=0.||(!delta&&counts.z==2)||(!unshadowed&&KansAnyHit(scene,11u,x,EPS,d,t-EPS)))return vec3(0);
     vec3 spec;
 #ifdef PATH_FOG
     energy*=transmission(x,d,t);
@@ -102,10 +102,11 @@ vec3 direct(BSDF b,vec3 x,vec3 v,vec3 d,float t,vec3 energy,vec2 scale,float p,b
 }
 // Analytic sources are additive. Evaluate the same solid-angle density
 // for a generated direction and for a ray that intersects the source.
-vec3 source(uint i,BSDF b,vec3 x,vec3 v,bool generate,vec3 d,float limit,
+vec3 source(uint i,uint layers,BSDF b,vec3 x,vec3 v,bool generate,vec3 d,float limit,
             vec3 diffuse,vec3 spec,float q){
     Light a=lights[i];
     uint kind=a.info.x;
+    if(kind!=4u && (a.info.y&layers)==0u)return vec3(0);
     float p=probability(N,i,counts.x),t=1e25;
     vec3 e=a.energy.rgb;
     bool delta=false;
@@ -190,10 +191,11 @@ vec3 trace(vec3 x,vec3 d){
     pathBounce=0;
     rayOrdinal=0;
 #endif
-    bool found=KansClosestHit(scene,255u,x,EPS,d,1e30,0u,hit);
+    bool found=KansClosestHit(scene,7u,x,EPS,d,1e30,0u,hit);
     for(uint depth=0;depth<=samples.z;depth++){
         vec3 v=-d;
         BSDF b;
+        uint layers=0xffffffffu;
         float skyDiffuse=env.x;
 #ifdef PATH_SUBSURFACE
         localDiffuse=1.;
@@ -222,6 +224,7 @@ vec3 trace(vec3 x,vec3 d){
                 break;
             }
             uint k=hit.geometry;
+            layers=records[surfaces[k].data.w>>1].w;
             b=pathBSDF(v);
             float weight=1.;
             if(depth>0&&surfaces[k].data.z!=0xffffffffu){
@@ -241,7 +244,7 @@ vec3 trace(vec3 x,vec3 d){
 #endif
         }
         vec3 local=vec3(0);
-        if(counts.x>0)local+=source(selectIndex(N,counts.x),b,x,v,true,d,0.,vec3(0),vec3(0),0.);
+        if(counts.x>0)local+=source(selectIndex(N,counts.x),layers,b,x,v,true,d,0.,vec3(0),vec3(0),0.);
         if(counts.w!=0&&counts.z!=2){
             vec3 l=cellDirection(selectIndex(0,N),vec2(random01(),random01()));
             local+=direct(b,x,v,l,1e25,environment(l),vec2(skyDiffuse,b.skyScale),skyPDF(l),false,false);
@@ -263,7 +266,7 @@ vec3 trace(vec3 x,vec3 d){
 #ifdef PATH_PAYLOAD
             pathBounce=depth+1;
 #endif
-            found=KansClosestHit(scene,255u,x,EPS,d,1e30,0u,hit);
+            found=KansClosestHit(scene,7u,x,EPS,d,1e30,0u,hit);
             // A camera/continuation ray may see a non-caster. Analytic
             // light visibility on the same direction uses the shadow mask.
             float limit=found?hit.t:1e30;
@@ -279,7 +282,7 @@ vec3 trace(vec3 x,vec3 d){
             }
             if(counts.z!=1)
                 for(uint j=0;j<counts.y;j++)
-                    local+=source(j,b,x,v,false,d,limit,diffuse,spec,previous);
+                    local+=source(j,layers,b,x,v,false,d,limit,diffuse,spec,previous);
         }
         vec3 contribution=throughput*local;
         if(depth>0&&options.x>0.)contribution*=min(1.,options.x/max(1e-9,luminance(contribution)));

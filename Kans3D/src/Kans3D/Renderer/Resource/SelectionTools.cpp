@@ -166,15 +166,16 @@ void main()
                 if (!draw.Mesh || !draw.Mesh->Vertices || !draw.Mesh->Indices ||
                     draw.Section >= draw.Mesh->Sections.size())
                     continue;
-                if (pick && draw.Coverage)
+                if (draw.Coverage)
                 {
-                    draw.Coverage(commands, storage, projection, uint32_t(first + 1));
+                    draw.Coverage(
+                        commands, storage, projection, pick ? uint32_t(first + 1) : 255u, pipeline->GetDesc());
                     continue;
                 }
                 const bool skinned = draw.Mesh->Skin && draw.Palette;
                 if (!draw.Mesh->Skin && draw.Mesh->MorphTargets.empty())
                     while (i < draws.size() && draws[i].Mesh == draw.Mesh && draws[i].Section == draw.Section &&
-                           (!pick || !draws[i].Coverage) && draws[i].IgnoreDepth == draw.IgnoreDepth &&
+                           !draws[i].Coverage && draws[i].IgnoreDepth == draw.IgnoreDepth &&
                            draws[i].DoubleSided == draw.DoubleSided)
                         ++i;
                 auto active = pipeline;

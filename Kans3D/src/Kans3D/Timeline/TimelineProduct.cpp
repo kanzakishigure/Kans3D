@@ -203,6 +203,15 @@ namespace Kans
         return ticks;
     }
 
+    glm::vec4 TimelinePropertyTrack::Sample(double time, glm::vec4 fallback) const
+    {
+        if (!IsLayerMask() || Curve.Keys.empty())
+            return Curve.Sample(time, fallback);
+        auto next = std::upper_bound(
+            Curve.Keys.begin(), Curve.Keys.end(), time, [](double t, const TimelineKey& key) { return t < key.Time; });
+        return next == Curve.Keys.begin() ? next->Value : std::prev(next)->Value;
+    }
+
     glm::vec4 TimelineCurve::Sample(double t, glm::vec4 fallback) const
     {
         if (Keys.empty())
@@ -430,9 +439,9 @@ namespace Kans
         for (const auto& t : d.Properties)
         {
             for (const auto& key : t.Curve.Keys)
-                if ((t.Path == "Sprite.Sprite") != key.Sprite.has_value() ||
+                if ((t.Path == "Sprite.Sprite" || t.Path == "Camera.Output") != key.Sprite.has_value() ||
                     (key.Sprite && key.Interpolation != TimelineInterpolation::Constant))
-                    return error("Sprite keys must hold a sprite until the next key");
+                    return error("Asset keys must hold their value until the next key");
             const bool script = t.Path.rfind("Script/", 0) == 0;
             if (script)
             {
@@ -637,7 +646,7 @@ namespace Kans
                 v[int(i)] = n[i].as<float>();
             return v;
         }
-        YAML::Node Curve(const TimelineCurve& c)
+        YAML::Node Curve(const TimelineCurve& c, bool output = false)
         {
             YAML::Node n(YAML::NodeType::Sequence);
             for (const auto& k : c.Keys)
@@ -645,7 +654,7 @@ namespace Kans
                 YAML::Node v;
                 v["Time"]          = k.Time;
                 if (k.Sprite)
-                    v["Sprite"] = k.Sprite->IsValid() ? k.Sprite->ToString() : "";
+                    v[output ? "Texture" : "Sprite"] = k.Sprite->IsValid() ? k.Sprite->ToString() : "";
                 v["Value"]         = Vector(k.Value);
                 v["Interpolation"] = k.Interpolation == TimelineInterpolation::Constant ? "Constant" :
                                      k.Interpolation == TimelineInterpolation::Bezier   ? "Bezier" :
@@ -687,12 +696,12 @@ namespace Kans
                 k.Interpolation = mode == "Constant" ? TimelineInterpolation::Constant :
                                   mode == "Bezier"   ? TimelineInterpolation::Bezier :
                                                        TimelineInterpolation::Linear;
-                if (v["Sprite"])
+                if (v["Sprite"] || v["Texture"])
                 {
-                    auto text = v["Sprite"].as<std::string>();
+                    auto text = v[v["Texture"] ? "Texture" : "Sprite"].as<std::string>();
                     k.Sprite  = AssetID::FromString(text);
                     if (!text.empty() && !k.Sprite->IsValid())
-                        throw std::runtime_error("Timeline: invalid sprite ID " + text);
+                        throw std::runtime_error("Timeline: invalid asset ID " + text);
                 }
                 c.Keys.push_back(k);
             }
@@ -869,7 +878,7 @@ namespace Kans
             if (t.UseTimelineTime)
                 v["Source"] = "TimelineTime";
             else
-                v["Keys"] = Curve(t.Curve);
+                v["Keys"] = Curve(t.Curve, t.Path == "Camera.Output");
             n["Properties"].push_back(v);
         }
         for (auto& t : d.Spaces)

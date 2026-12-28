@@ -15,7 +15,8 @@ namespace Kans
     {
         bool Same(const TransformComponent& a, const TransformComponent& b)
         {
-            return a.RenderMobility == b.RenderMobility && a.Position == b.Position && a.Rotation == b.Rotation &&
+            return a.RenderLayers == b.RenderLayers && a.CastWhenHidden == b.CastWhenHidden &&
+                   a.RenderMobility == b.RenderMobility && a.Position == b.Position && a.Rotation == b.Rotation &&
                    a.Scale == b.Scale && a.GetTransform() == b.GetTransform();
         }
         bool Same(const RelationshipComponent& a, const RelationshipComponent& b)
@@ -26,7 +27,10 @@ namespace Kans
         {
             auto& x = const_cast<SceneCamera&>(a.SceneCamera);
             auto& y = const_cast<SceneCamera&>(b.SceneCamera);
-            return a.Primary == b.Primary && a.FixedAspectRatio == b.FixedAspectRatio &&
+            return a.RenderLayers == b.RenderLayers && a.Order == b.Order && a.Clear == b.Clear &&
+                   a.ClearColour == b.ClearColour && a.Rectangle == b.Rectangle && a.Draw == b.Draw &&
+                   a.PostEffects == b.PostEffects && a.FullQuality == b.FullQuality && a.Output == b.Output &&
+                   a.Primary == b.Primary && a.FixedAspectRatio == b.FixedAspectRatio &&
                    x.GetProjectionType() == y.GetProjectionType() &&
                    x.GetPerspectiveVerticalFOV() == y.GetPerspectiveVerticalFOV() &&
                    x.GetPerspectiveNearClip() == y.GetPerspectiveNearClip() &&

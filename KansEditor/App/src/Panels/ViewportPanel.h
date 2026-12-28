@@ -46,6 +46,8 @@ namespace Kans
     class ViewportPanel
     {
         friend struct CaptureRunner;
+        friend struct ViewportInputTest;
+
     public:
         std::function<void(std::vector<std::filesystem::path>, std::optional<glm::vec3>)> OutsideDrop;
         enum class Tool : uint8_t
@@ -254,7 +256,7 @@ namespace Kans
         void OverlaySegment(ImDrawList* draw, glm::vec3 a, glm::vec3 b, ImU32 color, float thickness) const;
         void AcceptDrop();
         // The surface under `mouse` (screen position), with its entity and material slot.
-        ScenePickHit SurfaceAt(ImVec2 mouse);
+        ScenePickHit SurfaceAt(ImVec2 mouse, bool materialDrop = false);
         // A dragged material: lights up the part slot under the cursor, assigns it on drop.
         void DragMaterial(const std::filesystem::path& file, bool delivered);
         // Where a model dragged to `mouse` lands (resting on the surface under it).

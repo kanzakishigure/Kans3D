@@ -98,6 +98,7 @@ layout(location = 4) out vec4 v_Tangent;
 #ifdef KANS_CUSTOM_SURFACE
 layout(location = 6) flat out mat4 kans_ObjectToWorld;
 layout(location = 10) flat out uint kans_SurfaceInstance;
+layout(location = 5) flat out vec4 kans_RendererValue;
 #endif
 void main()
 {
@@ -114,10 +115,24 @@ void main()
     v_Normal = mat3(KANS_MATERIAL_NORMAL_MATRIX) * a_Normal;
     v_Color = a_Color;
     KansSpriteVertex(v_UV,v_Color);
+#ifdef KANS_CUSTOM_SURFACE
+    kans_RendererValue = vec4(0);
+    if (kans_SpriteData.x <= -64.) {
+        uvec4 packed = floatBitsToUint(v_Color);
+        v_Color = vec4(unpackHalf2x16(packed.x),unpackHalf2x16(packed.y));
+        kans_RendererValue = vec4(unpackHalf2x16(packed.z),unpackHalf2x16(packed.w));
+    }
+#endif
     // Tangents are directions, normals are covectors. A mirrored object also
     // reverses the basis handedness.
     v_Tangent = vec4(mat3(KANS_MATERIAL_TRANSFORM) * a_Tangent.xyz,
                      a_Tangent.w * sign(determinant(mat3(KANS_MATERIAL_TRANSFORM))));
+    if (kans_SpriteData.x < 0.0) {
+        mat4 sprite = KANS_MATERIAL_NORMAL_MATRIX;
+        vec2 direction = sign((sprite[1].zw-sprite[1].xy)*sprite[3].xy);
+        v_Tangent.xyz *= direction.x;
+        v_Tangent.w *= direction.x*direction.y;
+    }
     gl_Position = u_Frame.ViewProjection * vec4(v_WorldPosition, 1);
 }
 )")
@@ -187,6 +202,9 @@ vec3 StandardCoatNormal(vec2 uv)
     vec3 mapped = STANDARD_SAMPLE(ClearcoatNormalMap).xyz*2-1;
     if (dot(mapped.xy,mapped.xy)<.00004) mapped.xy = vec2(0);
     vec3 n = basis[0] == vec3(0) ? basis[2] : normalize(basis*StandardDecode(mapped,1));
+#ifndef KANS_RAY_TRACING
+    if (KansSpriteFlag(32)) return n;
+#endif
     return u_Object.MaterialRender.z != 0.0 && !KANS_FRONT_FACE ? -n : n;
 }
 void StandardSurface(vec2 uv0, vec4 vertexColor, out vec2 uv, out vec4 baseColor, out vec3 N, out float metallic, out float roughness)
@@ -207,10 +225,13 @@ void StandardSurface(vec2 uv0, vec4 vertexColor, out vec2 uv, out vec4 baseColor
     basis = KansSurfaceFrame(uv);
 #endif
     float side = u_Object.MaterialRender.z != 0.0 && !KANS_FRONT_FACE ? -1.0 : 1.0;
+#ifndef KANS_RAY_TRACING
+    if (KansSpriteFlag(32)) side=1.;
+#endif
     vec3 geometric = side*basis[2];
     float sceneWetness = u_Frame.DirectionalAmbient.w;
 #ifndef KANS_RAY_TRACING
-    sceneWetness = kans_SpriteMode == -2.0 ? 0.0 : sceneWetness * KansRainExposure(v_WorldPosition);
+    sceneWetness = KansSpriteFlag(2) ? 0.0 : sceneWetness * KansRainExposure(v_WorldPosition);
 #endif
     float wet = clamp(KANS_STANDARD_PARAMETERS.Wetness +
                       sceneWetness * KANS_STANDARD_PARAMETERS.ReceiveSceneWetness,0,1);
@@ -237,7 +258,11 @@ void StandardSurface(vec2 uv0, vec4 vertexColor, out vec2 uv, out vec4 baseColor
 #ifndef KANS_RAY_TRACING
     if (kans_SpriteMode < 0.0) tint = vertexColor;
 #endif
-    baseColor = KANS_STANDARD_PARAMETERS.BaseColor * tint * STANDARD_SAMPLE(BaseColorMap);
+    vec4 factor = KANS_STANDARD_PARAMETERS.BaseColor;
+#ifndef KANS_RAY_TRACING
+    if (KansSpriteFlag(4)) factor = vec4(1);
+#endif
+    baseColor = factor * tint * STANDARD_SAMPLE(BaseColorMap);
 #ifndef KANS_RAY_TRACING
     KansAlphaClip(baseColor.a);
 #endif
@@ -296,7 +321,13 @@ KansSurface Surface(KansSurfaceInput i)
         s.SheenRoughness = KANS_STANDARD_PARAMETERS.SheenRoughness * sheen.a;
     }
 #endif
-    s.Emission = KANS_STANDARD_PARAMETERS.EmissiveColor * KANS_STANDARD_PARAMETERS.EmissiveIntensity * STANDARD_SAMPLE(EmissiveMap).rgb;
+    vec4 emission = vec4(KANS_STANDARD_PARAMETERS.EmissiveColor, KANS_STANDARD_PARAMETERS.EmissiveIntensity);
+#ifndef KANS_RAY_TRACING
+    vec2 zw = unpackHalf2x16(floatBitsToUint(kans_SpriteData.z));
+    if (KansSpriteFlag(8)) emission.rgb = vec3(unpackHalf2x16(floatBitsToUint(kans_SpriteData.y)),zw.x);
+    if (KansSpriteFlag(16)) emission.w = zw.y;
+#endif
+    s.Emission = emission.rgb * emission.w * STANDARD_SAMPLE(EmissiveMap).rgb;
 #ifdef KANS_PARTICLE_DIFFUSE_ONLY
     // Particle alpha already reaches the blend stage through baseColor.a.
     s.Emission *= KansStandardTint(i.VertexColor, KANS_STANDARD_PARAMETERS.VertexColorStrength).rgb;
@@ -321,12 +352,17 @@ void main()
     KansSurface surface = Surface(KansRasterInput());
     float alpha = KansOutputAlpha(surface.Opacity);
     vec3 albedo = surface.BaseColor;
-    if (kans_SpriteMode == -2.0) {
+    if (KansSpriteFlag(2)) {
         o_Color = vec4(albedo,alpha);
         return;
     }
     vec3 N = surface.Normal;
     float metallic = surface.Metallic, roughness = surface.Roughness;
+    if (u_Frame.DebugView == 8)
+    {
+        o_Color = vec4(u_Frame.DirectionalRadiance.rgb, alpha);
+        return;
+    }
     if (u_Frame.DebugView == 1)
     {
         o_Color = vec4(pow(albedo, vec3(1.0 / 2.2)), alpha);
@@ -1352,6 +1388,7 @@ layout(location=4) in vec4 v_Tangent;
 layout(location = 6) flat in mat4 kans_ObjectToWorld;
 #include <Kans3D/SpriteFragment.glsl>
 layout(location = 10) flat in uint kans_SurfaceInstance;
+layout(location = 5) flat in vec4 kans_RendererValue;
 #ifdef KANS_SPRITE_BINDING
 layout(set=1,binding=KANS_SPRITE_BINDING) uniform sampler2D kans_SpriteImage;
 #endif

@@ -46,7 +46,13 @@ namespace Kans
                 if (entity.HasComponent<MeshComponent>())
                     result.Post |= !entity.GetComponent<MeshComponent>().Deformation.Stack.empty();
                 if (entity.HasComponent<CameraComponent>())
-                    result.Cameras.insert(entity.GetComponent<CameraComponent>().SceneCamera.GetAntiAliasing());
+                {
+                    const auto& camera = entity.GetComponent<CameraComponent>();
+                    result.Cameras.insert(camera.SceneCamera.GetAntiAliasing());
+                    result.CameraCoverage |= camera.Clear != CameraClear::Sky;
+                    if (camera.Output.IsValid() && !camera.FullQuality)
+                        result.Cameras.insert(AntiAliasing::None);
+                }
                 auto add = [&](const ShadowSettings& source) {
                     auto settings = source.Validated();
                     result.Biases.emplace(settings.ConstantBias, settings.SlopeBias);

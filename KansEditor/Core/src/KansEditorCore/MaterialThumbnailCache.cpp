@@ -12,6 +12,7 @@
 #include <unordered_set>
 #include "Kans3D/Asset/AssetRegistry.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Renderer/MaterialPreviewRenderer.h"
@@ -39,6 +40,7 @@ namespace Kans
         {
             Bounds                              Frame;
             std::vector<RenderWorld::DrawProxy> Draws;
+            std::vector<ViewSprite>             Sprites;
             std::string                         Error;
         };
 
@@ -55,6 +57,53 @@ namespace Kans
                     picture.Error = error->Message;
                     return picture;
                 }
+                std::vector<Entity> pending {std::get<Entity>(result)};
+                while (!pending.empty())
+                {
+                    auto node = pending.back();
+                    pending.pop_back();
+                    auto children = scene.GetChildren(node);
+                    pending.insert(pending.end(), children.begin(), children.end());
+                    if (!node.HasComponent<SpriteRendererComponent>())
+                        continue;
+                    const auto& card = node.GetComponent<SpriteRendererComponent>();
+                    // Work on the temporary preview scene only. Remove failed parts
+                    // before computing bounds so they cannot shrink the remaining model.
+                    auto missing = [&](const AssetError& error) {
+                        if (Log::GetCoreLogger())
+                            CORE_WARN("Prefab thumbnail {}: {}", id.ToString(), error.Message);
+                        node.RemoveComponent<SpriteRendererComponent>();
+                    };
+                    if (card.Material.IsValid())
+                    {
+                        auto material = assets.Load<MaterialDataAsset>(card.Material);
+                        if (const auto* error = std::get_if<AssetError>(&material))
+                        {
+                            missing(*error);
+                            continue;
+                        }
+                    }
+                    auto texture = card.Texture;
+                    if (card.Sprite.IsValid())
+                    {
+                        auto frame = assets.Load<SpriteAsset>(card.Sprite);
+                        if (const auto* error = std::get_if<AssetError>(&frame))
+                        {
+                            missing(*error);
+                            continue;
+                        }
+                        texture = std::get<Ref<const SpriteAsset>>(frame)->Texture;
+                    }
+                    if (texture.IsValid())
+                    {
+                        auto image = assets.Load<TextureAsset>(texture);
+                        if (const auto* error = std::get_if<AssetError>(&image))
+                        {
+                            missing(*error);
+                            continue;
+                        }
+                    }
+                }
                 scene.UpdateBounds();
                 picture.Frame = scene.GetWorldBounds(std::get<Entity>(result));
                 if (picture.Frame.IsValid())
@@ -62,10 +111,14 @@ namespace Kans
                     auto& world = scene.GetRenderWorld();
                     world.Synchronize(false);
                     picture.Draws = world.CollectDraws();
+                    world.CollectSprites(picture.Sprites, {}, nullptr);
                     // Text can give a meshless prefab valid bounds. Cache its icon without preparing shaders.
-                    if (picture.Draws.empty())
+                    if (picture.Draws.empty() && picture.Sprites.empty())
                         return picture;
                     std::set<AssetID> materials;
+                    for (const auto& sprite : picture.Sprites)
+                        if (sprite.Material.IsValid())
+                            materials.insert(sprite.Material);
                     for (auto& draw : picture.Draws)
                     {
                         draw.RenderCustomDepth = false;
@@ -417,7 +470,7 @@ namespace Kans
             entry.Directory = state.Root / ThumbnailDigest(choice.ID.ToString());
             entry.Version   = Version(registry, choice.ID, target);
             if (entry.Prefab)
-                entry.Version = ThumbnailDigest("prefab-v3/" + entry.Version);
+                entry.Version = ThumbnailDigest("prefab-v4/" + entry.Version);
             auto old        = previous.find(choice.ID);
             if (old != previous.end() && old->second.Version == entry.Version)
                 entry = std::move(old->second);
@@ -569,7 +622,7 @@ namespace Kans
                 auto picture = state.Preparing.get();
                 if (state.Pending == id)
                 {
-                    if (!picture.Error.empty() || picture.Draws.empty())
+                    if (!picture.Error.empty() || (picture.Draws.empty() && picture.Sprites.empty()))
                         return fail(picture.Error);
                     state.Picture  = std::move(picture);
                     state.Uploaded = 0;
@@ -584,7 +637,7 @@ namespace Kans
             if (!state.Assets->PrepareStandardShader())
                 return {};
             auto& picture = state.Picture;
-            if (!picture.Draws.empty())
+            if (!picture.Draws.empty() || !picture.Sprites.empty())
             {
                 auto preparations = state.Assets->PrepareAsyncMaterials();
                 // Bound upload work independently of picture count. Continue with the next section next frame.
@@ -598,7 +651,7 @@ namespace Kans
                 }
                 if (state.Uploaded < picture.Draws.size())
                     return {};
-                state.Preview->SetMeshes(std::move(picture.Draws));
+                state.Preview->SetMeshes(std::move(picture.Draws), std::move(picture.Sprites));
                 state.Camera.SetViewportSize(size, size);
                 state.Camera.SetRotation(0.65f, -0.35f);
                 state.Camera.Focus(picture.Frame.Center(), picture.Frame.Radius());

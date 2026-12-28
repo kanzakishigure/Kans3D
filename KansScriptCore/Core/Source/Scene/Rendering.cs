@@ -72,6 +72,7 @@ internal static unsafe class RenderAccess
 /// <summary>Linear RGB emission. Temperature is in kelvin, shadow distances in metres and angular radius in degrees.</summary>
 public abstract class Light : Component
 {
+    public uint RenderLayers { get => RenderAccess.Read<uint>(this, 22); set => RenderAccess.Write(this, 22, value); }
     /// <summary>Directional lights use lux. Point and spot lights use candela or lumens.
     /// Area lights use nits or lumens. Changing units converts intensity to preserve emitted light.</summary>
     public virtual LightUnit Unit
@@ -182,6 +183,32 @@ public sealed class AreaLight : Light
 /// <summary>Clip distances and orthographic height are in metres. Screen coordinates use game pixels with Y increasing downwards.</summary>
 public unsafe class Camera : Component
 {
+    public uint RenderLayers { get => RenderAccess.Read<uint>(this, 11); set => RenderAccess.Write(this, 11, value); }
+    public int Order { get => RenderAccess.Read<int>(this, 12); set => RenderAccess.Write(this, 12, value); }
+    public CameraClear Clear { get => RenderAccess.Read<CameraClear>(this, 13); set => RenderAccess.Write(this, 13, value); }
+    public Vector4 ClearColour { get => RenderAccess.Read<Vector4>(this, 14); set => RenderAccess.Write(this, 14, value); }
+    public Vector4 Rectangle { get => RenderAccess.Read<Vector4>(this, 15); set => RenderAccess.Write(this, 15, value); }
+    public TextureAsset Output { get => RenderAccess.Read<TextureAsset>(this, 16); set => RenderAccess.Write(this, 16, value); }
+    public bool PostEffects { get => RenderAccess.Read<bool>(this, 17); set => RenderAccess.Write(this, 17, value); }
+    public bool FullQuality { get => RenderAccess.Read<bool>(this, 18); set => RenderAccess.Write(this, 18, value); }
+    public bool Draw { get => RenderAccess.Read<bool>(this, 19); set => RenderAccess.Write(this, 19, value); }
+
+    public void Render() => Capture(new ulong[2]);
+    public void Render(uint layers) => Capture(new ulong[] { 1, layers });
+    public void Render(params Entity[] objects)
+    {
+        var args = new ulong[objects.Length + 2];
+        args[0] = 2;
+        for (int i = 0; i < objects.Length; ++i) args[i + 2] = objects[i].ID;
+        Capture(args);
+    }
+    private void Capture(ulong[] args)
+    {
+        fixed (ulong* data = args)
+            if (Scene.Call(SceneOp.Render, Entity.ID, 60004, data, args.Length) == 0)
+                throw new InvalidOperationException("Camera capture failed. Check the output texture and scene resources.");
+    }
+
     public bool Primary { get => RenderAccess.Read<bool>(this, 1); set => RenderAccess.Write(this, 1, value); }
     public bool FixedAspectRatio { get => RenderAccess.Read<bool>(this, 2); set => RenderAccess.Write(this, 2, value); }
     public CameraProjection ProjectionType { get => RenderAccess.Read<CameraProjection>(this, 3); set => RenderAccess.Write(this, 3, value); }

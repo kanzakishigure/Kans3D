@@ -7,6 +7,7 @@
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/Input/Input.h"
 #include "Kans3D/Core/Math/Math.h"
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -572,13 +573,14 @@ namespace Kans
         ImGui::EndDragDropTarget();
     }
 
-    ScenePickHit ViewportPanel::SurfaceAt(ImVec2 mouse)
+    ScenePickHit ViewportPanel::SurfaceAt(ImVec2 mouse, bool materialDrop)
     {
         // The picker uses a bottom-left pixel origin.
         const glm::vec2 pixel(mouse.x - m_Min.x, mouse.y - m_Min.y);
         return m_Client->Pick(ViewProjection(),
                               {uint32_t(std::clamp(pixel.x, 0.0f, float(m_Size.x - 1))),
-                               uint32_t(std::clamp(float(m_Size.y) - 1.0f - pixel.y, 0.0f, float(m_Size.y - 1)))});
+                               uint32_t(std::clamp(float(m_Size.y) - 1.0f - pixel.y, 0.0f, float(m_Size.y - 1)))},
+                              materialDrop);
     }
 
     void ViewportPanel::DragMaterial(const std::filesystem::path& file, bool delivered)
@@ -587,7 +589,7 @@ namespace Kans
         Entity part;
         if (!UsesSceneCamera() && m_Scene)
         {
-            const auto hit = SurfaceAt(ImGui::GetMousePos());
+            const auto hit = SurfaceAt(ImGui::GetMousePos(), true);
             part           = hit.MaterialSlot ? m_Scene->GetEntityByUUID(hit.EntityID) : Entity {};
             if (part)
                 m_DropSlot = std::make_pair(hit.EntityID, *hit.MaterialSlot);
@@ -605,7 +607,7 @@ namespace Kans
                               EntityLabel(part).c_str());
         }
         else
-            ImGui::SetTooltip("Drop %s on a model part to use it there", material.c_str());
+            ImGui::SetTooltip("Drop %s on a model or sprite", material.c_str());
         if (delivered)
         {
             if (m_DropSlot && m_MaterialDrop)
@@ -1328,12 +1330,14 @@ namespace Kans
         const auto&    stats = m_Client->GetLastResult().Stats;
         const auto&    streaming = m_Client->GetLastResult().FrameStats.TextureStreaming;
         const ImGuiIO& io    = ImGui::GetIO();
-        const float    height    = (stats.AutoExposureEV ? 116.f : 96.f) +
-                             (m_Client->GetLastResult().SpriteStats.QuadCount ? 20.f : 0.f) +
-                             (streaming.BudgetBytes ? 40.f : 0.f);
+        const float    height =
+            (stats.AutoExposureEV ? 116.f : 96.f) + (m_Client->GetLastResult().SpriteStats.QuadCount ? 20.f : 0.f) +
+            (streaming.BudgetBytes ? 40.f : 0.f) + 20.f * float(m_Client->GetLastResult().CameraMilliseconds.size());
         OverlayGroup({m_Min.x + EditorTheme::Px(10.0f), m_Max.y - EditorTheme::Px(height)}, [&] {
             ImGui::Text("%.0f FPS  %.2f ms", io.Framerate, io.Framerate > 0.0f ? 1000.0f / io.Framerate : 0.0f);
             ImGui::Text("%u x %u", m_Size.x, m_Size.y);
+            for (const auto& [name, ms] : m_Client->GetLastResult().CameraMilliseconds)
+                ImGui::Text("%s  %.2f ms CPU", name.c_str(), ms);
             const auto& sprites = m_Client->GetLastResult().SpriteStats;
             ImGui::Text("%u draw calls", stats.DrawCalls);
             if (sprites.QuadCount)
@@ -1934,6 +1938,29 @@ namespace Kans
         if (!ImGui::BeginPopup(id))
             return;
         Widgets::PushMenuStyle();
+        if (m_Client && menu == EditorMenus::ViewportMenu::ViewMode)
+            ImGui::MenuItem("Layers", nullptr, &m_Client->LayerColours);
+        if (m_Client && menu == EditorMenus::ViewportMenu::Show && ImGui::BeginMenu("Render layers"))
+        {
+            const auto& layers = KansFileSystem::RenderLayers();
+            for (unsigned slot : layers.Order)
+                if (!layers.Names[slot].empty())
+                    ImGui::CheckboxFlags(layers.Names[slot].c_str(), &m_Client->VisibleRenderLayers, 1u << slot);
+            ImGui::EndMenu();
+        }
+        if (m_Client && m_Scene && menu == EditorMenus::ViewportMenu::Camera && ImGui::BeginMenu("Game view"))
+        {
+            if (ImGui::MenuItem("Whole picture", nullptr, !m_Client->SoloCamera))
+                m_Client->SoloCamera = 0;
+            for (const auto& pass : m_Scene->GetRenderWorld().Cameras())
+            {
+                ImGui::PushID(std::to_string(uint64_t(pass.EntityID)).c_str());
+                if (ImGui::MenuItem(pass.Name.c_str(), nullptr, pass.EntityID == m_Client->SoloCamera))
+                    m_Client->SoloCamera = pass.EntityID;
+                ImGui::PopID();
+            }
+            ImGui::EndMenu();
+        }
         const auto& layout = EditorMenus::Viewport(menu);
         EditorMenus::DrawSections(layout.Sections, [this](const EditorMenus::Entry& entry) { DrawMenuEntry(entry); });
         Widgets::PopMenuStyle();

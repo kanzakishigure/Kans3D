@@ -48,6 +48,9 @@ namespace Kans
     struct RenderResult
     {
         RenderView       View;
+        std::vector<std::pair<std::string, double>> CameraMilliseconds;
+        size_t                                      CameraPasses          = 0;
+        double                                      CameraGpuMilliseconds = 0;
         RenderGraph      Graph;
         SceneRenderStats Stats;
         SpriteStatistics SpriteStats;
@@ -85,7 +88,18 @@ namespace Kans
                                    const RenderHardware::Handle<RenderHardware::Texture>& atlas,
                                    uint32_t slice, bool prefiltered = false);
         RenderResult      Render(RenderWorld& world, const RenderView& view, ViewTarget& target);
-        ScenePickHit      PickSceneSurface(RenderWorld& world, const RenderView& view, glm::uvec2 pixel);
+        bool              CaptureCamera(RenderWorld&,
+                                        const CameraPass&,
+                                        const std::shared_ptr<RenderAssetCache>&,
+                                        std::optional<uint32_t>                 layers,
+                                        std::optional<std::unordered_set<UUID>> objects,
+                                        float                                   time);
+        Ref<Texture2D>    PreviewCamera(RenderWorld&,
+                                        const CameraPass&,
+                                        const std::shared_ptr<RenderAssetCache>&,
+                                        uint64_t frame,
+                                        float    time);
+        ScenePickHit      PickSceneSurface(RenderWorld& world, const RenderView& view, glm::uvec2 pixel, bool materialDrop = false);
         void              AppendEntityDraws(RenderWorld&           world,
                                             const RenderView&      view,
                                             UUID                   entity,
@@ -127,6 +141,20 @@ namespace Kans
         ScenePipeline(const char* name, const char* vertex, const char* fragment, bool sampled);
 
     private:
+        RenderResult RenderSingle(RenderWorld&, const RenderView&, ViewTarget&);
+        void         ComposeCamera(ViewTarget&                                            source,
+                                   const RenderHardware::Handle<RenderHardware::Texture>& colour,
+                                   const RenderHardware::Handle<RenderHardware::Texture>& depth,
+                                   glm::uvec4                                             rect,
+                                   CameraClear                                            clear,
+                                   bool                                                   seed   = false,
+                                   bool                                                   linear = false,
+                                   bool                                                   erase  = false);
+        RenderHardware::Handle<RenderHardware::BindGroupLayout> m_CameraLayout;
+        RenderHardware::Handle<RenderHardware::Sampler>         m_CameraSampler;
+        std::map<std::tuple<RenderHardware::Format, bool, CameraClear, bool, bool>,
+                 RenderHardware::Handle<RenderHardware::Pipeline>>
+             m_CameraPipelines;
         bool CaptureProbeFace(RenderWorld&, UUID, glm::vec3, float, RenderHardware::Handle<RenderHardware::Texture>,
                               uint32_t, const RenderView*, bool irradiance = false, Ref<const TextureAsset> previous = {});
         void PrepareIrradianceVolumes(struct RenderFrame&, ViewTarget&, FrameStatistics::VolumeStats&);

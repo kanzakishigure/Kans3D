@@ -6,6 +6,7 @@
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 
@@ -662,7 +663,7 @@ namespace Kans
                 }
                 // Part views have no Registry entry. Their bindings may change on reimport.
                 if (replaced || it->second.State == AssetLoadState::Failed ||
-                    (!IsBuiltinAsset(it->first) && !registry->Find(it->first, m_Target)))
+                    (!it->second.RuntimeAsset && !IsBuiltinAsset(it->first) && !registry->Find(it->first, m_Target)))
                 {
                     NotifyChange(it->first);
                     retired.push_back(std::move(it->second.Value));
@@ -847,6 +848,28 @@ namespace Kans
     {
         std::lock_guard lock(m_Mutex);
         return m_Registry;
+    }
+
+    void AssetManager::PublishRuntimeMaterial(Ref<const MaterialDataAsset> material)
+    {
+        const auto      id = material->assetID;
+        std::lock_guard lock(m_Mutex);
+        if (!id.IsValid() || m_Registry->Find(id, m_Target))
+            throw std::invalid_argument("Invalid runtime material");
+        m_Entries[id] = {
+            AssetLoadState::Ready, AssetType::Material, std::move(material), {}, ++m_NextTicket, false, true};
+        NotifyChange(id);
+    }
+
+    void AssetManager::PublishRuntimeTexture(Ref<const TextureAsset> texture)
+    {
+        const auto      id = texture->assetID;
+        std::lock_guard lock(m_Mutex);
+        if (!id.IsValid() || !texture->Resident().RenderTexture || m_Registry->Find(id, m_Target))
+            throw std::invalid_argument("Invalid runtime texture");
+        auto& entry = m_Entries[id];
+        entry       = {AssetLoadState::Ready, AssetType::Texture, std::move(texture), {}, ++m_NextTicket, false, true};
+        NotifyChange(id);
     }
 
     void AssetManager::Unload(AssetID id)

@@ -863,6 +863,7 @@ namespace Kans
         scene.m_UnloadCreations  = 0;
         ScriptEngine::SceneEvent(2, job->Ticket, 1, "", "");
         scene.EndSceneEntities();
+        scene.GetRenderWorld().Pictures.reset();
         OmitSurvivors(scene, loaded);
         scene.SetTimeScale(1);
         if (m_State == State::Paused)

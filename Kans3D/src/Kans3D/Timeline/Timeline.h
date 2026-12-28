@@ -44,6 +44,11 @@ namespace Kans
     {
         std::string   Binding, Path;
         TimelineCurve Curve;
+        bool          IsLayerMask() const
+        {
+            return Path.size() >= 13 && Path.compare(Path.size() - 13, 13, ".RenderLayers") == 0;
+        }
+        glm::vec4     Sample(double time, glm::vec4 fallback = {}) const;
         bool          UseTimelineTime = false;
         std::string   FieldType;
         uint64_t      InstanceID = 0;

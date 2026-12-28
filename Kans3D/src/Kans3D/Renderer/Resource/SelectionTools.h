@@ -20,8 +20,11 @@ namespace Kans
         uint32_t                                       Section = 0;
         RenderHardware::Handle<RenderHardware::Buffer> Palette;
         bool                                           IgnoreDepth = false, DoubleSided = true;
-        std::function<
-            void(RenderHardware::CommandList&, const std::shared_ptr<FrameUniforms>&, const glm::mat4&, uint32_t)>
+        std::function<void(RenderHardware::CommandList&,
+                           const std::shared_ptr<FrameUniforms>&,
+                           const glm::mat4&,
+                           uint32_t,
+                           const RenderHardware::PipelineDesc&)>
             Coverage;
     };
 

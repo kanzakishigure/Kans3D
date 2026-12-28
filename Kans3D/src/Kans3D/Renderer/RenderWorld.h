@@ -109,7 +109,9 @@ namespace Kans
         std::shared_ptr<TextLayoutCache> GetTextLayout(Entity entity) const;
         void                             CollectSprites(std::vector<ViewSprite>&        output,
                                                         const std::unordered_set<UUID>& hidden,
-                                                        RenderAssetCache*               cache = nullptr) const;
+                                                        RenderAssetCache*               cache        = nullptr,
+                                                        bool                            materialDrop = false,
+                                                        const std::unordered_set<UUID>* shadowOnly = nullptr) const;
         std::vector<ViewTextDraw>        CollectTexts(const std::unordered_set<UUID>& hidden = {}) const;
         std::shared_ptr<UIInstance>      GetUIInstance(Entity entity, bool world = false) const;
         std::vector<ViewUI> CollectUIs(const RenderCamera&, const std::unordered_set<UUID>& hidden = {}) const;
@@ -126,6 +128,11 @@ namespace Kans
         std::vector<DrawProxy> CollectDraws(UUID subtree = 0, const std::unordered_set<UUID>& hidden = {}) const;
         // Expands explicitly hidden roots to descendants in one traversal.
         std::unordered_set<UUID>      ResolveHiddenEntities(const std::unordered_set<UUID>& hidden) const;
+        std::vector<CameraPass>                Cameras() const;
+        uint32_t                               LayersOf(UUID id) const;
+        std::shared_ptr<struct ScriptPictures> Pictures;
+        std::unordered_set<UUID>               ResolveVisibility(RenderView& view) const;
+        mutable uint32_t                       ReportedLayers = 0;
         bool                          MatchesSubtree(UUID entity, UUID instanceRoot, UUID subtree) const;
         // Whether a part using `slot` survives the view's isolate list.
         bool IsStaticShadowCaster(const DrawProxy& proxy) const;

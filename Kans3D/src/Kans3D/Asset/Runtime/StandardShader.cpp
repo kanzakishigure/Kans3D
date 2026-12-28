@@ -42,12 +42,10 @@ namespace Kans
         static const auto unlit = make(SpriteUnlitMaterialID(), "Sprite Unlit");
         return id == SpriteLitMaterialID() ? lit : id == SpriteUnlitMaterialID() ? unlit : nullptr;
     }
-    const char* SpriteMaterialError(MaterialAlphaMode mode, const ShaderData& shader)
+    const char* SpriteMaterialError(MaterialAlphaMode, const ShaderData& shader)
     {
         if (shader.Domain != ShaderDomain::Surface || !shader.HasSurface)
             return "Choose a Surface shader";
-        if (mode != MaterialAlphaMode::Opaque && mode != MaterialAlphaMode::Mask && mode != MaterialAlphaMode::Blend)
-            return "Blend mode not supported on sprites yet";
         return nullptr;
     }
     AssetID SixWaySmokeShaderID() { return AssetID {SourceAssetID::FromString("ffffffffffffffff"), 2}; }

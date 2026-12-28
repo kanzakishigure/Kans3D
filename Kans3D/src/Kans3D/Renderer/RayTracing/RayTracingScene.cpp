@@ -33,6 +33,10 @@ namespace Kans
             uint64_t            LastUse = 0;
         };
         std::map<std::vector<std::pair<uint32_t, AssetID>>, Entry> Rows;
+        // A sprite page gets a fresh view-local binding every frame. Keep its Standard
+        // row alive so the SBT still references the same index on the next frame.
+        using PageKey = std::pair<const RH::Buffer*, std::vector<std::pair<uint32_t, AssetID>>>;
+        std::map<PageKey, Entry>                                   Pages;
         uint64_t                                                   Generation = 0;
         bool                                                       Incomplete = false;
         std::shared_ptr<BindlessMaterial> Resolve(RenderAssetCache& assets, const GpuMaterialBindings& binding)
@@ -78,7 +82,6 @@ namespace Kans
             uint64_t                                       Triangles  = 0;
             uint8_t                                        Mask       = 0;
             bool                                           Attributes = false, CustomHit = false;
-            uint32_t                                       FirstSlot  = 0;
             Bounds                                         LocalBounds;
         };
 
@@ -153,9 +156,9 @@ namespace Kans
                     ++stats.ExcludedTransparentSections;
                     continue;
                 }
-                const auto* shader = it != view.MaterialResources.end() ? it->second.Shader.get() :
-                                     assets && binding                  ? assets->GetShader(binding->Shader) :
-                                                                          nullptr;
+                const auto* shader = it != view.MaterialResources.end() && it->second.Shader ? it->second.Shader.get() :
+                                     assets && binding ? assets->GetShader(binding->Shader) :
+                                                         nullptr;
                 if (mesh.Skin && shader && binding)
                     for (auto& pass : shader->Passes)
                         build.Attributes |= pass.Tag == "ShadowCaster" && binding->PassEnabled(pass.Name);
@@ -179,6 +182,23 @@ namespace Kans
                 const auto resolveMaterial = [&]() -> std::shared_ptr<BindlessMaterial> {
                     if (!assets || !shader || !binding)
                         return {};
+                    if (draw.Sprite && IsStandardShader(binding->Shader) && !binding->Blocks.empty() &&
+                        binding->Defaults.size() == 1)
+                    {
+                        auto& cached = materials[binding];
+                        if (!cached)
+                        {
+                            auto& page =
+                                textures.Pages[{binding->Blocks.front().second.Resource().get(), binding->Textures}];
+                            page.LastUse = textures.Generation;
+                            if (page.Proxy.Defaults.empty() ||
+                                page.Proxy.Defaults.front().Bytes != binding->Defaults.front().Bytes ||
+                                page.Proxy.Render.AlphaCutoff != binding->Render.AlphaCutoff)
+                                page.Proxy = binding->Snapshot();
+                            cached = assets->GetBindlessMaterial(*shader, page.Proxy, 0);
+                        }
+                        return cached;
+                    }
                     if (draw.Parameters || it != view.MaterialResources.end())
                         return assets->GetBindlessMaterial(*shader, *binding, 0);
                     auto& cached = materials[binding];
@@ -258,6 +278,40 @@ namespace Kans
                     else
                         ++stats.AlphaTestFallbacks;
                 }
+                if (draw.Sprite)
+                {
+                    const auto& sprite = *draw.Sprite;
+                    // Procedural Surfaces have a generated sprite sampler outside the authored ray source.
+                    // Give it a Standard texture row shared by ray queries and hit programs.
+                    if (custom && binding)
+                    {
+                        row.Cutoff = mode == MaterialAlphaMode::Mask ? binding->Render.AlphaCutoff : 0.f;
+                        for (const auto& stage : program->Reflection)
+                            for (const auto& sampler : stage.Bindings)
+                                if (sampler.Set == 1 && sampler.Name == "kans_SpriteImage")
+                                    for (const auto& entry : binding->Textures)
+                                        if (entry.first == sampler.Binding)
+                                        {
+                                            GpuMaterialBindings image;
+                                            image.Textures.push_back(entry);
+                                            if (auto atlas = textures.Resolve(*assets, image))
+                                            {
+                                                row.AlphaMaterial = atlas->Index;
+                                                build.Materials.push_back(atlas);
+                                            }
+                                            else
+                                                textures.Incomplete = true;
+                                        }
+                    }
+                    row.SpriteRect  = sprite.Rect;
+                    row.SpriteColor = sprite.Color;
+                    row.SpriteRepeat =
+                        glm::vec4(sprite.Repeat, sprite.Unlit ? 2.f : 1.f, sprite.Facing.BothSides ? 0.f : 1.f);
+                    row.AlphaFactor *= sprite.Color.a;
+                    row.Base *= sprite.Color;
+                    if (sprite.Facing.FixedNormal)
+                        row.SpriteNormal = glm::vec4(glm::vec3(sprite.Instance(draw.Transform)[2]), 1);
+                }
                 const bool opaque = row.AlphaMaterial == UINT32_MAX && !custom;
                 if (hits.size() == hitCount)
                     hits.emplace_back();
@@ -289,8 +343,6 @@ namespace Kans
                     hit.Parameters.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
                 }
                 build.Mask |= opaque ? 1 : 2;
-                if (build.Records.empty())
-                    build.FirstSlot = mesh.Sections[section].MaterialSlot;
                 build.Layout.push_back(section * 2 + opaque);
                 if (reference)
                 {
@@ -381,20 +433,20 @@ namespace Kans
         auto serial       = device->GetFrameSerials().first;
         // Cameras in the same window frame can select different silhouettes.
         std::vector<Selection> selection;
-        if (!reference)
-            for (const auto& draw : view.Draws)
-                if (draw.Lod)
-                {
-                    std::array<float, 16> transform;
-                    std::memcpy(transform.data(), &draw.Transform, sizeof(transform));
-                    selection.emplace_back(draw.EntityID, draw.InstanceRoot, draw.Mesh, transform, draw.Lod);
-                }
+        for (const auto& draw : view.Draws)
+            if ((!reference && draw.Lod) || draw.Sprite)
+            {
+                std::array<float, 16> transform;
+                std::memcpy(transform.data(), &draw.Transform, sizeof(transform));
+                selection.emplace_back(draw.EntityID, draw.InstanceRoot, draw.Mesh, transform, draw.Lod);
+            }
         std::sort(selection.begin(), selection.end());
         if (!scene->m_Top || scene->m_Serial != serial || selection != scene->m_Selection ||
-            scene->m_HiddenHierarchy != view.HiddenHierarchy)
+            scene->m_HiddenHierarchy != view.HiddenHierarchy || scene->m_LayerLights != view.LayerLights)
         {
             scene->m_Selection = std::move(selection);
             scene->m_HiddenHierarchy = view.HiddenHierarchy;
+            scene->m_LayerLights     = view.LayerLights;
             if (serial != scene->m_Serial)
                 scene->m_ViewIndex = 0;
             scene->m_Serial = 0;
@@ -478,6 +530,22 @@ namespace Kans
             }
         }
         auto     draws = world.CollectDraws(0, view.HiddenHierarchy);
+        for (const auto& draw : view.Draws)
+            if (draw.Sprite)
+            {
+                RenderWorld::DrawProxy proxy {draw.Mesh,
+                                              draw.Material,
+                                              draw.Section,
+                                              draw.Transform,
+                                              draw.LocalBounds,
+                                              draw.LocalBounds.Transformed(draw.Transform),
+                                              draw.EntityID,
+                                              draw.InstanceRoot};
+                proxy.CastShadows = draw.CastShadows;
+                proxy.Sprite      = draw.Sprite;
+                proxy.Parameters  = draw.Parameters ? draw.Parameters : draw.Sprite->Parameters;
+                draws.push_back(std::move(proxy));
+            }
         auto* gi = view.DebugMode == SceneViewMode::PathTraced ? nullptr : world.DynamicGI.get();
         Surfaces.clear();
         const bool indirect = reference || gi || view.Environment.Reflections.Method == ReflectionMethod::RayTraced;
@@ -711,7 +779,6 @@ namespace Kans
                 bottom.Indices   = indices;
                 bottom.Records   = std::move(build.Records);
                 bottom.Mask      = build.Mask;
-                bottom.FirstSlot = build.FirstSlot;
             }
             else
             {
@@ -792,15 +859,20 @@ namespace Kans
             instance.ShaderBindingTableRecordOffset = uint32_t(firstHit);
             instance.CustomIndex = uint32_t(m_Records.size());
             // Vulkan accepts any common bit. Non-casters must not retain the geometry bits.
-            instance.ForceNoOpaque = reference && !proxy.CastShadows;
-            instance.Mask        = proxy.CastShadows ? bottom.Mask : 4;
+            instance.ForceNoOpaque =
+                (reference && !proxy.CastShadows) || (proxy.Sprite && !proxy.Sprite->Facing.BothSides);
+            // Bits 0 and 1 identify ordinary casters, 2 non-casters, 3 shadow-only sprites.
+            instance.Mask    = proxy.Sprite && proxy.Sprite->Facing.ShadowOnly ? (proxy.CastShadows ? 8 : 0) :
+                               proxy.CastShadows                               ? bottom.Mask :
+                                                                                 4;
             const bool moved = row >= m_PreviousTransforms.size() || m_PreviousTransforms[row] != proxy.Transform;
             if (moved)
                 for (int axis = 0; axis < 3; ++axis)
                     for (int column = 0; column < 4; ++column)
                         instance.Transform[axis][column] = proxy.Transform[column][axis];
+            const auto layers = view.LayerLights ? world.LayersOf(proxy.EntityID) : UINT32_MAX;
             m_Records.push_back(
-                {uint32_t(entity), uint32_t(entity >> 32), uint32_t(m_Geometries.size()), bottom.FirstSlot});
+                {uint32_t(entity), uint32_t(entity >> 32), uint32_t(m_Geometries.size()), layers});
             // Any cut-out section can be reached from another section of this instance.
             // Keep the whole walk local when the boundary is not solid.
             const bool solid = (build.Mask & 2) == 0;
@@ -808,10 +880,10 @@ namespace Kans
             {
                 if (!solid)
                     data.y &= 0x7fffffffu;
-                // Reserve bits 3..7 for five disjoint groups of walking instances.
+                // Reserve bits 4..7 for four disjoint groups of walking instances.
                 // Candidate confirmation still checks the full owner index.
                 if (data.y >> 31)
-                    instance.Mask |= uint8_t(8u << (instance.CustomIndex % 5u));
+                    instance.Mask |= uint8_t(16u << (instance.CustomIndex % 4u));
                 // Keep the caster flag alongside the material and deformation digest.
                 data.w = ((data.w ^ uint32_t(version) ^ uint32_t(streamVersion)) << 1) | uint32_t(proxy.CastShadows);
                 Surfaces.push_back({proxy.Transform, data});
@@ -918,6 +990,8 @@ namespace Kans
         // that could not obtain a bindless row yet.
         if (m_TextureRows->Incomplete || m_Stats.AlphaTestFallbacks)
             m_MaterialHash = 0;
+        for (auto it = m_TextureRows->Pages.begin(); it != m_TextureRows->Pages.end();)
+            it = it->second.LastUse != generation ? m_TextureRows->Pages.erase(it) : std::next(it);
         for (auto it = m_TextureRows->Rows.begin(); it != m_TextureRows->Rows.end();)
             if (it->second.LastUse != generation)
                 it = m_TextureRows->Rows.erase(it);
@@ -1038,7 +1112,7 @@ void main() {
     vec3 direction = normalize(delta);
     KansRayHit hit;
     vec4 color = background;
-    if (KansClosestHit(scene, 255u, start, 0.0, direction, length(delta), 0u, hit)) {
+    if (KansClosestHit(scene, 7u, start, 0.0, direction, length(delta), 0u, hit)) {
         KansGeometry section = sections[records[hit.customIndex].z + hit.geometry];
         uint first = hit.primitive * 3u;
         vec2 uv = hit.barycentrics;

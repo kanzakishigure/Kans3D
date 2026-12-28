@@ -1625,6 +1625,8 @@ namespace Kans
             if (e.HasComponent<SpriteRendererComponent>())
                 sample.Sprite = e.GetComponent<SpriteRendererComponent>().Sprite;
             if (e.HasComponent<CameraComponent>())
+                sample.Output = e.GetComponent<CameraComponent>().Output;
+            if (e.HasComponent<CameraComponent>())
                 sample.Post = e.GetComponent<CameraComponent>().SceneCamera.GetPostProcessOverride();
             auto remember = [&](const std::string& path) {
                 glm::vec4 value {};
@@ -1720,7 +1722,9 @@ namespace Kans
                 glm::vec4 value {};
                 bool      sprite = path == "Sprite.Sprite";
                 if (!TimelineProperty(*GetScene(), e, path, value, false) ||
-                    (sprite ? sample.Sprite == e.GetComponent<SpriteRendererComponent>().Sprite : value == original))
+                    (path == "Camera.Output" ? sample.Output == e.GetComponent<CameraComponent>().Output :
+                     sprite                  ? sample.Sprite == e.GetComponent<SpriteRendererComponent>().Sprite :
+                                               value == original))
                     continue;
                 auto           track   = findTrack(path);
                 const unsigned channel = path == "Transform.Position" ? 1 :
@@ -1770,7 +1774,17 @@ namespace Kans
                     continue;
                 }
                 SetKey(track->Curve, Snap(m_Time), value, true);
-                if (sprite)
+                if (path == "Camera.Output")
+                {
+                    auto& current = e.GetComponent<CameraComponent>().Output;
+                    if (auto* key = KeyAt(track->Curve, Snap(m_Time)))
+                    {
+                        key->Sprite        = current;
+                        key->Interpolation = TimelineInterpolation::Constant;
+                        current            = sample.Output;
+                    }
+                }
+                else if (sprite)
                 {
                     auto& current = e.GetComponent<SpriteRendererComponent>().Sprite;
                     if (auto* key = KeyAt(track->Curve, Snap(m_Time)))
@@ -4621,7 +4635,7 @@ namespace Kans
                                 label += " (Script " + std::to_string(target.Number) + ")";
                             if (m_Previewing && !track.Curve.Keys.empty())
                                 label +=
-                                    "  " + PreviewValue(track, track.Curve.Sample(TimelineMap(m_Data.Warp, m_Time)));
+                                    "  " + PreviewValue(track, track.Sample(TimelineMap(m_Data.Warp, m_Time)));
                         }
                     }
                     if (const auto path = MaterialParameterPath(m_Data.Properties[row.Track].Path))
@@ -6265,8 +6279,22 @@ namespace Kans
                                         !m_Data.Properties[row.Track].UseTimelineTime))
                     {
                         auto&     track = m_Data.Properties[row.Track];
-                        glm::vec4 value = track.Curve.Sample(t);
+                        glm::vec4 value = track.Sample(t);
                         SetKey(track.Curve, t, value);
+                        if (track.IsLayerMask())
+                            if (auto* key = KeyAt(track.Curve, t))
+                                key->Interpolation = TimelineInterpolation::Constant;
+                        if (track.Path == "Camera.Output")
+                        {
+                            if (auto* key = KeyAt(track.Curve, t))
+                            {
+                                auto owner         = BoundEntity(track.Binding);
+                                key->Sprite        = owner && owner.HasComponent<CameraComponent>() ?
+                                                         owner.GetComponent<CameraComponent>().Output :
+                                                         AssetID {};
+                                key->Interpolation = TimelineInterpolation::Constant;
+                            }
+                        }
                         if (track.Path == "Sprite.Sprite")
                             if (auto* key = KeyAt(track.Curve, t))
                             {
@@ -7288,7 +7316,9 @@ namespace Kans
                             if (const auto* p = GetScene()->FindMaterialParameter(names->first, names->second);
                                 p && p->Type == MaterialParameterType::Scalar)
                                 components = 1;
-                        if (key.Sprite)
+                        if (key.Sprite && track.Path == "Camera.Output")
+                            changed |= AssetCombo("Texture", AssetType::Texture, *key.Sprite);
+                        else if (key.Sprite)
                             changed |= AssetCombo("Sprite", AssetType::Sprite, *key.Sprite);
                         else if (track.FieldType == "bool")
                         {

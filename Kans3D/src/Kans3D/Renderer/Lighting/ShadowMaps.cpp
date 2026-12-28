@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Renderer/CameraWork.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
 #include <cstdlib>
 #include <cstring>
@@ -642,8 +643,8 @@ void main() {
     vec2 span = (kans_SpriteRect.zw-kans_SpriteRect.xy)*KANS_STANDARD_PARAMETERS.UVTiling;
     float opacity = any(notEqual(kans_SpriteRect,vec4(0))) ?
         textureGrad(BaseColorMap,uv,dFdx(v_UV)*span,dFdy(v_UV)*span).a : texture(BaseColorMap,uv).a;
-    float alpha = KANS_STANDARD_PARAMETERS.BaseColor.a * tint * opacity;
-    if (kans_SpriteMode < 0.0 && u_Object.MaterialRender.x == 2.0 && alpha <= 0.0) discard;
+    float alpha = (KansSpriteFlag(4) ? 1.0 : KANS_STANDARD_PARAMETERS.BaseColor.a) * tint * opacity;
+    if (kans_SpriteMode < 0.0 && (u_Object.MaterialRender.x == 2.0 || u_Object.MaterialRender.x >= 6.0) && alpha <= 0.0) discard;
     KansAlphaClip(alpha);
     KansWriteShadowDepth(v_WorldPosition);
 })";
@@ -1013,6 +1014,22 @@ namespace Kans
     {
         KANS_PROFILE_SCOPE("Shadow pass setup");
         auto& view = frame.View;
+        auto        cameraWork     = view.SharedCameraWork;
+        const auto  cameraRevision = frame.Assets() ? frame.Assets()->GetAssetManager().GetChangeRevision() : 0;
+        const auto& cameraEye      = view.Scene.sceneCamera;
+        if (frame.TraceShadows || !frame.RayShadowSlots.empty() || frame.RenderSource)
+            cameraWork.reset();
+        if (cameraWork)
+            for (const auto& prior : cameraWork->Shadows)
+                if (prior.View == cameraEye.viewMatrix && prior.Projection == cameraEye.camera.GetProjectionMatrix() &&
+                    prior.Size == view.Viewport && prior.Layers == view.RenderLayers &&
+                    prior.Revision == cameraRevision)
+                {
+                    view.Shadows                    = prior.Maps;
+                    view.LightingUniforms           = prior.Lighting;
+                    frame.ClusterPointShadowIndices = prior.Indices;
+                    return;
+                }
         bool retainSpotDepth = false;
         if (view.Scene.pointLights.empty() && view.Scene.pointLight.Shadows.Enabled)
             view.Scene.pointLights.push_back(view.Scene.pointLight);
@@ -1153,8 +1170,16 @@ namespace Kans
             shadows->Cookies = fallback->Cookies;
         for (auto& indices : uniforms.PointShadowIndices)
             indices = glm::vec4(-1);
-        auto  unbatched = frame.BatchedShadowDraws ? std::vector<RenderWorld::DrawProxy>() :
-                                                     frame.World.CollectDraws(0, view.HiddenHierarchy);
+        auto shadowHidden = [&]() {
+            auto hidden = view.HiddenHierarchy;
+            for (UUID id : view.ShadowOnly)
+                hidden.erase(id);
+            return hidden;
+        };
+        auto unbatched =
+            frame.BatchedShadowDraws ?
+                std::vector<RenderWorld::DrawProxy>() :
+                frame.World.CollectDraws(0, view.ShadowOnly.empty() ? view.HiddenHierarchy : shadowHidden());
         auto& proxies   = frame.BatchedShadowDraws ? *frame.BatchedShadowDraws : unbatched;
         for (const auto& draw : view.Draws)
             if (draw.Sprite && draw.CastShadows && draw.Ready)
@@ -1168,9 +1193,19 @@ namespace Kans
                                               draw.EntityID,
                                               draw.InstanceRoot};
                 proxy.Sprite = draw.Sprite;
+                proxy.Parameters = draw.Parameters;
+                if (draw.Sprite->Facing.ShadowFacesLight || draw.Sprite->Facing.Billboard != SpriteBillboard::Off)
+                {
+                    const auto      pivot    = glm::vec3(draw.Sprite->EntityTransform[3]);
+                    const auto      extent   = glm::abs(proxy.WorldBounds.Max - pivot);
+                    const auto      opposite = glm::abs(proxy.WorldBounds.Min - pivot);
+                    const glm::vec3 radius(glm::length(glm::max(extent, opposite)));
+                    proxy.WorldBounds.Min = pivot - radius;
+                    proxy.WorldBounds.Max = pivot + radius;
+                }
                 proxies.push_back(std::move(proxy));
             }
-        const bool           gpuShadows  = frame.GpuCulling && GpuMeshCulling::Fits(*device, proxies.size());
+        const bool gpuShadows  = !view.LayerLights && frame.GpuCulling && GpuMeshCulling::Fits(*device, proxies.size());
         const auto environment = frame.GetMaterialEnvironment();
         const auto           cascades =
             dirEnabled ? BuildShadowCascades(view.Scene.sceneCamera, view.Scene.dirLight.Dirction, directional) :
@@ -1642,7 +1677,8 @@ namespace Kans
             if (mesh->Skin)
                 entry.Palette = frame.Assets()->GetSkinningPalette(proxy.SkinPose, mesh);
             if (!mesh->Skin && mesh->MorphTargets.empty() && !proxy.Parameters)
-                entry.InstanceKey = {mesh, bindings, proxy.Section, 0};
+                entry.InstanceKey = {
+                    mesh, bindings, proxy.Section, uint32_t(proxy.Sprite && proxy.Sprite->Facing.BothSides)};
         };
         using CasterInput = ShadowDrawCache::CasterInput;
         std::vector<std::optional<CasterInput>> frameInputs;
@@ -2086,7 +2122,18 @@ namespace Kans
                            frame.GpuCulling->Prepare(*device, instances, bool(table.BatchData));
             ShadowDrawCache::CpuPass temporary;
             // Scrolled borders are transient projections and can occur twice for a single cascade.
-            const bool keepPreparation   = shadows->DrawPreparation && !border;
+            uint32_t layers = view.Scene.dirLight.RenderLayers;
+            if (view.LayerLights && spot)
+                layers = view.Scene.spotLights[spot->Light].RenderLayers;
+            else if (view.LayerLights && point)
+                for (size_t i = 0; i < view.Scene.pointLights.size(); ++i)
+                    if (LightId(UniqueShadowEntity(view.Scene.pointLights, uint32_t(i), EnginePointLightLimit),
+                                uint32_t(i)) == light)
+                    {
+                        layers = view.Scene.pointLights[i].RenderLayers;
+                        break;
+                    }
+            const bool keepPreparation   = !view.LayerLights && shadows->DrawPreparation && !border;
             auto&      visible           = keepPreparation ? shadows->DrawPreparation->CpuPasses[name] : temporary;
             const bool projectionChanged = !(visible.Key == viewKey) || visible.Light != light;
             const bool rebuildView       = visible.List.lock() != list.Topology || projectionChanged ||
@@ -2110,7 +2157,8 @@ namespace Kans
                                            previous->Index == casterIndex &&
                                            previous->World.Min == proxy.WorldBounds.Min &&
                                            previous->World.Max == proxy.WorldBounds.Max;
-                    const bool selected  = unchanged ? previous->Visible : frustum.Intersects(proxy.WorldBounds);
+                    const bool selected = (!view.LayerLights || (layers & frame.World.LayersOf(proxy.EntityID))) &&
+                                          (unchanged ? previous->Visible : frustum.Intersects(proxy.WorldBounds));
                     if (keepPreparation)
                         testedCasters.push_back({casterIndex, proxy.WorldBounds, selected});
                     if (selected)
@@ -2195,6 +2243,26 @@ namespace Kans
                     sample(image);
                 }
             };
+            const auto shadowPose = [&](size_t index) {
+                const auto&      draw = proxies[index];
+                InstanceMatrices matrices {draw.Transform, prepared[index].NormalMatrix};
+                if (!draw.Sprite)
+                    return matrices;
+                const auto& sprite = *draw.Sprite;
+                const auto& facing = sprite.Facing;
+                if (!facing.ShadowFacesLight ||
+                    glm::determinant(sprite.EntityTransform) == 0)
+                    return matrices;
+                const auto      pivot  = glm::vec3(sprite.EntityTransform[3]);
+                const glm::vec3 toward = point ? glm::vec3(position) - pivot :
+                                                      spot  ? view.Scene.spotLights[spot->Light].Position - pivot :
+                                                              -view.Scene.dirLight.Dirction;
+                const auto up = glm::vec3(sprite.SourceTransform[1]);
+                const auto pose       = FaceSprite(sprite.SourceTransform, toward, up);
+                matrices.Transform    = pose * glm::inverse(sprite.EntityTransform) * draw.Transform;
+                matrices.NormalMatrix = sprite.Instance(matrices.Transform);
+                return matrices;
+            };
             const auto drawBatch = [&](const auto& batch, const GpuMeshCullPass::Draw* indirectDraw) {
                 KANS_PROFILE_SCOPE("Prepare shadow batch resources and draw");
                 const bool      gpu      = indirectDraw != nullptr;
@@ -2208,6 +2276,8 @@ namespace Kans
                                         bindings->Render.AlphaCutoff,
                                         bindings->Render.DoubleSided ? 1.0f : 0.0f,
                                         0};
+                if (proxy.Sprite && proxy.Sprite->Facing.ShadowFacesLight)
+                    entry.Object = {};
                 if (!entry.Object.Buffer)
                 {
                     KANS_PROFILE_SCOPE("Prepare shadow object uniform");
@@ -2225,7 +2295,8 @@ namespace Kans
                     }
                     if (!objectRange->Buffer)
                     {
-                        const EngineObjectUniforms object {proxy.Transform, entry.NormalMatrix, render};
+                        const auto                 matrices = shadowPose(batch.First);
+                        const EngineObjectUniforms object {matrices.Transform, matrices.NormalMatrix, render};
                         *objectRange = frame.AllocateUniforms(*commands, sizeof(object));
                         objectRange->Buffer->Write(objectRange->Offset, &object, sizeof(object));
                     }
@@ -2240,10 +2311,8 @@ namespace Kans
                 }
                 else if (!batch.Rest.empty())
                 {
-                    pass.Instances =
-                        UploadInstanceMatrices(*frame.UniformStorage, *device, batch, shadowMatrices, [&](size_t i) {
-                            return InstanceMatrices {proxies[i].Transform, prepared[i].NormalMatrix};
-                        });
+                    pass.Instances = UploadInstanceMatrices(
+                        *frame.UniformStorage, *device, batch, shadowMatrices, [&](size_t i) { return shadowPose(i); });
                     pass.InstanceData   = &shadowMatrices;
                     pass.InstanceRender = render;
                 }
@@ -2336,6 +2405,8 @@ namespace Kans
                 pass.Section      = proxy.Section;
                 pass.Lod                      = lodOf(batch.First);
                 pass.Render       = bindings->Render;
+                if (proxy.Sprite)
+                    pass.Render.DoubleSided = proxy.Sprite->Facing.BothSides;
                 pass.Parameters   = proxy.Parameters;
                 pass.ConstantBias = settings.ConstantBias;
                 pass.SlopeBias    = settings.SlopeBias;
@@ -3043,6 +3114,15 @@ namespace Kans
             it = usedImages.count(it->first) ? std::next(it) : shadows->StaticImages.erase(it);
         view.ShadowStats.CacheBytes = shadows->StaticCacheBytes();
         view.LightingUniforms = uniforms;
+        if (cameraWork && frame.Complete)
+            cameraWork->Shadows.push_back({cameraEye.viewMatrix,
+                                           cameraEye.camera.GetProjectionMatrix(),
+                                           view.Viewport,
+                                           view.RenderLayers,
+                                           cameraRevision,
+                                           view.Shadows,
+                                           uniforms,
+                                           frame.ClusterPointShadowIndices});
     }
 
 #ifndef KANS_COOKED_PLAYER

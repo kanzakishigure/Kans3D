@@ -1,5 +1,6 @@
 #include "KansEditorCore/ViewportClient.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
+#include "Kans3D/Core/Application.h"
 #include "Kans3D/RHI/DeviceLost.h"
 #include "Kans3D/Renderer/GameView.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -20,6 +21,13 @@ namespace Kans
         m_Visibility(std::move(visibilityFile))
     {
         RegisterGameFeatures(m_Features, RegisterDefaultEditorFeatures);
+    }
+
+    uintptr_t ViewportClient::GetOutput() const
+    {
+        if (m_CameraPicture)
+            return m_CameraPicture->GetImGuiTextureID();
+        return m_Target->GetColors().empty() ? 0 : m_Target->GetOutput(0);
     }
 
     ViewportClient::~ViewportClient()
@@ -124,6 +132,8 @@ namespace Kans
             view.Scene.sceneCamera.viewMatrix = camera.GetViewMatrix();
             view.Scene.sceneCamera.camera     = camera;
             view.Exposure                     = PreviewExposure;
+            view.RenderLayers                 = VisibleRenderLayers;
+            view.LayerColours                 = LayerColours;
             view.DebugMode                    = m_ViewMode;
             view.ShadowMaskSlice = ShadowMaskSlice;
             view.PathTracer = PathTracer;
@@ -212,6 +222,7 @@ namespace Kans
         const bool rendered  = m_Target->TryRender(backdrop ? "Scene backdrop" : "Game view / camera preview", [&] {
             if (!m_Scene)
                 return;
+            m_CameraPicture.reset();
             auto runtime = MakeRuntimeView(*m_Scene, m_Size);
             if (!runtime)
                 return;
@@ -229,6 +240,40 @@ namespace Kans
             RenderView view;
             view.ExtractWorldUI    = !backdrop; // A backdrop leaves the scene's own UI out.
             view.Scene             = runtime->Scene;
+            view.GameCameras       = true;
+            if (!backdrop && SoloCamera)
+                if (auto selected = m_Scene->GetEntityByUUID(SoloCamera);
+                    selected && selected.HasComponent<CameraComponent>())
+                {
+                    const auto& settings = selected.GetComponent<CameraComponent>();
+                    CameraPass  pass {SoloCamera, {}, settings, m_Scene->GetWorldTransform(selected)};
+                    if (settings.Output.IsValid())
+                    {
+                        const auto* app = Application::TryGet();
+                        float       time =
+                            app ? app->GetTime() :
+                                  std::chrono::duration<float>(std::chrono::steady_clock::now() - m_StartTime).count();
+                        m_CameraPicture = m_Renderer->PreviewCamera(m_Scene->GetRenderWorld(),
+                                                                    pass,
+                                                                    m_Assets,
+                                                                    app ? app->GetFrameNumber() : uint64_t(time * 1000),
+                                                                    time);
+                        if (m_CameraPicture)
+                        {
+                            m_LastWasEditor = false;
+                            m_Last          = {};
+                            m_Last.View.Scene.sceneCamera =
+                                pass.CameraFor({m_CameraPicture->GetWidth(), m_CameraPicture->GetHeight()});
+                            hasCamera = true;
+                            return;
+                        }
+                    }
+                    view.Scene.sceneCamera = pass.CameraFor(m_Size);
+                    view.GameCameras       = false;
+                    view.SkipPostEffects   = !settings.PostEffects;
+                    if (settings.Clear != CameraClear::Sky)
+                        view.ClearColour = settings.Clear == CameraClear::Colour ? settings.ClearColour : glm::vec4(0);
+                }
             view.FrameTimeDelta    = runtime->FrameTimeDelta;
             view.DebugMode         = SceneViewMode::Lit;
             m_Highlights           = {}; // Editor intents never reach a game view.
@@ -245,6 +290,7 @@ namespace Kans
     {
         if (!m_Scene)
             return;
+        m_CameraPicture.reset();
         m_LastWasEditor = editorFeatures;
         if (view.ExtractWorldUI)
             view.Fade = m_Scene->TimelineFade();
@@ -350,18 +396,37 @@ namespace Kans
         return m_Scene && !m_Scene->GetPhysicsWorld() && m_LastWasEditor ? m_Last.View.HiddenHierarchy : empty;
     }
 
-    ScenePickHit ViewportClient::Pick(const glm::mat4& viewProjection, glm::uvec2 pixel)
+    ScenePickHit ViewportClient::Pick(const glm::mat4& viewProjection, glm::uvec2 pixel, bool materialDrop)
     {
         if (!m_Scene)
             return {};
         RenderView view;
         view.Assets                       = m_Assets;
         view.Highlights.Isolate           = m_LastEditorHighlights.Isolate;
+        if (m_LastWasEditor)
+            view.RenderLayers = VisibleRenderLayers;
         if (m_LastWasEditor && !m_Scene->GetPhysicsWorld())
             view.HiddenEntities = m_Visibility.Hidden();
         view.Viewport                     = m_Size;
-        view.Scene.sceneCamera.camera     = Camera(viewProjection);
-        view.Scene.sceneCamera.viewMatrix = glm::mat4(1);
-        return m_Renderer->PickSceneSurface(m_Scene->GetRenderWorld(), view, pixel);
+        // Preserve the requested projection and the pose that produced the displayed image.
+        view.Scene.sceneCamera        = m_Last.View.Scene.sceneCamera;
+        view.Scene.sceneCamera.camera = Camera(viewProjection * glm::inverse(view.Scene.sceneCamera.viewMatrix));
+        auto& world                       = m_Scene->GetRenderWorld();
+        if (m_LastWasEditor || SoloCamera)
+            return m_Renderer->PickSceneSurface(world, view, pixel, materialDrop);
+        const auto passes = world.Cameras();
+        for (auto it = passes.rbegin(); it != passes.rend(); ++it)
+        {
+            const auto rect  = it->Pixels(m_Size);
+            const auto local = pixel - glm::uvec2(rect);
+            if (it->Settings.Output.IsValid() || local.x >= rect.z || local.y >= rect.w)
+                continue;
+            view.Viewport          = {rect.z, rect.w};
+            view.Scene.sceneCamera = it->CameraFor(view.Viewport);
+            auto hit               = m_Renderer->PickSceneSurface(world, view, local, materialDrop);
+            if (hit.EntityID || it->Settings.Clear == CameraClear::Colour || it->Settings.Clear == CameraClear::Sky)
+                return hit;
+        }
+        return {};
     }
 } // namespace Kans

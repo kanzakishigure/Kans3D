@@ -83,7 +83,15 @@ struct KansGeometry {
     uint emissionTexture, normalStride;
     KansVertices normals, positions;
     float time, wetness;
+    vec4 spriteRect, spriteColor, spriteRepeat, spriteNormal;
 };
+vec2 KansHitUV(KansGeometry g, vec2 uv) {
+    if(g.spriteRepeat.z == 0.) return uv;
+    vec2 repeat = g.spriteRepeat.xy;
+    if(any(notEqual(repeat,vec2(1))))
+        uv = fract(mix(uv,uv-1.,lessThan(repeat,vec2(0)))*repeat);
+    return mix(g.spriteRect.xy,g.spriteRect.zw,uv);
+}
 layout(set=0,binding=2,std430) readonly buffer KansRecords { uvec4 records[]; };
 layout(set=0,binding=3,std430) readonly buffer KansSections { KansGeometry sections[]; };
 uint KansVertex(KansGeometry g, uint i) {
@@ -107,7 +115,7 @@ bool KansAlphaPass(uint instance, uint geometry, uint primitive, vec2 b) {
     uint i = primitive * 3u;
     vec2 uv = KansUV(g,i) * (1.0-b.x-b.y) + KansUV(g,i+1) * b.x + KansUV(g,i+2) * b.y;
     KansStandardMaterial material = kans_Materials[g.alphaMaterial];
-    uv = KansStandardUV(uv, material.Parameters.UVTiling, material.Parameters.UVOffset);
+    uv = KansStandardUV(KansHitUV(g,uv), material.Parameters.UVTiling, material.Parameters.UVOffset);
     float alpha = textureLod(kans_MaterialTextures[nonuniformEXT(material.Textures.x)], uv, 0.0).a;
 #ifdef KANS_PATH
     if (g.cutoff < 0.) return random01() < alpha * g.factor;
@@ -155,6 +163,11 @@ bool KansAnyHit(accelerationStructureEXT scene, uint mask, vec3 origin, float tM
     rayQueryInitializeEXT(query, scene, gl_RayFlagsTerminateOnFirstHitEXT, mask, origin, tMin, direction, tMax);
     while (rayQueryProceedEXT(query)) {
         if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionTriangleEXT
+#ifdef KANS_RAY_GEOMETRY
+            && (!rayQueryGetIntersectionFrontFaceEXT(query,false) ||
+                sections[records[rayQueryGetIntersectionInstanceCustomIndexEXT(query,false)].z+
+                         rayQueryGetIntersectionGeometryIndexEXT(query,false)].spriteRepeat.w==0.)
+#endif
 #ifdef KANS_RAY_ALPHA
             && KansAlphaPass(rayQueryGetIntersectionInstanceCustomIndexEXT(query, false),
                              rayQueryGetIntersectionGeometryIndexEXT(query, false),
@@ -195,11 +208,19 @@ void KansSetMaterialIndex() {}
 // Forward the two halves of the pick ID so the fragment stage never needs
 // the per-instance normal matrix, even in the shared depth program.
 layout(location=12) flat out vec3 kans_SpriteData;
+layout(location=13) out vec3 kans_PreviousWorld;
 void KansSpriteVertex(inout vec2 uv, inout vec4 color)
 {
     mat4 data = KANS_MATERIAL_NORMAL_MATRIX;
     kans_SpriteData = vec3(data[3].w, data[2].w, data[3].z);
     kans_SpriteRect = vec4(0);
+    kans_PreviousWorld = vec3(0);
+    if (data[3].w < 0.0 && u_Object.MaterialRender.w == -2.0) {
+        mat4 pose = KANS_MATERIAL_TRANSFORM;
+        kans_PreviousWorld = pose[2].xyz * (uv.x-.5)
+            + vec3(pose[0].w,pose[1].w,pose[2].w) * (uv.y-.5)
+            + vec3(pose[3].w,data[2].w,data[3].z);
+    }
     if (kans_SpriteData.x < 0.0) {
         color = data[0];
         if (all(equal(data[3].xy,vec2(1))))
@@ -213,7 +234,11 @@ void KansSpriteVertex(inout vec2 uv, inout vec4 color)
 )"},
                 {"Kans3D/SpriteFragment.glsl", R"(layout(location=11) flat in vec4 kans_SpriteRect;
 layout(location=12) flat in vec3 kans_SpriteData;
+layout(location=13) in vec3 kans_PreviousWorld;
 #define kans_SpriteMode kans_SpriteData.x
+bool KansSpriteFlag(int flag) {
+    return kans_SpriteMode < 0.0 && (int(-kans_SpriteMode) & flag) != 0;
+}
 vec2 KansSpriteUV(vec2 uv)
 {
     return kans_SpriteMode < 0.0 && any(notEqual(kans_SpriteRect,vec4(0))) ?
@@ -648,19 +673,20 @@ float KansOutputAlpha(float alpha)
 }
 #endif
 )"},
-                {"Kans3D/SpriteCoverage.glsl", R"(// Run after the Surface has applied its own clipping and material alpha test.
-// Negative object flags are reserved for single-piece picking and motion draws.
+                {"Kans3D/SpriteCoverage.glsl",
+                 R"(// Run after the Surface has applied its own clipping and material alpha test.
+// Negative object flags select picking and motion draws.
 bool KansSpriteCoverage(vec3 world, float opacity, out vec4 result)
 {
     if (u_Object.MaterialRender.w == -1.0) {
-        if (u_Object.MaterialRender.x == 2.0 && opacity <= 0.0) discard;
+        if ((u_Object.MaterialRender.x == 2.0 || u_Object.MaterialRender.x >= 6.0) && opacity <= 0.0) discard;
         uint id = uint(kans_SpriteData.y) | (uint(kans_SpriteData.z) << 16);
         result = unpackUnorm4x8(id);
         return true;
     }
     if (u_Object.MaterialRender.w == -2.0) {
         vec4 current = u_Frame.ViewProjectionNoJitter * vec4(world,1);
-        vec4 previous = u_Frame.PreviousViewProjectionNoJitter * vec4(world,1);
+        vec4 previous = u_Frame.PreviousViewProjectionNoJitter * vec4(kans_PreviousWorld,1);
         result = vec4((previous.xy/previous.w-current.xy/current.w)*.5,0,0);
         return true;
     }
@@ -1001,10 +1027,16 @@ int KansVisiblePointLightCount() {
 }
 vec3 KansVisiblePointLightPosition(int i) { return i < KANS_POINT_LIGHT_LIMIT ?
     KansPointLightPosition(i) : kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].PositionRange.xyz; }
+bool KansExtraPointVisible(int i) {
+    if (u_Frame.DirectionalScales.y >= 0.0) return true;
+    uvec2 receiver = uvec2(u_Frame.DirectionalScales.zw);
+    uvec2 layers = uvec2(kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].Scales.zw);
+    return any(notEqual(layers & receiver, uvec2(0)));
+}
 vec4 KansPointRadianceContact(int i) { return i < KANS_POINT_LIGHT_LIMIT ?
-    u_Frame.PointRadiance[i] : kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].Radiance; }
+    u_Frame.PointRadiance[i] : KansExtraPointVisible(i) ? kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].Radiance : vec4(0); }
 vec4 KansPointSpecularContact(int i) { return i < KANS_POINT_LIGHT_LIMIT ?
-    u_Frame.PointSpecular[i] : kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].Specular; }
+    u_Frame.PointSpecular[i] : KansExtraPointVisible(i) ? kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].Specular : vec4(0); }
 vec3 KansVisiblePointLightRadiance(int i) { return KansPointRadianceContact(i).rgb; }
 vec3 KansVisiblePointLightSpecular(int i) { return KansPointSpecularContact(i).rgb; }
 #define KansPointLightCount KansVisiblePointLightCount

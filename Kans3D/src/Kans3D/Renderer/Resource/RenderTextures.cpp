@@ -5,6 +5,43 @@
 #include "RenderAssetCache.h"
 namespace Kans
 {
+    void RenderAssetCache::ReleaseRuntimeTexture(AssetID id)
+    {
+        m_PendingRenderTextures.erase(id);
+        m_CameraDemand.erase(id);
+        m_RenderTextures.erase(id);
+        if (m_Textures.erase(id))
+            InvalidateTextureBindings();
+    }
+
+    bool RenderAssetCache::CameraDue(AssetID id, uint64_t frame, double time, glm::uvec2& size, uint64_t& requests)
+    {
+        const bool visible = m_CameraDemand.erase(id) != 0;
+        const auto source  = m_Assets.Request<TextureAsset>(id);
+        if (!source.IsReady())
+            return false;
+        const auto& spec = source.Asset->Resident().RenderTexture;
+        if (!spec || !spec->Camera)
+            return false;
+        requests = source.Asset->UpdateRequests();
+        if (!visible && spec->OnlyWhenVisible && !requests)
+            return false;
+        if (!GetTexture(id))
+            return false;
+        m_PendingRenderTextures.erase(id);
+        size                 = {spec->Width, spec->Height};
+        const auto& schedule = m_RenderTextures[id].Schedule;
+        if (!visible && spec->OnlyWhenVisible && requests == schedule.LastRequest)
+            return false;
+        return schedule.Due(*spec, frame, time, requests);
+    }
+
+    void RenderAssetCache::CameraComplete(AssetID id, uint64_t frame, double time, uint64_t requests)
+    {
+        m_PendingRenderTextures.erase(id);
+        m_RenderTextures[id].Schedule.Complete(frame, time, requests);
+    }
+
     uint64_t RenderAssetCache::GetRenderTextureUpdateCount(AssetID id) const
     {
         const auto found = m_RenderTextures.find(id);
@@ -33,6 +70,13 @@ namespace Kans
             }
             const auto source   = found->second.Source;
             const auto spec     = *source->GetData().RenderTexture;
+            if (spec.Camera)
+            {
+                m_CameraDemand.insert(id);
+                visiting.erase(id);
+                visited.insert(id);
+                return true;
+            }
             auto&      state    = m_RenderTextures[id];
             const auto requests = source->UpdateRequests();
             // Uncapped realtime textures can be shared by views of different scenes, or scrubbed at a fixed view

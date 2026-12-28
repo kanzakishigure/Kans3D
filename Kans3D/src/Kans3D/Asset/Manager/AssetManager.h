@@ -170,6 +170,9 @@ namespace Kans
 
         std::shared_ptr<AssetChangeObserver> ObserveChanges();
         uint64_t GetChangeRevision() const { return m_ChangeRevision.load(std::memory_order_acquire); }
+        void                     PublishRuntimeMaterial(Ref<const class MaterialDataAsset> material);
+        void                     PublishRuntimeTexture(Ref<const class TextureAsset> texture);
+        std::weak_ptr<const int> Lifetime() const { return m_Lifetime; }
         void   Unload(AssetID id);
         size_t CollectUnused();
         size_t GetResidentCount() const;
@@ -189,6 +192,7 @@ namespace Kans
             std::optional<AssetError> Error;
             uint64_t                  Ticket = 0;
             bool                      Running = false;
+            bool                      RuntimeAsset = false;
         };
 
         std::variant<Ref<const Asset>, AssetError>

@@ -50,7 +50,7 @@ bool subsurface(KansRayHit h,inout vec3 x,vec3 v,inout BSDF b,inout vec3 beta){
     vec3 weight=vec3(1);
     vec3 pos=x;
     uint owner=surfaces[k].data.w>>1;
-    uint ownerMask=8u<<(owner%5u);
+    uint ownerMask=16u<<(owner%4u);
     // A missing first boundary returns local colour. Later misses are free
     // flights. At the cap return remaining throughput at the entry plane.
     exitPlane=n;

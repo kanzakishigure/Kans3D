@@ -11,8 +11,11 @@ namespace Kans
     {
         std::vector<HitLight> candidates;
         for (auto& l : view.Scene.pointLights)
+        {
             candidates.push_back(
                 {{l.Position, l.Range}, {}, {LightRadiance(l, ToCandela(l.Intensity, l.Unit)) * l.DiffuseScale, 0}});
+            candidates.back().Shadow.w = glm::uintBitsToFloat(l.RenderLayers);
+        }
         for (auto& l : view.Scene.spotLights)
         {
             float intensity = ToCandela(l.Intensity, l.Unit, SpotSolidAngle(l.InnerConeAngle, l.OuterConeAngle));
@@ -20,6 +23,7 @@ namespace Kans
                 {{l.Position, l.Range},
                  {glm::normalize(l.Direction), glm::cos(glm::radians(l.OuterConeAngle))},
                  {LightRadiance(l, intensity) * l.DiffuseScale, glm::cos(glm::radians(l.InnerConeAngle))}});
+            candidates.back().Shadow.w = glm::uintBitsToFloat(l.RenderLayers);
         }
         for (auto& l : view.Scene.areaLights)
         {
@@ -28,6 +32,7 @@ namespace Kans
             candidates.push_back({{l.Position, l.Range},
                                   {glm::cross(l.Right, l.Up), -1},
                                   {radiance * l.DiffuseScale * area, float(l.TwoSided)}});
+            candidates.back().Shadow.w = glm::uintBitsToFloat(l.RenderLayers);
         }
         return candidates;
     }

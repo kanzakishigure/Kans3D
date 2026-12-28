@@ -425,6 +425,7 @@ namespace Kans
         std::optional<uint32_t> GetAudioListenerSlot(Entity entity) const;
 
         Entity GetCameraEntity();
+        uint32_t EffectiveRenderLayers(Entity entity) const;
 
         const std::string GetName() const { return m_Name; }
         void              SetName(const std::string& name) { m_Name = name; }

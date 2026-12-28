@@ -114,7 +114,7 @@ namespace Kans
         const auto& MaterialGroup() const { return m_Materials; }
         struct Record
         {
-            uint32_t EntityLow, EntityHigh, Geometry, FirstMaterialSlot;
+            uint32_t EntityLow, EntityHigh, Geometry, RenderLayers;
         };
         struct GeometryRecord
         {
@@ -127,8 +127,9 @@ namespace Kans
             uint32_t EmissionTexture = UINT32_MAX, NormalStride = 0;
             uint64_t  Normals = 0, Positions = 0;
             float     Time = 0, Wetness = 0;
+            glm::vec4 SpriteRect {0}, SpriteColor {1}, SpriteRepeat {0}, SpriteNormal {0};
         };
-        static_assert(sizeof(GeometryRecord) == 112);
+        static_assert(sizeof(GeometryRecord) == 176);
         static bool          Available(const RenderHardware::Device&, const RenderWorld&);
         static bool          Declare(RenderGraph&,
                                      RenderWorld&,
@@ -176,7 +177,6 @@ namespace Kans
             std::vector<std::shared_ptr<BindlessMaterial>>                Materials;
             RenderHardware::Handle<RenderHardware::Buffer>                Original, Indices;
             uint8_t                                                       Mask      = 0;
-            uint32_t                                                      FirstSlot = 0;
             bool                                                          Compacted = false;
         };
         void                                    Prepare(RenderGraph&, RenderWorld&, const RenderView&, uint64_t serial);
@@ -186,6 +186,7 @@ namespace Kans
         using Selection = std::tuple<uint64_t, uint64_t, MeshKey, std::array<float, 16>, uint8_t>;
         std::vector<Selection> m_Selection;
         std::unordered_set<UUID> m_HiddenHierarchy;
+        bool                     m_LayerLights = false;
         uint64_t                                m_Serial = 0, m_Preparation = 0;
         RayTracingStatistics                    m_Stats;
         std::weak_ptr<DeformationCache>         m_Deformations;

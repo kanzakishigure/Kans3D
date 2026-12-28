@@ -1,9 +1,3 @@
-#include "KansEditorCore/EntityNames.h"
-#include "Panels/PanelFocus.h"
-#include "KansEditorCore/SceneOperations.h"
-#include "UI/AssetChoiceRow.h"
-#include "UI/NormalMapWarning.h"
-#include "KansEditorCore/Physics/PhysicsEditing.h"
 #include "PropertiesPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -13,18 +7,25 @@
 #include <set>
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
-#include "Kans3D/Scene/SceneSnapshot.h"
 #include "Kans3D/Renderer/Resource/Texture.h"
-#include "KansEditorCore/Panels/HierarchyVisibility.h"
-#include "UI/EditorIcons.h"
-#include "UI/MaterialSlotRow.h"
-#include "Components/ScriptList.h"
-#include "UI/PropertyGrid.h"
 #include "Kans3D/Scene/AuthoredPrefab.h"
-#include "UI/FileCard.h"
+#include "Kans3D/Scene/SceneSnapshot.h"
 #include "../CaptureControls.h"
+#include "Components/ScriptList.h"
+#include "KansEditorCore/EntityNames.h"
+#include "KansEditorCore/Panels/HierarchyVisibility.h"
+#include "KansEditorCore/Physics/PhysicsEditing.h"
+#include "KansEditorCore/SceneOperations.h"
+#include "Panels/PanelFocus.h"
 #include "PrefabChanges.inl"
+#include "UI/AssetChoiceRow.h"
+#include "UI/EditorIcons.h"
+#include "UI/FileCard.h"
+#include "UI/MaterialSlotRow.h"
+#include "UI/NormalMapWarning.h"
+#include "UI/PropertyGrid.h"
 
 namespace Kans
 {
@@ -154,6 +155,45 @@ namespace Kans
             }
         }
         ImGui::SameLine();
+        const auto& layers = KansFileSystem::RenderLayers();
+        if (GetScene() && layers.Known() != 1)
+        {
+            const auto  selection = m_Hierarchy.GetSelection();
+            const auto  effective = GetScene()->EffectiveRenderLayers(entity);
+            const bool  inherited = !entity.GetComponent<TransformComponent>().RenderLayers;
+            std::string label     = inherited ? "Inherited" : "Layers";
+            if (ImGui::SmallButton((label + "##RenderLayers").c_str()))
+                ImGui::OpenPopup("Render layers");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Render layers");
+            if (ImGui::BeginPopup("Render layers"))
+            {
+                if (ImGui::Selectable("Inherit", inherited))
+                    for (auto item : selection)
+                        item.PatchComponent<TransformComponent>([](auto& c) { c.RenderLayers = 0; });
+                for (unsigned slot : layers.Order)
+                {
+                    if (layers.Names[slot].empty())
+                        continue;
+                    uint32_t bit     = 1u << slot;
+                    bool     checked = (effective & bit) != 0;
+                    bool     mixed   = std::any_of(selection.begin(), selection.end(), [&](Entity item) {
+                        return bool(GetScene()->EffectiveRenderLayers(item) & bit) != checked;
+                    });
+                    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed);
+                    if (ImGui::Checkbox(layers.Names[slot].c_str(), &checked))
+                        for (auto item : selection)
+                        {
+                            uint32_t mask = GetScene()->EffectiveRenderLayers(item);
+                            item.PatchComponent<TransformComponent>(
+                                [&](auto& c) { c.RenderLayers = checked ? mask | bit : mask & ~bit; });
+                        }
+                    ImGui::PopItemFlag();
+                }
+                ImGui::EndPopup();
+            }
+            ImGui::SameLine();
+        }
         char       name[256] = {};
         const auto label     = EntityLabel(entity);
         // A part of a mesh shows what it is; its stored name is the key it is found by.
@@ -894,7 +934,7 @@ namespace Kans
                 for (auto key : {SpriteLitMaterialID(), SpriteUnlitMaterialID()})
                 {
                     const auto& name = GetSpriteMaterialAsset(key)->GetData().Name;
-                    if (Picker::Matches(name) && ImGui::Selectable(name.c_str(), id == key))
+                    if (Picker::Matches(name) && Picker::Row(name.c_str(), id == key))
                     {
                         m_FilePicks.erase(field);
                         changed |= id != key;

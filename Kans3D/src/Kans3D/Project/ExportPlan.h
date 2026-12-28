@@ -28,6 +28,7 @@ namespace Kans
     {
         std::set<AntiAliasing>            Cameras;
         std::set<std::pair<float, float>> Biases;
+        bool                              CameraCoverage = false;
         bool                              Probes = false, Scripts = false, RayShadows = false, Post = false;
     };
     SceneRequirements

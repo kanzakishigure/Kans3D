@@ -759,7 +759,7 @@ namespace Kans
                                 slot.Components * sizeof(float));
         // Identical bytes are immutable and can be shared by all passes, even while in flight.
         for (const auto& candidate : entry.Pool)
-            if (candidate->Defaults.size() == entry.Scratch.size() &&
+            if (candidate->Textures == base.Textures && candidate->Defaults.size() == entry.Scratch.size() &&
                 std::equal(entry.Scratch.begin(),
                            entry.Scratch.end(),
                            candidate->Defaults.begin(),
@@ -811,6 +811,7 @@ namespace Kans
                 entry.Pool.push_back(std::move(instance));
             }
         }
+        result->Textures = base.Textures;
         for (size_t i = 0; i < entry.Scratch.size(); ++i)
         {
             const auto& bytes = entry.Scratch[i].Bytes;

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Renderer/RenderLayers.h"
 
 #include <filesystem>
 #include <functional>
@@ -62,6 +63,7 @@ namespace Kans
 
         static void SetProject(const ProjectConfig& config);
         static const MeshLodSettings&       GetProjectMeshLodSettings();
+        static RenderLayerSettings&            RenderLayers();
         static void                         SetProjectMeshLodSettings(const MeshLodSettings& settings);
         static const TextureStreamingSettings& GetProjectTextureStreamingSettings();
         static void SetProjectTextureStreamingSettings(const TextureStreamingSettings& settings);

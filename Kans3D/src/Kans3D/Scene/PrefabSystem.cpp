@@ -47,7 +47,8 @@ namespace Kans
 
         bool Same(const TransformComponent& a, const TransformComponent& b)
         {
-            return a.RenderMobility == b.RenderMobility && a.GetTransform() == b.GetTransform();
+            return a.RenderLayers == b.RenderLayers && a.CastWhenHidden == b.CastWhenHidden &&
+                   a.RenderMobility == b.RenderMobility && a.GetTransform() == b.GetTransform();
         }
 
         void PruneEmptyOverrides(std::map<std::string, PrefabNodeOverride>& changes)
@@ -1700,6 +1701,8 @@ namespace Kans
         };
         if (entity && entity.HasComponent<EditableMeshComponent>())
             return named(ResolveMesh(entity)->GetMaterialSlots());
+        if (entity && !entity.HasComponent<MeshComponent>() && entity.HasComponent<SpriteRendererComponent>())
+            return {{"Sprite", {}, entity.GetComponent<SpriteRendererComponent>().Material, {}}};
         if (!entity || !entity.HasComponent<MeshComponent>())
             return {};
         const auto id = entity.GetComponent<MeshComponent>().Mesh;
@@ -1743,7 +1746,11 @@ namespace Kans
                                       node.GetComponent<SpriteAnimatorComponent>().Current(c.Sprite) :
                                       c.Sprite;
             if (!current.IsValid())
+            {
+                if (c.Material.IsValid() || c.Texture.IsValid())
+                    result.Expand(Bounds {{-.5f, -.5f, 0}, {.5f, .5f, 0}}.Transformed(GetWorldTransform(node)));
                 continue;
+            }
             auto status = m_PrefabAssets->Request<SpriteAsset>(current);
             if (status.IsReady())
             {

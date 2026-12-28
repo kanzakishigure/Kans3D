@@ -126,6 +126,8 @@ namespace Kans
             }
             Data.Properties.push_back({id, path});
             Data.Properties.back().Curve.Keys.reserve(size_t(60 * Data.FrameRate));
+            if (path == "Camera.Output")
+                stream.PreviousOutput = e.GetComponent<CameraComponent>().Output;
             stream.Values.push_back(value);
         }
         Streams.push_back(std::move(stream));
@@ -314,7 +316,21 @@ namespace Kans
                 for (uint64_t i = Frame; i < endFrame; ++i)
                 {
                     double time = i / Data.FrameRate;
-                    if (property.Path == "Sprite.Sprite")
+                    if (property.Path == "Camera.Output")
+                    {
+                        auto output =
+                            blend(time) >= .99999f ? e.GetComponent<CameraComponent>().Output : s.PreviousOutput;
+                        auto& keys = property.Curve.Keys;
+                        if (keys.empty() || keys.back().Sprite != output)
+                        {
+                            TimelineKey key;
+                            key.Time          = time;
+                            key.Sprite        = output;
+                            key.Interpolation = TimelineInterpolation::Constant;
+                            keys.push_back(key);
+                        }
+                    }
+                    else if (property.Path == "Sprite.Sprite")
                     {
                         auto  sprite = blend(time) >= .99999f ? e.GetComponent<SpriteRendererComponent>().Sprite :
                                                                 s.PreviousSprite;
@@ -328,11 +344,23 @@ namespace Kans
                             keys.push_back(key);
                         }
                     }
+                    else if (property.IsLayerMask())
+                    {
+                        auto& keys = property.Curve.Keys;
+                        auto  bits = blend(time) >= .99999f ? value : *previous;
+                        if (keys.empty() || keys.back().Value != bits)
+                        {
+                            keys.push_back({time, bits});
+                            keys.back().Interpolation = TimelineInterpolation::Constant;
+                        }
+                    }
                     else
                         property.Curve.Keys.push_back({time, glm::mix(*previous, value, blend(time))});
                 }
                 if (property.Path == "Sprite.Sprite")
                     s.PreviousSprite = e.GetComponent<SpriteRendererComponent>().Sprite;
+                if (property.Path == "Camera.Output")
+                    s.PreviousOutput = e.GetComponent<CameraComponent>().Output;
                 previous = value;
             }
             if (jump && (!endFrame || (endFrame - 1) / Data.FrameRate + 1e-7 < Elapsed))
@@ -362,7 +390,7 @@ namespace Kans
             Reduce(track.Scale, Options.Percent, true);
         }
         for (auto& property : Data.Properties)
-            if (property.Path != "Sprite.Sprite")
+            if (!property.IsLayerMask() && property.Path != "Sprite.Sprite" && property.Path != "Camera.Output")
                 Reduce(property.Curve, Options.Percent, true);
     }
 

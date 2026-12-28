@@ -309,9 +309,8 @@ void main() {
             if (!frame.UniformStorage)
                 frame.UniformStorage = frame.Services.AcquireFrameUniforms();
             const auto storage = frame.UniformStorage;
-            const auto buffer =
-                storage->AcquireBuffer(*device, {bytes, BufferUsage::Uniform, MemoryUsage::Upload, name});
-            buffer->Write(0, data, bytes);
+            const auto upload  = storage->Allocate(*device, bytes);
+            upload.Buffer->Write(upload.Offset, data, bytes);
             PipelineDesc pipeline;
             pipeline.Program         = frame.Services.GetInternalProgram(name, FullscreenVertex, fragment);
             pipeline.GroupLayouts    = {state.FullscreenLayout};
@@ -320,7 +319,9 @@ void main() {
             pipeline.Blends.resize(1);
             auto gpuPipeline = frame.Services.CachedPipeline(pipeline);
             auto group       = storage->Group(
-                *device, {state.FullscreenLayout, {{0, buffer, 0, bytes}, {1, {}, 0, 0, input, state.PointSampler}}});
+                *device,
+                {state.FullscreenLayout,
+                 {{0, upload.Buffer, upload.Offset, bytes}, {1, {}, 0, 0, input, state.PointSampler}}});
             Order(graph,
                   graph.AddPass(
                       name,
@@ -423,6 +424,7 @@ void main() {
         static_assert(sizeof(MotionMatrices) == sizeof(InstanceMatrices), "Velocity instance vertex layout");
         size_t                      drawsRecorded = 0;
         std::vector<MotionMatrices> motionMatrices;
+        std::vector<InstanceMatrices> spriteMatrices;
         std::vector<GraphUse> uses;
         std::vector<size_t>         useIndices;
         const auto                  use = [&](GraphUse added) {
@@ -853,15 +855,34 @@ void main() {
                 flush();
                 if (draw.Sprite)
                 {
-                    // Reproject this piece's current world positions into its previous pose.
+                    // The quad has local Z=0. Its unused Z column, homogeneous
+                    // row and two pick slots hold the previous plane's axes and origin.
+                    auto instance = [&](size_t order) {
+                        const auto     index = View.MaterialOrder[order].DrawIndex;
+                        const auto&    part  = View.Draws[index];
+                        VelocityObject scratch;
+                        const auto*    tracked = order == batch.First ? object : trackObject(index, mesh, scratch);
+                        auto           prior   = part.Transform;
+                        if (tracked->Moving)
+                            prior = tracked->Previous->Transform * glm::inverse(tracked->Current.Transform) * prior;
+                        InstanceMatrices matrices {part.Transform, part.NormalMatrix()};
+                        auto&            pose = matrices.Transform;
+                        pose[2]               = prior[0];
+                        for (int axis = 0; axis < 3; ++axis)
+                            pose[axis].w = prior[1][axis];
+                        pose[3].w                  = prior[3].x;
+                        matrices.NormalMatrix[2].w = prior[3].y;
+                        matrices.NormalMatrix[3].z = prior[3].z;
+                        return matrices;
+                    };
+                    const auto first            = instance(batch.First);
                     auto motion = frame;
-                    motion.PreviousViewProjectionNoJitter *= previous.Transform * glm::inverse(current.Transform);
                     motion.Time                 = View.Time;
                     motion.DirectionalAmbient.w = View.Environment.SurfaceWetness;
                     motion.CameraPosition       = glm::vec4(View.Scene.sceneCamera.Position, 1);
                     const EngineObjectUniforms objectData {
-                        draw.Transform,
-                        draw.NormalMatrix(),
+                        first.Transform,
+                        first.NormalMatrix,
                         {float(item.Render.AlphaMode), item.Render.AlphaCutoff, 1, -2}};
                     const auto uploadRange = AllocateUniforms(*commands, frameBytes + objectBytes);
                     uploadRange.Buffer->Write(uploadRange.Offset, &motion, sizeof(motion));
@@ -876,6 +897,13 @@ void main() {
                     data.MaterialParameters  = View.MaterialParameters;
                     data.Environment         = environment;
                     data.EnvironmentSampler  = sampler;
+                    if (instanced)
+                    {
+                        data.Instances =
+                            UploadInstanceMatrices(*UniformStorage, *device, batch, spriteMatrices, instance);
+                        data.InstanceData   = &spriteMatrices;
+                        data.InstanceRender = objectData.MaterialRender;
+                    }
                     use({importVelocityBuffer("Sprite motion", uploadRange.Buffer), GraphAccess::UniformRead});
                     use({importVelocityBuffer("Sprite vertices", mesh->Vertices), GraphAccess::VertexRead});
                     use({importVelocityBuffer("Sprite indices", mesh->Indices), GraphAccess::IndexRead});

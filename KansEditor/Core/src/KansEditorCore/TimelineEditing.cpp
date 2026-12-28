@@ -113,7 +113,22 @@ namespace Kans
                 }
             if (model.contains("Properties"))
                 for (auto& track : model.at("Properties"))
-                    if (track.value("Path", "") == "Sprite.Sprite" && track.contains("Keys"))
+                    if (track.value("Path", "") == "Camera.Output" && track.contains("Keys"))
+                    {
+                        for (auto& key : track.at("Keys"))
+                        {
+                            if (!key.contains("Texture") && key.contains("Value") && key.at("Value").is_string())
+                                key["Texture"] = key.at("Value");
+                            if (key.contains("Texture"))
+                            {
+                                if (key.at("Texture") != "")
+                                    resolve(key, "Texture", "Texture");
+                                key["Value"]         = 0;
+                                key["Interpolation"] = "Constant";
+                            }
+                        }
+                    }
+                    else if (track.value("Path", "") == "Sprite.Sprite" && track.contains("Keys"))
                         for (auto& key : track.at("Keys"))
                         {
                             if (!key.contains("Sprite") && key.contains("Value") && key.at("Value").is_string())
@@ -477,6 +492,11 @@ namespace Kans
             Check(TimelineProperty(scene, entity, path, value, false, &width) &&
                       TimelineProperty(scene, entity, path, value, false),
                   "Cannot read " + binding + "." + path + ". Choose a property from describe timeline");
+            if (path == "Camera.Output")
+            {
+                auto output = entity.GetComponent<CameraComponent>().Output;
+                return output.IsValid() ? output.ToString() : "";
+            }
             if (path == "Sprite.Sprite")
             {
                 auto sprite = entity.GetComponent<SpriteRendererComponent>().Sprite;
@@ -739,7 +759,7 @@ namespace Kans
                 auto item = model["Properties"][i];
                 if (args.contains("seconds") && !track.Curve.Keys.empty())
                 {
-                    auto v         = track.Curve.Sample(t);
+                    auto v         = track.Sample(t);
                     item["sample"] = {v.x, v.y, v.z, v.w};
                 }
                 result["Properties"].push_back(item);

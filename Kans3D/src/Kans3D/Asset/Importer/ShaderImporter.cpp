@@ -5,18 +5,19 @@
 #include <iomanip>
 #include <regex>
 #include <shaderc/shaderc.hpp>
+#include <spirv_cross/spirv_cross.hpp>
 #include "Kans3D/Asset/Product/ShaderProduct.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Runtime/ShaderCompileCounter.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/Hash.h"
 #include "Kans3D/Core/Utilities/StringUtils.h"
 #include "Kans3D/RHI/RayTracing.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "ShaderProgramSource.h"
 
 namespace Kans
@@ -221,6 +222,110 @@ namespace Kans
         };
 
         // Keep raster-only lighting out of the closest-hit translation unit.
+        // Specialize reflected material loads, leaving the authored block and its defaults
+        // intact. Shaderc emits a member access chain followed by a scalar or vector load.
+        // Use the same module for single draws, instancing, depth, shadows and velocity.
+        void SpriteParameterLoads(ShaderModuleCode& module)
+        {
+            spirv_cross::Compiler reflection(module.Words);
+            const auto            resources = reflection.get_shader_resources();
+            uint32_t              block = 0, structure = 0, data = 0, value = 0, triple = 0, quad = 0;
+            for (const auto& buffer : resources.uniform_buffers)
+                if (reflection.get_decoration(buffer.id, spv::DecorationDescriptorSet) == 1)
+                {
+                    if (block)
+                        return;
+                    block     = buffer.id;
+                    structure = buffer.base_type_id;
+                }
+            for (const auto& input : resources.stage_inputs)
+            {
+                if (input.name == "kans_SpriteData")
+                {
+                    data   = input.id;
+                    triple = input.base_type_id;
+                }
+                if (input.name == "kans_RendererValue")
+                {
+                    value = input.id;
+                    quad  = input.base_type_id;
+                }
+            }
+            if (!block || !data || !value)
+                return;
+            auto&                                             words  = module.Words.Edit();
+            uint32_t                                          scalar = 0, boolean = 0, id = words[3];
+            std::map<uint32_t, uint32_t>                      constants;
+            std::map<uint32_t, std::pair<uint32_t, uint32_t>> pointers;
+            std::vector<uint32_t>                             declarations, body;
+            auto emit = [](auto& out, spv::Op op, std::initializer_list<uint32_t> args) {
+                out.push_back(uint32_t(args.size() + 1) << 16 | uint32_t(op));
+                out.insert(out.end(), args.begin(), args.end());
+            };
+            size_t      functions = 0;
+            const auto& layout    = reflection.get_type(structure);
+            for (size_t at = 5; at < words.size(); at += words[at] >> 16)
+            {
+                const auto op    = spv::Op(words[at] & 0xffff);
+                const auto count = words[at] >> 16;
+                if (op == spv::OpTypeFloat && words[at + 2] == 32)
+                    scalar = words[at + 1];
+                if (op == spv::OpTypeBool)
+                    boolean = words[at + 1];
+                if (op == spv::OpConstant && count == 4)
+                    constants[words[at + 2]] = words[at + 3];
+                if (op == spv::OpFunction && !functions)
+                    functions = at;
+                if (!functions)
+                    continue;
+                if ((op == spv::OpAccessChain || op == spv::OpInBoundsAccessChain) && (count == 5 || count == 6) &&
+                    words[at + 3] == block && constants.count(words[at + 4]))
+                {
+                    const auto  member = constants.at(words[at + 4]);
+                    const auto& type   = reflection.get_type(layout.member_types[member]);
+                    if (type.basetype == spirv_cross::SPIRType::Float && type.width == 32 && type.columns == 1 &&
+                        type.array.empty() && (count == 5 || constants.count(words[at + 5])))
+                        pointers[words[at + 2]] = {reflection.type_struct_member_offset(layout, member),
+                                                   count == 5 ? 0u : constants.at(words[at + 5])};
+                }
+                if (op != spv::OpLoad || !pointers.count(words[at + 3]))
+                {
+                    body.insert(body.end(), words.begin() + at, words.begin() + at + count);
+                    continue;
+                }
+                const auto [offset, lane] = pointers.at(words[at + 3]);
+                const auto type = words[at + 1], result = words[at + 2];
+                const auto width    = reflection.get_type(type).vecsize;
+                const auto expected = id++, info = id++, flag = id++, use = id++, payload = id++, original = id++;
+                emit(
+                    declarations, spv::OpConstant, {scalar, expected, glm::floatBitsToUint(-64.f - float(offset / 4))});
+                emit(body, spv::OpLoad, {type, original, words[at + 3]});
+                emit(body, spv::OpLoad, {triple, info, data});
+                emit(body, spv::OpCompositeExtract, {scalar, flag, info, 0});
+                emit(body, spv::OpFOrdEqual, {boolean, use, flag, expected});
+                emit(body, spv::OpLoad, {quad, payload, value});
+                auto selected = payload;
+                if (width < 4)
+                {
+                    selected = id++;
+                    if (width == 1)
+                        emit(body, spv::OpCompositeExtract, {type, selected, payload, lane});
+                    else if (width == 2)
+                        emit(body, spv::OpVectorShuffle, {type, selected, payload, payload, 0, 1});
+                    else
+                        emit(body, spv::OpVectorShuffle, {type, selected, payload, payload, 0, 1, 2});
+                }
+                emit(body, spv::OpSelect, {type, result, use, selected, original});
+            }
+            if (!declarations.empty())
+            {
+                words.resize(functions);
+                words[3] = id;
+                words.insert(words.end(), declarations.begin(), declarations.end());
+                words.insert(words.end(), body.begin(), body.end());
+            }
+        }
+
         std::string SurfaceFragment(const ShaderStageSource& source, const std::string& pass)
         {
             std::string text = ShaderText::SurfaceHeader;
@@ -238,9 +343,9 @@ namespace Kans
             if (pass == "Outline")
                 text += "    o_Color = vec4(0,0,0,s.Opacity);\n";
             if (pass == "ShadowCaster")
-                text +=
-                    "    if (kans_SpriteMode < 0.0 && u_Object.MaterialRender.x == 2.0 && s.Opacity <= 0.0) discard;\n"
-                    "    KansWriteShadowDepth(i.WorldPosition);\n";
+                text += "    if (kans_SpriteMode < 0.0 && (u_Object.MaterialRender.x == 2.0 || "
+                        "u_Object.MaterialRender.x >= 6.0) && s.Opacity <= 0.0) discard;\n"
+                        "    KansWriteShadowDepth(i.WorldPosition);\n";
             if (pass.empty())
             {
                 if (!source.Lighting.empty())
@@ -593,6 +698,12 @@ namespace Kans
                     if (variant.Words.empty())
                         return AssetError {AssetErrorCode::InvalidData, "RenderTexture fragment: " + variant.Error};
                     shader.RenderTextureCode.Modules.push_back({stage, "main", std::move(variant.Words)});
+                }
+                if (shader.HasSurface && stage == ShaderProductStage::Fragment && !generated.empty())
+                {
+                    SpriteParameterLoads(code->Modules.back());
+                    if (renderTexture)
+                        SpriteParameterLoads(shader.RenderTextureCode.Modules.back());
                 }
                 if (code == &shader.Code)
                     shader.DebugSources[stage] = *text;

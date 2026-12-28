@@ -342,6 +342,7 @@ namespace Kans
         std::map<std::string, glm::vec4>                  MaterialParameters;
         // Paths refer to the immutable tracks in the player's source asset.
         std::map<UUID, AssetID>                                Sprites;
+        std::map<UUID, AssetID>                                Outputs;
         std::map<std::pair<UUID, std::string_view>, glm::vec4> Properties;
         std::vector<std::pair<std::string, UUID>>              Bindings;
         struct AnimationBinding
@@ -598,6 +599,9 @@ namespace Kans
         RestoreCameras();
         for (auto& [path, value] : m_State->MaterialParameters)
             TimelineProperty(m_Scene, {}, path, value, true);
+        for (const auto& [id, output] : m_State->Outputs)
+            if (auto e = m_Scene.GetEntityByUUID(id); e && e.HasComponent<CameraComponent>())
+                e.GetComponent<CameraComponent>().Output = output;
         for (const auto& [id, sprite] : m_State->Sprites)
             if (auto e = m_Scene.GetEntityByUUID(id); e && e.HasComponent<SpriteRendererComponent>())
                 e.GetComponent<SpriteRendererComponent>().Sprite = sprite;
@@ -1677,6 +1681,23 @@ namespace Kans
                 }
                 else if (auto e = entity(tr.Binding))
                 {
+                    if (tr.Path == "Camera.Output")
+                    {
+                        if (!e.HasComponent<CameraComponent>())
+                        {
+                            Fail("missing camera for ", tr.Path, &tr);
+                            continue;
+                        }
+                        auto&       output   = e.GetComponent<CameraComponent>().Output;
+                        auto        original = m_State->Outputs.try_emplace(e.GetUUID(), output).first;
+                        const auto& keys     = tr.Curve.Keys;
+                        auto        next =
+                            std::upper_bound(keys.begin(), keys.end(), t, [](double time, const TimelineKey& key) {
+                                return time < key.Time;
+                            });
+                        output = next == keys.begin() ? original->second : std::prev(next)->Sprite.value_or(AssetID {});
+                        continue;
+                    }
                     if (tr.Path == "Sprite.Sprite")
                     {
                         if (!e.HasComponent<SpriteRendererComponent>())
@@ -1706,7 +1727,7 @@ namespace Kans
                         }
                         baseline = m_State->Properties.emplace(key, base).first;
                     }
-                    auto value = tr.Curve.Sample(t, baseline->second);
+                    auto value = tr.Sample(t, baseline->second);
                     if (!TimelineProperty(m_Scene, e, tr.Path, value, true))
                     {
                         Fail("cannot write property ", tr.Path, &tr);

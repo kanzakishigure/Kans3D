@@ -50,7 +50,7 @@ namespace Kans
         bool     TraceGI = false, CaptureProbes = false, Video = false, VfxSystem = false;
         bool     ParticleMesh = false, ParticleSprite = false, ParticleRibbon = false;
         bool     GameOnly = false, Mesh = false, Effects = false, Skin = false, Instances = false;
-        bool     Fog = false, Temporal = false, Canvas = false;
+        bool     Fog = false, Temporal = false, Canvas = false, CameraCoverage = false;
         std::map<AssetID, std::vector<MaterialRenderState>> Materials;
         std::vector<MaterialRenderState>                    States;
         const ShaderLibrary* m_Previous;

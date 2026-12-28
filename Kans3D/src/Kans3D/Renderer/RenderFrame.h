@@ -263,6 +263,11 @@ namespace Kans
         RenderHardware::RenderingDesc SceneTarget(RenderHardware::LoadOp load, bool hdr = false) const
         {
             auto target = Output.Target(load, hdr);
+            if (load == RenderHardware::LoadOp::Clear && View.ClearColour)
+            {
+                const auto c                     = *View.ClearColour;
+                target.Colors.front().ClearColor = {c.r, c.g, c.b, c.a};
+            }
             if (Samples > 1 && !MSAAResolved)
             {
                 const auto colors = Colors();

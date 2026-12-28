@@ -93,6 +93,8 @@ vec3 shade(KansRayHit h,vec3 p,vec3 d) {
 #endif
     vec3 lit=vec3(0);
     for(int k=-1;k<limits.y;++k) {
+        uint layers=floatBitsToUint(k<0?sun.w:lights[job*limits.y+k].shadow.w);
+        if((layers&kansPayload.renderLayers)==0u) continue;
         vec3 l=-sun.xyz, energy=power.rgb;
         float dist=1e5;
         if(k>=0) {
@@ -117,7 +119,7 @@ vec3 shade(KansRayHit h,vec3 p,vec3 d) {
 #ifdef GI_MAPS
         visibility=mapVisibility(k,p+offsetNormal*.002);
 #endif
-        if(visibility<0.) visibility=KansAnyHit(scene,3u,p+offsetNormal*.002,.001,l,dist-.003)?0.:1.;
+        if(visibility<0.) visibility=KansAnyHit(scene,11u,p+offsetNormal*.002,.001,l,dist-.003)?0.:1.;
         if(through) emission+=backlight*energy*(visibility*.318309886);
         else lit+=energy*(visibility*.318309886);
     }

@@ -192,6 +192,8 @@ namespace Kans
             transform("TransformComponent.Position", &TransformComponent::Position);
             transform("TransformComponent.Rotation", &TransformComponent::Rotation);
             transform("TransformComponent.Scale", &TransformComponent::Scale);
+            transform("TransformComponent.RenderLayers", &TransformComponent::RenderLayers);
+            transform("TransformComponent.CastWhenHidden", &TransformComponent::CastWhenHidden);
             transform("TransformComponent.Mobility", &TransformComponent::RenderMobility);
             EntitySnapshot patched = *old;
             auto           light   = [&](auto member, const char* name) {
@@ -212,6 +214,8 @@ namespace Kans
             patched.Transform.Rotation       = item.Transform.Rotation;
             patched.Transform.Scale          = item.Transform.Scale;
             patched.Transform.RenderMobility = item.Transform.RenderMobility;
+            patched.Transform.RenderLayers   = item.Transform.RenderLayers;
+            patched.Transform.CastWhenHidden = item.Transform.CastWhenHidden;
             if (!(patched == item))
             {
                 field("Components of " + item.Tag);

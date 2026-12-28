@@ -75,7 +75,7 @@ namespace Kans
         static void                                            PrepareMeshShaders();
         static void                                            SetPreviewLight(RenderWorld& world);
         static constexpr float                                 PreviewExposure = 0.8f;
-        void                                                   SetMeshes(std::vector<RenderWorld::DrawProxy> draws);
+        void SetMeshes(std::vector<RenderWorld::DrawProxy> draws, std::vector<ViewSprite> sprites = {});
         MaterialPreviewImageResult                             RenderMeshes(RenderCamera camera, glm::uvec2 size);
         const RenderWorld&    GetWorld() const { return m_World; }
         const ViewTarget&     GetViewTarget() const { return *m_Target; }
@@ -100,6 +100,7 @@ namespace Kans
         std::shared_ptr<RenderAssetCache>                m_Assets;
         std::shared_ptr<EnvironmentLighting>             m_Environment;
         RenderWorld                                      m_World;
+        std::vector<ViewSprite>                          m_Sprites;
         RenderFeatureSet                                 m_Features;
         PreviewBackgroundFeature*                        m_Background = nullptr;
         glm::uvec2                            m_Size {};

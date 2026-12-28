@@ -4,6 +4,11 @@ namespace Kans;
 
 public sealed unsafe class Transform : Component
 {
+    public uint RenderLayers { get => RenderAccess.Read<uint>(this, 1); set => RenderAccess.Write(this, 1, value); }
+    public uint EffectiveRenderLayers => RenderAccess.Read<uint>(this, 3);
+    public bool CastWhenHidden { get => RenderAccess.Read<bool>(this, 2); set => RenderAccess.Write(this, 2, value); }
+    public bool IsInRenderLayer(string name) => Kans.RenderLayers.Contains(EffectiveRenderLayers, name);
+
     /// <summary>Position relative to the parent.</summary>
     public Vector3 Position
     {

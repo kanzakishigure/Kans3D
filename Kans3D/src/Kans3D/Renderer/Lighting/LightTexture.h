@@ -8,7 +8,7 @@ namespace Kans
     {
         auto& assets = cache.GetAssetManager();
         // The editor can render a scene before its first import publishes the products.
-        if (!assets.GetRegistry()->Find(id, assets.GetTarget()))
+        if (!assets.GetRegistry()->Find(id, assets.GetTarget()) && !assets.GetLoaded<TextureAsset>(id))
             return {};
         return cache.GetTextureResource(id, projected);
     }

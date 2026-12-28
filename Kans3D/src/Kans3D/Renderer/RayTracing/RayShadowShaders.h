@@ -37,7 +37,7 @@ float footprint(ivec2 p,float d,vec3 P) {
     return max(length(position(p+ivec2(1,0),d)-P),1e-6);
 }
 )";
-    constexpr char Trace[] = R"(
+    constexpr char Trace[]    = R"(
 layout(set=0,binding=0) uniform accelerationStructureEXT scene;
 layout(set=0,binding=1,r16f) uniform writeonly image2DArray Mask;
 layout(set=0,binding=7,r16f) uniform writeonly image2DArray Width;
@@ -79,7 +79,7 @@ void tracePixel() {
         float bias=max(1e-5,pixel*.06);
         vec3 start=P-N*bias;
         rayQueryEXT query;
-        rayQueryInitializeEXT(query,scene,gl_RayFlagsOpaqueEXT,0x03u,start,0.,N,2.*bias);
+        rayQueryInitializeEXT(query,scene,gl_RayFlagsOpaqueEXT,0x0bu,start,0.,N,2.*bias);
         while(rayQueryProceedEXT(query)) {}
         if(rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionNoneEXT){
             uint owner=rayQueryGetIntersectionInstanceCustomIndexEXT(query,true);
@@ -103,7 +103,7 @@ void tracePixel() {
             bool inside=true;
             for(int hit=0;hit<8 && cursor<endT && wall<reach;hit++){
                 float stop=inside ? min(endT,cursor+reach-wall) : endT;
-                rayQueryInitializeEXT(query,scene,gl_RayFlagsOpaqueEXT,0x03u,start,cursor,dir,stop);
+                rayQueryInitializeEXT(query,scene,gl_RayFlagsOpaqueEXT,0x0bu,start,cursor,dir,stop);
                 while(rayQueryProceedEXT(query)) {}
                 if(rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT){
                     if(!inside && wall>0.) transmission=.005/(.005+wall);
@@ -145,11 +145,11 @@ void tracePixel() {
         // Only the denoiser consumes penumbra width. An unfiltered soft
         // sample needs the same binary visibility as a hard shadow.
         if(radius==0. || params.w==0) {
-            if(KansAnyHit(scene,0x03u,origin,0.,normalize(ray),limit)) blocked++;
+            if(KansAnyHit(scene,0x0bu,origin,0.,normalize(ray),limit)) blocked++;
             continue;
         }
         float hit;
-        if(KansAnyHit(scene,0x03u,origin,0.,normalize(ray),limit,hit)) {
+        if(KansAnyHit(scene,0x0bu,origin,0.,normalize(ray),limit,hit)) {
             blocked++;
             width+=min(64.,hit*radius/(pixel*(kind==0 ? 1. : max(.001,dist-hit))));
         }

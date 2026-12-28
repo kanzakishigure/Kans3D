@@ -534,7 +534,16 @@ namespace Kans
         m_ProductImportPanel.SetPlaceCallback([this](const std::filesystem::path& file) { PlaceAsset(file); });
         m_ProductImportPanel.SetOpenMaterialCallback([this](const std::filesystem::path& file) { OpenMaterial(file); });
         m_HierarchyPanel.SetFileDropCallback([this](const std::filesystem::path& file, Entity parent) {
-            if (file.extension() == ".cs")
+            if (parent && file.extension() == ".material" && parent.HasComponent<SpriteRendererComponent>())
+            {
+                const auto material = FindAsset(file, AssetType::Material);
+                if (material.IsValid())
+                    parent.PatchComponent<SpriteRendererComponent>([&](auto& sprite) { sprite.Material = material; });
+                else
+                    Record(AssetError {AssetErrorCode::InvalidArgument,
+                                       file.filename().u8string() + " is not a project material."});
+            }
+            else if (file.extension() == ".cs")
                 DropScript(file, parent);
             else
                 DropAssets(file, parent);

@@ -508,6 +508,12 @@ namespace Kans
                                       ImGui::GetStyleColorVec4(ImGuiCol_Text);
         const auto* link =
             entity.HasComponent<PrefabInstanceComponent>() ? &entity.GetComponent<PrefabInstanceComponent>() : nullptr;
+        if (!inactive && entity.HasComponent<CameraComponent>())
+        {
+            const auto& camera = entity.GetComponent<CameraComponent>();
+            if (camera.Draw.value_or(camera.Output.IsValid() || entity == m_Scene->GetCameraEntity()))
+                text = EditorTheme::Colors().Accent;
+        }
         if (link && link->Missing)
             text = EditorTheme::Colors().Warning;
         if (inactive)

@@ -217,7 +217,7 @@ void main() {
             glm::inverse(view),
             {(state.ReflectionFrame - 1) % 64, cfg.MaxRoughness, cfg.MaxRayDistance, View.Environment.SkyboxIntensity},
             {View.Environment.DiffuseIntensity, View.Environment.SpecularIntensity, std::cos(angle), std::sin(angle)},
-            {glm::length(sun.Dirction) > 1e-6f ? glm::normalize(sun.Dirction) : glm::vec3(0), 0},
+            {glm::length(sun.Dirction) > 1e-6f ? glm::normalize(sun.Dirction) : glm::vec3(0), glm::uintBitsToFloat(sun.RenderLayers)},
             {View.Scene.HasDirectionalLight ? LightRadiance(sun) * sun.DiffuseScale : glm::vec3(0), 0},
             {cfg.SamplesPerPixel, limit, cfg.ScreenSpaceFirst && View.Environment.ScreenSpaceReflections.Enabled, 0}};
         constexpr size_t bytes = 5 * sizeof(uint32_t);

@@ -110,14 +110,24 @@ bool CameraPoint(Scene& scene, Entity e, uint32_t field, void* data)
     if (pixels.x <= 0 || pixels.y <= 0)
         return false;
     const auto transform = scene.GetWorldTransform(e);
-    const auto projection = e.GetComponent<CameraComponent>().SceneCamera.GetProjectionMatrix();
+    const auto&     settings  = e.GetComponent<CameraComponent>();
+    const auto      rect      = settings.Rectangle;
+    const auto      area      = CameraPass {e.GetUUID(), {}, settings, transform}.Pixels(glm::uvec2(pixels));
+    const glm::vec2 offset(area);
+    pixels = glm::vec2(area.z, area.w);
+    if (!(pixels.x > 0 && pixels.y > 0))
+        return false;
+    auto camera = settings.SceneCamera;
+    if (!settings.FixedAspectRatio && rect != glm::vec4(0, 0, 1, 1))
+        camera.SetAspectRatio(pixels.x / pixels.y);
+    const auto  projection = camera.GetProjectionMatrix();
     const auto view = glm::inverse(transform);
     const float metres = glm::length(glm::vec3(transform[2]));
     glm::vec3 point;
     std::memcpy(&point, data, sizeof(point));
     if (field == 92 || field == 93)
     {
-        auto uv    = glm::vec2(point) / pixels;
+        auto uv = (glm::vec2(point) - offset) / pixels;
         // Ray endpoints use clip depth. Public conversions use signed axial distance.
         auto clip = projection * glm::vec4(0, 0, -point.z / metres, 1);
         if (field == 93)
@@ -133,7 +143,7 @@ bool CameraPoint(Scene& scene, Entity e, uint32_t field, void* data)
         auto clip = projection * local;
         point     = glm::vec3(clip) / clip.w;
         auto uv   = glm::vec2(.5f + .5f * point.x, .5f - .5f * point.y);
-        point     = glm::vec3(field == 91 ? uv : uv * pixels, -local.z * metres);
+        point      = glm::vec3(field == 91 ? uv : offset + uv * pixels, -local.z * metres);
     }
     std::memcpy(data, &point, sizeof(point));
     return true;
@@ -168,6 +178,7 @@ bool LightField(Entity e, uint32_t field, void* data, bool write)
         RENDER_FIELD(18, Shadows.MaxDistance);
         RENDER_FIELD(19, Shadows.Blend);
         RENDER_FIELD(20, Shadows.Method);
+        RENDER_FIELD(22, RenderLayers);
         default:
             return false;
     }
@@ -191,7 +202,7 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
             using Native = DirLightComponent;
             if (!e.HasComponent<Native>())
                 return false;
-            if (field <= 20)
+            if (field <= 20 || field == 22)
                 return LightField<Native>(e, field, data, write);
             switch (field)
             {
@@ -208,7 +219,7 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
             using Native = PointLightComponent;
             if (!e.HasComponent<Native>())
                 return false;
-            if (field <= 20)
+            if (field <= 20 || field == 22)
                 return LightField<Native>(e, field, data, write);
             switch (field)
             {
@@ -226,7 +237,7 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
             using Native = SpotLightComponent;
             if (!e.HasComponent<Native>())
                 return false;
-            if (field <= 20)
+            if (field <= 20 || field == 22)
                 return LightField<Native>(e, field, data, write);
             switch (field)
             {
@@ -271,7 +282,7 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
             using Native = AreaLightComponent;
             if (!e.HasComponent<Native>())
                 return false;
-            if (field <= 20)
+            if (field <= 20 || field == 22)
                 return LightField<Native>(e, field, data, write);
             switch (field)
             {
@@ -443,6 +454,23 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
                     return false;
             }
         }
+        case uint32_t(Scripting::ComponentType::TransformComponent): {
+            using Native = TransformComponent;
+            if (!e.HasComponent<Native>())
+                return false;
+            switch (field)
+            {
+                RENDER_FIELD(1, RenderLayers);
+                RENDER_FIELD(2, CastWhenHidden);
+                case 3:
+                    if (write)
+                        return false;
+                    *static_cast<uint32_t*>(data) = scene.EffectiveRenderLayers(e);
+                    return true;
+                default:
+                    return false;
+            }
+        }
         case uint32_t(Scripting::ComponentType::CameraComponent): {
             using Native = CameraComponent;
             if (!e.HasComponent<Native>())
@@ -468,6 +496,21 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
                 CAMERA_FIELD(8, OrthographicNearClip);
                 CAMERA_FIELD(9, OrthographicFarClip);
                 CAMERA_FIELD(10, AspectRatio);
+                RENDER_FIELD(11, RenderLayers);
+                RENDER_FIELD(12, Order);
+                RENDER_FIELD(13, Clear);
+                RENDER_FIELD(14, ClearColour);
+                RENDER_FIELD(15, Rectangle);
+                RENDER_FIELD(16, Output);
+                RENDER_FIELD(17, PostEffects);
+                RENDER_FIELD(18, FullQuality);
+                case 19: {
+                    auto& camera = e.GetComponent<Native>();
+                    bool  draw   = camera.Draw.value_or(camera.Output.IsValid() || e == scene.GetCameraEntity());
+                    if (TransferRenderValue(draw, data, write))
+                        e.PatchComponent<Native>([&](auto& c) { c.Draw = draw; });
+                    return true;
+                }
                 default:
                     return false;
             }

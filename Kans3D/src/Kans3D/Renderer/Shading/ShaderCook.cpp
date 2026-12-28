@@ -21,6 +21,7 @@
 #include "Kans3D/VFX/VfxSystemAsset.h"
 #include "../2D/CanvasPipeline.h"
 #include "../2D/UIRenderer.h"
+#include "../CameraWork.h"
 #include "../Lighting/ShadowSettings.h"
 #include "../Passes/AntiAliasing.h"
 #include "../RayTracing/RayVariants.h"
@@ -212,6 +213,35 @@ namespace Kans
             using namespace Shaders;
             const auto texture = BindingType::CombinedTextureSampler;
             const auto uniform = BindingType::UniformBuffer;
+            if (&family == &CameraPicture)
+            {
+                PipelineRecipe recipe;
+                recipe.Program = key;
+                recipe.Layouts = {{0, {{0, texture}, {1, texture}}}};
+                if (index == 6)
+                {
+                    recipe.Layouts.front().Entries.pop_back();
+                    for (auto count : {2u, 4u, 8u})
+                        if (cook.UsesSamples(count))
+                        {
+                            ConfigureCameraDepth(recipe.Graphics, count);
+                            cook.Pipelines.Add(recipe, cook.Library);
+                        }
+                    return;
+                }
+                for (auto format : {Format::RGBA8Unorm, Format::RGBA8Srgb, Format::RGBA16Float})
+                    for (bool depth : {false, true})
+                        for (auto clear : {CameraClear::Colour, CameraClear::Depth, CameraClear::Nothing})
+                        {
+                            if ((depth && format != Format::RGBA8Unorm) || (!depth && index >= 4) ||
+                                CameraVariant(clear, depth, format == Format::RGBA8Srgb, index >= 4) != index)
+                                continue;
+                            recipe.Graphics = {};
+                            ConfigureCameraPicture(recipe.Graphics, format, depth, clear, index >= 4);
+                            cook.Pipelines.Add(recipe, cook.Library);
+                        }
+                return;
+            }
             if (&family == &Environment)
             {
                 for (bool depth : {false, true})
@@ -586,6 +616,7 @@ namespace Kans
             states.clear();
             for (auto alpha : {MaterialAlphaMode::Opaque,
                                MaterialAlphaMode::Mask,
+                               MaterialAlphaMode::Dithered,
                                MaterialAlphaMode::Blend,
                                MaterialAlphaMode::Additive,
                                MaterialAlphaMode::Premultiplied})
@@ -685,6 +716,16 @@ namespace Kans
                                             count > 1 && (render.AlphaMode == MaterialAlphaMode::Mask ||
                                                           render.AlphaMode == MaterialAlphaMode::Dithered);
                                         ConfigureMaterialPipeline(pipeline.Graphics, data, pass);
+                                        if (!particle && (!GameOnly || CameraCoverage))
+                                        {
+                                            // Composited cameras retain alpha for the next layer.
+                                            auto coverage = pipeline;
+                                            coverage.Graphics.Blends.clear();
+                                            data.WriteCoverage = true;
+                                            ConfigureMaterialPipeline(coverage.Graphics, data, pass);
+                                            data.WriteCoverage = false;
+                                            Pipelines.Add(std::move(coverage), Library);
+                                        }
                                         Pipelines.Add(std::move(pipeline), Library);
                                     }
                             }
@@ -803,8 +844,11 @@ namespace Kans
             data.DepthPrepass       = true;
             data.Render.DoubleSided = true;
             data.ColorFormats       = {RenderHardware::Format::RG16Float};
-            ConfigureMaterialPipeline(recipe.Graphics, data, pass);
-            Pipelines.Add(std::move(recipe), Library);
+            for (auto shape : MeshShapes(Library, recipe, true, false))
+            {
+                ConfigureMaterialPipeline(shape.Graphics, data, pass);
+                Pipelines.Add(std::move(shape), Library);
+            }
         };
         const auto depthVariants = [&](PipelineRecipe recipe, bool shadow, const ShaderPassState* pass) {
             for (const auto& shape : MeshShapes(Library, recipe, !GameOnly || Instances, !GameOnly || Skin))
@@ -1114,7 +1158,12 @@ namespace Kans
                         }
 
                 if (const auto camera = entity["CameraComponent"])
+                {
                     includeCamera(AntiAliasing(camera["AntiAliasing"].as<unsigned>(unsigned(AntiAliasing::None))));
+                    CameraCoverage |= camera["Clear"].as<unsigned>(0) != unsigned(CameraClear::Sky);
+                    if (camera["Output"] && !camera["FullQuality"].as<bool>(false))
+                        includeCamera(AntiAliasing::None);
+                }
             }
         };
         for (const auto& entry : plan.Entries)
@@ -1131,6 +1180,7 @@ namespace Kans
                     const auto& requirements = it->second;
                     for (auto mode : requirements.Cameras)
                         includeCamera(mode);
+                    CameraCoverage |= requirements.CameraCoverage;
                     CaptureProbes |= requirements.Probes;
                     Post |= requirements.Post;
                     scripts |= requirements.Scripts;
@@ -1229,22 +1279,20 @@ namespace Kans
         // Products can precede the scene that uses them in the export plan.
         for (auto id : spriteMaterials)
         {
+            auto includeSprite = [&](AssetID shader, MaterialRenderState state) {
+                includeState(shader, SpriteRenderState(state));
+                state.DoubleSided = false;
+                includeState(shader, state);
+            };
             if (auto builtin = GetSpriteMaterialAsset(id))
-            {
-                includeState(StandardShaderID(), builtin->GetData().Render);
-            }
+                includeSprite(StandardShaderID(), builtin->GetData().Render);
             else if (auto it = materials.find(id); it != materials.end())
-            {
-                const auto& [shader, state] = it->second;
-                if (state.AlphaMode == MaterialAlphaMode::Opaque || state.AlphaMode == MaterialAlphaMode::Mask ||
-                    state.AlphaMode == MaterialAlphaMode::Blend)
-                    includeState(shader, SpriteRenderState(state));
-            }
+                includeSprite(it->second.first, it->second.second);
         }
         TraceAO &= aoEnabled;
         if (scripts)
         {
-            TraceShadows = CaptureProbes = true;
+            CameraCoverage = TraceShadows = CaptureProbes = true;
             includeCamera(AntiAliasing::None);
         }
         // Reflection captures render a single-sample scene even with an MSAA camera.

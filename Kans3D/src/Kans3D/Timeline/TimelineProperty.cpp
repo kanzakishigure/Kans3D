@@ -64,6 +64,19 @@ namespace Kans
                                                      "Volume.Weight",
                                                      "AimConstraint.Weight",
                                                      "MultiParentConstraint.Weight",
+                                                     "Transform.RenderLayers",
+                                                     "Transform.CastWhenHidden",
+                                                     "DirLight.RenderLayers",
+                                                     "SpotLight.RenderLayers",
+                                                     "PointLight.RenderLayers",
+                                                     "AreaLight.RenderLayers",
+                                                     "Camera.RenderLayers",
+                                                     "Camera.Output",
+                                                     "Camera.Order",
+                                                     "Camera.Clear",
+                                                     "Camera.ClearColour",
+                                                     "Camera.Rectangle",
+                                                     "Camera.PostEffects",
                                                      "Camera.Exposure",
                                                      "Camera.PerspectiveVerticalFOV",
                                                      "Camera.OrthographicSize",
@@ -256,6 +269,13 @@ namespace Kans
     {
         if (width)
             *width = 1;
+        if (path == "Camera.Output")
+        {
+            if (width)
+                *width = 0;
+            value = {};
+            return !write && e && e.HasComponent<CameraComponent>();
+        }
         if (path == "Sprite.Sprite")
         {
             if (width)
@@ -555,6 +575,66 @@ namespace Kans
         }
         if (field == "MultiParentConstraint.Active")
             return component(MultiParentConstraintComponent {}, &MultiParentConstraintComponent::Active);
+        // Two exact 16-bit lanes survive a float curve even when layer 31 is set.
+        auto mask = [&](auto type) {
+            using T = decltype(type);
+            if (width)
+            {
+                *width = channel < 0 ? 2 : 1;
+                return channel < 2;
+            }
+            if (!e.HasComponent<T>())
+                return false;
+            uint32_t  bits = e.GetComponent<T>().RenderLayers;
+            glm::vec2 pair {float(bits & 65535u), float(bits >> 16)};
+            if (!access(pair) || !std::isfinite(pair.x) || !std::isfinite(pair.y))
+                return false;
+            if (write)
+            {
+                pair = glm::round(glm::clamp(pair, 0.f, 65535.f));
+                e.PatchComponent<T>([&](T& c) { c.RenderLayers = uint32_t(pair.x) | (uint32_t(pair.y) << 16); });
+            }
+            return true;
+        };
+        if (field == "Transform.RenderLayers")
+            return mask(TransformComponent {});
+        if (field == "Transform.CastWhenHidden")
+            return component(TransformComponent {}, &TransformComponent::CastWhenHidden);
+        if (field == "DirLight.RenderLayers")
+            return mask(DirLightComponent {});
+        if (field == "PointLight.RenderLayers")
+            return mask(PointLightComponent {});
+        if (field == "SpotLight.RenderLayers")
+            return mask(SpotLightComponent {});
+        if (field == "AreaLight.RenderLayers")
+            return mask(AreaLightComponent {});
+        if (field == "Camera.RenderLayers")
+            return mask(CameraComponent {});
+        if (field == "Camera.Rectangle")
+            return component(CameraComponent {}, &CameraComponent::Rectangle);
+        if (field == "Camera.ClearColour")
+            return component(CameraComponent {}, &CameraComponent::ClearColour);
+        if (field == "Camera.PostEffects")
+            return component(CameraComponent {}, &CameraComponent::PostEffects);
+        if (field == "Camera.Order" || field == "Camera.Clear")
+        {
+            if (width)
+                return channel <= 0;
+            if (!e.HasComponent<CameraComponent>())
+                return false;
+            const auto& camera = e.GetComponent<CameraComponent>();
+            float       scalar = field == "Camera.Order" ? float(camera.Order) : float(camera.Clear);
+            if (!access(scalar) || !std::isfinite(scalar))
+                return false;
+            if (write)
+                e.PatchComponent<CameraComponent>([&](auto& c) {
+                    if (field == "Camera.Clear")
+                        c.Clear = CameraClear(int(std::round(std::clamp(scalar, 0.f, 3.f))));
+                    else
+                        c.Order = int(std::clamp(std::round(double(scalar)), double(INT32_MIN), double(INT32_MAX)));
+                });
+            return true;
+        }
         if (field == "Transform.Position")
             return component(TransformComponent {}, &TransformComponent::Position);
         if (field == "Transform.Rotation")

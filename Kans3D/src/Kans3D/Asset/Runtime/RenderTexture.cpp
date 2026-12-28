@@ -11,6 +11,8 @@ namespace Kans
             !std::all_of(s.ClearColor.begin(), s.ClearColor.end(), [](float c) { return std::isfinite(c); }))
             return AssetError {AssetErrorCode::InvalidData,
                                "Invalid RenderTexture size, format, update or clear color"};
+        if (s.Camera && (s.Material.IsValid() || s.Update == RenderTextureUpdate::Video))
+            return AssetError {AssetErrorCode::InvalidData, "A camera target cannot have a second source"};
         if (s.Update == RenderTextureUpdate::Video &&
             (s.Material.IsValid() || s.Format != RenderTextureFormat::RGBA8SRGB || s.Rate != 0))
             return AssetError {AssetErrorCode::InvalidData,
@@ -25,6 +27,14 @@ namespace Kans
             if (!n.IsMap() || !n["RenderTexture"] || n["RenderTexture"].as<int>() != 1)
                 throw std::runtime_error("Expected RenderTexture: 1");
             RenderTextureSpecification s;
+            if (n["Source"])
+            {
+                const auto source = n["Source"].as<std::string>();
+                if (source != "Camera" && source != "Material")
+                    throw std::runtime_error("Unknown RenderTexture source");
+                s.Camera          = source == "Camera";
+                s.OnlyWhenVisible = n["OnlyWhenVisible"].as<bool>(true);
+            }
             if (n["Material"] && !n["Material"].as<std::string>().empty())
             {
                 s.Material = AssetID::FromString(n["Material"].as<std::string>());
@@ -78,6 +88,11 @@ namespace Kans
             return std::get<AssetError>(valid);
         YAML::Node n;
         n["RenderTexture"] = 1;
+        if (s.Camera)
+        {
+            n["Source"]          = "Camera";
+            n["OnlyWhenVisible"] = s.OnlyWhenVisible;
+        }
         n["Material"]      = s.Material.IsValid() ? s.Material.ToString() : "";
         n["Width"]         = s.Width;
         n["Height"]        = s.Height;
