@@ -208,7 +208,7 @@ namespace Kans::SourceEditing
         }
         AssetDocuments              tools;
         const std::filesystem::path file("New");
-        Access                      access {file, tools, {}, {}};
+        Access                      access {file, tools, {}, {}, result};
         auto                        defaults = Fields(Get(kind).Create(access, J::object()));
         if (kind == Kind::Volume)
         {

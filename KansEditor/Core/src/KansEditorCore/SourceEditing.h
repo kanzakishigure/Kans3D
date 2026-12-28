@@ -13,6 +13,7 @@ namespace Kans::SourceEditing
         AssetDocuments&                                                Tools;
         std::function<AssetID(const std::string&, const std::string&)> Resolve;
         std::function<std::string(AssetID, const std::string&)>        Source;
+        J&                                                             Result;
     };
     struct Codec
     {

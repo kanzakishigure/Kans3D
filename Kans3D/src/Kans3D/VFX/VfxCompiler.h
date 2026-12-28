@@ -19,6 +19,8 @@ namespace Kans::Vfx
         // scope inside it ("<use>/<input>" for a dynamic input of that input). Empty when unknown.
         std::string          Emitter, Container, Use, Scope;
         std::optional<Stage> StageKind;
+        // A standalone module can require this value from an earlier stack entry.
+        std::optional<Parameter> UnsetParticle;
     };
     struct Instruction
     {

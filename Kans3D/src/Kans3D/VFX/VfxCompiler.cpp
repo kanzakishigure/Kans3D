@@ -569,6 +569,8 @@ namespace Kans::Vfx
                 if (k == Known.end() || !k->second.Default)
                 {
                     Error(asset, node, pin, "Read of unset parameter: " + name);
+                    if (name.rfind("Particles.", 0) == 0 && name.size() > 10 && CanWrite(name))
+                        Errors.back().UnsetParticle = Parameter {name, type, {}, {}};
                     return Constant(Value::Vector({}, type));
                 }
                 if (k->second.Kind != type)
@@ -706,6 +708,12 @@ namespace Kans::Vfx
                 for (const auto& n : m.Nodes)
                     if (n.Op == "Set")
                     {
+                        // Disconnected expressions are checked in every stage. A module's private
+                        // emitter scratch still needs its declaration when its writer is inactive.
+                        const bool scratch = n.Parameter.rfind("Emitter.", 0) == 0 &&
+                                             n.Parameter.find("$Usage") != std::string::npos;
+                        if (!scratch && !(n.Stages & (1u << uint32_t(Out.StageKind))))
+                            continue;
                         auto name = Scoped(n.Parameter, scope);
                         auto k    = Known.find(name);
                         if (k == Known.end())
@@ -1490,9 +1498,9 @@ namespace Kans::Vfx
                                                  std::map<std::string, Parameter>               known,
                                                  const std::map<std::string, InterfaceBinding>* grids = nullptr)
         {
-            std::set<AssetID>                                                              visited;
-            std::function<void(AssetID, std::string, const std::map<std::string, Input>&)> scan =
-                [&](AssetID id, std::string scope, const std::map<std::string, Input>& inputs) {
+            std::set<AssetID>                                                                     visited;
+            std::function<void(Stage, AssetID, std::string, const std::map<std::string, Input>&)> scan =
+                [&](Stage stage, AssetID id, std::string scope, const std::map<std::string, Input>& inputs) {
                     if (!visited.insert(id).second)
                         return;
                     try
@@ -1501,6 +1509,8 @@ namespace Kans::Vfx
                         SpecializeGridModule(m, inputs, grids);
                         for (const auto& n : m.Nodes)
                         {
+                            if (!(n.Stages & (1u << uint32_t(stage))))
+                                continue;
                             if (n.Op == "Set")
                             {
                                 auto name = n.Parameter;
@@ -1513,7 +1523,7 @@ namespace Kans::Vfx
                                     known[name].Default = Value::Vector({}, known[name].Kind);
                             }
                             if (n.Op == "Call")
-                                scan(n.Function, scope + "/" + n.Guid, {});
+                                scan(stage, n.Function, scope + "/" + n.Guid, {});
                         }
                     }
                     catch (const std::exception&)
@@ -1523,7 +1533,7 @@ namespace Kans::Vfx
             for (const auto& [s, stack] : stages)
                 for (const auto& use : stack)
                     if (use.Enabled)
-                        scan(use.Script, use.Guid, use.Inputs);
+                        scan(s, use.Script, use.Guid, use.Inputs);
             return known;
         }
         Program StageProgram(Stage                                          stage,
@@ -2492,7 +2502,16 @@ namespace Kans::Vfx
     {
         std::string s;
         for (const auto& e : errors)
-            s += e.Asset.ToString() + " node=" + e.Node + " pin=" + e.Pin + ": " + e.Message + "\n";
+        {
+            s += e.Asset.ToString();
+            if (!e.Emitter.empty())
+                s += " emitter=" + e.Emitter;
+            if (!e.Container.empty())
+                s += " container=" + e.Container;
+            if (!e.Use.empty())
+                s += " use=" + e.Use;
+            s += " node=" + e.Node + " pin=" + e.Pin + ": " + e.Message + "\n";
+        }
         return s;
     }
     glm::vec3 CurlSeedOffset(uint32_t seed, uint32_t emitter)

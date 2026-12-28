@@ -163,11 +163,15 @@ namespace Kans::SourceEditing
                 if (model.contains("ResultNode") && model.at("ResultNode") != "")
                     resolveNode(model.at("ResultNode"));
                 const auto module = Vfx::DecodeModule(YAML::Load(model.dump()));
-                const auto errors = VfxModuleEditing::TestCompile(
+                const auto diagnostics = VfxModuleEditing::TestCompile(
                     module, [&](AssetID id) { return Vfx::DecodeModule(YAML::Load(access.Source(id, "VfxModule"))); });
-                for (const auto& issue : errors)
+                for (const auto& issue : diagnostics)
+                {
                     if (!issue.Warning)
                         throw std::invalid_argument(issue.Node + " " + issue.Pin + " " + issue.Message);
+                    access.Result["notes"].push_back(
+                        {{"node", issue.Node}, {"pin", issue.Pin}, {"message", issue.Message}});
+                }
                 std::set<std::pair<std::string, std::string>> used;
                 for (const auto& link : module.Links)
                 {

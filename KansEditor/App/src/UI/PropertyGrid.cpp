@@ -598,7 +598,13 @@ namespace Kans::PropertyGrid
 
     // ---------------------------------------------------------------------- grids
 
-    bool Begin(const char* id, float labelWidth)
+    void ResetLabelWidth()
+    {
+        g.LabelFraction = 0.38f;
+        g.Dragged       = false;
+    }
+
+    bool Begin(const char* id, float labelWidth, float minimumValueWidth)
     {
         UpdateFrame();
         ImGui::PushID(id);
@@ -614,6 +620,8 @@ namespace Kans::PropertyGrid
             g.LabelWidth = std::clamp(g.LabelFraction * g.GridWidth, Px(48.0f), g.GridWidth * 0.7f);
         else
             g.LabelWidth = std::clamp(g.LabelFraction * g.GridWidth, Px(80.0f), Px(160.0f));
+        if (minimumValueWidth > 0)
+            g.LabelWidth = std::min(g.LabelWidth, std::max(0.f, g.GridWidth - minimumValueWidth));
         g.LastRowShown = true;
         return true;
     }
@@ -943,24 +951,26 @@ namespace Kans::PropertyGrid
         return changed;
     }
 
-    bool Vec3(const char* label, glm::vec3& value, float reset, float speed, bool* linked)
+    bool Vec3(const char* label, glm::vec3& value, float reset, float speed, bool* linked, int buttonSlots)
     {
-        return Vec3(label, value, glm::vec3(reset), speed, linked);
+        return Vec3(label, value, glm::vec3(reset), speed, linked, buttonSlots);
     }
 
-    bool Vec3(const char* label, glm::vec3& value, const glm::vec3& reset, float speed, bool* linked)
+    bool Vec3(const char* label, glm::vec3& value, const glm::vec3& reset, float speed, bool* linked, int buttonSlots)
     {
         const bool modified = value != reset;
         if (!Row(label, nullptr, modified))
             return false;
         ImGui::PushID(label);
-        const ImU32 axisColors[3] = {IM_COL32(222, 82, 74, 255), IM_COL32(104, 186, 92, 255), IM_COL32(72, 132, 232, 255)};
+        const ImU32 axisColors[3] = {
+            IM_COL32(222, 82, 74, 255), IM_COL32(104, 186, 92, 255), IM_COL32(72, 132, 232, 255)};
         const float height  = ImGui::GetFrameHeight();
-        const float spacing       = std::min(Px(4.f), ImGui::GetContentRegionAvail().x * .025f);
+        const float spacing = std::min(Px(4.f), ImGui::GetContentRegionAvail().x * .025f);
         const float link    = linked ? height + spacing : 0.0f;
-        const float avail   = ImGui::GetContentRegionAvail().x - ResetReserve(modified) - link;
-        const float field         = std::max(1.f, (avail - 2.f * spacing) / 3.f);
-        const bool  compact       = field < ImGui::CalcTextSize("0.000").x + 2 * ImGui::GetStyle().FramePadding.x;
+        const float buttons = std::max(ResetReserve(modified) + link, buttonSlots * ResetReserve(true));
+        const float avail   = ImGui::GetContentRegionAvail().x - buttons;
+        const float field   = std::max(1.f, (avail - 2.f * spacing) / 3.f);
+        const bool  compact = field < ImGui::CalcTextSize("0.000").x + 2 * ImGui::GetStyle().FramePadding.x;
         bool        changed = false;
         for (int axis = 0; axis < 3; ++axis)
         {
@@ -968,8 +978,8 @@ namespace Kans::PropertyGrid
                 ImGui::SameLine(0.0f, spacing);
             ImGui::PushID(axis);
             ImGui::SetNextItemWidth(field);
-            const float before = value[axis];
-            float display = std::abs(before) < .0005f ? 0.f : before;
+            const float before  = value[axis];
+            float       display = std::abs(before) < .0005f ? 0.f : before;
             // Trim trailing zeros at rest without changing the precision used by a drag.
             const bool shortValue = compact && ImGui::GetActiveID() != ImGui::GetID("##axis");
             if (ImGui::DragFloat("##axis", &display, speed, 0.0f, 0.0f, shortValue ? "%.7g" : "%.3f"))
@@ -980,6 +990,8 @@ namespace Kans::PropertyGrid
                     KeepRatio(value, axis, before);
             }
             // Axis colour as a thin bar at the field's left edge.
+            if (g.Recording)
+                g.Recorded.back().AxisWidths[axis] = ImGui::GetItemRectSize().x;
             const ImVec2 min = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
             ImGui::GetWindowDrawList()->AddRectFilled({min.x, min.y + Px(3.0f)}, {min.x + Px(2.0f), max.y - Px(3.0f)},
                                                       axisColors[axis], Px(1.0f));

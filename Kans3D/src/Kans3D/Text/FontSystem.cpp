@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "FontSystem.h"
+#include <mutex>
 #include <set>
 #include <thread>
 #include "Kans3D/Asset/Storage/ProductFiles.h"
@@ -48,24 +49,64 @@ namespace Kans
             return "SC";
         return "TC";
     }
-    static std::variant<std::vector<std::byte>, AssetError> ReadFontFile(const std::filesystem::path& file)
+    using FontBytes = std::shared_ptr<const std::vector<std::byte>>;
+
+    static std::variant<FontBytes, AssetError> ReadFontFile(const std::filesystem::path& file)
     {
-#ifdef _WIN32
-        if (auto game = GamePackage::Active())
+        struct Entry
         {
-            try
-            {
-                return game->Reader.Read(
-                    "Engine/Fonts/" + file.lexically_relative(KansFileSystem::GetFontsFolder()).generic_u8string(),
-                    PackageKind::Font);
-            }
-            catch (const std::exception& error)
-            {
-                return AssetError {AssetErrorCode::InvalidData, error.what()};
-            }
-        }
+            std::filesystem::path                       File;
+            std::weak_ptr<const void>                   Package;
+            std::weak_ptr<const std::vector<std::byte>> Bytes;
+        };
+        static std::mutex         mutex;
+        static std::vector<Entry> cache;
+        std::weak_ptr<const void> package;
+#ifdef _WIN32
+        const auto game = GamePackage::Active();
+        package         = game;
 #endif
-        return ReadProductFile(file, 128 * 1024 * 1024);
+        std::error_code error;
+        const auto      path = std::filesystem::absolute(file, error);
+        // Keep the lock through the cold read so simultaneous layouts only load each file once.
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto it = cache.begin(); it != cache.end();)
+        {
+            if (auto bytes = it->Bytes.lock())
+            {
+                if (!error && it->File == path && !package.owner_before(it->Package) &&
+                    !it->Package.owner_before(package))
+                    return bytes;
+                ++it;
+            }
+            else
+                it = cache.erase(it);
+        }
+        auto read = [&]() -> std::variant<std::vector<std::byte>, AssetError> {
+#ifdef _WIN32
+            if (game)
+            {
+                try
+                {
+                    return game->Reader.Read(
+                        "Engine/Fonts/" + file.lexically_relative(KansFileSystem::GetFontsFolder()).generic_u8string(),
+                        PackageKind::Font);
+                }
+                catch (const std::exception& exception)
+                {
+                    return AssetError {AssetErrorCode::InvalidData, exception.what()};
+                }
+            }
+#endif
+            return ReadProductFile(file, 128 * 1024 * 1024);
+        };
+        auto result = read();
+        if (auto* failure = std::get_if<AssetError>(&result))
+            return *failure;
+        auto bytes = std::make_shared<const std::vector<std::byte>>(std::get<std::vector<std::byte>>(std::move(result)));
+        if (!error)
+            cache.push_back({path, package, bytes});
+        return bytes;
     }
     Ref<const FontAsset> FontSystem::Load(const std::filesystem::path& file, uint32_t face)
     {
@@ -79,8 +120,7 @@ namespace Kans
         FontSettings s;
         s.Face    = face;
         s.Preload = "none";
-        auto data = ReadFontData(
-            std::make_shared<const std::vector<std::byte>>(std::get<std::vector<std::byte>>(std::move(bytes))), s);
+        auto data = ReadFontData(std::get<FontBytes>(bytes), s);
         if (!std::holds_alternative<FontData>(data))
             return {};
         auto font = CreateRef<FontAsset>(std::get<FontData>(std::move(data)));
@@ -103,10 +143,9 @@ namespace Kans
         if (!m_CJKBytes)
         {
             auto read = ReadFontFile(m_Folder / "NotoSansCJK/NotoSansCJK-Regular.ttc");
-            if (!std::holds_alternative<std::vector<std::byte>>(read))
+            if (!std::holds_alternative<FontBytes>(read))
                 return {};
-            m_CJKBytes =
-                std::make_shared<const std::vector<std::byte>>(std::get<std::vector<std::byte>>(std::move(read)));
+            m_CJKBytes = std::get<FontBytes>(std::move(read));
         }
         auto*    blob     = hb_blob_create(reinterpret_cast<const char*>(m_CJKBytes->data()),
                                            unsigned(m_CJKBytes->size()),

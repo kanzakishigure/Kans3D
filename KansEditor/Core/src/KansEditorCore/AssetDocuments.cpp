@@ -657,7 +657,8 @@ namespace Kans
                                 if (const auto* doc = context.Lookup(file); doc && !doc->Current.empty())
                                     return doc->Current;
                                 return ReadSource(file);
-                            }};
+                            },
+                            result};
                         return SourceEditing::Apply(Kind, access, op, args, current, result);
                     }};
         }

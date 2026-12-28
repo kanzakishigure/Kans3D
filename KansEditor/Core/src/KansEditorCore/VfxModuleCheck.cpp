@@ -64,16 +64,23 @@ namespace Kans::VfxModuleEditing
         Module module = source;
         if (!module.Identity.IsValid())
             module.Identity = AssetID(SourceAssetID::FromString("7e57000000000001"), 1);
-        // The first allowed stage; event handler modules are tested in ParticleUpdate.
-        int stage = -1;
-        for (int s : {0, 1, 2, 3, 4, 5, 7})
-            if (module.AllowedStages & (1u << s))
+        // A broadly usable module may still need a particle stack to supply its inputs.
+        uint32_t particleReads = 0;
+        for (const auto& node : module.Nodes)
+            if (node.Op == "Get" && node.Parameter.rfind("Particles.", 0) == 0)
+                particleReads |= node.Stages;
+        const uint32_t particleStages =
+            particleReads & module.AllowedStages &
+            ((1u << uint32_t(Stage::ParticleSpawn)) | (1u << uint32_t(Stage::ParticleUpdate)) |
+             (1u << uint32_t(Stage::SimulationStage)) | (1u << uint32_t(Stage::EventHandler)));
+        const auto candidates = particleStages ? particleStages : module.AllowedStages;
+        int        stage      = int(Stage::ParticleUpdate);
+        for (int s = 0; s <= int(Stage::SimulationStage); ++s)
+            if (candidates & (1u << s))
             {
                 stage = s;
                 break;
             }
-        if (stage < 0)
-            stage = int(Stage::ParticleUpdate);
         bool gpu = false, gridIteration = false;
         for (const auto& n : module.Nodes)
         {
@@ -276,6 +283,18 @@ namespace Kans::VfxModuleEditing
         System system;
         if (stage <= int(Stage::SystemUpdate))
             system.Stages[Stage(stage)] = {use};
+        else if (stage == int(Stage::EventHandler))
+        {
+            if (module.EventLayouts.empty())
+                module.EventLayouts.push_back({"Test", {}});
+            EventHandler handler;
+            handler.Guid          = "module-test-handler";
+            handler.SourceEmitter = "module-test-source";
+            handler.Channel       = "Test";
+            handler.Mode          = EventMode::EveryParticle;
+            handler.Modules       = {use};
+            emitter.Handlers.push_back(handler);
+        }
         else if (stage == int(Stage::SimulationStage))
         {
             SimulationStage s;
@@ -298,7 +317,7 @@ namespace Kans::VfxModuleEditing
         handle.Name   = emitter.Name;
         handle.Inline = emitter;
         system.Emitters.push_back(handle);
-        if (reader)
+        if (reader || !emitter.Handlers.empty())
         {
             // Particle readers need another emitter to read.
             EmitterHandle other;
@@ -308,6 +327,12 @@ namespace Kans::VfxModuleEditing
             other.Inline->Name                          = "Source";
             other.Inline->Target                        = emitter.Target;
             other.Inline->Stages[Stage::ParticleUpdate] = {};
+            if (!emitter.Handlers.empty())
+            {
+                // Disabled generators declare their payload without executing in the source stack.
+                other.Inline->Channels = {{"Test", module.EventLayouts.front().Name}};
+                other.Inline->Stages[Stage::ParticleUpdate] = {{"layout", module.Identity, false}};
+            }
             system.Emitters.push_back(other);
         }
 
@@ -331,15 +356,34 @@ namespace Kans::VfxModuleEditing
         std::vector<Diagnostic> r;
         try
         {
-            auto result = Compile(
-                system,
-                [](AssetID id) -> Emitter { throw std::invalid_argument("Missing emitter " + id.ToString()); },
-                modules);
+            const auto compile = [&] {
+                return Compile(
+                    system,
+                    [](AssetID id) -> Emitter { throw std::invalid_argument("Missing emitter " + id.ToString()); },
+                    modules);
+            };
+            auto result = compile();
+            // Bind each missing attribute once and check the graph again with real parameter reads.
+            auto& attributes = system.Emitters.front().Inline->Attributes;
             for (const auto& e : result.Errors)
             {
-                const bool own = e.Asset == module.Identity;
-                r.push_back({own ? e.Node : std::string(), e.Pin, e.Message, false});
+                if (!e.UnsetParticle)
+                    continue;
+                auto input = *e.UnsetParticle;
+                if (std::any_of(
+                        attributes.begin(), attributes.end(), [&](const Parameter& p) { return p.Name == input.Name; }))
+                    continue;
+                input.Default = DefaultPinValue(input.Kind);
+                attributes.push_back(input);
+                r.push_back({FindNode(module, e.Node) ? e.Node : std::string(),
+                             e.Pin,
+                             input.Name + " must be set by an earlier module",
+                             true});
             }
+            if (!attributes.empty())
+                result = compile();
+            for (const auto& e : result.Errors)
+                r.push_back({FindNode(module, e.Node) ? e.Node : std::string(), e.Pin, e.Message, false});
         }
         catch (const std::exception& e)
         {

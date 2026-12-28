@@ -24,6 +24,7 @@
 #include "UI/BloomSettingsWidget.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
+#include "Kans3D/ImGui/EditorTheme.h"
 #include "ScriptList.h"
 #include "UI/ShadowSettingsWidget.h"
 
@@ -31,22 +32,26 @@ namespace Kans::ComponentEditors
 {
     void DrawTransform(Entity entity, ComponentUI&)
     {
-        if (!PropertyGrid::Begin("##Transform"))
+        const int buttons = entity.GetComponent<TransformComponent>().Scale == glm::vec3(1.0f) ? 1 : 2;
+        // Leave room for three single digits and the scale controls on narrow, high-DPI cards.
+        const float controls = buttons * (ImGui::GetFrameHeight() + EditorTheme::Px(4)) +
+                               3 * ImGui::CalcTextSize("0").x + EditorTheme::Px(18);
+        if (!PropertyGrid::Begin("##Transform", 0.f, controls))
             return;
         // Uniform scaling stays on for the session, for every entity.
         static bool linkedScale = false;
         // Edits go through PatchComponent so the render world sees them; it only
         // notifies on an actual change.
-        entity.PatchComponent<TransformComponent>([](TransformComponent& c) {
+        entity.PatchComponent<TransformComponent>([buttons](TransformComponent& c) {
             const char* names[]  = {"Movable", "Static"};
             int         mobility = int(c.RenderMobility);
             if (PropertyGrid::Combo("Mobility", names, 2, mobility))
                 c.RenderMobility = Mobility(mobility);
-            PropertyGrid::Vec3("Position", c.Position);
+            PropertyGrid::Vec3("Position", c.Position, 0.0f, 0.1f, nullptr, buttons);
             glm::vec3 rotation = glm::degrees(c.Rotation);
-            if (PropertyGrid::Vec3("Rotation", rotation, 0.0f, 0.5f))
+            if (PropertyGrid::Vec3("Rotation", rotation, 0.0f, 0.5f, nullptr, buttons))
                 c.Rotation = glm::radians(rotation);
-            PropertyGrid::Vec3("Scale", c.Scale, 1.0f, 0.01f, &linkedScale);
+            PropertyGrid::Vec3("Scale", c.Scale, 1.0f, 0.01f, &linkedScale, buttons);
         });
         if (entity.HasComponent<PrefabInstanceComponent>())
         {

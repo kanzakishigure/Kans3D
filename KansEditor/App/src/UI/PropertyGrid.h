@@ -58,7 +58,9 @@ namespace Kans::PropertyGrid
     bool LastGroupHeading(ImVec2& min, ImVec2& max);
 
     // ---- Grids (rows outside a group) ----
-    bool Begin(const char* id, float labelWidth = 0.0f); // 0: the shared label column.
+    // A zero label width follows the shared divider. Reserve value space in screen pixels.
+    bool Begin(const char* id, float labelWidth = 0.0f, float minimumValueWidth = 0.0f);
+    void ResetLabelWidth();
     void End();
     // Free-form content inside a grid or group: no label column and no column edge over it.
     void BeginFree();
@@ -83,8 +85,19 @@ namespace Kans::PropertyGrid
     bool Combo(const char* label, const char* const items[], int count, int& index, const int* reset = nullptr);
     // Equal-width X/Y/Z fields; `reset` is every axis's default. With `linked`, a
     // toggle keeps the axes' ratios when one changes (uniform scale).
-    bool Vec3(const char* label, glm::vec3& value, float reset = 0.0f, float speed = 0.1f, bool* linked = nullptr);
-    bool Vec3(const char* label, glm::vec3& value, const glm::vec3& reset, float speed = 0.1f, bool* linked = nullptr);
+    // Reserve the same number of trailing buttons for aligned vector rows.
+    bool Vec3(const char* label,
+              glm::vec3&  value,
+              float       reset       = 0.0f,
+              float       speed       = 0.1f,
+              bool*       linked      = nullptr,
+              int         buttonSlots = 0);
+    bool Vec3(const char*      label,
+              glm::vec3&       value,
+              const glm::vec3& reset,
+              float            speed       = 0.1f,
+              bool*            linked      = nullptr,
+              int              buttonSlots = 0);
     // Uniform scale: after `axis` changed from `before`, the other axes keep their ratio to it
     // (or take its value when it was zero).
     void KeepRatio(glm::vec3& value, int axis, float before);
@@ -97,6 +110,7 @@ namespace Kans::PropertyGrid
         int         Depth = 0;     // Groups open around it (a heading counts its own group).
         ImVec2      Min, Max;      // The heading band, or the row (label column to value end, one line).
         float       ValueX = 0.0f; // Rows: where the value cell starts.
+        float       AxisWidths[3] {};
     };
     void                 StartRecording();
     std::vector<LaidOut> StopRecording();
