@@ -436,6 +436,8 @@ namespace Kans
             {
                 found->second.State = AssetLoadState::Failed;
                 found->second.Error = std::move(*error);
+                if (found->second.Type == AssetType::Model || found->second.Type == AssetType::StaticMesh)
+                    NotifyChange(id);
             }
             else
             {

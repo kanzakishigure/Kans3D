@@ -1280,14 +1280,14 @@ namespace Kans
             Require(cursor == bytes, "Invalid packed editable length");
             return words;
         }
-        YAML::Node EncodeEditable(const EditableMeshComponent& c)
+        YAML::Node EncodeEditable(const EditableMeshComponent& c, bool referencesOnly)
         {
             auto error = c.Mesh.Validate();
             if (!error.empty())
                 throw std::runtime_error(error);
             Require(c.Materials.size() <= 65536, "Too many editable mesh materials");
             YAML::Node            node;
-            if (!GeneratedGeometry(c))
+            if (!referencesOnly && !GeneratedGeometry(c))
             {
                 std::vector<uint32_t> positions, sizes, indices;
                 positions.reserve(c.Mesh.Positions.size() * 3);
@@ -2554,7 +2554,7 @@ namespace Kans
                         camera.GetProjectionType() == SceneCamera::ProjectionType::Orthographic,
                     "Invalid CameraComponent.ProjectionType");
         }
-        YAML::Node EncodeEntity(Entity entity, Ref<Scene>& scratch, bool clipboard = false)
+        YAML::Node EncodeEntity(Entity entity, Ref<Scene>& scratch, bool clipboard = false, bool referencesOnly = false)
         {
             Require(entity.HasComponent<TagComponent>() && entity.HasComponent<TransformComponent>(),
                     "Incomplete Scene entity");
@@ -2737,7 +2737,8 @@ namespace Kans
             Require(!(entity.HasComponent<MeshComponent>() && entity.HasComponent<EditableMeshComponent>()),
                     "Mesh components are mutually exclusive");
             if (entity.HasComponent<EditableMeshComponent>())
-                node["EditableMeshComponent"] = EncodeEditable(entity.GetComponent<EditableMeshComponent>());
+                node["EditableMeshComponent"] =
+                    EncodeEditable(entity.GetComponent<EditableMeshComponent>(), referencesOnly);
             if (entity.HasComponent<UIScreenComponent>())
                 node["UIScreenComponent"] = EncodeUIScreen(entity.GetComponent<UIScreenComponent>());
             if (entity.HasComponent<UIWorldComponent>())
@@ -2923,7 +2924,8 @@ namespace Kans
         return EncodeEntity(entity, scratch);
     }
 
-    YAML::Node SceneSerializer::SerializeNode(const Scene& scene, bool includeGenerated, bool settingsOnly)
+    YAML::Node
+    SceneSerializer::SerializeNode(const Scene& scene, bool includeGenerated, bool settingsOnly, bool referencesOnly)
     {
         auto& registry = scene.m_Registry;
         auto  name     = scene.GetName();
@@ -3014,8 +3016,10 @@ namespace Kans
             if (!includeGenerated && entity.HasComponent<PrefabOwnedComponent>())
                 return;
             auto id = uint64_t(entity.GetComponent<IDComponent>().ID);
-            Require(id && entities.emplace(id, entity).second && entities.size() <= 65536,
+            Require(id && entities.emplace(id, entity).second && (referencesOnly || entities.size() <= 65536),
                     "Invalid/duplicate Scene identity");
+            if (referencesOnly)
+                return;
             auto textBytes = entity.GetComponent<TagComponent>().Tag.size();
             if (entity.HasComponent<TextComponent>())
                 textBytes += entity.GetComponent<TextComponent>().Text.size() +
@@ -3034,7 +3038,7 @@ namespace Kans
         std::function<void(Entity)> write   = [&](Entity entity) {
             if (includeGenerated || !entity.HasComponent<PrefabOwnedComponent>())
             {
-                auto row = EncodeEntity(entity, scratch);
+                auto row = EncodeEntity(entity, scratch, false, referencesOnly);
                 if (!includeGenerated && entity.HasComponent<PrefabInstanceComponent>() &&
                     entity.GetComponent<PrefabInstanceComponent>().Authored)
                     row.reset(PrefabPlacement(row));

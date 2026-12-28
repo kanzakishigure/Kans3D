@@ -23,7 +23,8 @@ namespace Kans
         // Read-only in-memory form of the persistence encoder. Generated prefab entities
         // can be included for runtime asset discovery, without updating/expanding prefabs.
         static YAML::Node SerializeNode(const Scene& scene, bool includeGenerated = false);
-        static YAML::Node SerializeNode(const Scene& scene, bool includeGenerated, bool settingsOnly);
+        static YAML::Node
+        SerializeNode(const Scene& scene, bool includeGenerated, bool settingsOnly, bool referencesOnly = false);
         static YAML::Node SerializeRow(Entity entity);
 
         void Serialize(const std::filesystem::path& path);

@@ -7,6 +7,7 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Entity.h"
+#include "PrefabReferences.h"
 #include "SceneAssetReferences.h"
 #include "SceneSerializer.h"
 
@@ -158,61 +159,61 @@ namespace Kans
                               parent.GetUUID() == (link.Ancestors.empty() ? link.Instance : link.Ancestors.front()),
                           "Invalid nested prefab attachment");
                 }
-                VisitEntityReferences(
-                    object,
-                    [&](uint64_t target) {
-                        if (target && !depths.count(target) && !data.Targets.count(target))
+                auto resolve = [&](uint64_t target) {
+                    if (target && !depths.count(target) && !data.Targets.count(target))
+                    {
+                        auto outside = original ? original->GetEntityByUUID(target) : Entity {};
+                        if (outside && outside.HasComponent<PrefabOwnedComponent>())
                         {
-                            auto outside = original ? original->GetEntityByUUID(target) : Entity {};
-                            if (outside && outside.HasComponent<PrefabOwnedComponent>())
+                            std::vector<std::string> path;
+                            Entity                   part = outside;
+                            while (part && part.HasComponent<PrefabOwnedComponent>())
                             {
-                                std::vector<std::string> path;
-                                Entity                   part = outside;
-                                while (part && part.HasComponent<PrefabOwnedComponent>())
-                                {
-                                    const auto& owned = part.GetComponent<PrefabOwnedComponent>();
-                                    path.push_back(owned.NodeKey);
-                                    part = original->GetEntityByUUID(owned.Instance);
-                                }
-                                if (part && depths.count(part.GetUUID()) && part.GetUUID() != data.Root)
-                                {
-                                    path.push_back("p" + std::to_string(uint64_t(part.GetUUID())));
-                                    std::reverse(path.begin(), path.end());
-                                    data.Targets.emplace(target, std::move(path));
-                                    return target;
-                                }
+                                const auto& owned = part.GetComponent<PrefabOwnedComponent>();
+                                path.push_back(owned.NodeKey);
+                                part = original->GetEntityByUUID(owned.Instance);
                             }
-                            const auto name =
-                                outside ? outside.GetComponent<TagComponent>().Tag : std::to_string(target);
-                            const auto  number = std::to_string(target);
-                            std::string field;
-                            auto locate = [&](auto&& self, const YAML::Node& value, const std::string& path) -> void {
-                                if (!field.empty())
-                                    return;
-                                if (value.IsMap())
-                                {
-                                    for (const auto& pair : value)
-                                        self(self,
-                                             pair.second,
-                                             path.empty() ? pair.first.Scalar() : path + "." + pair.first.Scalar());
-                                }
-                                else if (value.IsSequence())
-                                {
-                                    for (size_t i = 0; i < value.size(); ++i)
-                                        self(self, value[i], path + "[" + std::to_string(i) + "]");
-                                }
-                                else if (value.IsScalar() && (value.Scalar() == number ||
-                                                              (path.find(".Fields.") != std::string::npos &&
-                                                               value.Scalar().find(number) != std::string::npos)))
-                                    field = "." + path;
-                            };
-                            locate(locate, SceneSerializer::SerializeRow(object), "");
-                            throw std::runtime_error(object.GetComponent<TagComponent>().Tag + field + " refers to " +
-                                                     name + " outside the prefab");
+                            if (part && depths.count(part.GetUUID()) && part.GetUUID() != data.Root)
+                            {
+                                path.push_back("p" + std::to_string(uint64_t(part.GetUUID())));
+                                std::reverse(path.begin(), path.end());
+                                data.Targets.emplace(target, std::move(path));
+                                return target;
+                            }
                         }
-                        return target;
-                    },
-                    original != nullptr);
+                        const auto  name = outside ? outside.GetComponent<TagComponent>().Tag : std::to_string(target);
+                        const auto  number = std::to_string(target);
+                        std::string field;
+                        auto locate = [&](auto&& self, const YAML::Node& value, const std::string& path) -> void {
+                            if (!field.empty())
+                                return;
+                            if (value.IsMap())
+                            {
+                                for (const auto& pair : value)
+                                    self(self,
+                                         pair.second,
+                                         path.empty() ? pair.first.Scalar() : path + "." + pair.first.Scalar());
+                            }
+                            else if (value.IsSequence())
+                            {
+                                for (size_t i = 0; i < value.size(); ++i)
+                                    self(self, value[i], path + "[" + std::to_string(i) + "]");
+                            }
+                            else if (value.IsScalar() &&
+                                     (value.Scalar() == number || (path.find(".Fields.") != std::string::npos &&
+                                                                   value.Scalar().find(number) != std::string::npos)))
+                                field = "." + path;
+                        };
+                        locate(locate, SceneSerializer::SerializeRow(object), "");
+                        throw std::runtime_error(object.GetComponent<TagComponent>().Tag + field + " refers to " +
+                                                 name + " outside the prefab");
+                    }
+                    return target;
+                };
+                VisitEntityReferences(object, resolve, original != nullptr);
+                if (original && object.HasComponent<PrefabInstanceComponent>())
+                    RefreshPrefabFieldValues(
+                        *original, id, object.GetComponent<PrefabInstanceComponent>().Overrides, resolve);
             }
             VisitSceneReferences(
                 doc,

@@ -155,7 +155,8 @@ void UnpackInstance(Scene& scene, Entity root)
     auto inherit = [](auto&& self, PrefabChanges& changes, const PrefabChanges& defaults) -> void {
         for (const auto& [key, saved] : defaults)
         {
-            auto& current = changes[key];
+            auto& current   = changes[key];
+            current.Removed = current.Removed || saved.Removed;
             for (const auto& field : saved.Fields)
                 if (std::none_of(current.Fields.begin(), current.Fields.end(), [&](const PrefabField& value) {
                         return value.Path == field.Path;
@@ -177,8 +178,10 @@ void UnpackInstance(Scene& scene, Entity root)
             continue; // A removed child has no placement to keep.
         Require(part.HasComponent<PrefabInstanceComponent>(), "Missing nested prefab");
         if (!link.Overrides.empty())
-            part.PatchComponent<PrefabInstanceComponent>(
-                [&](auto& placementLink) { inherit(inherit, placementLink.Overrides, link.Overrides); });
+            part.PatchComponent<PrefabInstanceComponent>([&](auto& placementLink) {
+                inherit(inherit, placementLink.Overrides, link.Overrides);
+                RefreshPrefabFieldValues(scene, part.GetUUID(), placementLink.Overrides);
+            });
     }
     root.RemoveComponent<PrefabInstanceComponent>();
 }
@@ -241,6 +244,8 @@ std::string AppliedPrefabSource(Scene& scene, Entity root, const PrefabChanges& 
         const auto original = row["Entity"].as<uint64_t>();
         auto       entity   = copy.GetEntityByUUID(original);
         VisitEntityReferences(entity, localID);
+        if (entity.HasComponent<PrefabInstanceComponent>())
+            RefreshPrefabFieldValues(copy, original, entity.GetComponent<PrefabInstanceComponent>().Overrides, localID);
         auto updated = SceneSerializer::SerializeRow(entity);
         if (entity.HasComponent<CameraComponent>() && !entity.GetComponent<CameraComponent>().FixedAspectRatio)
             updated["CameraComponent"]["AspectRatio"] = row["CameraComponent"]["AspectRatio"];

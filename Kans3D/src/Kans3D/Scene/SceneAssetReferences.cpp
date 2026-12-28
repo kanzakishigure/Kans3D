@@ -42,7 +42,7 @@ namespace Kans
     std::set<AssetID> CollectSceneAssetReferences(const Scene& scene)
     {
         KANS_PROFILE_SCOPE("Collect scene asset references");
-        return CollectSceneAssetReferences(SceneSerializer::SerializeNode(scene, true));
+        return CollectSceneAssetReferences(SceneSerializer::SerializeNode(scene, true, false, true));
     }
 
     std::set<AssetID> CollectSceneAssetReferences(const YAML::Node& document)

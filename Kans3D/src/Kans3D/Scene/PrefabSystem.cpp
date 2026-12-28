@@ -12,6 +12,7 @@
 #include "Kans3D/Script/ScriptEngine.h"
 #include "AuthoredPrefab.h"
 #include "Entity.h"
+#include "PrefabReferences.h"
 #include "SceneSnapshot.h"
 
 namespace Kans
@@ -585,6 +586,14 @@ namespace Kans
                     auto status = m_PrefabAssets->Request<MeshAsset>(node.Mesh);
                     if (!status.IsReady())
                     {
+                        if (status.Error)
+                        {
+                            instance.Missing = true;
+                            if (m_PrefabAssets->HandlesDamage(status.Error))
+                                m_PendingPrefabs.erase(root);
+                            else
+                                m_PrefabLoadErrors.insert_or_assign(entt::entity(root), *status.Error);
+                        }
                         meshesReady = false;
                         continue;
                     }
@@ -599,6 +608,7 @@ namespace Kans
             }
         if (!meshesReady)
             return false;
+        instance.Missing = false;
         const bool meshChanged = meshSources.has_value();
         if (meshChanged)
             instance.MeshSources.swap(*meshSources);
@@ -616,8 +626,9 @@ namespace Kans
         {
             const auto& node   = nodes[i];
             auto        change = instance.Overrides.find(node.Key);
-            removed[i]         = (change != instance.Overrides.end() && change->second.Removed) ||
-                                 (node.Parent >= 0 && removed.at(node.Parent));
+            removed[i] = (change != instance.Overrides.end() && change->second.Removed) ||
+                         (root.HasComponent<PrefabOwnedComponent>() && InheritedPrefabRemoval(*this, root, node.Key)) ||
+                         (node.Parent >= 0 && removed.at(node.Parent));
             if (!removed[i])
             {
                 ids[i] = PrefabEntityUUID(rootID, node.Key);
@@ -1349,8 +1360,12 @@ namespace Kans
                         if (!status.IsReady())
                         {
                             TrackPrefabAssets(root);
+                            if (status.Error)
+                                instance.Missing = true;
                             if (m_PrefabAssets->HandlesDamage(status.Error))
                                 m_PendingPrefabs.erase(handle);
+                            else if (status.Error)
+                                m_PrefabLoadErrors.insert_or_assign(handle, *status.Error);
                             continue;
                         }
                         instance.Definition.reset();

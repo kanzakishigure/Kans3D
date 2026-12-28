@@ -100,7 +100,7 @@ namespace Kans
                 changes.push_back({path, YAML::Dump(current), false});
         }
 
-        bool WriteField(YAML::Node row, const PrefabField& field)
+        bool WriteField(YAML::Node row, const PrefabField& field, const std::vector<PrefabField>& edits)
         {
             for (size_t i = 0; i + 1 < field.Path.size(); ++i)
             {
@@ -111,6 +111,14 @@ namespace Kans
             const auto& key = field.Path.back();
             if (!row.IsMap() || (!field.Added && !std::as_const(row)[key]))
                 return false;
+            // The imported matrix describes the original transform only.
+            if (field.Path.size() == 2 && field.Path.front() == "TransformComponent" &&
+                (key == "Position" || key == "Rotation" || key == "Scale") &&
+                std::none_of(edits.begin(), edits.end(), [](const PrefabField& edit) {
+                    return edit.Path.size() == 2 && edit.Path.front() == "TransformComponent" &&
+                           edit.Path.back() == "Matrix";
+                }))
+                row.remove("Matrix");
             if (field.Value.empty())
                 row.remove(key);
             else
@@ -176,9 +184,32 @@ namespace Kans
             ApplyPlugins(row, target);
         }
 
+        void ResolveReferences(const AuthoredPrefabData& data, Entity target, UUID owner, bool enclosing)
+        {
+            VisitEntityReferences(target, [&](uint64_t local) -> uint64_t {
+                if (!local || local == data.Root)
+                    return local ? uint64_t(owner) : 0;
+                if (auto alias = data.Targets.find(local); alias != data.Targets.end())
+                {
+                    UUID current = owner;
+                    for (const auto& key : alias->second)
+                        current = Scene::PrefabEntityUUID(current, key);
+                    return current;
+                }
+                if (!data.Defaults->GetEntityByUUID(local))
+                {
+                    // Enclosing edits share the row with already resolved inner references.
+                    if (enclosing)
+                        return local;
+                    throw std::runtime_error(target.GetComponent<TagComponent>().Tag + " refers outside the prefab");
+                }
+                return Scene::PrefabEntityUUID(owner, "p" + std::to_string(local));
+            });
+        }
+
         // Each enclosing placement stores changes relative to the layer inside it.
         // Walk from the closest placement towards the scene, keeping the numbered path.
-        void ApplyEnclosingFields(Scene& scene, Entity root, const std::string& key, Entity target)
+        bool ApplyEnclosingFields(Scene& scene, Entity root, const std::string& key, Entity target)
         {
             std::vector<std::string> path {key};
             while (root.HasComponent<PrefabOwnedComponent>())
@@ -198,12 +229,15 @@ namespace Kans
                         auto found = changes->find(*it);
                         if (found == changes->end())
                             break;
-                        if (it + 1 == path.rend() && !found->second.Fields.empty())
+                        if (it + 1 == path.rend() && found->second.Removed)
+                            return true;
+                        if (target && it + 1 == path.rend() && !found->second.Fields.empty())
                         {
                             auto values = Fields(target);
                             for (const auto& edit : found->second.Fields)
-                                WriteField(values, edit);
+                                WriteField(values, edit, found->second.Fields);
                             DecodeFields(values, target);
+                            ResolveReferences(data, target, outer.GetUUID(), true);
                         }
                         changes = &found->second.Nested;
                     }
@@ -211,6 +245,7 @@ namespace Kans
                 path.push_back(owned.NodeKey);
                 root = outer;
             }
+            return false;
         }
 
         void SetDefaults(const AuthoredPrefabData& data, size_t index, Entity target, UUID owner)
@@ -230,33 +265,37 @@ namespace Kans
             }
             const YAML::Node row = (*data.Document)["Entities"][index];
             ApplyPlugins(row, target);
-            VisitEntityReferences(target, [&](uint64_t local) -> uint64_t {
-                if (!local || local == data.Root)
-                    return local ? uint64_t(owner) : 0;
-                if (auto alias = data.Targets.find(local); alias != data.Targets.end())
-                {
-                    UUID current = owner;
-                    for (const auto& key : alias->second)
-                        current = Scene::PrefabEntityUUID(current, key);
-                    return current;
-                }
-                if (!data.Defaults->GetEntityByUUID(local))
-                    throw std::runtime_error(target.GetComponent<TagComponent>().Tag + " refers outside the prefab");
-                return Scene::PrefabEntityUUID(owner, "p" + std::to_string(local));
-            });
+            ResolveReferences(data, target, owner, false);
         }
     } // namespace
 
+    bool InheritedPrefabRemoval(Scene& scene, Entity root, const std::string& key)
+    {
+        return ApplyEnclosingFields(scene, root, key, {});
+    }
+
     // The clipboard carries both live components and sparse changes. Read the
     // changed leaves back after the component codecs have remapped references.
-    void RefreshPrefabFieldValues(Scene& scene, UUID owner, std::map<std::string, PrefabNodeOverride>& overrides)
+    void RefreshPrefabFieldValues(const Scene&                               scene,
+                                  UUID                                       owner,
+                                  std::map<std::string, PrefabNodeOverride>& overrides,
+                                  const std::function<uint64_t(uint64_t)>&   remap)
     {
         for (auto& [key, change] : overrides)
         {
             const auto id = key == "@" ? owner : Scene::PrefabEntityUUID(owner, key);
             if (auto part = scene.GetEntityByUUID(id); part && !change.Fields.empty())
             {
-                const auto row = Fields(part);
+                auto row = Fields(part);
+                if (remap)
+                {
+                    // Decode a copy so component codecs can translate references without changing the live part.
+                    Scene scratch;
+                    auto  copy = scratch.CreateEntity("Part");
+                    DecodeFields(row, copy);
+                    VisitEntityReferences(copy, remap);
+                    row.reset(Fields(copy));
+                }
                 for (auto& field : change.Fields)
                 {
                     if (field.Value.empty())
@@ -275,7 +314,7 @@ namespace Kans
                         field.Value = YAML::Dump(value);
                 }
             }
-            RefreshPrefabFieldValues(scene, id, change.Nested);
+            RefreshPrefabFieldValues(scene, id, change.Nested, remap);
         }
     }
 
@@ -322,8 +361,15 @@ namespace Kans
         auto        current = Fields(part);
         const auto& base    = state.Rows->Base;
         if (root == part)
+        {
             for (auto name : {"Position", "Rotation"})
                 current["TransformComponent"][name] = YAML::Clone(base["TransformComponent"][name]);
+            current["TransformComponent"].remove("Matrix");
+        }
+        const auto& transform = part.GetComponent<TransformComponent>();
+        if (root == part || !transform.ImportedMatrix || transform.GetTransform() != *transform.ImportedMatrix)
+            if (const auto matrix = base["TransformComponent"]["Matrix"])
+                current["TransformComponent"]["Matrix"] = YAML::Clone(matrix);
         if (root != part && part.HasComponent<PrefabInstanceComponent>() &&
             part.GetComponent<PrefabInstanceComponent>().Authored)
         {
@@ -360,7 +406,8 @@ namespace Kans
             {
                 const std::string key    = index ? nodes[index - 1].Key : "@";
                 auto              target = index ? GetEntityByUUID(PrefabEntityUUID(root.GetUUID(), key)) : root;
-                if (!target)
+                if (!target || (index && (!target.HasComponent<PrefabOwnedComponent>() ||
+                                          target.GetComponent<PrefabOwnedComponent>().Instance != root.GetUUID())))
                     continue;
                 SetDefaults(data, index, target, root.GetUUID());
                 if (root.HasComponent<PrefabOwnedComponent>())
@@ -376,7 +423,7 @@ namespace Kans
                     rows->Base  = Fields(target);
                     auto edited = YAML::Clone(rows->Base);
                     for (const auto& field : saved->second.Fields)
-                        if (!WriteField(edited, field))
+                        if (!WriteField(edited, field, saved->second.Fields))
                         {
                             rows->Lost.push_back(field);
                             const auto  previous = instance.Nodes.find(key);
@@ -397,6 +444,14 @@ namespace Kans
                     target.PatchComponent<TransformComponent>([&](auto& value) {
                         value.Position = placement.Position;
                         value.Rotation = placement.Rotation;
+                        // Reparenting can leave shear that the placement's TRS cannot reproduce.
+                        if (placement.ImportedMatrix && placement.Scale == value.Scale)
+                        {
+                            value.ImportedMatrix   = placement.ImportedMatrix;
+                            value.ImportedPosition = placement.ImportedPosition;
+                            value.ImportedRotation = placement.ImportedRotation;
+                            value.ImportedScale    = placement.ImportedScale;
+                        }
                     });
                 state.AppliedTransform = target.GetComponent<TransformComponent>();
                 if (target.HasComponent<MeshComponent>())

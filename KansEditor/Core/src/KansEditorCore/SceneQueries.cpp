@@ -219,7 +219,7 @@ namespace Kans::SceneQueries
         } while (Clock::now() < deadline);
         device->WaitIdle();
 
-        const auto        document = SceneSerializer::SerializeNode(scene, true);
+        const auto        document = SceneSerializer::SerializeNode(scene, true, false, true);
         const auto        registry = assets.GetRegistry();
         std::set<AssetID> attributed;
         const auto        assetIssue = [&](AssetID id, const std::string& entity, const std::string& field) {

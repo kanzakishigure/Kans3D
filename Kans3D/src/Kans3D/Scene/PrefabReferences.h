@@ -6,7 +6,11 @@
 
 namespace Kans
 {
-    void RefreshPrefabFieldValues(Scene& scene, UUID owner, std::map<std::string, PrefabNodeOverride>& overrides);
+    bool InheritedPrefabRemoval(Scene& scene, Entity root, const std::string& key);
+    void RefreshPrefabFieldValues(const Scene&                               scene,
+                                  UUID                                       owner,
+                                  std::map<std::string, PrefabNodeOverride>& overrides,
+                                  const std::function<uint64_t(uint64_t)>&   remap = {});
 
     // Removing a parent also hides unedited descendants. Those IDs are in the
     // model even when neither the live hierarchy nor the override map lists them.
