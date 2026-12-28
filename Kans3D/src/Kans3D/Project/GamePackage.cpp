@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "GamePackage.h"
+#include "ScriptPaths.h"
 #ifdef _WIN32
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Product/ContentDigest.h"
@@ -60,6 +61,7 @@ namespace Kans
             };
         std::vector<ProductRecord> records;
         auto                       products = project.GetProductDirectory();
+        ScriptPathIndex            paths(MakeProjectConfig(project.GetConfig().RootDirectory, settings));
         for (const auto& item : plan.Entries)
         {
             if (item.ID.IsValid())
@@ -76,13 +78,27 @@ namespace Kans
                                             }});
                 record->Location.RelativeFile = AssetPath(fs::u8path(name));
                 records.push_back(*record);
+                auto source = project.GetSourceAssetDatabase().FindByID(item.ID.GetSourceID());
+                auto path   = paths.Path(source, record->Metadata);
+                if (!path.empty())
+                    manifest["ScriptPaths"][item.ID.ToString()] = path;
                 if (record->Metadata.Type == AssetType::Model || record->Metadata.Type == AssetType::Prefab)
                     manifest["Models"][item.ID.GetSourceID().ToString()] = item.Path;
             }
             else
             {
                 if (item.Kind == "Scene")
+                {
+                    const auto& database = project.GetSourceAssetDatabase();
+                    auto relative = item.Input.lexically_relative(project.GetConfig().AssetDirectory);
+                    auto source = database.FindIDByPath(AssetPath(relative));
+                    std::map<AssetID, std::string> scenes;
+                    if (source.IsValid())
+                        paths.AddScene(database.FindByID(source), scenes);
+                    for (const auto& [id, path] : scenes)
+                        manifest["ScriptPaths"][id.ToString()] = path;
                     file(PackageKind::Scene, item.Path, item.Input, item.Digest);
+                }
                 else if (item.Kind == "Fallback font")
                     file(PackageKind::Font, item.Path, item.Input, item.Digest);
                 else if (item.Kind == "Environment")
@@ -118,6 +134,8 @@ namespace Kans
         game->Settings = Player::Require(ReadProjectSource(file, input), file);
         if (!IsValidProjectName(game->Settings.Name))
             throw std::runtime_error("Invalid game name");
+        for (const auto& pair : manifest["ScriptPaths"])
+            game->ScriptPaths.emplace(AssetID::FromString(pair.first.Scalar()), pair.second.Scalar());
         for (const auto& pair : manifest["Models"])
             game->Models.emplace(SourceAssetID::FromString(pair.first.Scalar()),
                                  AssetPath(fs::u8path(pair.second.Scalar())));

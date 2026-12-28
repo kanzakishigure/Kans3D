@@ -3,6 +3,7 @@
 #include <fstream>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/AssetScanner.h"
+#include "Kans3D/Asset/Importer/SpriteImport.h"
 #include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/SourceAssetDatabaseSerializer.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
@@ -77,6 +78,7 @@ namespace Kans
 
         const ImporterRegistry&                   Importers;
         DigestUpdates                             UpdatedFiles;
+        SourcePublications*                       Pictures = nullptr;
         std::set<SourceAssetID>                   Selected;
         AssetBuildOptions                         Options;
         std::map<SourceAssetID, AssetBuildResult> Done;
@@ -663,7 +665,8 @@ namespace Kans
         if (current.sourceAssetID != metadata.sourceAssetID)
             return AssetError {AssetErrorCode::DuplicateID, "Source sidecar identity changed; refresh first"};
         if (current.Import.Settings != previous.Import.Settings ||
-            current.Import.Importer != previous.Import.Importer || current.LocalIDs != previous.LocalIDs)
+            current.Import.Importer != previous.Import.Importer || current.SpriteRecords != previous.SpriteRecords ||
+            current.LocalIDs != previous.LocalIDs)
             return AssetError {AssetErrorCode::InvalidData,
                                metadata.Path.ToString() + ": Settings changed. Refresh first."};
         auto saved = SourceAssetMetaSerializer::Save(Sidecar(SourceFile(metadata)), metadata);
@@ -676,7 +679,9 @@ namespace Kans
     }
 
     std::variant<std::monostate, AssetError>
-    Project::SetSourceImportConfiguration(SourceAssetID id, const SourceImportConfiguration& configuration)
+    Project::SetSourceImportConfiguration(SourceAssetID                    id,
+                                          const SourceImportConfiguration& configuration,
+                                          const std::string*               restoreSprites)
     {
         if (!id.IsValid() || !configuration.IsValid())
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid source import configuration"};
@@ -687,6 +692,27 @@ namespace Kans
         if (IsReadOnly(metadata.Path))
             return AssetError {AssetErrorCode::InvalidArgument,
                                "Plugin content is read-only: " + metadata.Path.ToString()};
+        if (restoreSprites)
+        {
+            // Undo restores the original matches. Keep names and reserve IDs created since then.
+            auto restored = ReadSpriteRecords(*restoreSprites);
+            if (auto* error = std::get_if<AssetError>(&restored))
+                return *error;
+            auto current = ReadSpriteRecords(metadata.SpriteRecords);
+            if (auto* error = std::get_if<AssetError>(&current))
+                return *error;
+            auto&                        rows = std::get<std::vector<SpriteRegion>>(restored);
+            std::unordered_set<uint64_t> known;
+            for (const auto& row : rows)
+                known.insert(row.Local);
+            for (auto& row : std::get<std::vector<SpriteRegion>>(current))
+                if (!known.count(row.Local))
+                {
+                    row.Removed = true;
+                    rows.push_back(std::move(row));
+                }
+            metadata.SpriteRecords = WriteSpriteRecords(rows);
+        }
         metadata.Import      = configuration;
         metadata.MetaVersion = 3;
         auto saved           = SaveSidecar(metadata);
@@ -717,7 +743,8 @@ namespace Kans
     std::vector<Project::BuildOutcome> Project::BuildAssets(const std::vector<SourceAssetID>& sources,
                                                             const AssetBuildOptions&          options,
                                                             const ImporterRegistry&           importers,
-                                                            BuildReport*                      report)
+                                                            BuildReport*                      report,
+                                                            const SourceImportConfiguration*  pictures)
     {
         BuildSession session {importers, options};
         session.Selected.insert(sources.begin(), sources.end());
@@ -746,9 +773,38 @@ namespace Kans
         session.Prepare(*this);
         std::vector<BuildOutcome> results;
         results.reserve(sources.size());
+        SourcePublications publications;
+        if (pictures)
+            session.Pictures = &publications;
         for (auto source : sources)
         {
             session.Order.clear();
+            if (pictures && !(options.CancelRequested && options.CancelRequested()))
+            {
+                auto  metadata = m_SourceAssetDatabase.FindByID(source);
+                auto  importer = importers.Resolve(metadata.Path.GetPath());
+                auto* resolved = std::get_if<RegisteredImporter>(&importer);
+                if (!resolved || resolved->Name != "TextureImporter" || !metadata.Exists || IsReadOnly(metadata.Path))
+                {
+                    results.emplace_back(AssetError {AssetErrorCode::InvalidArgument,
+                                                     "Expected an editable picture: " + metadata.Path.ToString()});
+                    continue;
+                }
+                // Prepare discovered the graph using the old settings. Re-read this
+                // root after saving, including when its old configuration was invalid.
+                session.Pending.erase(source);
+                auto settings = *pictures;
+                for (const auto& [key, value] : metadata.Import.Settings)
+                    if (key.rfind("sprite_edit.", 0) == 0)
+                        settings.Settings[key] = value;
+                metadata.Import = std::move(settings);
+                auto saved      = SaveSidecar(metadata);
+                if (auto* error = std::get_if<AssetError>(&saved))
+                {
+                    results.emplace_back(*error);
+                    continue;
+                }
+            }
             auto built = BuildSource(source, session);
             if (const auto* error = std::get_if<AssetError>(&built))
             {
@@ -763,6 +819,20 @@ namespace Kans
             results.emplace_back(std::move(result));
         }
 
+        session.Pictures = nullptr;
+        if (!publications.empty())
+        {
+            auto published = m_ProductStore->PublishSources(std::move(publications));
+            if (auto* error = std::get_if<AssetError>(&published))
+            {
+                for (auto& result : results)
+                    if (std::holds_alternative<AssetBuildGraphResult>(result))
+                        result = *error;
+                return results;
+            }
+            if (options.Progress)
+                options.Progress(PublicationPhase::Committed);
+        }
         for (size_t i = 0; i < additional.size(); ++i)
         {
             const auto& pending = additional[i];
@@ -1144,7 +1214,8 @@ namespace Kans
                                               *m_ProductStore,
                                               options.TrackInput ? ExportCache::For(*this).Digests : m_Digests,
                                               m_Config.CacheDirectory / "ImportWork",
-                                              &session.UpdatedFiles);
+                                              &session.UpdatedFiles,
+                                              session.Pictures);
         if (auto* error = std::get_if<AssetError>(&built))
             return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
         auto& result = std::get<AssetBuildResult>(built);
@@ -1154,13 +1225,18 @@ namespace Kans
             warning = metadata.Path.ToString() + ": " + warning;
             m_AssetWarnings.push_back({AssetErrorCode::NotFound, warning});
         }
-        if (result.LocalIDs != metadata.LocalIDs)
+        if (result.LocalIDs != metadata.LocalIDs || result.SpriteRecords != metadata.SpriteRecords)
         {
+            metadata.SpriteRecords = result.SpriteRecords;
             metadata.LocalIDs    = result.LocalIDs;
             metadata.MetaVersion = 3;
             auto saved           = SaveSidecar(metadata);
             if (auto* error = std::get_if<AssetError>(&saved))
+            {
+                if (session.Pictures)
+                    session.Pictures->erase(id);
                 return *error;
+            }
         }
         // The coordinator attaches the final snapshot after the last publication.
         result.Registry.reset();

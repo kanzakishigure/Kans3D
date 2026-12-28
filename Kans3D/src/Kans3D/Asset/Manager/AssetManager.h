@@ -142,6 +142,11 @@ namespace Kans
         {
             return m_ProductDamaged && error && error->Code == AssetErrorCode::DamagedProduct;
         }
+        using ScriptPaths = std::map<AssetID, std::string>;
+        void                   IndexPaths(ScriptPaths paths);
+        std::vector<AssetID>   FindPaths(AssetType type, const std::string& path, bool prefix) const;
+        AssetLoadStatus<Asset> Preload(AssetID id);
+        AssetID                FromHandle(uint64_t source, uint64_t local) const;
         void    IndexModels(const std::unordered_map<SourceAssetID, AssetPath>& sources);
         AssetID ResolveModelPath(const std::string& name);
 
@@ -194,6 +199,8 @@ namespace Kans
         const std::string         m_Target;
         const AssetLoaderRegistry m_Loaders;
         const std::function<void(const ProductRecord&, const AssetError&)> m_ProductDamaged;
+        std::unordered_map<uint64_t, SourceAssetID>                        m_SourceHandles;
+        std::map<std::pair<AssetType, std::string>, AssetID>               m_Paths;
         std::unordered_map<AssetPath, AssetID>                             m_Models;
         bool                                                               m_IndexedModels = false;
         std::set<std::string>                                              m_ReportedFiles;

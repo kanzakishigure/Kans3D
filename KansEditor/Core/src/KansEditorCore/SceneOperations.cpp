@@ -401,6 +401,7 @@ namespace Kans
                 if (row[component] && !row[component][key])
                     row[component][key] = value;
             };
+            fill("SpriteRendererComponent", "Sprite", AssetID {}.ToString());
             fill("TransformComponent", "Mobility", "Movable");
             fill("AnimatorComponent", "RetargetProfile", AssetID {}.ToString());
             fill("AnimatorComponent", "ClockSource", "Game");

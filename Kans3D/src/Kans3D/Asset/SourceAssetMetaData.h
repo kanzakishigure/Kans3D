@@ -23,6 +23,7 @@ namespace Kans
         // Object key -> LocalID of every object imported from this source. This is
         // identity, not cache: AssetIDs of the source's Products depend on it.
         LocalIDMap LocalIDs;
+        std::string SpriteRecords;
 
         bool Exists  = false;
         bool Missing = false;

@@ -47,6 +47,7 @@ namespace Kans
         bool ConsumeDeferredEdit() { return std::exchange(m_DeferredEdit, false); }
         void ClearPendingPicks();
         void SetPlaying(bool playing);
+        std::map<AssetID, std::string> MissingSprites;
         void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_AssetChoices = std::move(choices); }
         const std::vector<EditorAssetChoice>& AssetChoices() const { return m_AssetChoices; }
         // Used to show model parts and material names; may be null.

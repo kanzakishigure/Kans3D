@@ -111,6 +111,21 @@ namespace Kans
                     resolve(item, "Prefab", "Model");
                     resolve(item, "Skeleton", "Skeleton");
                 }
+            if (model.contains("Properties"))
+                for (auto& track : model.at("Properties"))
+                    if (track.value("Path", "") == "Sprite.Sprite" && track.contains("Keys"))
+                        for (auto& key : track.at("Keys"))
+                        {
+                            if (!key.contains("Sprite") && key.contains("Value") && key.at("Value").is_string())
+                                key["Sprite"] = key.at("Value");
+                            if (key.contains("Sprite"))
+                            {
+                                if (key.at("Sprite") != "")
+                                    resolve(key, "Sprite", "Sprite");
+                                key["Value"]         = 0;
+                                key["Interpolation"] = "Constant";
+                            }
+                        }
             if (model.contains("Subsequences"))
                 for (auto& item : model.at("Subsequences"))
                     resolve(item, "Child", "Timeline");
@@ -462,6 +477,11 @@ namespace Kans
             Check(TimelineProperty(scene, entity, path, value, false, &width) &&
                       TimelineProperty(scene, entity, path, value, false),
                   "Cannot read " + binding + "." + path + ". Choose a property from describe timeline");
+            if (path == "Sprite.Sprite")
+            {
+                auto sprite = entity.GetComponent<SpriteRendererComponent>().Sprite;
+                return sprite.IsValid() ? sprite.ToString() : "";
+            }
             J lanes = J::array();
             for (int i = 0; i < width; ++i)
                 lanes.push_back(value[i]);
@@ -658,6 +678,7 @@ namespace Kans
             {"defaults", Model(DefaultTimeline())},
             {"properties", TimelinePropertyPaths()},
             {"keys",
+             "For Sprite.Sprite set Sprite to a product ID or path, or an empty string to clear it. "
              "Write a list to Properties[0].Keys or Transforms[0].Position. Use Time in seconds or Frame, Value, "
              "Interpolation (Constant, Linear, Bezier), InTangent and OutTangent. Read with from, to and stride. "
              "Use Keys[1s] or Keys[30f] to edit a key by time. Add {Time, Current: player name} for the scene value."},
@@ -808,6 +829,8 @@ namespace Kans
                                               [&](Entity entity) { return ScriptKey(project, entity, track); });
                 if (track.value("FieldType", "") == "int" || track.value("FieldType", "") == "bool")
                     value["Interpolation"] = "Constant";
+                if (property == "Sprite.Sprite")
+                    value["Sprite"] = value["Value"];
                 value.erase("Current");
             }
             Frames(value, path == "timeline" ? value.value("FrameRate", 30.0) : data.FrameRate);

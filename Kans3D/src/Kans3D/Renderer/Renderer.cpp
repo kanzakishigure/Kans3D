@@ -566,6 +566,17 @@ namespace Kans
 
 namespace Kans
 {
+    static void SortSprites(std::vector<ViewSprite>& sprites, const RenderView& view)
+    {
+        std::stable_sort(sprites.begin(), sprites.end(), [&](auto& a, auto& b) {
+            if (a.SortingOrder != b.SortingOrder)
+                return a.SortingOrder < b.SortingOrder;
+            auto da = glm::vec3(a.Transform[3]) - view.Scene.sceneCamera.Position,
+                 db = glm::vec3(b.Transform[3]) - view.Scene.sceneCamera.Position;
+            return glm::dot(da, da) > glm::dot(db, db);
+        });
+    }
+
     RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewTarget& target)
     {
         KANS_PROFILE_SCOPE("Render view");
@@ -695,20 +706,17 @@ namespace Kans
                     GetUIRenderer().Prepare(view.UIs, view.Assets.get(), view.Viewport, nullptr, view.Time);
             }
             for (auto& sprite : view.Sprites)
+            {
+                result.Complete &= !sprite.Pending;
                 if (sprite.TextureAsset.IsValid() && view.Assets)
                 {
                     auto status = view.Assets->GetAssetManager().Request<TextureAsset>(sprite.TextureAsset);
                     result.Complete &= status.State != AssetLoadState::Loading;
                     sprite.Texture = view.Assets->GetTexture(sprite.TextureAsset);
                 }
+            }
             // SortingOrder precedes back-to-front distance; equal distances retain submission order.
-            std::stable_sort(view.Sprites.begin(), view.Sprites.end(), [&](auto& a, auto& b) {
-                if (a.SortingOrder != b.SortingOrder)
-                    return a.SortingOrder < b.SortingOrder;
-                auto da = glm::vec3(a.Transform[3]) - view.Scene.sceneCamera.Position,
-                     db = glm::vec3(b.Transform[3]) - view.Scene.sceneCamera.Position;
-                return glm::dot(da, da) > glm::dot(db, db);
-            });
+            SortSprites(view.Sprites, view);
         }
         const auto buildStart = RenderClockMilliseconds();
         {
@@ -1190,6 +1198,19 @@ namespace Kans
         if (cache)
             world.SetAssetManager(&cache->GetAssetManager());
         world.Synchronize();
+        std::vector<ViewSprite> sprites;
+        world.CollectSprites(sprites, view.HiddenHierarchy, view.Assets.get());
+        for (const auto& sprite : sprites)
+            if (sprite.EntityID != UUID::None && sprite.Color.a > 0 && view.Highlights.Isolate.empty() &&
+                world.MatchesSubtree(sprite.EntityID, sprite.InstanceRoot, entity))
+            {
+                MeshDraw draw {&GetTextRenderer().BoundsQuad(),
+                               glm::translate(sprite.Transform, glm::vec3(-0.5f, -0.5f, 0)),
+                               id,
+                               0};
+                draw.DoubleSided = true;
+                draws.push_back(draw);
+            }
         for (const auto& text : world.CollectTexts(view.HiddenHierarchy))
             if (!text.Style.Text.empty() && view.Highlights.Isolate.empty() &&
                 world.MatchesSubtree(text.EntityID, text.InstanceRoot, entity))
@@ -1258,6 +1279,22 @@ namespace Kans
                 draw.DoubleSided = texts[i].Style.DoubleSided;
                 draws.push_back(draw);
             }
+        std::vector<ViewSprite> sprites;
+        if (view.Highlights.Isolate.empty())
+            world.CollectSprites(sprites, hidden, view.Assets.get());
+        SortSprites(sprites, view);
+        for (size_t i = 0; i < sprites.size(); ++i)
+        {
+            if (sprites[i].EntityID == UUID::None || sprites[i].Color.a <= 0)
+                continue;
+            MeshDraw draw {&GetTextRenderer().BoundsQuad(),
+                           glm::translate(sprites[i].Transform, glm::vec3(-0.5f, -0.5f, 0)),
+                           uint32_t(proxies.size() + texts.size() + i + 1),
+                           0};
+            draw.DoubleSided = true;
+            draw.IgnoreDepth = true;
+            draws.push_back(draw);
+        }
         std::stable_partition(draws.begin(), draws.end(), [](const auto& d) { return !d.IgnoreDepth; });
         // Picking renders its own unjittered ID/depth target at view.Viewport (display size).
         // No scene-buffer readback occurs here, so display coordinates require no render-size mapping.
@@ -1272,7 +1309,12 @@ namespace Kans
         {
             auto index = hit.ID - proxies.size() - 1;
             if (index >= texts.size())
-                return {};
+            {
+                index -= texts.size();
+                if (index >= sprites.size())
+                    return {};
+                return {sprites[index].EntityID, sprites[index].InstanceRoot, hit.Position, {}, {}};
+            }
             return {texts[index].EntityID, texts[index].InstanceRoot, hit.Position, {}, {}};
         }
         const auto& proxy = proxies[hit.ID - 1];

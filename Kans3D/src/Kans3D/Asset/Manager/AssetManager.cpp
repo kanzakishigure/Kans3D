@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "AssetManager.h"
+#include "Kans3D/Asset/NaturalLess.h"
 #include "Kans3D/Asset/Product/MeshProduct.h"
 #include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
@@ -662,6 +663,97 @@ namespace Kans
         }
         m_Changed.notify_all();
         return changes;
+    }
+
+    void AssetManager::IndexPaths(ScriptPaths paths)
+    {
+        std::lock_guard lock(m_Mutex);
+        m_Paths.clear();
+        m_SourceHandles.clear();
+        auto add = [&](AssetType type, const std::string& path, AssetID id) {
+            auto [item, inserted] = m_Paths.emplace(std::make_pair(type, path), id);
+            if (!inserted)
+                item->second = {};
+        };
+        for (const auto& product : m_Registry->GetAllProducts())
+        {
+            if (product.Target != m_Target)
+                continue;
+            auto id = product.Metadata.assetID;
+            m_SourceHandles.emplace(id.GetSourceID().GetUUID(), id.GetSourceID());
+            auto found = paths.find(id);
+            if (found == paths.end())
+                continue;
+            add(product.Metadata.Type, found->second, id);
+            paths.erase(found);
+        }
+        // Only scene files have script paths without a product.
+        for (const auto& [id, path] : paths)
+        {
+            m_SourceHandles.emplace(id.GetSourceID().GetUUID(), id.GetSourceID());
+            add(AssetType::Scene, path, id);
+        }
+    }
+
+    AssetID AssetManager::FromHandle(uint64_t source, uint64_t local) const
+    {
+        if (!source || !local)
+            return {};
+        std::lock_guard lock(m_Mutex);
+        auto            found = m_SourceHandles.find(source);
+        if (found != m_SourceHandles.end())
+            return {found->second, local};
+        return {SourceAssetID::FromString(fmt::format("{:016x}", source)), local};
+    }
+
+    std::vector<AssetID> AssetManager::FindPaths(AssetType type, const std::string& path, bool prefix) const
+    {
+        std::lock_guard                                lock(m_Mutex);
+        std::vector<decltype(m_Paths)::const_iterator> matches;
+        for (auto it = m_Paths.lower_bound({type, path}); it != m_Paths.end() && it->first.first == type; ++it)
+        {
+            auto& name = it->first.second;
+            if (prefix ? name.compare(0, path.size(), path) != 0 : name != path)
+                break;
+            if (it->second.IsValid())
+                matches.push_back(it);
+        }
+        std::stable_sort(matches.begin(), matches.end(), [](auto a, auto b) {
+            return NaturalLess(a->first.second, b->first.second);
+        });
+        std::vector<AssetID> result;
+        for (auto it : matches)
+            result.push_back(it->second);
+        return result;
+    }
+
+    AssetLoadStatus<Asset> AssetManager::Preload(AssetID id)
+    {
+        auto                        registry = GetRegistry();
+        std::vector<AssetID>        pending {id};
+        std::unordered_set<AssetID> seen;
+        AssetLoadStatus<Asset>      result;
+        result.State = AssetLoadState::Ready;
+        while (!pending.empty())
+        {
+            auto current = pending.back();
+            pending.pop_back();
+            if (!seen.insert(current).second || IsBuiltinAsset(current))
+                continue;
+            auto record = registry->Find(current, m_Target);
+            if (!record)
+                return {AssetLoadState::Failed,
+                        {},
+                        AssetError {AssetErrorCode::NotFound, "Missing product " + current.ToString()}};
+            auto status = RequestUntyped(current, record->Metadata.Type);
+            if (status.State == AssetLoadState::Failed)
+                return status;
+            if (!status.IsReady())
+                result.State = AssetLoadState::Loading;
+            auto& deps = record->Metadata.Dependencies;
+            pending.insert(pending.end(), deps.begin(), deps.end());
+        }
+        return result;
     }
 
     void AssetManager::IndexModels(const std::unordered_map<SourceAssetID, AssetPath>& sources)

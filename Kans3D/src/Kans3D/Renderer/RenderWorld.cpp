@@ -1,12 +1,16 @@
 #include "kspch.h"
-#include "OcclusionMap.h"
 #include "RenderWorld.h"
 #include <stdexcept>
+#include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
+#include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Physics/ClothSolver.h"
 #include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/VFX/VfxWorld.h"
+#include "OcclusionMap.h"
+#include "Resource/RenderAssetCache.h"
 
 namespace Kans
 {
@@ -453,7 +457,9 @@ namespace Kans
                                   sprite.FlipX,
                                   sprite.FlipY,
                                   sprite.SortingOrder,
-                                  sprite.Texture};
+                                  sprite.Texture,
+                                  id,
+                                  record.Sort.Root};
         }
         for (auto parent = m_Scene->GetParent(entity); parent; parent = m_Scene->GetParent(parent))
             record.Ancestors.push_back(parent.GetUUID());
@@ -845,6 +851,8 @@ namespace Kans
             const auto oldSpriteIndex = old != m_Records.end() ? old->second.SpriteIndex : SIZE_MAX;
             if (next.Sprite || (valid && m_Scene->m_Registry.all_of<SpriteRendererComponent>(handle)))
                 next.SpriteIndex = sprites.storage<TransformComponent>().index(handle);
+            if (next.Sprite && old != m_Records.end())
+                next.DisplayedSprite = old->second.DisplayedSprite;
             if (oldSpriteIndex != next.SpriteIndex ||
                 (old != m_Records.end() && bool(old->second.Sprite) != bool(next.Sprite)))
             {
@@ -1275,10 +1283,7 @@ namespace Kans
             };
             return rank(a) < rank(b);
         });
-        for (auto sprite = m_SpriteOrder.rbegin(); sprite != m_SpriteOrder.rend(); ++sprite)
-            if (auto found = m_Records.find(sprite->second);
-                found != m_Records.end() && found->second.Sprite && !hidden.count(found->second.Sort.EntityID))
-                output.Sprites.push_back(*found->second.Sprite);
+        CollectSprites(output.Sprites, hidden, output.Assets.get());
         if (!output.Sprites.empty())
             output.ImmediateOrder.push_back({ViewImmediateKind::Sprites, 0});
         if (state.EnableGridShader)
@@ -1286,6 +1291,64 @@ namespace Kans
             output.Grids.push_back({});
         }
     }
+    void RenderWorld::CollectSprites(std::vector<ViewSprite>&        output,
+                                     const std::unordered_set<UUID>& hidden,
+                                     RenderAssetCache*               cache) const
+    {
+        auto* assets = GetAssetManager();
+        for (auto it = m_SpriteOrder.rbegin(); it != m_SpriteOrder.rend(); ++it)
+        {
+            auto found = m_Records.find(it->second);
+            if (found == m_Records.end() || !found->second.Sprite || hidden.count(found->second.Sort.EntityID))
+                continue;
+            auto&      record    = found->second;
+            auto       draw      = *record.Sprite;
+            const auto id        = m_Scene->m_Registry.get<SpriteRendererComponent>(it->second).Sprite;
+            auto&      displayed = record.DisplayedSprite;
+            if (!id.IsValid())
+            {
+                displayed.reset();
+                draw.EntityID = UUID::None; // Texture-only renderers keep their original picking behaviour.
+            }
+            else if (assets)
+            {
+                auto sprite = assets->Request<SpriteAsset>(id);
+                if (sprite.IsReady())
+                {
+                    auto texture = assets->Request<TextureAsset>(sprite.Asset->Texture);
+                    if (texture.IsReady())
+                    {
+                        // A CPU preload can finish several frames before the first sampleable mip.
+                        if (cache && displayed != sprite.Asset && !cache->GetTexture(sprite.Asset->Texture))
+                            draw.Pending = true;
+                        else
+                            displayed = sprite.Asset;
+                    }
+                    else if (texture.State == AssetLoadState::Loading)
+                        draw.Pending = true;
+                    else
+                        displayed.reset();
+                }
+                else if (sprite.State == AssetLoadState::Loading)
+                    draw.Pending = true;
+                else
+                    displayed.reset();
+                if (displayed)
+                {
+                    draw.Transform    = displayed->Transform(draw.Transform, draw.FlipX, draw.FlipY);
+                    draw.TextureAsset = displayed->Texture;
+                    draw.UVRect       = displayed->UV();
+                    draw.TilingFactor = 1;
+                }
+                else if (!draw.Pending || !draw.TextureAsset.IsValid())
+                    draw.Color.a = 0;
+            }
+            else
+                draw.Color.a = 0;
+            output.push_back(draw);
+        }
+    }
+
     void RenderWorld::Validate() const
     {
         if (!m_Scene)

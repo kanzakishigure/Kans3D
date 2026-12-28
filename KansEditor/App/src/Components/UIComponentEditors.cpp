@@ -111,7 +111,15 @@ namespace Kans::ComponentEditors
         bool                                 changed = false;
         if (PropertyGrid::BeginGroup("Sprite"))
         {
-            changed |= ui.AssetPicker("Texture", AssetType::Texture, c.Texture);
+            changed |= ui.AssetPicker("Sprite", AssetType::Sprite, c.Sprite);
+            if (c.Sprite.IsValid())
+            {
+                if (PropertyGrid::Row("Size") && ImGui::Button("Reset size"))
+                    entity.PatchComponent<TransformComponent>(
+                        [](auto& transform) { transform.Scale.x = transform.Scale.y = 1; });
+            }
+            else
+                changed |= ui.AssetPicker("Texture", AssetType::Texture, c.Texture);
             changed |= PropertyGrid::Color4("Color", c.Color, &defaults.Color);
             if (PropertyGrid::Row("Flip"))
             {
@@ -123,7 +131,8 @@ namespace Kans::ComponentEditors
             PropertyGrid::EndGroup();
         }
         // The part of the texture shown (atlas cells) and how often it repeats.
-        if (PropertyGrid::BeginGroup("Region", nullptr, nullptr, c.UVRect != defaults.UVRect || c.TilingFactor != 1))
+        if (!c.Sprite.IsValid() &&
+            PropertyGrid::BeginGroup("Region", nullptr, nullptr, c.UVRect != defaults.UVRect || c.TilingFactor != 1))
         {
             const bool modified = c.UVRect != defaults.UVRect;
             if (PropertyGrid::Row("UV rect", "Min U, min V, max U, max V", modified))

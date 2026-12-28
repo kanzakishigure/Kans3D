@@ -74,6 +74,7 @@ namespace Kans::Player
                 Assets      = CreateScope<AssetManager>(
                     CreateRef<PackageAssetProvider>(game->Reader), game->Reader.Registry(), spec);
                 Assets->IndexModels(game->Models);
+                Assets->IndexPaths(game->ScriptPaths);
                 return;
             }
 #endif

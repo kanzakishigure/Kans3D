@@ -1,5 +1,6 @@
 #include "KansEditorCore/Panels/ContentBrowser/AssetFileOperations.h"
 #include <set>
+#include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 
@@ -362,6 +363,7 @@ namespace Kans::Browser
                 return *error;
         std::vector<fs::path>                                         copies;
         std::vector<std::pair<SourceImportConfiguration, fs::path>> settings; // Import settings to carry over.
+        std::vector<std::pair<SourceAssetMetadata, fs::path>>         sheets;
         const auto keepSettings = [&](const fs::path& original, const fs::path& copy) {
             if (drop)
             {
@@ -373,7 +375,12 @@ namespace Kans::Browser
             }
             if (const auto source = FindSource(original);
                 source && (!source->Import.Importer.empty() || !source->Import.Settings.empty()))
-                settings.emplace_back(source->Import, copy);
+            {
+                if (!source->SpriteRecords.empty() && choice != DropChoice::Replace)
+                    sheets.emplace_back(*source, copy);
+                else
+                    settings.emplace_back(source->Import, copy);
+            }
         };
         std::error_code error;
         for (const auto& item : items)
@@ -420,7 +427,7 @@ namespace Kans::Browser
                 while (it != end)
                 {
                     const auto child = it->path();
-                    if (IsAssetSidecar(child))
+                    if (IsAssetSidecar(child) && (drop || child.filename() != ".pictures.kmeta"))
                         it.disable_recursion_pending(); // Copies get new identities on refresh.
                     else
                     {
@@ -481,6 +488,19 @@ namespace Kans::Browser
                 keepSettings(item, target);
             }
             copies.push_back(target);
+        }
+        // Edits are keyed by local ID. Keep the sheet's local history but give the copy a new source.
+        for (auto& [sheet, copy] : sheets)
+        {
+            auto sidecar = Sidecar(copy);
+            if (fs::exists(sidecar, error) || error)
+                return Failure(AssetErrorCode::IoError,
+                               "Cannot create " + sidecar.u8string() + ". " +
+                                   (error ? error.message() : "The sidecar already exists."));
+            sheet.sourceAssetID = SourceAssetID::Generate();
+            auto saved          = SourceAssetMetaSerializer::Save(sidecar, sheet);
+            if (auto* failure = std::get_if<AssetError>(&saved))
+                return *failure;
         }
         auto refreshed = Refresh();
         if (const auto* failure = std::get_if<AssetError>(&refreshed))

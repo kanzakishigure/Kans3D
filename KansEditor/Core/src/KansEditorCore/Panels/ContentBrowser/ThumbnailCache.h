@@ -35,7 +35,7 @@ namespace Kans::Browser
                     return true;
             return false;
         }
-        Ref<Texture2D> Get(const fs::path& file, fs::file_time_type modified, uint32_t size);
+        Ref<Texture2D> Get(const fs::path& file, fs::file_time_type modified, uint32_t size, uint64_t sprite = 0);
         // Uploads finished thumbnails; call once per frame on the render thread.
         void Update();
 
@@ -46,12 +46,14 @@ namespace Kans::Browser
             fs::file_time_type Modified;
             uint32_t           Size;
             std::string        Key;
+            uint64_t           Sprite = 0;
         };
         struct Decoded
         {
             std::string            Key;
             fs::file_time_type     Modified;
             uint32_t               Width = 0, Height = 0;
+            bool                   Nearest = false;
             std::vector<std::byte> Pixels; // RGBA8, top row first; empty on failure.
         };
         struct Entry

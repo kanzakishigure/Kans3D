@@ -18,6 +18,27 @@ namespace Kans
     };
     bool TextureCompressionEnabled();
 
+    enum class SpriteMode
+    {
+        None,
+        One,
+        Several
+    };
+    enum class SpriteCut
+    {
+        Cell,
+        Count,
+        Automatic
+    };
+    struct SpriteSettings
+    {
+        SpriteMode Mode  = SpriteMode::None;
+        SpriteCut  Cut   = SpriteCut::Cell;
+        uint32_t   Width = 32, Height = 32, Columns = 1, Rows = 1;
+        uint32_t   OffsetX = 0, OffsetY = 0, SpacingX = 0, SpacingY = 0;
+        float      PixelsPerUnit = 100;
+    };
+
     struct TextureImportSettings
     {
         // Qualified: Kans::RenderHardware also declares TextureUsage (MSVC C2872 in some translation units).
@@ -32,6 +53,7 @@ namespace Kans
         bool                             NormalFlipY  = false;
         TextureCompression               Compression  = TextureCompression::Auto;
         uint32_t                         BC7Quality   = 0;
+        SpriteSettings                   Sprites;
     };
 
     [[nodiscard]] std::variant<TextureImportSettings, AssetError>

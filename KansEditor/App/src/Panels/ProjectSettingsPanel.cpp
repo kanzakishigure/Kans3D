@@ -370,7 +370,11 @@ namespace Kans
                 error =
                     SaveProjectFile(m_ProjectFile, *project, create ? ProjectFileMode::Create : ProjectFileMode::Save);
                 if (!error)
+                {
                     m_RecoveredDisk.reset();
+                    if (m_ExportPending && ExportChanged)
+                        ExportChanged(*project);
+                }
             }
             else
                 error = std::get<AssetError>(loaded);

@@ -482,6 +482,14 @@ namespace Kans
             m_DropSlot.reset();
             return;
         }
+        if (const auto* payload = Kans::AcceptPanelDrop("sprite_asset"); payload && SpriteDrop)
+        {
+            std::optional<glm::vec3> position;
+            if (!UsesSceneCamera())
+                position = DropPosition(ImGui::GetMousePos(), {});
+            SpriteDrop(AssetID::FromString(std::string(static_cast<const char*>(payload->Data), payload->DataSize)),
+                       position);
+        }
         // Accepted every frame of the hover, so the model can be previewed where it would land.
         const auto* data = Kans::AcceptPanelDrop("asset_payload",
                                                         ImGuiDragDropFlags_AcceptBeforeDelivery |

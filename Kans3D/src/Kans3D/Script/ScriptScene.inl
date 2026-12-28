@@ -43,7 +43,10 @@ enum class SceneOp : uint32_t
     Persistent,
     UserDataPath,
     IsEditor,
-    Quit
+    Quit,
+    AssetFind,
+    AssetPrefix,
+    AssetPreload
 };
 
 template<class T>
@@ -78,10 +81,44 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
     {
         auto* context = ScriptEngine::GetSceneContext();
         if (!context)
-            return 0;
+            return SceneOp(command) == SceneOp::AssetPreload ? 2 : 0;
         auto& scene = *context;
         auto  e     = Resolve(id);
         auto  op    = SceneOp(command);
+        if (op == SceneOp::AssetFind || op == SceneOp::AssetPrefix)
+        {
+            auto* assets = scene.GetAssetManager();
+            if (!assets || !text || capacity < 0)
+                return 0;
+            auto type    = AssetType(id);
+            auto matches = assets->FindPaths(type, text, op == SceneOp::AssetPrefix);
+            if (matches.empty() && Log::GetCoreLogger())
+                CORE_ERROR("{} asset '{}' not found. Check its type and add its folder to Export > Always include.",
+                           AssetTypeName(type),
+                           text);
+            if (data && matches.size() <= size_t(capacity))
+            {
+                auto* output = static_cast<RenderAsset*>(data);
+                for (auto match : matches)
+                    *output++ = {match.GetSourceID().GetUUID(), match.GetLocalID()};
+            }
+            return matches.size();
+        }
+        if (op == SceneOp::AssetPreload)
+        {
+            auto* assets = scene.GetAssetManager();
+            if (!assets)
+                return 2;
+            auto status = assets->Preload(assets->FromHandle(id, arg));
+            if (status.Error)
+            {
+                const auto& message = status.Error->Message;
+                if (data && capacity >= 0 && size_t(capacity) >= message.size())
+                    std::memcpy(data, message.data(), message.size());
+                return 2 + message.size();
+            }
+            return uint64_t(status.State);
+        }
         if (op == SceneOp::IsEditor)
             return !Application::TryGet() || !Application::Get().GetSpecification().Player;
         if (op == SceneOp::Quit)

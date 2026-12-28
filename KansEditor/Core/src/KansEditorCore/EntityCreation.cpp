@@ -83,6 +83,8 @@ namespace Kans
                 auto entity = PlaceEntity(scene, asset.Name, parent, position);
                 if (asset.Type == AssetType::VideoClip)
                     entity.AddComponent<VideoPlayerComponent>().Clip = asset.ID;
+                else if (asset.Type == AssetType::Sprite)
+                    entity.AddComponent<SpriteRendererComponent>().Sprite = asset.ID;
                 else
                     entity.AddComponent<SpriteRendererComponent>().Texture = asset.ID;
                 placed.push_back(entity);

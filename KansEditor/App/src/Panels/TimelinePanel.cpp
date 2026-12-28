@@ -1622,6 +1622,8 @@ namespace Kans
         auto watch = [&](Entity e) {
             auto& sample = m_Watched[e.GetUUID()];
             sample.Pose  = e.GetComponent<TransformComponent>();
+            if (e.HasComponent<SpriteRendererComponent>())
+                sample.Sprite = e.GetComponent<SpriteRendererComponent>().Sprite;
             if (e.HasComponent<CameraComponent>())
                 sample.Post = e.GetComponent<CameraComponent>().SceneCamera.GetPostProcessOverride();
             auto remember = [&](const std::string& path) {
@@ -1716,7 +1718,9 @@ namespace Kans
             for (auto& [path, original] : sample.Properties)
             {
                 glm::vec4 value {};
-                if (!TimelineProperty(*GetScene(), e, path, value, false) || value == original)
+                bool      sprite = path == "Sprite.Sprite";
+                if (!TimelineProperty(*GetScene(), e, path, value, false) ||
+                    (sprite ? sample.Sprite == e.GetComponent<SpriteRendererComponent>().Sprite : value == original))
                     continue;
                 auto           track   = findTrack(path);
                 const unsigned channel = path == "Transform.Position" ? 1 :
@@ -1766,13 +1770,23 @@ namespace Kans
                     continue;
                 }
                 SetKey(track->Curve, Snap(m_Time), value, true);
+                if (sprite)
+                {
+                    auto& current = e.GetComponent<SpriteRendererComponent>().Sprite;
+                    if (auto* key = KeyAt(track->Curve, Snap(m_Time)))
+                    {
+                        key->Sprite        = current;
+                        key->Interpolation = TimelineInterpolation::Constant;
+                        current            = sample.Sprite;
+                    }
+                }
                 Changed();
                 changed = true;
                 if (post)
                     restorePost = true;
                 else if (channel)
                     keyed |= channel;
-                else if (!TimelineProperty(*GetScene(), e, path, original, true))
+                else if (!sprite && !TimelineProperty(*GetScene(), e, path, original, true))
                     m_Status = "Cannot restore " + path;
             }
             if (restorePost)
@@ -2052,6 +2066,8 @@ namespace Kans
         if (members.empty())
             return paths;
         auto offer = [&](std::string path) {
+            if (path == "Sprite.Sprite")
+                return;
             glm::vec4 v {};
             for (const auto& id : members)
                 if (!BoundEntity(id) || !TimelineProperty(*GetScene(), BoundEntity(id), path, v, false))
@@ -2288,7 +2304,8 @@ namespace Kans
             if (targets[n].first != kind ||
                 std::none_of(rows.begin(), rows.end(), [&](auto& r) { return r.Kind == kind && r.Track == b; }) ||
                 (kind == RowKind::Property &&
-                 (!PropertyWidth(next.Properties[b]) ||
+                 ((next.Properties[b].Path == "Sprite.Sprite" ? src.Properties[a].Path != "Sprite.Sprite" :
+                                                                !PropertyWidth(next.Properties[b])) ||
                   (paste && (m_Clipboard.Widths[n] != PropertyWidth(next.Properties[b]) ||
                              src.Properties[a].FieldType != next.Properties[b].FieldType)))))
                 return refuse("Destination track has an incompatible value type");
@@ -2451,7 +2468,14 @@ namespace Kans
                 TimelineKey key {t, curve.Sample(t)};
                 auto        upper = std::upper_bound(
                     curve.Keys.begin(), curve.Keys.end(), t, [](double time, auto& k) { return time < k.Time; });
-                if (upper != curve.Keys.begin() && upper != curve.Keys.end())
+                if (curve.Keys.front().Sprite)
+                {
+                    if (upper == curve.Keys.begin())
+                        continue;
+                    key.Sprite        = std::prev(upper)->Sprite;
+                    key.Interpolation = TimelineInterpolation::Constant;
+                }
+                else if (upper != curve.Keys.begin() && upper != curve.Keys.end())
                 {
                     const auto& a     = *std::prev(upper);
                     const auto& b     = *upper;
@@ -5047,6 +5071,20 @@ namespace Kans
             AddAudioTrack(binding);
         if (ImGui::BeginMenu(ICON_FA_SLIDERS "  Property track"))
         {
+            if (auto e = BoundEntity(binding);
+                e && e.HasComponent<SpriteRendererComponent>() && ImGui::MenuItem("Sprite"))
+            {
+                TimelinePropertyTrack track;
+                track.Binding = binding;
+                track.Path    = "Sprite.Sprite";
+                TimelineKey key;
+                key.Time          = std::clamp(Snap(m_Time), 0.0, m_Data.Length);
+                key.Interpolation = TimelineInterpolation::Constant;
+                key.Sprite        = e.GetComponent<SpriteRendererComponent>().Sprite;
+                track.Curve.Keys.push_back(key);
+                m_Data.Properties.push_back(std::move(track));
+                Changed();
+            }
             for (const auto& path : CommonProperties({binding}))
                 if (ImGui::MenuItem((PropertyLabel(path) + "##" + path).c_str()))
                 {
@@ -6224,6 +6262,15 @@ namespace Kans
                         auto&     track = m_Data.Properties[row.Track];
                         glm::vec4 value = track.Curve.Sample(t);
                         SetKey(track.Curve, t, value);
+                        if (track.Path == "Sprite.Sprite")
+                            if (auto* key = KeyAt(track.Curve, t))
+                            {
+                                auto owner         = BoundEntity(track.Binding);
+                                key->Sprite        = owner && owner.HasComponent<SpriteRendererComponent>() ?
+                                                         owner.GetComponent<SpriteRendererComponent>().Sprite :
+                                                         AssetID {};
+                                key->Interpolation = TimelineInterpolation::Constant;
+                            }
                         if (track.FieldType == "int" || track.FieldType == "bool")
                             for (auto& key : track.Curve.Keys)
                                 key.Interpolation = TimelineInterpolation::Constant;
@@ -7232,7 +7279,9 @@ namespace Kans
                             if (const auto* p = GetScene()->FindMaterialParameter(names->first, names->second);
                                 p && p->Type == MaterialParameterType::Scalar)
                                 components = 1;
-                        if (track.FieldType == "bool")
+                        if (key.Sprite)
+                            changed |= AssetCombo("Sprite", AssetType::Sprite, *key.Sprite);
+                        else if (track.FieldType == "bool")
                         {
                             bool value = key.Value.x != 0;
                             if (PropertyGrid::Checkbox("Value", value))

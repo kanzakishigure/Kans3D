@@ -37,6 +37,7 @@ namespace Kans
 
         // Reads the settings of `projectFile`; empty unbinds.
         void Bind(const std::filesystem::path& projectFile);
+        std::function<void(const ProjectFile&)> ExportChanged;
         bool IsDirty() const;
         bool Discard();
         bool Save();

@@ -69,6 +69,7 @@ namespace Kans
         std::vector<Entity> TopMostSelected() const;
         // A file dropped from the content browser; `parent` is the entity it was
         // dropped on (null for the empty area).
+        std::function<void(AssetID, Entity)> SpriteDrop;
         void SetFileDropCallback(FileDrop callback) { m_FileDrop = std::move(callback); }
 
         // The editor view's visibility preferences (the eye column); null hides the column.

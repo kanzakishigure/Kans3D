@@ -770,6 +770,9 @@ namespace Kans
             if (valid && payload->IsDelivery())
                 Move(dragged, target, place);
         }
+        if (const auto* payload = Kans::AcceptPanelDrop("sprite_asset"); payload && SpriteDrop)
+            SpriteDrop(AssetID::FromString(std::string(static_cast<const char*>(payload->Data), payload->DataSize)),
+                       target);
         // Files from the content browser (e.g. models to place).
         if (const auto* payload = Kans::AcceptPanelDrop("asset_payload"))
             if (m_FileDrop)

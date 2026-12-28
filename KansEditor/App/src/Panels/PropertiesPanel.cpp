@@ -821,6 +821,19 @@ namespace Kans
         ImGui::PushID(label);
         bool        changed = false;
         std::string preview = id.IsValid() ? "(missing) " + id.ToString() : "(none)";
+        if (type == AssetType::Sprite)
+        {
+            if (auto missing = MissingSprites.find(id); missing != MissingSprites.end())
+                preview = "(missing) " + missing->second;
+            if (id.IsValid() && m_Thumbnail)
+                if (auto texture = m_Thumbnail(id, 128))
+                {
+                    const float side = ImGui::GetFrameHeight();
+                    ImGui::Image(static_cast<ImTextureID>(texture->GetImGuiTextureID()), {side, side}, {0, 1}, {1, 0});
+                    ImGui::SameLine();
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                }
+        }
         for (const auto& choice : m_AssetChoices)
             if (choice.ID == id)
                 preview = AssetChoiceImport::Get().Label(choice);
@@ -864,7 +877,7 @@ namespace Kans
                 if (!MatchesAssetType(type, choice.Type) || !Picker::Matches(choice.Name) ||
                     (accept && !accept(choice.SourcePath)))
                     continue;
-                if (choice.Type == AssetType::Prefab && m_Thumbnail)
+                if ((choice.Type == AssetType::Prefab || choice.Type == AssetType::Sprite) && m_Thumbnail)
                 {
                     const float side = ImGui::GetTextLineHeight() * 2;
                     const auto at = ImGui::GetCursorScreenPos();
@@ -900,6 +913,18 @@ namespace Kans
         // Accept a source file dragged from the content browser.
         if (ImGui::BeginDragDropTarget())
         {
+            if (type == AssetType::Sprite)
+                if (const auto* payload = Kans::AcceptPanelDrop("sprite_asset"))
+                {
+                    auto dropped =
+                        AssetID::FromString(std::string(static_cast<const char*>(payload->Data), payload->DataSize));
+                    if (dropped.IsValid())
+                    {
+                        m_FilePicks.erase(field);
+                        changed |= id != dropped;
+                        id = dropped;
+                    }
+                }
             if (const auto* payload = Kans::AcceptPanelDrop("asset_payload"))
                 if (const AssetID dropped = ChoiceFor(std::filesystem::u8path(std::string(
                                                           static_cast<const char*>(payload->Data), payload->DataSize)),

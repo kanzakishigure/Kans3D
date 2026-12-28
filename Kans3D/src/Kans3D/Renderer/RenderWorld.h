@@ -106,6 +106,9 @@ namespace Kans
         // Includes the ECS generation, so UUID reuse cannot inherit a destroyed entity's motion.
         uint64_t                         TemporalIdentity(UUID entity, UUID instanceRoot) const;
         std::shared_ptr<TextLayoutCache> GetTextLayout(Entity entity) const;
+        void                             CollectSprites(std::vector<ViewSprite>&        output,
+                                                        const std::unordered_set<UUID>& hidden,
+                                                        RenderAssetCache*               cache = nullptr) const;
         std::vector<ViewTextDraw>        CollectTexts(const std::unordered_set<UUID>& hidden = {}) const;
         std::shared_ptr<UIInstance>      GetUIInstance(Entity entity, bool world = false) const;
         std::vector<ViewUI> CollectUIs(const RenderCamera&, const std::unordered_set<UUID>& hidden = {}) const;
@@ -154,6 +157,7 @@ namespace Kans
             std::optional<SpotLight>          Spot;
             std::optional<AreaLight>          Area;
             std::optional<ViewSprite>         Sprite;
+            mutable Ref<const class SpriteAsset> DisplayedSprite;
             size_t                            SpriteIndex = SIZE_MAX;
             std::vector<UUID>                 Ancestors;
         };

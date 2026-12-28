@@ -14,6 +14,7 @@
 #include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 #include "KansEditorCore/Panels/ContentBrowser/ThumbnailCache.h"
 #include "KansEditorCore/Video/VideoEditing.h"
+#include "ProductImportPanel.h"
 #include "UI/FileCard.h"
 #include "UI/IniSection.h"
 #include "UI/ProgressPopup.h"
@@ -61,9 +62,15 @@ namespace Kans
         void SetProductNames(const std::vector<EditorAssetChoice>& choices)
         {
             m_ProductNames.clear();
+            m_SpriteFiles.clear();
             for (const auto& choice : choices)
+            {
                 m_ProductNames.emplace(choice.ID, choice.Name);
+                if (choice.Type == AssetType::Sprite)
+                    m_SpriteFiles.emplace(choice.ID, choice.SourcePath);
+            }
         }
+        Ref<Texture2D> SpriteThumbnail(AssetID id, uint32_t size);
         void SetOpenFileCallback(PathCallback callback) { m_OpenFile = std::move(callback); }
         // An entry of the Add menu. The new item first appears in the folder with its name open for editing; with the name
         // confirmed, Create writes the file and opens its editor. Escape leaves nothing behind.
@@ -219,6 +226,12 @@ namespace Kans
         bool                               AskMove(const std::vector<std::filesystem::path>& items,
                                                    const std::filesystem::path&              directory,
                                                    bool                                      rename = false);
+        friend struct PictureDialogProbe;
+        void                               DrawPictureDialog();
+        ProductImportPanel                 m_PictureSettings;
+        EditorAssetImportService::PictureBatch m_Pictures;
+        bool                                   m_OpenPictures = false, m_SavePictureDefaults = false;
+        std::string                            m_PictureError;
         void                               DrawMoveDialog();
         std::vector<std::filesystem::path> m_MoveItems, m_RelatedFiles;
         std::filesystem::path              m_MoveDirectory;
@@ -296,6 +309,8 @@ namespace Kans
         int                                      m_ProgressHostFrame = -1;
         Browser::AssetFileOperations             m_Operations;
         Browser::DirectoryCache                  m_Cache;
+        void                                     DrawSpriteRow(AssetID id);
+        std::map<AssetID, std::filesystem::path> m_SpriteFiles;
         Browser::ThumbnailCache                  m_Thumbnails;
 
         // ---- location ----

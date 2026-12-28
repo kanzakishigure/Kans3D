@@ -7,6 +7,8 @@
 #include "Kans3D/Scene/SceneAssetReferences.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 
+#include "Kans3D/Project/ScriptPaths.h"
+
 namespace Kans
 {
     namespace
@@ -198,6 +200,16 @@ namespace Kans
             for (const auto& record : service.GetRuntimeAssetRegistry()->GetAllProducts())
                 if (record.Target == EditorAssetTarget)
                     m_Published.insert(record.Metadata.assetID.GetSourceID());
+            ScriptPathIndex                 paths(service.GetConfig());
+            std::optional<ImporterRegistry> importers;
+            if (!service.GetConfig().ScriptFolders.empty())
+            {
+                auto registry = service.CreateImporters();
+                if (auto* error = std::get_if<AssetError>(&registry))
+                    return *error;
+                importers.emplace(std::get<ImporterRegistry>(std::move(registry)));
+            }
+            m_Included.clear();
             m_Sources.clear();
             for (const auto& source : std::get<std::vector<SourceAssetMetadata>>(sources))
             {
@@ -211,8 +223,12 @@ namespace Kans
                     old->second = revision;
                 }
                 m_Sources.emplace(source.sourceAssetID, source);
+                if (importers && source.Exists && !m_Published.count(source.sourceAssetID) &&
+                    EditorAssetImportService::CanImport(*importers, source) && !paths.Path(source, {}).empty())
+                    m_Included.insert(source.sourceAssetID);
                 if (source.Exists && !m_Published.count(source.sourceAssetID) &&
-                    (m_Referenced.count(source.sourceAssetID) || m_ProjectReferenced.count(source.sourceAssetID) ||
+                    (m_Referenced.count(source.sourceAssetID) || m_Included.count(source.sourceAssetID) ||
+                     m_ProjectReferenced.count(source.sourceAssetID) ||
                      source.Path.GetPath().extension() == ".shaderprog") &&
                     m_AutoImported.insert(source.sourceAssetID).second)
                     if (std::find(m_AutoImports.begin(), m_AutoImports.end(), source.sourceAssetID) ==
@@ -268,8 +284,9 @@ namespace Kans
     size_t SceneAssetImportQueue::PendingOfScene(const EditorAssetImportService& service)
     {
         const auto expected = Expected(service);
-        return size_t(std::count_if(
-            expected.begin(), expected.end(), [this](SourceAssetID source) { return m_Referenced.count(source) != 0; }));
+        return size_t(std::count_if(expected.begin(), expected.end(), [this](SourceAssetID source) {
+            return m_Referenced.count(source) || m_Included.count(source);
+        }));
     }
 
     void SceneAssetImportQueue::UpdateBackground(const AssetFolderWatch::Change& change)

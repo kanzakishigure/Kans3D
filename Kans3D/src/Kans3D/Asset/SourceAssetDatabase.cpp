@@ -82,8 +82,10 @@ namespace Kans
         // Prepare allocating changes before touching the record.
         auto configuration = data.Import;
         auto localIDs      = data.LocalIDs;
+        auto sprites       = data.SpriteRecords;
         it->second.Import.Swap(configuration);
         it->second.LocalIDs.swap(localIDs);
+        it->second.SpriteRecords.swap(sprites);
         // Identity and path stay untouched; the remaining fields do not allocate.
         it->second.MetaVersion    = data.MetaVersion;
         it->second.Exists         = data.Exists;

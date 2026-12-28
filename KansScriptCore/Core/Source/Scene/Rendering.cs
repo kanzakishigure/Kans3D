@@ -232,6 +232,7 @@ public sealed class MeshRenderer : Component
 /// <summary>The texture reference belongs to this instance. UV coordinates are normalized.</summary>
 public sealed partial class SpriteRenderer
 {
+    public SpriteAsset Sprite { get => RenderAccess.Read<SpriteAsset>(this, 3); set => RenderAccess.Write(this, 3, value); }
     public TextureAsset Texture { get => RenderAccess.Read<TextureAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
     public float TilingFactor { get => RenderAccess.Read<float>(this, 2); set => RenderAccess.Write(this, 2, value); }
 }

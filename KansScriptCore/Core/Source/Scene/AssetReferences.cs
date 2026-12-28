@@ -2,6 +2,7 @@ namespace Kans;
 
 public interface IAssetReference { AssetHandle Handle { get; } }
 public readonly record struct SceneAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct SpriteAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct TextureAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct MaterialAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct StaticMeshAsset(AssetHandle Handle) : IAssetReference;

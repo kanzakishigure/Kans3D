@@ -58,7 +58,7 @@ namespace Kans
         std::variant<std::monostate, AssetError> CollectSources(EditorAssetImportService& service);
         // Capture scene references at the scene-change event, even while a build
         // owns Project. Only source matching is deferred until the worker finishes.
-        std::set<SourceAssetID> m_Referenced;
+        std::set<SourceAssetID> m_Referenced, m_Included;
         struct ProjectRead
         {
             std::atomic<bool>                    Cancel {false};

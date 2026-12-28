@@ -2,6 +2,7 @@
 #include "TextureImportSettings.h"
 #include <charconv>
 #include <cstdlib>
+#include "SpriteImport.h"
 
 namespace Kans
 {
@@ -33,7 +34,38 @@ namespace Kans
         TextureImportSettings result;
         for (const auto& [key, value] : values)
         {
-            if (key == "max_size")
+            if (key.rfind("sprite_edit.", 0) == 0)
+            {
+                if (value.empty()) // Empty pattern defaults leave the imported rectangle unchanged.
+                    continue;
+                auto  records = ReadSpriteRecords(value);
+                auto* rows    = std::get_if<std::vector<SpriteRegion>>(&records);
+                if (!rows || rows->size() != 1 || key != "sprite_edit." + std::to_string(rows->front().Local))
+                    return AssetError {AssetErrorCode::InvalidArgument, "Invalid sprite setting: " + key};
+            }
+            else if (key == "sprites")
+            {
+                if (value == "none")
+                    result.Sprites.Mode = SpriteMode::None;
+                else if (value == "one")
+                    result.Sprites.Mode = SpriteMode::One;
+                else if (value == "several")
+                    result.Sprites.Mode = SpriteMode::Several;
+                else
+                    return AssetError {AssetErrorCode::InvalidArgument, "Invalid sprite mode: " + value};
+            }
+            else if (key == "sprite_cut")
+            {
+                if (value == "cell")
+                    result.Sprites.Cut = SpriteCut::Cell;
+                else if (value == "count")
+                    result.Sprites.Cut = SpriteCut::Count;
+                else if (value == "automatic")
+                    result.Sprites.Cut = SpriteCut::Automatic;
+                else
+                    return AssetError {AssetErrorCode::InvalidArgument, "Invalid sprite cut: " + value};
+            }
+            else if (key == "max_size")
             {
                 auto parsed = std::from_chars(value.data(), value.data() + value.size(), result.MaxSize);
                 if (parsed.ec != std::errc {} || parsed.ptr != value.data() + value.size())
@@ -121,7 +153,36 @@ namespace Kans
                     result.NormalFlipY = enabled;
             }
             else
-                return AssetError {AssetErrorCode::InvalidArgument, "Unknown Texture import setting: " + key};
+            {
+                auto number = [&](auto& target, bool positive) {
+                    auto parsed = std::from_chars(value.data(), value.data() + value.size(), target);
+                    return parsed.ec == std::errc {} && parsed.ptr == value.data() + value.size() &&
+                           std::isfinite(double(target)) && (!positive || target > 0);
+                };
+                bool valid = false;
+                if (key == "sprite_width")
+                    valid = number(result.Sprites.Width, true);
+                else if (key == "sprite_height")
+                    valid = number(result.Sprites.Height, true);
+                else if (key == "sprite_columns")
+                    valid = number(result.Sprites.Columns, true);
+                else if (key == "sprite_rows")
+                    valid = number(result.Sprites.Rows, true);
+                else if (key == "sprite_offset_x")
+                    valid = number(result.Sprites.OffsetX, false);
+                else if (key == "sprite_offset_y")
+                    valid = number(result.Sprites.OffsetY, false);
+                else if (key == "sprite_spacing_x")
+                    valid = number(result.Sprites.SpacingX, false);
+                else if (key == "sprite_spacing_y")
+                    valid = number(result.Sprites.SpacingY, false);
+                else if (key == "sprite_pixels_per_unit")
+                    valid = number(result.Sprites.PixelsPerUnit, true);
+                else
+                    return AssetError {AssetErrorCode::InvalidArgument, "Unknown Texture import setting: " + key};
+                if (!valid)
+                    return AssetError {AssetErrorCode::InvalidArgument, "Invalid " + key + ": " + value};
+            }
         }
         if (const auto validated = ValidateTextureImportSettings(result); std::holds_alternative<AssetError>(validated))
             return std::get<AssetError>(validated);

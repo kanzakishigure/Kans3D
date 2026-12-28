@@ -27,6 +27,7 @@ namespace Kans
     class ProjectConfig
     {
     public:
+        std::vector<std::filesystem::path> ScriptFolders;
         std::map<std::string, bool> Plugins;
         std::map<std::string, AssetID> UIStyles;
         AssetID                     AudioBusLayout;
@@ -134,7 +135,9 @@ namespace Kans
 
         // Writes the sidecar, then updates the database.
         [[nodiscard]] std::variant<std::monostate, AssetError>
-        SetSourceImportConfiguration(SourceAssetID id, const SourceImportConfiguration& configuration);
+        SetSourceImportConfiguration(SourceAssetID                    id,
+                                     const SourceImportConfiguration& configuration,
+                                     const std::string*               restoreSprites = nullptr);
 
         // Slots from the last published import for target; does not parse current source content.
         [[nodiscard]] std::variant<std::vector<ModelMaterialSlot>, AssetError>
@@ -172,9 +175,10 @@ namespace Kans
             std::map<SourceAssetID, SourceAssetID> Blocked;
         };
         [[nodiscard]] std::vector<BuildOutcome> BuildAssets(const std::vector<SourceAssetID>& sources,
-                                                            const AssetBuildOptions& options,
-                                                            const ImporterRegistry& importers,
-                                                            BuildReport* report = nullptr);
+                                                            const AssetBuildOptions&          options,
+                                                            const ImporterRegistry&           importers,
+                                                            BuildReport*                      report   = nullptr,
+                                                            const SourceImportConfiguration*  pictures = nullptr);
 
         // One session over sources with published Products for options.Target.
         // Fingerprints skip current sources; a failed source warns and does not

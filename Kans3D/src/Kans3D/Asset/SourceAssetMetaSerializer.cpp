@@ -1,5 +1,6 @@
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Core/Utilities/StringUtils.h"
+#include "Importer/SpriteImport.h"
 #include "SourceImportConfigurationYaml.h"
 #include "Storage/ProductFiles.h"
 
@@ -88,10 +89,10 @@ namespace Kans
                 return MakeMetaError(AssetErrorCode::UnsupportedVersion,
                                      metaPath,
                                      "Unsupported .kmeta version: " + std::to_string(version));
-            auto fields =
-                version == 1 ? SourceMetadataDetail::CheckFields(root, {"version", "source_id"}) :
-                version == 2 ? SourceMetadataDetail::CheckFields(root, {"version", "source_id", "import"}) :
-                               SourceMetadataDetail::CheckFields(root, {"version", "source_id", "import", "local_ids"});
+            auto fields = version == 1 ? SourceMetadataDetail::CheckFields(root, {"version", "source_id"}) :
+                          version == 2 ? SourceMetadataDetail::CheckFields(root, {"version", "source_id", "import"}) :
+                                         SourceMetadataDetail::CheckFields(
+                                             root, {"version", "source_id", "import", "local_ids", "sprites"});
             if (const auto* error = std::get_if<AssetError>(&fields))
                 return MakeMetaError(error->Code, metaPath, error->Message);
 
@@ -106,6 +107,13 @@ namespace Kans
             metadata.sourceAssetID = id;
             metadata.Path          = sourcePath;
             metadata.MetaVersion   = version;
+            if (root["sprites"])
+            {
+                metadata.SpriteRecords = root["sprites"].as<std::string>();
+                auto parsed            = ReadSpriteRecords(metadata.SpriteRecords);
+                if (auto* error = std::get_if<AssetError>(&parsed))
+                    return MakeMetaError(error->Code, metaPath, error->Message);
+            }
             if (version >= 2)
             {
                 auto configuration = SourceMetadataDetail::DecodeImport(root["import"]);
@@ -167,6 +175,8 @@ namespace Kans
             emitter << YAML::Key << "source_id" << YAML::Value << metadata.sourceAssetID.ToString();
             emitter << YAML::Key << "import" << YAML::Value;
             SourceMetadataDetail::EncodeImport(emitter, metadata.Import);
+            if (!metadata.SpriteRecords.empty())
+                emitter << YAML::Key << "sprites" << YAML::Value << metadata.SpriteRecords;
             if (!metadata.LocalIDs.empty())
             {
                 emitter << YAML::Key << "local_ids" << YAML::Value << YAML::BeginMap;

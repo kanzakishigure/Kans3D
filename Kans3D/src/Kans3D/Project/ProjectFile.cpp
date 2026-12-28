@@ -450,6 +450,9 @@ namespace Kans
     ProjectConfig MakeProjectConfig(const fs::path& root, const ProjectFile& project)
     {
         ProjectConfig config;
+        for (const auto& row : project.AlwaysInclude)
+            if (row.Kind == "Folder")
+                config.ScriptFolders.push_back(fs::absolute(root / fs::u8path(row.Value)).lexically_normal());
         config.Plugins        = project.Plugins;
         config.UIStyles = project.UIStyles;
         config.AudioBusLayout = project.AudioBusLayout;

@@ -36,7 +36,7 @@ namespace Kans
         std::string                          Target;
         bool                                 CancelRequested = false;
         std::optional<PublicationPhase>      Phase;
-        std::optional<AssetBuildGraphResult> Result;
+        std::shared_ptr<const AssetBuildGraphResult> Result;
         std::optional<AssetError>            Error;
         std::optional<AssetError>            SessionError; // First nonfatal per-source failure in a sweep.
     };
@@ -53,6 +53,15 @@ namespace Kans
         EditorAssetImportService& operator=(const EditorAssetImportService&) = delete;
 
         [[nodiscard]] std::variant<std::monostate, AssetError> Start(SourceAssetID source, AssetBuildOptions options);
+        std::function<bool(SourceAssetID)> HasPictureDraft;
+        std::function<void()> PicturesFinished;
+        struct PictureBatch
+        {
+            std::vector<SourceAssetID> Sources;
+            SourceImportConfiguration  Settings;
+            std::filesystem::path      Folder;
+        };
+        [[nodiscard]] std::variant<std::monostate, AssetError> StartPictures(PictureBatch batch);
         // Check all published sources for a target in one background session.
         // Snapshot names the current source; Result.Root summarizes the session,
         // including its final Registry and per-source failure warnings.
@@ -118,6 +127,8 @@ namespace Kans
         [[nodiscard]] std::variant<std::monostate, AssetError>          DeleteSourceAsset(SourceAssetID source);
         [[nodiscard]] std::variant<std::monostate, AssetError>
         SetSourceImportConfiguration(SourceAssetID source, const SourceImportConfiguration& configuration);
+        bool CanRestorePicture(SourceAssetID source, bool redo) const;
+        [[nodiscard]] std::variant<std::monostate, AssetError> RestorePicture(SourceAssetID source, bool redo);
         // Owner thread, idle only; uses EditorAssetTarget. Mutations persist without
         // starting a build: call Start(modelSource, options) afterwards.
         [[nodiscard]] std::variant<std::vector<ModelMaterialSlot>, AssetError>
@@ -146,6 +157,7 @@ namespace Kans
         std::filesystem::path                               ResolveSourcePath(const AssetPath& path) const;
         AssetPath                                           LogicalSourcePath(const std::filesystem::path& file) const;
         bool                                                IsReadOnly(const std::filesystem::path& file) const;
+        void SetScriptFolders(const std::vector<std::filesystem::path>& folders) { m_Config.ScriptFolders = folders; }
         const ProjectConfig&         GetConfig() const { return m_Config; }
         const std::filesystem::path& GetProductDirectory() const { return m_ProductDirectory; }
 
@@ -156,8 +168,10 @@ namespace Kans
         std::optional<AssetError> CheckIdle() const;
         std::variant<std::monostate, AssetError> StartJob(SourceAssetID                   source,
                                                           AssetBuildOptions               options,
-                                                          std::shared_ptr<nlohmann::json> request = {},
-                                                          std::shared_ptr<nlohmann::json> reply   = {}, std::filesystem::path exportFile = {});
+                                                          std::shared_ptr<nlohmann::json> request    = {},
+                                                          std::shared_ptr<nlohmann::json> reply      = {},
+                                                          std::filesystem::path           exportFile = {},
+                                                          std::shared_ptr<PictureBatch>   pictures   = {});
         struct Extraction
         {
             std::map<std::string, std::string> Overrides;
@@ -180,8 +194,20 @@ namespace Kans
             std::condition_variable         InspectionReady;
             std::packaged_task<void()> Inspect;
             std::shared_ptr<nlohmann::json> Report, Reply;
+            std::shared_ptr<const PictureBatch> Pictures;
         };
         Scope<Project>                                               m_Project;
+        struct PictureEdit
+        {
+            SourceImportConfiguration Settings;
+            std::string               Records;
+        };
+        struct PictureHistory
+        {
+            std::vector<PictureEdit> Undo, Redo;
+        };
+        std::map<SourceAssetID, PictureHistory> m_PictureHistory;
+        void RememberPictureEdit(SourceAssetMetadata& previous, const SourceImportConfiguration& configuration);
         std::map<SourceAssetID, std::string>                         m_ToolFailures;
         std::vector<SourceAssetMetadata>                             m_JobSources;
         ProjectConfig                                                m_Config;

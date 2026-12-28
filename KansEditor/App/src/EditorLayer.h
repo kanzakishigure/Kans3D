@@ -243,6 +243,7 @@ namespace Kans
         std::optional<SourceAssetID>             FindModelSource(const std::filesystem::path& file, bool prefab = false);
         void                                     PlacePendingModel();
         // A file dropped with the rest of its selection: what can stand in the scene is placed, the rest imported.
+        void DropSprite(AssetID id, Entity parent, std::optional<glm::vec3> position);
         void                                     DropAssets(const std::filesystem::path& file,
                                                             Entity                       parent   = {},
                                                             std::optional<glm::vec3>     position = {});

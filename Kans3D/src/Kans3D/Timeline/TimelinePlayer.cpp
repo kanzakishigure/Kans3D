@@ -329,6 +329,7 @@ namespace Kans
         std::optional<double>                             MusicClock;
         std::map<std::string, glm::vec4>                  MaterialParameters;
         // Paths refer to the immutable tracks in the player's source asset.
+        std::map<UUID, AssetID>                                Sprites;
         std::map<std::pair<UUID, std::string_view>, glm::vec4> Properties;
         std::vector<std::pair<std::string, UUID>>              Bindings;
         struct AnimationBinding
@@ -585,6 +586,9 @@ namespace Kans
         RestoreCameras();
         for (auto& [path, value] : m_State->MaterialParameters)
             TimelineProperty(m_Scene, {}, path, value, true);
+        for (const auto& [id, sprite] : m_State->Sprites)
+            if (auto e = m_Scene.GetEntityByUUID(id); e && e.HasComponent<SpriteRendererComponent>())
+                e.GetComponent<SpriteRendererComponent>().Sprite = sprite;
         for (auto& [key, value] : m_State->Properties)
             if (auto e = m_Scene.GetEntityByUUID(key.first))
             {
@@ -1659,6 +1663,23 @@ namespace Kans
                 }
                 else if (auto e = entity(tr.Binding))
                 {
+                    if (tr.Path == "Sprite.Sprite")
+                    {
+                        if (!e.HasComponent<SpriteRendererComponent>())
+                        {
+                            Fail("missing renderer for ", tr.Path, &tr);
+                            continue;
+                        }
+                        auto&       sprite   = e.GetComponent<SpriteRendererComponent>().Sprite;
+                        auto        original = m_State->Sprites.try_emplace(e.GetUUID(), sprite).first;
+                        const auto& keys     = tr.Curve.Keys;
+                        auto        next =
+                            std::upper_bound(keys.begin(), keys.end(), t, [](double time, const TimelineKey& key) {
+                                return time < key.Time;
+                            });
+                        sprite = next == keys.begin() ? original->second : std::prev(next)->Sprite.value_or(AssetID {});
+                        continue;
+                    }
                     const auto key      = std::make_pair(e.GetUUID(), std::string_view(tr.Path));
                     auto       baseline = m_State->Properties.find(key);
                     if (baseline == m_State->Properties.end())

@@ -135,6 +135,7 @@ namespace Kans
     class MeshAsset;
     class ModelAsset;
     class MaterialDataAsset;
+    class SpriteAsset;
     class TextureAsset;
     class ShaderDataAsset;
     class UIAsset;
@@ -184,6 +185,12 @@ namespace Kans
     {
     public:
         std::variant<Ref<ShaderDataAsset>, AssetError> Load(const AssetLoadContext& context) const;
+    };
+    template<>
+    class Loader<SpriteAsset>
+    {
+    public:
+        [[nodiscard]] std::variant<Ref<SpriteAsset>, AssetError> Load(const AssetLoadContext& context) const;
     };
     template<>
     class Loader<TextureAsset>

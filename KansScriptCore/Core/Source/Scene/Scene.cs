@@ -39,7 +39,7 @@ internal enum SceneOp : uint
     AnimatorEnabled,
     PhysicsMask,
     RecordRebuild,
-    ScriptOrder, Render, MainCamera, LoadAsync, LoadControl, Persistent, UserDataPath, IsEditor, Quit
+    ScriptOrder, Render, MainCamera, LoadAsync, LoadControl, Persistent, UserDataPath, IsEditor, Quit, AssetFind, AssetPrefix, AssetPreload
 }
 
 public static unsafe partial class Scene

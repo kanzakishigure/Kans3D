@@ -1,6 +1,4 @@
-#include "../CaptureControls.h"
 #include "ProductImportPanel.h"
-#include "KansEditorCore/AssetDocuments.h"
 #include <imgui.h>
 #include <algorithm>
 #include <chrono>
@@ -10,9 +8,12 @@
 #include <map>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Animation/AnimationProduct.h"
+#include "Kans3D/Asset/Importer/SpriteImport.h"
 #include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "../CaptureControls.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "UI/EditorIcons.h"
 #include "UI/NumberField.h"
 #include "UI/PropertyGrid.h"
@@ -126,7 +127,17 @@ namespace Kans
     void ProductImportPanel::Bind(EditorAssetImportService* service)
     {
         m_RecoveredDisk.reset();
+        if (m_Service)
+        {
+            m_Service->HasPictureDraft = {};
+            m_Service->PicturesFinished = {};
+        }
         m_Service = service;
+        if (service)
+        {
+            service->HasPictureDraft = [this](SourceAssetID id) { return id == m_Selected && IsDirty(); };
+            service->PicturesFinished = [this] { ReloadSources(); };
+        }
         m_Sources.clear();
         m_DeletionPlan.reset();
         m_Selected = {};
@@ -568,6 +579,19 @@ namespace Kans
                 break;
             }
             case Stage::Configure: {
+                if (!busy && !IsDirty() && m_Service)
+                    for (bool redo : {false, true})
+                        if (m_Service->CanRestorePicture(m_Selected, redo))
+                        {
+                            if (ImGui::Button(redo ? "Redo" : "Undo"))
+                            {
+                                Record(m_Service->RestorePicture(m_Selected, redo));
+                                if (m_Error.empty() && ReloadSources())
+                                    Import();
+                                return;
+                            }
+                            ImGui::SameLine();
+                        }
                 const char* action  = IsImported() ? ICON_FA_FILE_IMPORT "  Reimport" : ICON_FA_FILE_IMPORT "  Import";
                 if (IsDirty())
                 {
@@ -1148,6 +1172,51 @@ namespace Kans
                 PropertyGrid::EndGroup();
             }
         }
+        if (auto* source = Selected(); source && !source->SpriteRecords.empty() && m_Draft.Get("sprites") != "none" &&
+                                       PropertyGrid::BeginGroup("Sprite details", nullptr, nullptr, false))
+        {
+            auto parsed = ReadSpriteRecords(source->SpriteRecords);
+            if (auto* error = std::get_if<AssetError>(&parsed))
+                Hint(error->Message.c_str());
+            else
+                for (auto region : std::get<std::vector<SpriteRegion>>(parsed))
+                {
+                    if (region.Removed)
+                        continue;
+                    auto key   = "sprite_edit." + std::to_string(region.Local);
+                    auto saved = m_Draft.Get(key);
+                    if (!saved.empty())
+                    {
+                        auto edits = ReadSpriteRecords(saved);
+                        if (auto* rows = std::get_if<std::vector<SpriteRegion>>(&edits); rows && rows->size() == 1)
+                            region = rows->front();
+                    }
+                    ImGui::PushID(key.c_str());
+                    bool edited = false;
+                    if (PropertyGrid::Row("Name"))
+                        edited |= ImGui::InputText("##name", &region.Name);
+                    if (m_Draft.Get("sprites") == "several")
+                    {
+                        auto rect = glm::ivec4(region.Rect);
+                        if (PropertyGrid::Row("Left, top") && ImGui::InputInt2("##position", &rect.x))
+                        {
+                            if (!region.Cut.z)
+                                region.Cut = region.Rect;
+                            region.Rect.x = uint32_t(std::max(0, rect.x));
+                            region.Rect.y = uint32_t(std::max(0, rect.y));
+                            edited        = true;
+                        }
+                    }
+                    if (PropertyGrid::Row("Pivot"))
+                        edited |= ImGui::DragFloat2("##pivot", &region.Pivot.x, 0.01f);
+                    if (PropertyGrid::Row("Border"))
+                        edited |= ImGui::DragFloat4("##border", &region.Border.x, 1);
+                    if (edited)
+                        m_Draft.Set(key, WriteSpriteRecords({region}));
+                    ImGui::PopID();
+                }
+            PropertyGrid::EndGroup();
+        }
         if (model)
         {
             DrawModelMaterials(busy);
@@ -1163,7 +1232,8 @@ namespace Kans
             PropertyGrid::EndGroup();
         }
         ImGui::EndDisabled();
-        DrawDeveloper(busy);
+        if (m_Service)
+            DrawDeveloper(busy);
     }
 
     void ProductImportPanel::LoadSlots()

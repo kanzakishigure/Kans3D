@@ -14,6 +14,20 @@ namespace Kans
 
     bool ImportSettingsDraft::Visible(const ImportSettingDesc& setting) const
     {
+        if (setting.Key.rfind("sprite_", 0) == 0)
+        {
+            const auto mode = Get("sprites");
+            if (setting.Key == "sprite_pixels_per_unit")
+                return mode != "none";
+            if (mode != "several")
+                return false;
+            const auto cut = Get("sprite_cut");
+            if (setting.Key == "sprite_width" || setting.Key == "sprite_height")
+                return cut == "cell";
+            if (setting.Key == "sprite_columns" || setting.Key == "sprite_rows")
+                return cut == "count";
+            return setting.Key == "sprite_cut" || cut != "automatic";
+        }
         return (setting.Key != "pc2.first" && setting.Key != "pc2.last") || !GetBool("pc2.all");
     }
 

@@ -3,6 +3,7 @@
 #include <set>
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Core/Math/Math.h"
 #include "Kans3D/Physics/ClothSolver.h"
 #include "Kans3D/Physics/GeometryCache.h"
@@ -1704,7 +1705,34 @@ namespace Kans
     }
     Bounds Scene::GetWorldBounds(Entity entity) const
     {
-        return entity && entity.HasComponent<BoundsComponent>() ? entity.GetComponent<BoundsComponent>().World :
-                                                                  Bounds {};
+        Bounds result;
+        if (entity && entity.HasComponent<BoundsComponent>())
+            result = entity.GetComponent<BoundsComponent>().World;
+        // Frame changes do not dirty hierarchy caches. Include their current sizes on demand,
+        // also when focusing a parent or a prefab root.
+        if (!entity || !m_PrefabAssets || m_Registry.view<const SpriteRendererComponent>().empty())
+            return result;
+        std::vector<Entity> pending {entity};
+        while (!pending.empty())
+        {
+            auto node = pending.back();
+            pending.pop_back();
+            if (node.HasComponent<RelationshipComponent>())
+                for (auto id : node.GetComponent<RelationshipComponent>().Children)
+                    if (auto child = GetEntityByUUID(id))
+                        pending.push_back(child);
+            if (!node.HasComponent<SpriteRendererComponent>())
+                continue;
+            const auto& c = node.GetComponent<SpriteRendererComponent>();
+            if (!c.Sprite.IsValid())
+                continue;
+            auto status = m_PrefabAssets->Request<SpriteAsset>(c.Sprite);
+            if (status.IsReady())
+            {
+                Bounds local {{-0.5f, -0.5f, 0}, {0.5f, 0.5f, 0}};
+                result.Expand(local.Transformed(status.Asset->Transform(GetWorldTransform(node), c.FlipX, c.FlipY)));
+            }
+        }
+        return result;
     }
 } // namespace Kans

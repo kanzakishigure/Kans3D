@@ -56,6 +56,7 @@ namespace Kans
         Ref<const AssetRegistry> Registry;
         // Complete object key -> LocalID mapping after the build.
         LocalIDMap LocalIDs;
+        std::string SpriteRecords;
         // Problems that did not stop the build.
         std::vector<std::string> Warnings;
     };
@@ -122,6 +123,7 @@ namespace Kans
                                                                               ProductStore&                store,
                                                                               FileDigestCache&             digests,
                                                                               const std::filesystem::path& workRoot,
-                                                                              DigestUpdates* updates = nullptr);
+                                                                              DigestUpdates*      updates  = nullptr,
+                                                                              SourcePublications* pictures = nullptr);
     };
 } // namespace Kans

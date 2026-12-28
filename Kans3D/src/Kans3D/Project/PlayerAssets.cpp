@@ -6,6 +6,7 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/VFX/VfxAsset.h"
+#include "ScriptPaths.h"
 
 namespace Kans::Player
 {
@@ -266,6 +267,21 @@ namespace Kans::Player
         auto manager =
             CreateScope<AssetManager>(Require(LooseFileAssetProvider::Open(products), products), registry, spec);
         manager->IndexModels(paths);
+        ScriptPathIndex           scriptIndex(config);
+        AssetManager::ScriptPaths scripts;
+        for (const auto& [id, file] : files)
+            scriptIndex.AddScene(file.first, scripts);
+        for (const auto& product : registry->GetAllProducts())
+        {
+            auto id    = product.Metadata.assetID;
+            auto found = files.find(id.GetSourceID());
+            if (found == files.end() || product.Target != spec.Target)
+                continue;
+            auto path = scriptIndex.Path(found->second.first, product.Metadata);
+            if (!path.empty())
+                scripts.emplace(id, path);
+        }
+        manager->IndexPaths(std::move(scripts));
         return manager;
     }
 } // namespace Kans::Player

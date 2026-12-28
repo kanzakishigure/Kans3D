@@ -381,7 +381,9 @@ namespace Kans
                     if (Text.empty() && (type == AssetType::UI || type == AssetType::Font))
                         Text = reason + " > " + path;
                     for (auto dependency : record->Metadata.Dependencies)
-                        Include(dependency, reason + " > " + path);
+                        Include(dependency,
+                                reason + " > " + path,
+                                type == AssetType::Sprite ? AssetType::Texture : AssetType::None);
                     Attempt(reason + " > " + path,
                             [&] { Checked(Cache.Digests.VerifyProduct(Game.GetProductDirectory(), *record)); });
                 }

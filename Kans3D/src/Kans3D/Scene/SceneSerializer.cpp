@@ -2892,6 +2892,8 @@ namespace Kans
                 value["Color"] = Vector(sprite.Color, 4);
                 Require(std::isfinite(sprite.TilingFactor) && sprite.TilingFactor >= 0, "Invalid Sprite tiling");
                 value["TilingFactor"] = sprite.TilingFactor;
+                if (sprite.Sprite.IsValid())
+                    value["Sprite"] = IdentityText(sprite.Sprite);
                 value["TextureAsset"] = IdentityText(sprite.Texture);
                 value["UVRect"]       = Vector(sprite.UVRect, 4);
                 value["FlipX"]        = sprite.FlipX;
@@ -4052,6 +4054,7 @@ namespace Kans
                           "TilingFactor",
                           "Texture",
                           "TextureAsset",
+                          "Sprite",
                           "UVRect",
                           "FlipX",
                           "FlipY",
@@ -4061,6 +4064,8 @@ namespace Kans
                     sprite.TilingFactor = Number(value["TilingFactor"]);
                     Require(sprite.TilingFactor >= 0, "Invalid Sprite tiling");
                     // Legacy Texture was a runtime object/path: only TextureAsset has persistent identity.
+                    if (value["Sprite"])
+                        sprite.Sprite = Identity(value["Sprite"]);
                     if (value["TextureAsset"])
                         sprite.Texture = Identity(value["TextureAsset"]);
                     if (value["UVRect"])

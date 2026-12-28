@@ -234,8 +234,12 @@ namespace Kans
         };
         m_ContentBrowserPanel.SetMaterialThumbnailProvider(
             [this](const std::filesystem::path& file, uint32_t size) { return MaterialThumbnail(file, size); });
-        m_PropertiesPanel.SetMaterialThumbnailProvider(
-            [this](AssetID id, uint32_t size) { return m_MaterialThumbnails->Get(id, size); });
+        m_PropertiesPanel.SetMaterialThumbnailProvider([this](AssetID id, uint32_t size) {
+            if (auto record = m_Assets ? m_Assets->GetRegistry()->Find(id, EditorAssetTarget) : std::nullopt;
+                record && record->Metadata.Type == AssetType::Sprite)
+                return m_ContentBrowserPanel.SpriteThumbnail(id, size);
+            return m_MaterialThumbnails->Get(id, size);
+        });
         m_PropertiesPanel.SetBrowserSelection([this] { return m_ContentBrowserPanel.GetSelectedFiles(); });
         m_ViewportPanel.SetHighlightSource(
             [this](ViewHighlights& highlights) { m_PropertiesPanel.AppendSlotHighlights(highlights); });
@@ -256,6 +260,10 @@ namespace Kans
             m_OutsideFiles.push_back(
                 {std::move(files), m_ContentBrowserPanel.GetCurrentFolder(), !PlayingHere(), 0, position});
         };
+        m_ViewportPanel.SpriteDrop = [this](AssetID id, std::optional<glm::vec3> position) {
+            DropSprite(id, {}, position);
+        };
+        m_HierarchyPanel.SpriteDrop = [this](AssetID id, Entity parent) { DropSprite(id, parent, {}); };
         m_ViewportPanel.SetFileDropCallback(
             [this](const std::filesystem::path& file, std::optional<glm::vec3> position) {
                 if (file.extension() == ".kans")

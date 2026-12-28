@@ -81,6 +81,7 @@ namespace Kans
 
         // The viewport renders `scene` through `client` (both may be null).
         void SetContext(Ref<Scene> scene, ViewportClient* client);
+        std::function<void(AssetID, std::optional<glm::vec3>)> SpriteDrop;
         void SetFileDropCallback(FileDrop callback) { m_FileDrop = std::move(callback); }
         void SetModelResolver(ModelResolver resolver) { m_ResolveModel = std::move(resolver); }
         // Adds highlights other panels ask for (material slot rows) to the selection outline.

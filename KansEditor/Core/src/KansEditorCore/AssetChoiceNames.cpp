@@ -1,10 +1,12 @@
 #include "kspch.h"
 #include "AssetChoiceNames.h"
-#include "EditorAssetImportService.h"
-#include "Kans3D/Asset/Importer/LocalIDMap.h"
-#include <charconv>
 #include <cctype>
+#include <charconv>
 #include <unordered_set>
+#include "Kans3D/Asset/Importer/LocalIDMap.h"
+#include "Kans3D/Asset/Importer/SpriteImport.h"
+#include "Kans3D/Asset/NaturalLess.h"
+#include "EditorAssetImportService.h"
 
 namespace Kans
 {
@@ -32,30 +34,6 @@ namespace Kans
     std::string ProductChoiceLabel(std::string_view name, const std::filesystem::path& source)
     {
         return std::string(name) + "  [" + source.filename().u8string() + "]";
-    }
-
-    static bool NaturalLess(std::string_view a, std::string_view b)
-    {
-        while (!a.empty() && !b.empty())
-        {
-            const auto x = a.find_first_not_of("0123456789"), y = b.find_first_not_of("0123456789");
-            if (x && y)
-            {
-                auto left = a.substr(0, x), right = b.substr(0, y);
-                a.remove_prefix(left.size());
-                b.remove_prefix(right.size());
-                while (!left.empty() && left.front() == '0') left.remove_prefix(1);
-                while (!right.empty() && right.front() == '0') right.remove_prefix(1);
-                if (left.size() != right.size()) return left.size() < right.size();
-                if (left != right) return left < right;
-                continue;
-            }
-            const int l = std::tolower((unsigned char)a.front()), r = std::tolower((unsigned char)b.front());
-            if (l != r) return l < r;
-            a.remove_prefix(1);
-            b.remove_prefix(1);
-        }
-        return a.empty() && !b.empty();
     }
 
     void SortAssetChoices(std::vector<EditorAssetChoice>& choices)
@@ -86,6 +64,13 @@ namespace Kans
             if (source.Exists)
             {
                 sources.emplace(source.sourceAssetID, source.Path.GetPath());
+                if (!source.SpriteRecords.empty())
+                {
+                    auto parsed = ReadSpriteRecords(source.SpriteRecords);
+                    if (auto* records = std::get_if<std::vector<SpriteRegion>>(&parsed))
+                        for (const auto& region : *records)
+                            names.emplace(AssetID(source.sourceAssetID, region.Local), region.Name);
+                }
                 for (const auto& [key, local] : source.LocalIDs)
                     if (auto name = ProductNameFromKey(key); !name.empty())
                         names.emplace(AssetID(source.sourceAssetID, local), name);
@@ -119,7 +104,7 @@ namespace Kans
                 if (auto it = names.find(id); it != names.end())
                     choice.Name = ProductChoiceLabel(it->second, found->second);
                 else if (choice.Type != AssetType::Model && choice.Type != AssetType::Prefab &&
-                         choice.Type != AssetType::AudioClip &&
+                         choice.Type != AssetType::Texture && choice.Type != AssetType::AudioClip &&
                          choice.Type != AssetType::AudioEvent && choice.Type != AssetType::AudioAttenuation &&
                          choice.Type != AssetType::MusicSet)
                     choice.Name += " #" + std::to_string(id.GetLocalID());

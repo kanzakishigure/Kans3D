@@ -4,7 +4,10 @@
 #include <chrono>
 #include <regex>
 #include <nlohmann/json.hpp>
+#include "Kans3D/Asset/AssetScanner.h"
 #include "Kans3D/Asset/Importer/EmbeddedImage.h"
+#include "Kans3D/Asset/Importer/SpriteImport.h"
+#include "Kans3D/Asset/Importer/TextureImportSettings.h"
 #include "Kans3D/Asset/Importer/TextureSource.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Product/MeshProduct.h"
@@ -483,6 +486,15 @@ namespace Kans
                         const auto label = ProductNameFromKey(name);
                         it->second       = label.empty() ? name : std::string(label);
                     }
+            }
+            if (!source.SpriteRecords.empty())
+            {
+                auto parsed = ReadSpriteRecords(source.SpriteRecords);
+                if (auto* error = std::get_if<AssetError>(&parsed))
+                    throw std::invalid_argument(error->Message);
+                for (const auto& row : std::get<std::vector<SpriteRegion>>(parsed))
+                    if (auto found = objects.find({source.sourceAssetID, row.Local}); found != objects.end())
+                        found->second = row.Name;
             }
             return objects;
         }
@@ -1027,6 +1039,31 @@ namespace Kans
         return files;
     }
 
+    std::variant<std::monostate, AssetError> EditorAssetImportService::StartPictures(PictureBatch batch)
+    {
+        if (auto error = CheckIdle())
+            return *error;
+        if (HasPictureDraft && std::any_of(batch.Sources.begin(), batch.Sources.end(), HasPictureDraft))
+            return AssetError {AssetErrorCode::InvalidArgument, "Save or discard the open picture settings first."};
+        auto parsed = ParseTextureImportSettings(batch.Settings.Settings);
+        if (auto* error = std::get_if<AssetError>(&parsed))
+            return *error;
+        if (!batch.Folder.empty())
+        {
+            if (IsReadOnly(batch.Folder) || !LogicalSourcePath(batch.Folder / "pictures").IsValid())
+                return AssetError {AssetErrorCode::InvalidArgument, "Choose a writable project folder"};
+            auto saved = AssetScanner::SavePictureDefaults(batch.Folder, batch.Settings);
+            if (auto* error = std::get_if<AssetError>(&saved))
+                return *error;
+        }
+        if (batch.Sources.empty())
+            return std::monostate {};
+        AssetBuildOptions options;
+        options.Target            = EditorAssetTarget;
+        options.RebuildDependents = true;
+        return StartJob({}, options, {}, {}, {}, std::make_shared<PictureBatch>(std::move(batch)));
+    }
+
     std::variant<std::monostate, AssetError> EditorAssetImportService::StartOutdated(AssetBuildOptions options)
     {
         if (auto error = CheckIdle())
@@ -1051,10 +1088,12 @@ namespace Kans
                                                                                 AssetBuildOptions     options,
                                                                                 std::shared_ptr<Json> request,
                                                                                 std::shared_ptr<Json> reply,
-                                                                                std::filesystem::path exportFile)
+                                                                                std::filesystem::path exportFile,
+                                                                                std::shared_ptr<PictureBatch> pictures)
     {
         auto job         = CreateRef<Job>();
         job->Reply       = std::move(reply);
+        job->Pictures    = pictures;
         auto observer    = std::move(options.Progress);
         options.Progress = [job, observer = std::move(observer)](PublicationPhase phase) {
             {
@@ -1098,10 +1137,49 @@ namespace Kans
         }
         m_Job             = job;
         m_JobSources      = m_Project->GetSourceAssetDatabase().GetAllSources();
-        m_Future =
-            std::async(std::launch::async, [project = m_Project.get(), source, options, request, job, exportFile]() {
+        m_Future          = std::async(
+            std::launch::async, [project = m_Project.get(), source, options, request, job, exportFile, pictures]() {
                 try
                 {
+                    if (pictures)
+                    {
+                        auto registry = project->GetPluginHost().CreateImporters();
+                        if (auto* error = std::get_if<AssetError>(&registry))
+                            return Project::BuildOutcome(*error);
+                        auto                  results = project->BuildAssets(pictures->Sources,
+                                                            options,
+                                                            std::get<ImporterRegistry>(registry),
+                                                            nullptr,
+                                                            &pictures->Settings);
+                        AssetBuildGraphResult summary;
+                        summary.Root.Registry    = project->GetRuntimeAssetRegistry();
+                        summary.Root.Disposition = AssetBuildDisposition::UpToDate;
+                        for (auto& result : results)
+                        {
+                            if (auto* error = std::get_if<AssetError>(&result))
+                            {
+                                if (error->Code == AssetErrorCode::Cancelled)
+                                    return Project::BuildOutcome(*error);
+                                std::lock_guard lock(job->Mutex);
+                                if (!job->FirstError)
+                                    job->FirstError = *error;
+                                summary.Root.Warnings.push_back(error->Message);
+                                continue;
+                            }
+                            auto& built = std::get<AssetBuildGraphResult>(result);
+                            auto  add   = [&](AssetBuildResult& item) {
+                                if (item.Disposition == AssetBuildDisposition::Published)
+                                    summary.Root.Disposition = item.Disposition;
+                                summary.Root.Warnings.insert(
+                                    summary.Root.Warnings.end(), item.Warnings.begin(), item.Warnings.end());
+                                summary.CheckedSources.push_back(std::move(item));
+                            };
+                            add(built.Root);
+                            for (auto& item : built.Dependents)
+                                add(item);
+                        }
+                        return Project::BuildOutcome(std::move(summary));
+                    }
                     if (!exportFile.empty())
                     {
                         auto plan =
@@ -1216,6 +1294,21 @@ namespace Kans
         if (m_Future.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
             return false;
         auto result = m_Future.get();
+        const bool pictureBatch = bool(m_Job->Pictures);
+        if (pictureBatch)
+        {
+            const auto&             ids = m_Job->Pictures->Sources;
+            std::set<SourceAssetID> selected(ids.begin(), ids.end());
+            for (auto& previous : m_JobSources)
+                if (selected.count(previous.sourceAssetID))
+                {
+                    auto current = m_Project->GetSourceAssetDatabase().FindByID(previous.sourceAssetID);
+                    RememberPictureEdit(previous, current.Import);
+                }
+            m_Job->Pictures.reset();
+            if (PicturesFinished)
+                PicturesFinished();
+        }
         if (m_Job->Reply)
         {
             if (m_Job->Report)
@@ -1248,7 +1341,13 @@ namespace Kans
         else
         {
             m_Snapshot.State  = EditorAssetImportState::Succeeded;
-            m_Snapshot.Result = std::get<AssetBuildGraphResult>(std::move(result));
+            m_Snapshot.Result =
+                std::make_shared<const AssetBuildGraphResult>(std::get<AssetBuildGraphResult>(std::move(result)));
+            if (pictureBatch && m_Job->FirstError)
+            {
+                m_Snapshot.State = EditorAssetImportState::Failed;
+                m_Snapshot.Error = m_Job->FirstError;
+            }
             if (m_Snapshot.Target == EditorAssetTarget)
             {
                 const auto& graph = *m_Snapshot.Result;
@@ -1544,7 +1643,47 @@ namespace Kans
     {
         if (auto error = CheckIdle())
             return *error;
-        return m_Project->SetSourceImportConfiguration(source, configuration);
+        auto previous = m_Project->GetSourceAssetDatabase().FindByID(source);
+        auto saved    = m_Project->SetSourceImportConfiguration(source, configuration);
+        if (std::holds_alternative<std::monostate>(saved) &&
+            (!previous.SpriteRecords.empty() || configuration.Settings.count("sprites")))
+            RememberPictureEdit(previous, configuration);
+        return saved;
+    }
+
+    void EditorAssetImportService::RememberPictureEdit(SourceAssetMetadata&             previous,
+                                                       const SourceImportConfiguration& configuration)
+    {
+        if (configuration.Settings != previous.Import.Settings || configuration.Importer != previous.Import.Importer)
+        {
+            auto& history = m_PictureHistory[previous.sourceAssetID];
+            history.Undo.push_back({std::move(previous.Import), std::move(previous.SpriteRecords)});
+            history.Redo.clear();
+        }
+    }
+
+    bool EditorAssetImportService::CanRestorePicture(SourceAssetID source, bool redo) const
+    {
+        auto found = m_PictureHistory.find(source);
+        return found != m_PictureHistory.end() && !(redo ? found->second.Redo : found->second.Undo).empty();
+    }
+
+    std::variant<std::monostate, AssetError> EditorAssetImportService::RestorePicture(SourceAssetID source, bool redo)
+    {
+        if (auto error = CheckIdle())
+            return *error;
+        if (!CanRestorePicture(source, redo))
+            return AssetError {AssetErrorCode::InvalidArgument, "No picture change to restore"};
+        auto& history  = m_PictureHistory.at(source);
+        auto& from     = redo ? history.Redo : history.Undo;
+        auto& to       = redo ? history.Undo : history.Redo;
+        auto  previous = m_Project->GetSourceAssetDatabase().FindByID(source);
+        auto  saved    = m_Project->SetSourceImportConfiguration(source, from.back().Settings, &from.back().Records);
+        if (auto* error = std::get_if<AssetError>(&saved))
+            return *error;
+        to.push_back({std::move(previous.Import), std::move(previous.SpriteRecords)});
+        from.pop_back();
+        return std::monostate {};
     }
 
     std::variant<std::vector<ModelMaterialSlot>, AssetError>

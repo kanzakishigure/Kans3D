@@ -1,8 +1,10 @@
 #pragma once
-#include <glm/glm.hpp>
-#include <vector>
 #include <cstdint>
+#include <optional>
+#include <vector>
+#include <glm/glm.hpp>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Asset/Asset.h"
 namespace Kans
 {
     // Tangents are derivatives (value/second). Bezier uses controls V0 + out*dt/3, V1 - in*dt/3.
@@ -17,6 +19,7 @@ namespace Kans
         double                Time = 0;
         glm::vec4             Value {0}, InTangent {0}, OutTangent {0};
         TimelineInterpolation Interpolation = TimelineInterpolation::Linear;
+        std::optional<AssetID> Sprite;
     };
     struct TimelineCurve
     {

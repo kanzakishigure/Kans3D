@@ -499,6 +499,18 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
             {
                 RENDER_FIELD(1, Texture);
                 RENDER_FIELD(2, TilingFactor);
+                case 3:
+                    // View extraction reads the current frame directly. No proxy rebuild.
+                    if (write && scene.GetAssetManager())
+                    {
+                        RenderAsset handle;
+                        std::memcpy(&handle, data, sizeof(handle));
+                        e.GetComponent<Native>().Sprite =
+                            scene.GetAssetManager()->FromHandle(handle.Source, handle.Local);
+                    }
+                    else
+                        TransferRenderValue(e.GetComponent<Native>().Sprite, data, write);
+                    return true;
                 default:
                     return false;
             }

@@ -14,6 +14,7 @@
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Project/ProjectThumbnail.h"
 #include "Kans3D/Project/RecentProjects.h"
+#include "Kans3D/Project/ScriptPaths.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/SceneSerializer.h"
@@ -265,6 +266,15 @@ namespace Kans
         m_RenderTexturePanel.Bind(m_AssetImports.get());
         m_MaterialParameterCollectionPanel.Bind(m_AssetImports.get());
         m_ProjectSettingsPanel.Bind(m_ProjectFile);
+        m_ProjectSettingsPanel.ExportChanged = [this](const ProjectFile& settings) {
+            m_ProjectConfig.ScriptFolders = MakeProjectConfig(m_ProjectFile.parent_path(), settings).ScriptFolders;
+            if (m_AssetImports)
+            {
+                m_AssetImports->SetScriptFolders(m_ProjectConfig.ScriptFolders);
+                Record(m_SceneAssetImports.Rematch(*m_AssetImports));
+                Record(RefreshProductAssets());
+            }
+        };
         m_ProjectSettingsPanel.SetAudio(AudioSystem::Get(), m_Assets.get());
         // The Audio page applies to the engine itself; the config follows so hot reloads keep its choices.
         m_ProjectSettingsPanel.SetAudioChangedCallback([this](const AudioSpatialEditing::ProjectAudioValues& audio) {
@@ -530,10 +540,45 @@ namespace Kans
         m_SceneSettingsPanel.InvalidateEnvironmentMaps();
         auto indexModels = [&] {
             std::unordered_map<SourceAssetID, AssetPath> paths;
-            for (const auto& source : m_AssetImports->GetKnownSources())
+            auto                                         sources = m_AssetImports->GetKnownSources();
+            m_PropertiesPanel.MissingSprites.clear();
+            for (const auto& picture : sources)
+                if (!picture.SpriteRecords.empty())
+                {
+                    auto records = ReadSpriteRecords(picture.SpriteRecords);
+                    if (auto* rows = std::get_if<std::vector<SpriteRegion>>(&records))
+                    {
+                        for (const auto& row : *rows)
+                            if (row.Removed)
+                                m_PropertiesPanel.MissingSprites.emplace(AssetID(picture.sourceAssetID, row.Local),
+                                                                         row.Name);
+                    }
+                    else
+                        Record(std::get<AssetError>(records));
+                }
+            std::unordered_map<SourceAssetID, const SourceAssetMetadata*> indexed;
+            for (const auto& source : sources)
                 if (source.Exists)
+                {
                     paths.emplace(source.sourceAssetID, source.Path);
+                    indexed.emplace(source.sourceAssetID, &source);
+                }
             m_Assets->IndexModels(paths);
+            ScriptPathIndex           index(m_ProjectConfig);
+            AssetManager::ScriptPaths scripts;
+            for (const auto& source : sources)
+                index.AddScene(source, scripts);
+            for (const auto& product : m_Assets->GetRegistry()->GetAllProducts())
+            {
+                auto id    = product.Metadata.assetID;
+                auto found = indexed.find(id.GetSourceID());
+                if (found == indexed.end() || product.Target != EditorAssetTarget)
+                    continue;
+                auto path = index.Path(*found->second, product.Metadata);
+                if (!path.empty())
+                    scripts.emplace(id, path);
+            }
+            m_Assets->IndexPaths(std::move(scripts));
         };
         if (m_Assets)
         {
@@ -1258,7 +1303,20 @@ namespace Kans
                 PlaceAsset(file, parent, batch.Position);
                 continue;
             }
-            assets.push_back({type, id, file.stem().u8string()});
+            AssetID sprite;
+            if (type == AssetType::Texture)
+                for (const auto& choice : m_PropertiesPanel.AssetChoices())
+                    if (choice.Type == AssetType::Sprite && choice.ID.GetSourceID() == id.GetSourceID())
+                    {
+                        if (sprite.IsValid())
+                        {
+                            sprite = {};
+                            break;
+                        }
+                        sprite = choice.ID;
+                    }
+            assets.push_back(
+                {sprite.IsValid() ? AssetType::Sprite : type, sprite.IsValid() ? sprite : id, file.stem().u8string()});
         }
         const auto placed = PlaceDroppedAssets(*m_ActiveScene, m_History, parent, batch.Position, assets);
         if (!placed.empty())
@@ -1334,6 +1392,23 @@ namespace Kans
         m_PendingPlacement         = *source;
         m_PendingPlacementParent   = parent ? parent.GetUUID() : UUID(0);
         m_PendingPlacementPosition = position;
+    }
+
+    void EditorLayer::DropSprite(AssetID id, Entity parent, std::optional<glm::vec3> position)
+    {
+        if (!m_ActiveScene || PlayingHere())
+            return;
+        if (!parent && m_EditingPrefab)
+            parent = m_ActiveScene->GetEntityByUUID(m_EditingPrefab->Root);
+        for (const auto& choice : m_PropertiesPanel.AssetChoices())
+            if (choice.Type == AssetType::Sprite && choice.ID == id)
+            {
+                auto placed = PlaceDroppedAssets(
+                    *m_ActiveScene, m_History, parent, position, {{AssetType::Sprite, id, choice.Name}});
+                if (!placed.empty())
+                    m_HierarchyPanel.SetSelected(placed.front());
+                return;
+            }
     }
 
     void EditorLayer::DropAssets(const std::filesystem::path& file, Entity parent, std::optional<glm::vec3> position)

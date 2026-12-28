@@ -22,6 +22,7 @@ namespace Kans
         // Object key -> LocalID from previous imports, including removed objects.
         // LocalIDs are persistent identity; never derive them from array order.
         LocalIDMap PreviousLocalIDs;
+        std::string SpriteRecords;
 
         // Inputs resolved by the build coordinator from DiscoverInputs. Paths are
         // absolute and lexically normal.
@@ -79,5 +80,6 @@ namespace Kans
         LocalIDMap LocalIDs;
         // Recoverable problems found while decoding inputs or emitting Products.
         std::vector<std::string> Warnings;
+        std::string              SpriteRecords;
     };
 } // namespace Kans

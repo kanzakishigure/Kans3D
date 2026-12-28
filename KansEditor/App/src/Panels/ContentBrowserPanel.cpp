@@ -6,6 +6,7 @@
 #include <ctime>
 #include <fstream>
 #include "Kans3D/Asset/Importer/ImporterRegistry.h"
+#include "Kans3D/Asset/Importer/TextureImporter.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -708,6 +709,7 @@ namespace Kans
         DrawDeleteDialog();
         DrawExtensionDialog();
         DrawMoveDialog();
+        DrawPictureDialog();
         DrawNewAssetChoice();
     }
 
@@ -1218,7 +1220,20 @@ namespace Kans
             AcceptObject(m_Current);
             ImGui::EndDragDropTarget();
         }
-        if (m_Visible.empty())
+        bool spriteMatch = false;
+        if (!m_Filter.Text.empty())
+            for (const auto& [id, file] : m_SpriteFiles)
+            {
+                Browser::Entry entry;
+                entry.Kind = Browser::AssetKind::Texture;
+                entry.Name = m_ProductNames.at(id);
+                if (!m_Filter.Matches(entry) ||
+                    (m_CurrentOnly && !AssetPath(file.lexically_relative(m_Current)).IsValid()))
+                    continue;
+                spriteMatch = true;
+                DrawSpriteRow(id);
+            }
+        if (m_Visible.empty() && !spriteMatch)
         {
             const char* text = m_Filter.IsActive() ? "No items match the filter." : "This folder is empty.";
             ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 20.0f);
@@ -1850,6 +1865,11 @@ namespace Kans
                 if (record.Target == EditorAssetTarget && !record.IsMeshAlias() &&
                     record.Metadata.assetID.GetSourceID() == source.sourceAssetID)
                 {
+                    if (m_SpriteFiles.count(record.Metadata.assetID))
+                    {
+                        DrawSpriteRow(record.Metadata.assetID);
+                        continue;
+                    }
                     const auto name = m_ProductNames.find(record.Metadata.assetID);
                     ImGui::BulletText("%s  %s", ProductTypeName(record.Metadata.Type),
                                       name == m_ProductNames.end() ? "" : name->second.c_str());
@@ -1928,6 +1948,40 @@ namespace Kans
             const bool      single  = targets.size() == 1;
             std::error_code error;
             const bool      folder = single && fs::is_directory(targets.front(), error);
+            if (m_Service && (folder || !single) && ImGui::MenuItem("Picture import settings..."))
+            {
+                m_OpenPictures        = true;
+                m_SavePictureDefaults = false;
+                m_Pictures            = {};
+                m_PictureError.clear();
+                auto sources = m_Service->GetSources();
+                if (auto* failure = std::get_if<AssetError>(&sources))
+                    m_PictureError = failure->Message;
+                else
+                {
+                    if (folder)
+                        m_Pictures.Folder = targets.front();
+                    std::set<fs::path> selection(targets.begin(), targets.end());
+                    for (const auto& source : std::get<std::vector<SourceAssetMetadata>>(sources))
+                    {
+                        if (!source.Exists)
+                            continue;
+                        auto path = m_Service->ResolveSourcePath(source.Path);
+                        if (folder ? !AssetPath(path.lexically_relative(targets.front())).IsValid() :
+                                     !selection.count(path))
+                            continue;
+                        auto  importer = Importers().Resolve(path);
+                        auto* resolved = std::get_if<RegisteredImporter>(&importer);
+                        if (!resolved || resolved->Name != "TextureImporter" || m_Service->IsReadOnly(path))
+                            continue;
+                        if (m_Pictures.Sources.empty())
+                            m_Pictures.Settings = source.Import;
+                        m_Pictures.Sources.push_back(source.sourceAssetID);
+                    }
+                    m_PictureSettings.GetDraft().Reset(TextureImporter().GetSettingsSchema(),
+                                                       m_Pictures.Settings.Settings);
+                }
+            }
             if (single)
             {
                 if (ImGui::MenuItem(Label(folder ? ICON_FA_FOLDER_OPEN : ICON_FA_FILE, "Open").c_str(), "Enter"))
@@ -2106,6 +2160,95 @@ namespace Kans
         m_MoveDirectory = directory;
         m_MoveForRename = rename;
         return true;
+    }
+
+    Ref<Texture2D> ContentBrowserPanel::SpriteThumbnail(AssetID id, uint32_t size)
+    {
+        auto found = m_SpriteFiles.find(id);
+        if (found == m_SpriteFiles.end())
+            return {};
+        const auto&     file = found->second;
+        std::error_code error;
+        auto            modified = fs::last_write_time(file, error);
+        if (error)
+            return {};
+        auto sidecar = fs::last_write_time(fs::path(file) += ".kmeta", error);
+        return m_Thumbnails.Get(file, std::max(modified, sidecar), size, id.GetLocalID());
+    }
+
+    void ContentBrowserPanel::DrawSpriteRow(AssetID id)
+    {
+        const auto key = id.ToString();
+        ImGui::PushID(key.c_str());
+        const auto& name = m_ProductNames.at(id);
+        auto        at   = ImGui::GetCursorScreenPos();
+        float       side = ImGui::GetTextLineHeight() * 2;
+        ImGui::Selectable("##sprite", false, 0, {0, side});
+        if (ImGui::BeginDragDropSource())
+        {
+            ImGui::SetDragDropPayload("sprite_asset", key.data(), key.size());
+            ImGui::TextUnformatted(name.c_str());
+            ImGui::EndDragDropSource();
+        }
+        if (ImGui::IsItemVisible())
+        {
+            auto* draw = ImGui::GetWindowDrawList();
+            if (auto texture = SpriteThumbnail(id, 128))
+            {
+                auto ratio = side / std::max(texture->GetWidth(), texture->GetHeight());
+                draw->AddImage(static_cast<ImTextureID>(texture->GetImGuiTextureID()),
+                               at,
+                               {at.x + texture->GetWidth() * ratio, at.y + texture->GetHeight() * ratio},
+                               {0, 1},
+                               {1, 0});
+            }
+            draw->AddText({at.x + side + 4, at.y + side * 0.25f}, ImGui::GetColorU32(ImGuiCol_Text), name.c_str());
+        }
+        ImGui::PopID();
+    }
+
+    void ContentBrowserPanel::DrawPictureDialog()
+    {
+        const char* title = "Picture import settings";
+        if (m_OpenPictures)
+        {
+            ImGui::OpenPopup(title);
+            m_OpenPictures = false;
+        }
+        ImGui::SetNextWindowSize({460, 540}, ImGuiCond_Appearing);
+        if (!ImGui::BeginPopupModal(title))
+            return;
+        ImGui::TextWrapped("Replace import settings on %zu pictures.", m_Pictures.Sources.size());
+        if (!m_Pictures.Folder.empty())
+            ImGui::Checkbox("Use for new pictures in this folder", &m_SavePictureDefaults);
+        if (!m_PictureError.empty())
+            ImGui::TextWrapped("%s", m_PictureError.c_str());
+        if (ImGui::BeginChild("Settings", {0, -ImGui::GetFrameHeightWithSpacing()}))
+            m_PictureSettings.DrawConfigure(false);
+        ImGui::EndChild();
+        ImGui::BeginDisabled(!m_Service || (m_Pictures.Sources.empty() && !m_SavePictureDefaults));
+        if (ImGui::Button("Apply to all"))
+        {
+            auto batch = m_Pictures;
+            if (!m_SavePictureDefaults)
+                batch.Folder.clear();
+            batch.Settings.Settings = m_PictureSettings.GetDraft().Settings();
+            for (auto it = batch.Settings.Settings.begin(); it != batch.Settings.Settings.end();)
+                if (it->first.rfind("sprite_edit.", 0) == 0)
+                    it = batch.Settings.Settings.erase(it);
+                else
+                    ++it;
+            auto started = m_Service->StartPictures(std::move(batch));
+            if (auto* error = std::get_if<AssetError>(&started))
+                m_PictureError = error->Message;
+            else
+                ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel"))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
 
     void ContentBrowserPanel::DrawMoveDialog()

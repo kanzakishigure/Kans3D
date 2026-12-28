@@ -67,6 +67,10 @@ namespace Kans
         std::map<std::string, ProductBuildRecord> Targets;
     };
 
+    // Independent picture imports can validate and write their immutable generations
+    // separately, then share a single catalog replacement before dependents build.
+    using SourcePublications = std::map<SourceAssetID, SourceProducts>;
+
     struct PublishRequest
     {
         SourceAssetID              Source;
@@ -112,7 +116,9 @@ namespace Kans
         const std::filesystem::path&   GetRoot() const { return m_Root; }
         const std::vector<AssetError>& GetWarnings() const { return m_Warnings; }
 
-        [[nodiscard]] std::variant<Ref<const AssetRegistry>, AssetError> Publish(const PublishRequest& request);
+        [[nodiscard]] std::variant<Ref<const AssetRegistry>, AssetError>
+        Publish(const PublishRequest& request, SourcePublications* pictures = nullptr);
+        [[nodiscard]] std::variant<Ref<const AssetRegistry>, AssetError> PublishSources(SourcePublications pictures);
         // Unpublishes every Product of the source. Its LocalIDs stay reserved.
         [[nodiscard]] std::variant<Ref<const AssetRegistry>, AssetError> RemoveSource(SourceAssetID source);
         // Deletes generation directories that are neither published nor in use.

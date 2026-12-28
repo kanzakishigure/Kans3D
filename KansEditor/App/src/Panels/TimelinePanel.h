@@ -319,6 +319,7 @@ namespace Kans
         {
             TransformComponent Pose;
             std::optional<PostProcessSettings> Post;
+            AssetID                                        Sprite;
             std::vector<std::pair<std::string, glm::vec4>> Properties;
         };
         std::map<UUID, Watched> m_Watched;

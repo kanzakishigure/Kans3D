@@ -6,6 +6,8 @@ namespace
     {
         if (type == "Kans.SceneAsset")
             return AssetType::Scene;
+        if (type == "Kans.SpriteAsset")
+            return AssetType::Sprite;
         if (type == "Kans.TextureAsset")
             return AssetType::Texture;
         if (type == "Kans.MaterialAsset")

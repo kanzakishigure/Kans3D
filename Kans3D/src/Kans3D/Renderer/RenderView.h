@@ -199,6 +199,8 @@ namespace Kans
         bool           FlipX = false, FlipY = false;
         int            SortingOrder = 0;
         AssetID        TextureAsset;
+        UUID           EntityID = 0, InstanceRoot = 0;
+        bool           Pending = false;
     };
     struct ViewUI
     {

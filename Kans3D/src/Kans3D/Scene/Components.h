@@ -503,6 +503,7 @@ namespace Kans
 
     struct SpriteRendererComponent
     {
+        AssetID   Sprite;
         AssetID   Texture; // Invalid means white; no GPU resources in scene data.
         glm::vec4 Color {1}, UVRect {0, 0, 1, 1};
         float     TilingFactor = 1;
@@ -513,7 +514,7 @@ namespace Kans
     };
     inline bool operator==(const SpriteRendererComponent& a, const SpriteRendererComponent& b)
     {
-        return a.Texture == b.Texture && a.Color == b.Color && a.UVRect == b.UVRect &&
+        return a.Sprite == b.Sprite && a.Texture == b.Texture && a.Color == b.Color && a.UVRect == b.UVRect &&
                a.TilingFactor == b.TilingFactor && a.FlipX == b.FlipX && a.FlipY == b.FlipY &&
                a.SortingOrder == b.SortingOrder;
     }

@@ -23,6 +23,8 @@ namespace Kans
     {
     public:
         // Same logical visibility rules as Scan; no filesystem access.
+        static std::variant<std::monostate, AssetError>
+        SavePictureDefaults(const std::filesystem::path& folder, const SourceImportConfiguration& configuration);
         static bool IsDiscoverablePath(const AssetPath& path);
         // Synchronous full scan; calls affecting the same root must be serialized.
         // Each result owns a fresh database. Errors contains per-file failures;

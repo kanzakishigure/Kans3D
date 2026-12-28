@@ -357,6 +357,40 @@ namespace Kans
                             {{"repeat", "Repeat", "Tile outside 0..1."},
                              {"clamp", "Clamp", "Stretch the edge pixels."},
                              {"mirror", "Mirror", "Tile, flipping every other copy."}}));
+        s.push_back(Setting(
+            "sprites",
+            T::Enum,
+            "none",
+            "Sprites",
+            "Sprites",
+            "Create sprites from the picture.",
+            {{"none", "None", ""}, {"one", "One", "Whole picture."}, {"several", "Several", "Cut the picture."}}));
+        s.push_back(Setting(
+            "sprite_cut",
+            T::Enum,
+            "cell",
+            "Cut by",
+            "Sprites",
+            "How to divide the picture.",
+            {{"cell", "Cell size", "Set the width and height in pixels."},
+             {"count", "Grid", "Set the number of columns and rows."},
+             {"automatic", "Gaps", "Separate sprites at transparent gaps."}}));
+        s.push_back(Setting("sprite_edit.<id>",
+                            T::String,
+                            "",
+                            "Sprite details",
+                            "Sprites",
+                            "Name, rectangle, pivot and border for one sprite."));
+        s.push_back(Setting("sprite_width", T::Int, "32", "Cell width", "Sprites", "In pixels."));
+        s.push_back(Setting("sprite_height", T::Int, "32", "Cell height", "Sprites", "In pixels."));
+        s.push_back(Setting("sprite_columns", T::Int, "1", "Columns", "Sprites", "Number of cells."));
+        s.push_back(Setting("sprite_rows", T::Int, "1", "Rows", "Sprites", "Number of cells."));
+        s.push_back(Setting("sprite_offset_x", T::Int, "0", "Offset X", "Sprites", "In pixels."));
+        s.push_back(Setting("sprite_offset_y", T::Int, "0", "Offset Y", "Sprites", "In pixels."));
+        s.push_back(Setting("sprite_spacing_x", T::Int, "0", "Spacing X", "Sprites", "In pixels."));
+        s.push_back(Setting("sprite_spacing_y", T::Int, "0", "Spacing Y", "Sprites", "In pixels."));
+        s.push_back(Setting(
+            "sprite_pixels_per_unit", T::Float, "100", "Pixels/unit", "Sprites", "Pixels in one world unit."));
         schema.Presets = {
             {"Color (sRGB)",
              "Color textures.",
@@ -367,6 +401,17 @@ namespace Kans
             {"Data / mask (linear)",
              "Uncorrected data channels.",
              {{"usage", "data"}, {"color_space", "linear"}, {"alpha_mode", "opaque"}, {"normal_flip_y", "false"}}},
+            {"Pixel art",
+             "One sprite with sharp pixels.",
+             {{"usage", "color"},
+              {"color_space", "srgb"},
+              {"alpha_mode", "straight"},
+              {"normal_flip_y", "false"},
+              {"filter", "nearest"},
+              {"wrap", "clamp"},
+              {"generate_mips", "false"},
+              {"compression", "none"},
+              {"sprites", "one"}}},
             {"UI / sprite (no mips)",
              "Color sprites without mipmaps.",
              {{"usage", "color"},

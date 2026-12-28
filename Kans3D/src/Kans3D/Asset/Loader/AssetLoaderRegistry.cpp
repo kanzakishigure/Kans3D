@@ -1,5 +1,4 @@
 #include "kspch.h"
-#include "Kans3D/Scene/AuthoredPrefab.h"
 #include "AssetLoaderRegistry.h"
 #include "Kans3D/Animation/Retarget.h"
 #include "Kans3D/Asset/Runtime/AudioClipData.h"
@@ -7,6 +6,7 @@
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/ShaderData.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Audio/AudioAttenuation.h"
 #include "Kans3D/Audio/AudioBusLayout.h"
@@ -17,6 +17,7 @@
 #include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Physics/PhysicsMaterial.h"
 #include "Kans3D/Physics/RagdollAsset.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
 #include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Text/FontAsset.h"
 #include "Kans3D/UI/StringTable.h"
@@ -103,6 +104,7 @@ namespace Kans
         registry.m_Decoders.emplace(MeshAsset::GetStaticType(), Decode<MeshAsset>);
         registry.m_Decoders.emplace(MaterialDataAsset::GetStaticType(), Decode<MaterialDataAsset>);
         registry.m_Decoders.emplace(ModelAsset::GetStaticType(), Decode<ModelAsset>);
+        registry.m_Decoders.emplace(SpriteAsset::GetStaticType(), Decode<SpriteAsset>);
         registry.m_Decoders.emplace(TextureAsset::GetStaticType(), Decode<TextureAsset>);
         registry.m_Decoders.emplace(ShaderDataAsset::GetStaticType(), Decode<ShaderDataAsset>);
         registry.m_Decoders.emplace(SkeletonAsset::GetStaticType(), Decode<SkeletonAsset>);

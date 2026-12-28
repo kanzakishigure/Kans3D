@@ -1,5 +1,6 @@
 #include "AssetScanner.h"
 #include "Importer/ImporterRegistry.h"
+#include "Importer/TextureImportSettings.h"
 #include "SourceAssetMetaSerializer.h"
 
 #include <algorithm>
@@ -71,6 +72,25 @@ namespace Kans
                 if (const auto* model = std::get_if<RegisteredImporter>(&importer);
                     model && model->Name == "ModelImporter")
                     metadata.Import.Settings["animation.compression"] = "optimal";
+                if (const auto* picture = std::get_if<RegisteredImporter>(&importer);
+                    picture && picture->Name == "TextureImporter")
+                {
+                    for (auto folder = file.parent_path();; folder = folder.parent_path())
+                    {
+                        const auto defaults  = folder / ".pictures.kmeta";
+                        auto       inherited = SourceAssetMetaSerializer::Load(defaults, logicalPath);
+                        if (auto* data = std::get_if<SourceAssetMetadata>(&inherited))
+                        {
+                            metadata.Import = data->Import;
+                            break;
+                        }
+                        const auto& failure = std::get<AssetError>(inherited);
+                        if (failure.Code != AssetErrorCode::NotFound)
+                            return failure;
+                        if (folder == root || folder == folder.parent_path())
+                            break;
+                    }
+                }
                 auto saved             = SourceAssetMetaSerializer::Save(metaPath, metadata);
                 if (const auto* saveError = std::get_if<AssetError>(&saved))
                     return *saveError;
@@ -86,6 +106,19 @@ namespace Kans
             return metadata;
         }
     } // namespace
+
+    std::variant<std::monostate, AssetError>
+    AssetScanner::SavePictureDefaults(const fs::path& folder, const SourceImportConfiguration& configuration)
+    {
+        auto parsed = ParseTextureImportSettings(configuration.Settings);
+        if (auto* error = std::get_if<AssetError>(&parsed))
+            return *error;
+        SourceAssetMetadata defaults;
+        defaults.Path          = AssetPath("pictures");
+        defaults.sourceAssetID = SourceAssetID::Generate();
+        defaults.Import        = configuration;
+        return SourceAssetMetaSerializer::Save(folder / ".pictures.kmeta", defaults);
+    }
 
     bool AssetScanner::IsDiscoverablePath(const AssetPath& path)
     {

@@ -468,7 +468,8 @@ namespace Kans
         return std::monostate {};
     }
 
-    std::variant<Ref<const AssetRegistry>, AssetError> ProductStore::Publish(const PublishRequest& request)
+    std::variant<Ref<const AssetRegistry>, AssetError> ProductStore::Publish(const PublishRequest& request,
+                                                                             SourcePublications*   pictures)
     {
         if (!request.Source.IsValid() || !IsProductTarget(request.Target) || request.Fingerprint.empty() ||
             !request.StagingDirectory.is_absolute())
@@ -591,19 +592,39 @@ namespace Kans
         if (!progress(PublicationPhase::ProductsWritten) || !progress(PublicationPhase::BeforeCommit))
             return AssetError {AssetErrorCode::Cancelled, "Publication cancelled"};
 
-        auto  next                    = CreateRef<Catalog>(*current);
-        auto& state                   = next->Sources[request.Source];
+        SourceProducts state;
+        if (previous != current->Sources.end())
+            state = previous->second;
         state.LocalIDs                = request.Imported.LocalIDs;
         state.Targets[request.Target] = std::move(build);
-        auto registry                 = BuildRegistry(next->Sources);
+        if (pictures)
+        {
+            pictures->insert_or_assign(request.Source, std::move(state));
+            cleanup.Keep = true;
+            return current->Registry;
+        }
+        SourcePublications sources;
+        sources.emplace(request.Source, std::move(state));
+        auto committed = PublishSources(std::move(sources));
+        if (auto* error = std::get_if<AssetError>(&committed))
+            return *error;
+        cleanup.Keep = true;
+        progress(PublicationPhase::Committed);
+        return committed;
+    }
+
+    std::variant<Ref<const AssetRegistry>, AssetError> ProductStore::PublishSources(SourcePublications pictures)
+    {
+        auto next = CreateRef<Catalog>(*Current());
+        for (auto& [source, state] : pictures)
+            next->Sources.insert_or_assign(source, std::move(state));
+        auto registry = BuildRegistry(next->Sources);
         if (auto* error = std::get_if<AssetError>(&registry))
-            return std::move(*error);
+            return *error;
         next->Registry = std::get<Ref<const AssetRegistry>>(std::move(registry));
         auto committed = Commit(next);
         if (auto* error = std::get_if<AssetError>(&committed))
-            return std::move(*error);
-        cleanup.Keep = true;
-        progress(PublicationPhase::Committed);
+            return *error;
         CollectGarbage();
         return next->Registry;
     }

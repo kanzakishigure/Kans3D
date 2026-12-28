@@ -297,6 +297,12 @@ namespace Kans
         return matches();
     }
 
+    static std::string SpriteDigest(const std::string& records)
+    {
+        const auto* data = reinterpret_cast<const std::byte*>(records.data());
+        return ComputeContentDigest(std::vector<std::byte>(data, data + records.size()));
+    }
+
     std::variant<ImportFingerprintInput, AssetError> PrepareImportKey(
         const AssetBuildInputs& inputs, const AssetBuildOptions& options,
         const AssetRegistry& registry, FileDigestCache& digests)
@@ -317,6 +323,8 @@ namespace Kans
             key.Toolchain += ";engine=" + environment;
         key.Target          = options.Target;
         key.Settings        = inputs.Source.Import.Settings;
+        if (!inputs.Source.SpriteRecords.empty())
+            key.Settings["$sprites"] = SpriteDigest(inputs.Source.SpriteRecords);
         key.LocalIDs        = inputs.PreviousLocalIDs;
         for (AssetID id : inputs.ProductInputs)
         {
@@ -338,7 +346,8 @@ namespace Kans
                                                                         ProductStore&            store,
                                                                         FileDigestCache&         digests,
                                                                         const fs::path&          workRoot,
-                                                                        DigestUpdates*           updates)
+                                                                        DigestUpdates*           updates,
+                                                                        SourcePublications*      pictures)
     {
 #ifdef TRACY_ENABLE
         // Editor imports enter through an async worker. Preserve names already assigned
@@ -434,6 +443,7 @@ namespace Kans
                 result.Disposition = AssetBuildDisposition::UpToDate;
                 result.Registry    = registry;
                 result.LocalIDs    = inputs.PreviousLocalIDs;
+                result.SpriteRecords = inputs.Source.SpriteRecords;
                 return result;
             }
 
@@ -452,6 +462,7 @@ namespace Kans
             context.StagingDirectory = stage.Path;
             context.Settings         = inputs.Source.Import.Settings;
             context.PreviousLocalIDs = inputs.PreviousLocalIDs;
+            context.SpriteRecords      = inputs.Source.SpriteRecords;
             context.SourceInputs     = inputs.SourceInputs;
             context.ProductsBySource = inputs.ProductsBySource;
             if (inputs.Importer.Importer->RequiresProductBytes())
@@ -489,6 +500,11 @@ namespace Kans
                     return AssetError {AssetErrorCode::InvalidData, "Source files changed during import; build again"};
 
             key.LocalIDs = output.LocalIDs;
+            result.SpriteRecords = output.SpriteRecords;
+            if (!output.SpriteRecords.empty())
+                key.Settings["$sprites"] = SpriteDigest(output.SpriteRecords);
+            else
+                key.Settings.erase("$sprites");
             auto final   = ComputeImportFingerprint(key);
             if (auto* error = std::get_if<AssetError>(&final))
                 return std::move(*error);
@@ -514,7 +530,7 @@ namespace Kans
             request.Progress         = options.Progress;
             for (const auto& [file, id] : inputs.SourceInputs)
                 request.SourceInputs.push_back(id);
-            auto published = store.Publish(request);
+            auto published = store.Publish(request, inputs.Importer.Name == "TextureImporter" ? pictures : nullptr);
             if (auto* error = std::get_if<AssetError>(&published))
                 return std::move(*error);
             result.Registry = std::get<Ref<const AssetRegistry>>(std::move(published));

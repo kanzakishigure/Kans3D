@@ -3,6 +3,7 @@
 #include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "SpriteImport.h"
 #include "TextureSource.h"
 
 namespace Kans
@@ -72,6 +73,13 @@ namespace Kans
         const auto& configuration = std::get<TextureImportSettings>(settings);
         int         channels      = 0;
         auto        parsed        = ParseTextureSource(context.SourceFile, configuration, &result.Warnings, &channels);
+        if (auto* picture = std::get_if<TextureData>(&parsed);
+            picture && (configuration.Sprites.Mode != SpriteMode::None || !context.SpriteRecords.empty()))
+        {
+            auto sprites = ImportSprites(context, *picture, configuration.Sprites, result);
+            if (auto* failure = std::get_if<AssetError>(&sprites))
+                return *failure;
+        }
         auto encoded = BuildTextureBytes(std::move(parsed), configuration, channels);
         if (const auto* failure = std::get_if<AssetError>(&encoded))
             return *failure;

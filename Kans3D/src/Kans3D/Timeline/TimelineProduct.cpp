@@ -429,6 +429,10 @@ namespace Kans
                 return error("unknown binding, duplicate transform or invalid/unsorted transform keys");
         for (const auto& t : d.Properties)
         {
+            for (const auto& key : t.Curve.Keys)
+                if ((t.Path == "Sprite.Sprite") != key.Sprite.has_value() ||
+                    (key.Sprite && key.Interpolation != TimelineInterpolation::Constant))
+                    return error("Sprite keys must hold a sprite until the next key");
             const bool script = t.Path.rfind("Script/", 0) == 0;
             if (script)
             {
@@ -639,6 +643,8 @@ namespace Kans
             {
                 YAML::Node v;
                 v["Time"]          = k.Time;
+                if (k.Sprite)
+                    v["Sprite"] = k.Sprite->IsValid() ? k.Sprite->ToString() : "";
                 v["Value"]         = Vector(k.Value);
                 v["Interpolation"] = k.Interpolation == TimelineInterpolation::Constant ? "Constant" :
                                      k.Interpolation == TimelineInterpolation::Bezier   ? "Bezier" :
@@ -680,6 +686,13 @@ namespace Kans
                 k.Interpolation = mode == "Constant" ? TimelineInterpolation::Constant :
                                   mode == "Bezier"   ? TimelineInterpolation::Bezier :
                                                        TimelineInterpolation::Linear;
+                if (v["Sprite"])
+                {
+                    auto text = v["Sprite"].as<std::string>();
+                    k.Sprite  = AssetID::FromString(text);
+                    if (!text.empty() && !k.Sprite->IsValid())
+                        throw std::runtime_error("Timeline: invalid sprite ID " + text);
+                }
                 c.Keys.push_back(k);
             }
             return c;
