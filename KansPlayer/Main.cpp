@@ -35,10 +35,12 @@
 #include "Kans3D/Scene/SceneAssetReferences.h"
 #include "Kans3D/Scene/ScenePlaySession.h"
 #include "Kans3D/Scene/SceneSerializer.h"
+#include "Kans3D/Scene/ScriptedInput.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #ifdef _WIN32
-#include <windows.h>
 #include <shellapi.h>
+#include <windows.h>
+#include "FileTrace.h"
 #endif
 
 namespace Kans::Player
@@ -58,6 +60,10 @@ namespace Kans::Player
             Limit(frames), Start(start)
         {}
 
+        nlohmann::json      Scripted;
+        bool                ReportFrames = false;
+        std::vector<double> Intervals;
+        uint64_t            PlayingPipelines = 0;
         bool        Done = false;
         std::string Failure;
         Settings    CurrentSettings() const { return Window.Stored; }
@@ -682,7 +688,7 @@ namespace Kans::Player
                     throw std::runtime_error(Session.GetLastUpdateError() + ImportHint);
 #ifdef _WIN32
                 // Offscreen captures have no window event pump. Use the same device as editor play tests.
-                if (Limit && _wgetenv(L"KANS_PLAYER_TEST_SPACE"))
+                if (Limit && !ReportFrames && _wgetenv(L"KANS_PLAYER_TEST_SPACE"))
                 {
                     using InputEvent = ScenePlaySession::DeviceEvent;
                     TestDevice       = std::make_shared<int>(0);
@@ -694,11 +700,28 @@ namespace Kans::Player
                                           {0, 0} }});
                 }
 #endif
+                if (!Scripted.is_null())
+                {
+                    TestDevice = std::make_shared<int>(0);
+                    QueueScriptedInput(Session, Scripted, TestDevice);
+                    CORE_INFO("Queued {} input events", Scripted.size());
+                }
+                PlayingPipelines = count;
                 Ready = true;
                 First = Clock::now();
                 CORE_INFO("First picture in {} ms", std::chrono::duration<double, std::milli>(First - Start).count());
+                if (ReportFrames || !Limit)
+                {
+                    CORE_INFO("Export ready {}", R"({"firstFrame":true})");
+                    Log::Flush();
+                }
             }
             Session.RecordRender(result.FrameStats);
+            if (ReportFrames && PreviousFrame == Clock::time_point {})
+            {
+                PreviousFrame = First;
+                return;
+            }
             CountFrame();
         }
 
@@ -711,19 +734,35 @@ namespace Kans::Player
             if (Limit)
             {
                 const auto now = Clock::now();
-                if (Frames && now - First <= std::chrono::seconds(60))
+                if (ReportFrames)
+                    Intervals.push_back(std::chrono::duration<double, std::milli>(now - PreviousFrame).count());
+                if ((Frames || ReportFrames) && now - First <= std::chrono::seconds(60))
                 {
                     const double elapsed = std::chrono::duration<double, std::milli>(now - PreviousFrame).count();
                     if (elapsed > LongestFrame)
                         LongestFrame = elapsed;
                 }
-                if (Frames == 1)
+                if (Frames == (ReportFrames ? 0u : 1u))
                     CORE_INFO("First playable frame in {} ms",
                               std::chrono::duration<double, std::milli>(now - Start).count());
                 PreviousFrame = now;
             }
             if (Limit && (++Frames == Limit || Done))
             {
+                if (ReportFrames)
+                {
+                    auto stats = nlohmann::json {
+                        {"frames", Frames},
+                        {"firstFrameMs", std::chrono::duration<double, std::milli>(First - Start).count()},
+                        {"frameTimesMs", Intervals},
+                        {"missingShaderVariants", MissingShaderCount()},
+                        {"queuedInputEvents", Scripted.size()},
+                        {"inputEvents", Session.DeliveredInputs()},
+                        {"pipelinesDuringPlay",
+                         RenderHardware::VulkanPipelineCount(*Graphics->GetDevice()) - PlayingPipelines},
+                        {"shaderCompilerCalls", ShaderCompilerCalls.load() - CompilerCalls}};
+                    CORE_INFO("Export check {}", stats.dump());
+                }
                 CORE_INFO("Longest frame in the first minute: {} ms", LongestFrame);
 #ifdef _WIN32
                 if (auto game = GamePackage::Active())
@@ -735,7 +774,7 @@ namespace Kans::Player
                 CORE_INFO("{} frames, {} ms per frame",
                           Frames,
                           std::chrono::duration<double, std::milli>(Clock::now() - First).count() /
-                              (Frames > 1 ? Frames - 1 : 1));
+                              (ReportFrames ? Frames : (Frames > 1 ? Frames - 1 : 1)));
                 if (!Done)
                     Finish();
             }
@@ -765,9 +804,7 @@ namespace Kans::Player
         RenderFeatureSet         Features;
         Ref<Scene>               World;
         ScenePlaySession         Session;
-#ifdef _WIN32
         std::shared_ptr<void>    TestDevice;
-#endif
         UIInputState             Input;
     };
 
@@ -860,6 +897,7 @@ namespace Kans::Player
         struct OpeningCancelled
         {};
         OpeningWindow opening(!testing);
+        std::unique_ptr<FileTrace> trace;
 #endif
         Log::Init();
         FatalError::SetShowDialog(false);
@@ -869,8 +907,9 @@ namespace Kans::Player
         {
             const auto options = Parse(args);
             std::shared_ptr<PipelineLibrary> descriptions;
-            if (!options.ShaderLibraryFile.empty())
-            {
+            auto                             loadLibrary = [&] {
+                if (options.ShaderLibraryFile.empty())
+                    return;
                 auto library = std::make_shared<ShaderLibrary>(ShaderLibrary::Decode(
                     Require(ReadProductFile(options.ShaderLibraryFile, UINT64_MAX), options.ShaderLibraryFile)));
                 auto list    = options.ShaderLibraryFile;
@@ -879,7 +918,7 @@ namespace Kans::Player
                     descriptions = std::make_shared<PipelineLibrary>(
                         PipelineLibrary::Decode(Require(ReadProductFile(list, UINT64_MAX), list), *library));
                 SetShaderLibrary(std::move(library));
-            }
+            };
             if (options.Profile)
             {
 #ifdef TRACY_ENABLE
@@ -906,8 +945,17 @@ namespace Kans::Player
             {
                 bool development = false;
                 auto key         = ReadPlayerKey(development);
+                if (options.TraceFiles)
+                {
+                    if (!development)
+                        throw std::invalid_argument("File tracing requires a Development game");
+                    trace = std::make_unique<FileTrace>();
+                    trace->Start();
+                    trace->Note(file);
+                }
+                loadLibrary();
                 auto game        = GamePackage::Open(file, key, development);
-                showLog          = development;
+                showLog          = development || options.ExportLog;
                 project          = game->Settings;
                 scripts.Packaged = true;
                 scripts.Backend  = game->Backend;
@@ -924,10 +972,13 @@ namespace Kans::Player
             else
 #endif
             {
+                loadLibrary();
 #ifdef KANS_COOKED_PLAYER
                 if (!GetShaderLibrary())
                     throw std::invalid_argument("Choose a shader library with --shader-library");
 #endif
+                if (options.TraceFiles)
+                    throw std::invalid_argument("File tracing requires an exported Development game");
                 file    = FindProject(options, executable);
                 project = Require(LoadProjectFile(file), file);
 #ifdef _WIN32
@@ -991,6 +1042,17 @@ namespace Kans::Player
                                                   project.RunInBackground,
                                                   options.Frames,
                                                   start);
+            pending->ReportFrames = options.ExportLog && testing;
+            if (!options.InputFile.empty())
+            {
+                if (!testing)
+                    throw std::invalid_argument("Scripted input requires --exit-after-frames");
+                auto input = nlohmann::json::parse(std::ifstream(options.InputFile));
+
+                pending->Scripted = input.is_array() ? input : input.at("events");
+                if (!pending->Scripted.is_array())
+                    throw std::invalid_argument("Expected input events");
+            }
             pending->Pipelines = std::move(descriptions);
 #ifdef _WIN32
             if (opening.Closed())
@@ -1026,6 +1088,10 @@ namespace Kans::Player
                 }
             };
             app.run();
+#ifdef _WIN32
+            if (trace)
+                trace->RecordModules();
+#endif
             if (!game->Failure.empty())
                 throw std::runtime_error(game->Failure);
             const auto changed = game->CurrentSettings();
@@ -1065,6 +1131,13 @@ namespace Kans::Player
             code = 1;
         }
         ScenePlaySession::ShutdownReader();
+#ifdef _WIN32
+        if (trace)
+        {
+            trace->Note(Log::GetFilePath());
+            trace->Finish();
+        }
+#endif
         FatalError::Shutdown();
         Log::ShutDown();
         return code;

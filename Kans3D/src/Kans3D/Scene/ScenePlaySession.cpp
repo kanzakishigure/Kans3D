@@ -73,6 +73,7 @@ namespace Kans
         m_Snapshot      = std::move(snapshot);
         m_Scene = &scene;
         m_PlayTime = 0.0f;
+        m_DeliveredInputs = 0;
         m_FrameCount = 0;
         m_StepRequested = false;
         m_State = State::Playing;
@@ -305,6 +306,8 @@ namespace Kans
         auto it = queue.begin();
         for (; it != queue.end() && it->Time <= m_PlayTime + 0.00001f; ++it)
         {
+            if (!it->GeneratedRelease)
+                ++m_DeliveredInputs;
             const bool down = it->Value.x != 0;
             const int code = it->Code;
             switch (it->Device)
@@ -930,6 +933,7 @@ namespace Kans
         m_StepRequested = false;
         m_Simulating    = false;
         m_PlayTime = 0.0f;
+        m_DeliveredInputs = 0;
         m_FrameCount = 0;
     }
 } // namespace Kans

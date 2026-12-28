@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -77,7 +78,11 @@ namespace Kans
         ~EditorConnection();
         bool           Connected() const;
         std::string    Name = "KansCLI";
-        nlohmann::json Call(std::string operation, nlohmann::json args, bool readOnly = false, bool fullAccess = false);
+        nlohmann::json Call(std::string              operation,
+                            nlohmann::json           args,
+                            bool                     readOnly   = false,
+                            bool                     fullAccess = false,
+                            const std::atomic<bool>* cancel     = nullptr);
 
     private:
         struct Impl;

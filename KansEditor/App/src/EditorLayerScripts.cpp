@@ -102,6 +102,21 @@ namespace Game
         LoadProjectScripts();
     }
 
+    void EditorLayer::ScriptCreated()
+    {
+#ifdef _WIN32
+        if (m_Export.Busy())
+        {
+            m_DeferredScriptProject = m_ProjectFile;
+            return;
+        }
+#endif
+        // An automatic build needs the scan that observes the new file as its baseline.
+        if (!m_Scripts.Enabled())
+            LoadProjectScripts();
+        if (!m_Preferences.Get().AutoBuildScripts)
+            m_Scripts.Rebuild();
+    }
     void EditorLayer::BindScriptActions()
     {
         m_ScriptSources.clear();
@@ -129,11 +144,7 @@ namespace Game
                 if (m_Preferences.Get().ScriptEditor == "VS Code")
                     ConfigureDebugger(m_ProjectConfig.RootDirectory);
                 m_ContentBrowserPanel.Refresh();
-                // An automatic build needs the scan that observes the new file as its baseline.
-                if (!m_Scripts.Enabled())
-                    LoadProjectScripts();
-                if (!m_Preferences.Get().AutoBuildScripts)
-                    m_Scripts.Rebuild();
+                ScriptCreated();
             }
             return error;
         };
@@ -316,6 +327,13 @@ namespace Game
 #ifdef _WIN32
         if (m_Export.Busy())
             return;
+        if (!m_DeferredScriptProject.empty())
+        {
+            bool same = m_DeferredScriptProject == m_ProjectFile;
+            m_DeferredScriptProject.clear();
+            if (same)
+                ScriptCreated();
+        }
 #endif
         if (m_Scripts.Tick(m_Play.IsActive(), m_Preferences.Get().AutoBuildScripts))
             StartPlay();

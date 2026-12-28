@@ -532,17 +532,8 @@ namespace Kans
         m_Console.Detach();
     }
 
-    void EditorLayer::OnUpdate(TimeStep ts)
+    void EditorLayer::PollImports()
     {
-        KANS_PROFILE_FUNCTION();
-        // The startup splash runs the startup stages (OnImGuiRender); nothing else runs until then.
-        if (!m_Startup.Finished())
-            return;
-#ifdef _WIN32
-        m_Export.Poll(m_Progress, m_ProjectFile);
-#endif
-        PumpSceneOpen();
-        auto importStart = EditorLink::Clock::now();
         if (m_AssetImports)
         {
             m_Controllers.Service = m_AssetImports.get();
@@ -589,7 +580,33 @@ namespace Kans
                     m_History.Record(*m_ActiveScene);
             }
         }
+    }
 
+    void EditorLayer::OnMinimized()
+    {
+        PumpTools();
+#ifdef _WIN32
+        if (m_Export.Busy())
+        {
+            PollImports();
+            m_Export.Poll(m_Progress, m_ProjectFile);
+            PumpExport();
+        }
+#endif
+    }
+
+    void EditorLayer::OnUpdate(TimeStep ts)
+    {
+        KANS_PROFILE_FUNCTION();
+        // The startup splash runs the startup stages (OnImGuiRender); nothing else runs until then.
+        if (!m_Startup.Finished())
+            return;
+#ifdef _WIN32
+        m_Export.Poll(m_Progress, m_ProjectFile);
+#endif
+        PumpSceneOpen();
+        auto importStart = EditorLink::Clock::now();
+        PollImports();
         PumpProbeBake();
         ProcessFileDrops();
         PlaceNextDrop();

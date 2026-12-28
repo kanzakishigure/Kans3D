@@ -143,14 +143,17 @@ namespace Kans
                     invalid();
                 DestroyIcon(icon);
                 WORD id = WORD(i + 1);
-                Resource(handle, 3, id, image, size);
+                if (handle)
+                    Resource(handle, 3, id, image, size);
                 group.insert(group.end(), entry, entry + 12);
                 group.push_back(std::byte(id));
                 group.push_back(std::byte(id >> 8));
             }
-            Resource(handle, 14, 1, group.data(), group.size());
+            if (handle)
+                Resource(handle, 14, 1, group.data(), group.size());
         }
     } // namespace
+    void ValidatePlayerIcon(const fs::path& file) { Icon(nullptr, file); }
     void WritePlayerResources(const fs::path& executable, const fs::path& root, const ExportSettings& settings)
     {
         RemoveBuildRoot(executable);

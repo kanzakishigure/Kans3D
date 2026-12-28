@@ -233,13 +233,14 @@ namespace Kans
                                                     "kernel32.dll", "kernelbase.dll", "msimg32.dll",
                                                     "msvcrt.dll",   "ncrypt.dll",     "ntdll.dll",
                                                     "ole32.dll",    "oleaut32.dll",   "powrprof.dll",
-                                                    "psapi.dll",    "rpcrt4.dll",     "secur32.dll",
-                                                    "sspicli.dll",  "setupapi.dll",   "shell32.dll",
-                                                    "shlwapi.dll",  "ucrtbase.dll",   "user32.dll",
-                                                    "userenv.dll",  "usp10.dll",      "version.dll",
-                                                    "winhttp.dll",  "winmm.dll",      "ws2_32.dll",
-                                                    "wintrust.dll", "wldap32.dll",    "normaliz.dll",
-                                                    "shcore.dll",   "wininet.dll",    "wtsapi32.dll"};
+                                                    "tdh.dll",      "psapi.dll",      "rpcrt4.dll",
+                                                    "secur32.dll",  "sspicli.dll",    "setupapi.dll",
+                                                    "shell32.dll",  "shlwapi.dll",    "ucrtbase.dll",
+                                                    "user32.dll",   "userenv.dll",    "usp10.dll",
+                                                    "version.dll",  "winhttp.dll",    "winmm.dll",
+                                                    "ws2_32.dll",   "wintrust.dll",   "wldap32.dll",
+                                                    "normaliz.dll", "shcore.dll",     "wininet.dll",
+                                                    "wtsapi32.dll"};
         for (size_t i = 0; i < list.Libraries.size(); ++i)
         {
             WorkCancellation::Check();

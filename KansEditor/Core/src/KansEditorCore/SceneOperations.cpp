@@ -14,6 +14,7 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Audio/AudioEngine.h"
@@ -30,6 +31,7 @@
 #include "Kans3D/Scene/PrefabReferences.h"
 #include "Kans3D/Scene/SceneAssetReferences.h"
 #include "Kans3D/Scene/SceneSerializer.h"
+#include "Kans3D/Scene/ScriptedInput.h"
 #include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Text/FontAsset.h"
@@ -43,6 +45,7 @@
 #include "EditorAssetImportService.h"
 #include "EditorLink.h"
 #include "EntityCreation.h"
+#include "Export/ExportService.h"
 #include "GeneratedScriptFields.h"
 #include "Physics/PhysicsEditing.h"
 #include "SceneFieldTypes.h"
@@ -1060,7 +1063,9 @@ namespace Kans
                     auto type = schema["properties"][key].value("type", "");
                     Require(type.empty() || type == v.type_name() ||
                                 (type == "integer" && v.is_number_integer() && v >= 0 &&
-                                 v <= ((key == "offset" || key == "limit" || key == "since") ? 67108864 : 65535)),
+                                 v <= ((key == "offset" || key == "limit" || key == "since") ? 67108864u :
+                                       (name == "export_run" && key == "frames")             ? UINT32_MAX :
+                                                                                               65535u)),
                             key + " expects " + type);
                 }
                 return op;
@@ -2468,6 +2473,29 @@ namespace Kans
 {"name":"text","description":"Read UTF-8 source asset. Page by Unicode character.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["asset"],"additionalProperties":false}}
 ])ops");
             AssetDocuments::ExtendCatalog(entries);
+#ifdef _WIN32
+            for (const auto name : {"export", "export_run"})
+            {
+                auto schema = J::parse(
+                    R"({"type":"object","properties":{"out":{"type":"string"},"configuration":{"type":"string","enum":["Development","Release"]},"scripts":{"type":"string","enum":["CoreCLR","NativeAot"]},"name":{"type":"string"},"startup":{"type":"string"},"version":{"type":"string"},"icon":{"type":"string"},"no-encryption":{"type":"boolean"}},"required":["out"],"additionalProperties":false})");
+                bool launch = std::string_view(name) == "export_run";
+                if (launch)
+                {
+                    schema["properties"]["frames"] = {{"type", "integer"},
+                                                      {"description", "Run offscreen for this many frames."}};
+                    schema["properties"]["status"] = {
+                        {"type", "string"},
+                        {"description", "Check the first frame of this build ID without exporting again."}};
+                }
+                entries.push_back(
+                    {{"name", name},
+                     {"description",
+                      launch ? "Export and launch the new game. Pass out and status to check its first frame." :
+                               "Export a Windows game from saved files."},
+                     {"access", "all"},
+                     {"schema", schema}});
+            }
+#endif
             entries.push_back(J::parse(
                 R"({"name":"cs_run","description":"Run a C# method body with AgentContext context. Return a value. Timeout ends the request but cannot stop code.","access":"all","schema":{"type":"object","properties":{"code":{"type":"string"},"timeoutMs":{"type":"integer","minimum":1,"default":10000}},"required":["code"],"additionalProperties":false}})"));
             entries.push_back(J::parse(
@@ -2476,6 +2504,61 @@ namespace Kans
         }();
         return catalog;
     }
+#ifdef _WIN32
+    ExportRequest SceneOperations::ExportOptions(const fs::path&    file,
+                                                 const std::string& operation,
+                                                 const Json&        args,
+                                                 OperationAccess    access)
+    {
+        Check(operation, args, access);
+        for (const auto& [key, value] : args.items())
+        {
+            if (value.is_string() &&
+                (value == "" || value.get_ref<const std::string&>().find('\0') != std::string::npos))
+                throw std::invalid_argument("Invalid " + key);
+        }
+        ExportRequest request;
+        request.File    = file;
+        request.Output  = fs::u8path(args.at("out").get<std::string>());
+        request.Launch  = operation == "export_run";
+        request.Options = args;
+        if (args.contains("frames") && args.at("frames") == 0)
+            throw std::invalid_argument("Choose a positive frame count");
+        if (args.contains("status") && args.size() != 2)
+            throw std::invalid_argument("Use only out and status to check a launch");
+        if (args.contains("configuration"))
+        {
+            const auto& value = args.at("configuration");
+            if (value != "Development" && value != "Release")
+                throw std::invalid_argument("Choose Development or Release");
+            request.Development = value == "Development";
+        }
+        if (args.contains("scripts"))
+        {
+            const auto& value = args.at("scripts");
+            if (value != "CoreCLR" && value != "NativeAot")
+                throw std::invalid_argument("Choose CoreCLR or NativeAot");
+            request.Scripts = value == "CoreCLR" ? ScriptBackend::CoreCLR : ScriptBackend::NativeAot;
+        }
+        request.Player = ExportService::PlayerProgram();
+        return request;
+    }
+    void SceneOperations::PrepareExportScripts()
+    {
+        if (!ScriptEngine::IsInitialized() && fs::is_regular_file(Root / "Scripts/GameScripts.csproj"))
+        {
+            OwnScripts = ScriptEngine::Init(ScriptInitOptions::Editor());
+            Require(OwnScripts, "Cannot start script inspection: " + ScriptEngine::GetLastError());
+        }
+    }
+    ExportEditorState SceneOperations::ExportState() const
+    {
+        bool dirty = AssetEdits.HasUnsavedChanges();
+        for (const auto& entry : Documents)
+            dirty |= entry.second.Dirty();
+        return {Play.IsActive(), false, false, dirty};
+    }
+#endif
     Entity ResolveToolEntity(Scene& scene, const std::string& ref)
     {
         uint64_t number = 0;
@@ -3746,140 +3829,8 @@ namespace Kans
     {
         Check("input", args, OperationAccess::Run);
         Require(play.IsActive(), "Play stopped. Call play_start first");
-        using Event = ScenePlaySession::DeviceEvent;
-        using Kind = Event::Kind;
-        std::vector<Event> queue;
         const auto& events = args.at("events");
-        Require(!events.empty() && events.size() <= 512, "Supply 1 to 512 events");
-        for (auto item : events)
-        {
-            if (item.contains("action"))
-            {
-                J mapping;
-                if (item.contains("mapping"))
-                {
-                    auto root = fs::canonical(play.GetProjectRoot());
-                    auto file = fs::weakly_canonical(root / fs::u8path(item.at("mapping").get<std::string>()));
-                    auto relative = file.lexically_relative(root);
-                    Require(!relative.empty() && *relative.begin() != ".." && fs::is_regular_file(file) &&
-                            fs::file_size(file) <= 1048576, "Use a project input mapping file up to 1 MiB");
-                    mapping = J::parse(std::ifstream(file), nullptr, false);
-                }
-                else
-                {
-                    auto action = item.at("action").get<std::string>();
-                    mapping = J::parse(ScriptEngine::ProjectCommand("action:" + action), nullptr, false);
-                    Require(mapping.is_object() && mapping.contains("bindings"), "Unknown or ambiguous action " + action);
-                }
-                Require(mapping.is_object() && mapping.contains("bindings") && mapping.contains("name"),
-                        "Expected a saved input action with name and bindings");
-                Require(item.at("action") == mapping.at("name"),
-                        "Unknown action. Did you mean " + mapping.at("name").dump() + "?");
-                auto& binding = mapping.at("bindings").at(item.value("binding", size_t(0)));
-                auto control = binding.at("control").get<int>();
-                Require(control >= 0 && control <= 2 && binding.value("pad", 0) == 0,
-                        "Choose a key, mouse button or first gamepad button binding");
-                item[control == 0 ? "key" : control == 1 ? "button" : "padButton"] = binding.at("code");
-            }
-            const float at = item.value("at", 0.f), hold = item.value("hold", 0.f);
-            Require(at >= 0 && at <= 600 && hold >= 0 && hold <= 600, "at and hold must be 0 to 600 seconds");
-            Event event {Kind::Key, play.GetPlayTime() + at, 0, glm::vec2(0)};
-            if (item.contains("pointer") || item.contains("wheel"))
-            {
-                event.Device = item.contains("pointer") ? Kind::Pointer : Kind::Wheel;
-                auto& pair = item.at(event.Device == Kind::Pointer ? "pointer" : "wheel");
-                event.Value = {pair.at(0).get<float>(), pair.at(1).get<float>()};
-                Require(!hold, "Use hold for keys, buttons or axes");
-            }
-            else
-            {
-                using Codes = std::map<std::string, int>;
-                static const Codes keys = {
-                    {"Space", 32}, {"Apostrophe", 39}, {"Comma", 44}, {"Minus", 45}, {"Period", 46},
-                    {"Slash", 47}, {"D0", 48}, {"D1", 49}, {"D2", 50}, {"D3", 51},
-                    {"D4", 52}, {"D5", 53}, {"D6", 54}, {"D7", 55}, {"D8", 56},
-                    {"D9", 57}, {"Semicolon", 59}, {"Equal", 61}, {"A", 65}, {"B", 66},
-                    {"C", 67}, {"D", 68}, {"E", 69}, {"F", 70}, {"G", 71},
-                    {"H", 72}, {"I", 73}, {"J", 74}, {"K", 75}, {"L", 76},
-                    {"M", 77}, {"N", 78}, {"O", 79}, {"P", 80}, {"Q", 81},
-                    {"R", 82}, {"S", 83}, {"T", 84}, {"U", 85}, {"V", 86},
-                    {"W", 87}, {"X", 88}, {"Y", 89}, {"Z", 90}, {"LeftBracket", 91},
-                    {"Backslash", 92}, {"RightBracket", 93}, {"GraveAccent", 96}, {"World1", 161}, {"World2", 162},
-                    {"Escape", 256}, {"Enter", 257}, {"Tab", 258}, {"Backspace", 259}, {"Insert", 260},
-                    {"Delete", 261}, {"Right", 262}, {"Left", 263}, {"Down", 264}, {"Up", 265},
-                    {"PageUp", 266}, {"PageDown", 267}, {"Home", 268}, {"End", 269}, {"CapsLock", 280},
-                    {"ScrollLock", 281}, {"NumLock", 282}, {"PrintScreen", 283}, {"Pause", 284}, {"F1", 290},
-                    {"F2", 291}, {"F3", 292}, {"F4", 293}, {"F5", 294}, {"F6", 295},
-                    {"F7", 296}, {"F8", 297}, {"F9", 298}, {"F10", 299}, {"F11", 300},
-                    {"F12", 301}, {"F13", 302}, {"F14", 303}, {"F15", 304}, {"F16", 305},
-                    {"F17", 306}, {"F18", 307}, {"F19", 308}, {"F20", 309}, {"F21", 310},
-                    {"F22", 311}, {"F23", 312}, {"F24", 313}, {"F25", 314}, {"KP0", 320},
-                    {"KP1", 321}, {"KP2", 322}, {"KP3", 323}, {"KP4", 324}, {"KP5", 325},
-                    {"KP6", 326}, {"KP7", 327}, {"KP8", 328}, {"KP9", 329}, {"KPDecimal", 330},
-                    {"KPDivide", 331}, {"KPMultiply", 332}, {"KPSubtract", 333}, {"KPAdd", 334}, {"KPEnter", 335},
-                    {"KPEqual", 336}, {"LeftShift", 340}, {"LeftControl", 341}, {"LeftAlt", 342}, {"LeftSuper", 343},
-                    {"RightShift", 344}, {"RightControl", 345}, {"RightAlt", 346}, {"RightSuper", 347}, {"Menu", 348},
-                    {"Shift", 340}, {"Control", 341}};
-                static const Codes buttons = {
-                    {"Left", 0}, {"Right", 1}, {"Middle", 2}, {"Button3", 3}, {"Button4", 4},
-                    {"Button5", 5}, {"Button6", 6}, {"Button7", 7}};
-                static const Codes pads = {
-                    {"A", 0}, {"B", 1}, {"X", 2}, {"Y", 3}, {"LeftBumper", 4},
-                    {"RightBumper", 5}, {"Back", 6}, {"Start", 7}, {"Guide", 8}, {"LeftStick", 9},
-                    {"RightStick", 10}, {"Up", 11}, {"Right", 12}, {"Down", 13}, {"Left", 14}};
-                static const Codes axes = {
-                    {"LeftX", 0}, {"LeftY", 1}, {"RightX", 2}, {"RightY", 3}, {"LeftTrigger", 4},
-                    {"RightTrigger", 5}};
-                auto code = [&](const char* field, const Codes& names, int first, int last) {
-                    const auto& value = item.at(field);
-                    if (value.is_number_integer() && value >= first && value <= last)
-                        return value.get<int>();
-                    auto name = value.is_string() ? value.get<std::string>() : value.dump();
-                    if (name.size() == 1)
-                    {
-                        name[0] = char(std::toupper(static_cast<unsigned char>(name[0])));
-                        if (&names == &keys && name[0] >= 32 && name[0] <= 126)
-                            return int(name[0]);
-                    }
-                    if (auto it = names.find(name); it != names.end())
-                        return it->second;
-                    J options = J::array();
-                    for (auto& entry : names)
-                        options.push_back(entry.first);
-                    throw std::invalid_argument(std::string("Unknown ") + field + " " + name + Suggest(name, options)
-                        + " Use " + std::to_string(first) + " to " + std::to_string(last) + " or " + options.dump());
-                };
-                if (item.contains("key"))
-                    event.Code = code("key", keys, 32, 348);
-                else if (item.contains("button"))
-                {
-                    event.Device = Kind::Button;
-                    event.Code = code("button", buttons, 0, 7);
-                }
-                else if (item.contains("padButton"))
-                {
-                    event.Device = Kind::PadButton;
-                    event.Code = code("padButton", pads, 0, 14);
-                }
-                else
-                {
-                    Require(item.contains("axis"), "Expected key, button, pointer, wheel, padButton or axis");
-                    event.Device = Kind::Axis;
-                    event.Code = code("axis", axes, 0, 5);
-                }
-                event.Value.x = item.value("value", 1.f);
-                Require(event.Device == Kind::Axis ? std::abs(event.Value.x) <= 1 :
-                        event.Value.x == 0 || event.Value.x == 1, "Use 1 to press, 0 to release or -1 to 1 for axes");
-            }
-            queue.push_back(event);
-            if (hold > 0)
-            {
-                event.Time += hold;
-                event.Value.x = 0;
-                queue.push_back(event);
-            }
-        }
-        play.QueueInput(std::move(owner), std::move(queue));
+        QueueScriptedInput(play, events, std::move(owner), Suggest);
         return {{"queued", events.size()}, {"time", play.GetPlayTime()}};
     }
 
@@ -4431,6 +4382,7 @@ namespace Kans
                     try
                     {
                         Require(!op.empty(), "Expected op in each batch step. Put arguments beside op");
+                        Require(op != "export" && op != "export_run", "Export cannot run in a scene batch");
                         step.erase("op");
                         auto alias = step.value("as", "");
                         step.erase("as");

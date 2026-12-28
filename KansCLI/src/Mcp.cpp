@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iostream>
+#include <thread>
 #include "Kans3D/Plugin/PluginManifest.h"
 
 namespace Kans::CLI
@@ -94,14 +96,47 @@ namespace Kans::CLI
         }
     } // namespace
 
-    void ServeMcp(const InvokeTool& invoke, const Output& output, std::string* client)
+    void ServeMcp(const BeginExport& begin, const InvokeTool& invoke, const Output& output, std::string* client)
     {
         const Json  capabilities = {{"tools", {{"listChanged", false}}}};
         const Json  server       = {{"name", "KansCLI"}, {"version", PluginEngineVersion}};
         bool        legacy       = false;
         std::string line;
-        while (std::getline(std::cin, line))
+        PendingExport             pending;
+        Json                      pendingId;
+        std::function<void(Json)> finish;
+        bool                      cancelled = false;
+        auto                      poll      = [&] {
+            try
+            {
+                auto result = pending(cancelled);
+                if (result.is_discarded())
+                    return;
+                finish(std::move(result));
+            }
+            catch (const std::exception& error)
+            {
+                if (cancelled)
+                    finish({{"status", "cancelled"},
+                            {"error", {{"stage", "Export"}, {"code", "cancelled"}, {"message", error.what()}}}});
+                else
+                    finish(Error("export_failed", error.what()));
+            }
+            pending = {};
+        };
+        for (;;)
         {
+            if (pending)
+            {
+                // Input may block indefinitely. Only this thread touches the project or writes protocol output.
+                auto read = std::async(std::launch::async, [&] { return bool(std::getline(std::cin, line)); });
+                while (pending && read.wait_for(std::chrono::milliseconds(5)) == std::future_status::timeout)
+                    poll();
+                if (!read.get())
+                    break;
+            }
+            else if (!std::getline(std::cin, line))
+                break;
             const auto request = Json::parse(line, nullptr, false);
             if (request.is_discarded())
             {
@@ -115,6 +150,13 @@ namespace Kans::CLI
                 continue;
             }
             const auto method = request["method"].get<std::string>();
+            if (method == "notifications/cancelled" && pending && request.contains("params") &&
+                request["params"].contains("requestId") && request["params"]["requestId"] == pendingId)
+            {
+                cancelled = true;
+                poll();
+                continue;
+            }
             if (!request.contains("id"))
                 continue;
             const auto& id = request["id"];
@@ -184,7 +226,49 @@ namespace Kans::CLI
                     output(RpcError(id, -32602, "Unknown tool"));
                     continue;
                 }
-                result = Call(*tool, params, invoke, stateless);
+                const auto arguments = params.value("arguments", Json::object());
+                auto       name      = params.at("name").get<std::string>();
+                bool       generic   = tool->Id == Tool::Operation;
+                if (generic && arguments.is_object() && arguments.contains("name") && arguments.at("name").is_string())
+                    name = arguments.at("name").get<std::string>();
+                if (begin && (name == "export" || name == "export_run"))
+                {
+                    try
+                    {
+                        CheckArguments(*tool, arguments);
+                        if (pending)
+                            throw std::runtime_error("An export is already running");
+                        auto args = generic ? arguments.value("args", Json::object()) : arguments;
+                        pending   = begin(name, args);
+                        pendingId = id;
+                        cancelled = false;
+                        finish    = [&, id, params, stateless, tool](Json value) {
+                            auto reply =
+                                Call(*tool, params, [&](Tool, const Json&) { return std::move(value); }, stateless);
+                            output({{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(reply)}});
+                        };
+                        poll();
+                        continue;
+                    }
+                    catch (const std::exception& error)
+                    {
+                        result = Call(
+                            *tool,
+                            params,
+                            [&](Tool, const Json&) { return Error("export_failed", error.what()); },
+                            stateless);
+                    }
+                }
+                else if (pending && tool->Id != Tool::ProjectInfo)
+                    result = Call(
+                        *tool,
+                        params,
+                        [](Tool, const Json&) { return Error("export_busy", "Project is busy exporting"); },
+                        stateless);
+                else
+                    result = Call(*tool, params, invoke, stateless);
+                if (pending)
+                    poll();
             }
             else
             {
@@ -192,6 +276,13 @@ namespace Kans::CLI
                 continue;
             }
             output({{"jsonrpc", "2.0"}, {"id", id}, {"result", std::move(result)}});
+        }
+        cancelled = true;
+        while (pending)
+        {
+            poll();
+            if (pending)
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     }
 } // namespace Kans::CLI

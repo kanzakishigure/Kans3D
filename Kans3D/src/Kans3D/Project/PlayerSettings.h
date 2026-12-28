@@ -8,10 +8,12 @@ namespace Kans::Player
 {
     struct Options
     {
-        std::filesystem::path         Project, Scene, LogFile;
+        std::filesystem::path         Project, Scene, LogFile, InputFile;
         std::optional<GameWindowMode> Mode;
         std::optional<glm::uvec2>     Resolution;
         unsigned                      Frames = 0;
+        bool                          TraceFiles = false;
+        bool                          ExportLog  = false;
         bool                          Profile = false;
         std::filesystem::path         ShaderLibraryFile;
     };

@@ -1,6 +1,8 @@
 #include "Tools.h"
-#include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/RHI/Vulkan/VulkanDevice.h"
+#include "KansEditorCore/Export/ExportService.h"
 
 #include <algorithm>
 #include <cctype>
@@ -167,6 +169,13 @@ namespace Kans::CLI
                    "scene_batch",
                    "Atomic steps with op and arguments. Use as on creation and $alias in later steps.",
                    "batch");
+#ifdef _WIN32
+            expose(Tool::Export, "export", "Build a Windows game. Requires full access.", "export");
+            expose(Tool::ExportRun,
+                   "export_run",
+                   "Build and launch. Pass out and status (build ID) to check its first frame.",
+                   "export_run");
+#endif
             tools.push_back({Tool::ProjectInfo, "project_open",
                              "Open the configured project and report recovery_available without recovering edits.", Schema()});
             return tools;
@@ -330,8 +339,39 @@ namespace Kans::CLI
             throw std::runtime_error(failure->Message);
     }
 
+#ifdef _WIN32
+    PendingExport HeadlessTools::StartExport(const std::string& name, const Json& args)
+    {
+        auto request = SceneOperations::ExportOptions(m_Session.GetProjectFile(), name, args, m_Access);
+        if (args.contains("status"))
+            return [request](bool) { return ExportService::Status(request); };
+        m_Operations.PrepareExportScripts();
+        request.Resources   = KansFileSystem::GetResoucesFolder();
+        request.Fonts       = KansFileSystem::GetFontsFolder();
+        request.EditorState = [this] { return m_Operations.ExportState(); };
+        m_ExportProject     = ProjectInfo();
+        auto task           = ExportService::Start(std::move(request), m_Session.Imports());
+        m_Export            = task;
+        return [this, task](bool cancel) -> Json {
+            if (cancel)
+                task->Service.Cancel();
+            auto state = m_Session.Imports().Poll();
+            if (auto error = std::get_if<AssetError>(&state))
+                throw std::runtime_error(error->Message);
+            if (!task->Finished)
+                return Json(Json::value_t::discarded);
+            return ExportService::Reply(task->Result);
+        };
+    }
+#endif
     Json HeadlessTools::Invoke(Tool tool, const Json& arguments)
     {
+        if (!m_Export.expired())
+        {
+            if (tool == Tool::ProjectInfo)
+                return m_ExportProject;
+            return Error("export_busy", "Project is busy exporting");
+        }
         if (tool == Tool::Read || tool == Tool::Write || tool == Tool::Batch)
             return m_Operations.Call(tool == Tool::Read ? "read" : tool == Tool::Write ? "write" : "batch", arguments);
         if (tool == Tool::Operation)
@@ -345,6 +385,9 @@ namespace Kans::CLI
                 return ProjectInfo();
             case Tool::AssetsList:
                 return AssetsList(arguments);
+            case Tool::Export:
+            case Tool::ExportRun:
+                throw std::logic_error("Use the export coordinator");
             case Tool::AssetsImport:
                 return Build({}, arguments);
             case Tool::SceneValidate:

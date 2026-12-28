@@ -24,6 +24,7 @@ namespace Kans
         std::shared_ptr<const ShaderLibrary> active;
         std::mutex                           faultMutex;
         std::set<std::string>                faults;
+        unsigned                             missingShaders = 0;
         std::string                          display;
         std::atomic<bool>                    checkPipelines {false};
         thread_local unsigned                cooking      = 0;
@@ -80,6 +81,7 @@ namespace Kans
         const std::lock_guard<std::mutex> lock(faultMutex);
         if (!faults.insert(what()).second)
             return;
+        ++missingShaders;
         display = "Missing shader in " + pass + " (" + key.substr(0, 8) + ")";
         if (Log::GetCoreLogger())
             CORE_ERROR("{}", what());
@@ -98,6 +100,12 @@ namespace Kans
         display = std::string("Missing ") + kind + " pipeline (" + digest.substr(0, 8) + ")";
         if (Log::GetCoreLogger())
             CORE_ERROR("Game package is missing {} pipeline {}", kind, digest);
+    }
+
+    unsigned MissingShaderCount()
+    {
+        const std::lock_guard<std::mutex> lock(faultMutex);
+        return missingShaders;
     }
 
     std::string ShaderFaultMessage()
@@ -183,6 +191,7 @@ namespace Kans
         const std::lock_guard<std::mutex> lock(faultMutex);
         checkPipelines = false;
         faults.clear();
+        missingShaders = 0;
         display.clear();
         std::atomic_store(&active, std::move(library));
     }

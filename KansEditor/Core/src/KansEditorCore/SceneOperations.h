@@ -78,6 +78,14 @@ namespace Kans
         static std::string    ComponentKey(std::type_index type);
         static std::string    UnpackReason(Scene& scene, Entity root, bool complete);
         static const Json&    Catalog();
+#ifdef _WIN32
+        static struct ExportRequest ExportOptions(const std::filesystem::path& file,
+                                                  const std::string&           operation,
+                                                  const Json&                  args,
+                                                  OperationAccess              access);
+        struct ExportEditorState    ExportState() const;
+        void                        PrepareExportScripts();
+#endif
         static Json           Discover(const Json& catalog, const std::string& name, const Json& args, bool fullAccess);
         static Json           Guide(const Json& catalog, const Json& args, bool fullAccess);
         Json                  Call(const std::string& name, const Json& args);

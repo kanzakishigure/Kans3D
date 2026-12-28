@@ -29,7 +29,9 @@ namespace Kans::CLI
         Operation,
         Read,
         Write,
-        Batch
+        Batch,
+        Export,
+        ExportRun
     };
 
     struct ToolDefinition
@@ -47,12 +49,19 @@ namespace Kans::CLI
 
     // Transport and tool definitions depend only on this backend call.
     using InvokeTool = std::function<Json(Tool, const Json&)>;
-    void ServeMcp(const InvokeTool& invoke, const Output& output, std::string* client = nullptr);
+    // Called on the owner thread until the export coordinator has joined its worker.
+    using PendingExport = std::function<Json(bool)>;
+    using BeginExport   = std::function<PendingExport(const std::string&, const Json&)>;
+    void
+    ServeMcp(const BeginExport& begin, const InvokeTool& invoke, const Output& output, std::string* client = nullptr);
 
     class HeadlessTools
     {
     public:
         explicit HeadlessTools(const fs::path& project, bool live, OperationAccess access = OperationAccess::Edit);
+#ifdef _WIN32
+        PendingExport StartExport(const std::string& name, const Json& args);
+#endif
         Json Invoke(Tool tool, const Json& arguments);
         Json Scenes(Tool tool, const Json& arguments, const std::string& snapshot = {}, Json drafts = {});
 
@@ -64,6 +73,8 @@ namespace Kans::CLI
         Json LoadSceneSources(const Scene& scene);
         void SaveImportFailures() const;
 
+        std::weak_ptr<void>                  m_Export;
+        Json                                 m_ExportProject;
         HeadlessSession                      m_Session;
         std::shared_ptr<AssetManager>        m_Assets;
         std::shared_ptr<Renderer>            m_Renderer;

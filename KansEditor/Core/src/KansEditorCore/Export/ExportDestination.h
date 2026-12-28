@@ -25,6 +25,7 @@ namespace Kans
         static std::string ProjectIdentity(const std::filesystem::path& project, const std::string& key);
         using Path       = std::filesystem::path;
         using Checkpoint = std::function<void()>;
+        static Path VerifyGame(const Path& folder);
         static Path ValidateFolder(const Path& project, const Path& folder, const Path& player);
         ExportDestination(const Path& project, const Path& folder, const Path& player, Checkpoint poll);
         void                            Publish(const Path& stage, std::vector<std::string>& warnings);

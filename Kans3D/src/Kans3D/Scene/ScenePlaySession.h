@@ -118,7 +118,9 @@ namespace Kans
             float Time;
             int Code;
             glm::vec2 Value;
+            bool GeneratedRelease = false;
         };
+        size_t DeliveredInputs() const { return m_DeliveredInputs; }
         void QueueInput(std::shared_ptr<void> owner, std::vector<DeviceEvent> events);
         static constexpr float FixedStep = 1.0f / 60.0f;
 
@@ -139,6 +141,7 @@ namespace Kans
             ScriptInput::Pad Pad;
         };
         DeviceState m_Device;
+        size_t m_DeliveredInputs = 0;
         std::deque<Sample> m_Samples;
         uint64_t m_RenderFrame = 0, m_GpuFrame = 0;
         void PollDevice();

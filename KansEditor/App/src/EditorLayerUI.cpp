@@ -1067,7 +1067,6 @@ namespace Kans
             ImGui::SetWindowSize({EditorTheme::Px(660), EditorTheme::Px(640)});
         if (!m_Export.Busy() && m_Export.File != m_ProjectFile)
             m_Export.Bind(m_ProjectFile);
-        m_Export.RefreshProject();
         m_Export.Block = ExportBlock();
         auto action    = m_Export.Draw();
         if (action == ExportGamePanel::Action::Export)

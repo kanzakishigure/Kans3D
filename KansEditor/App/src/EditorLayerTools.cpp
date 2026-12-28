@@ -4,6 +4,7 @@
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Animation/AnimationProduct.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Physics/PhysicsMaterial.h"
 #include "Kans3D/Project/SourceTransaction.h"
@@ -574,6 +575,25 @@ namespace Kans
             };
             try
             {
+#ifdef _WIN32
+                std::optional<ExportRequest> exporting;
+                if (op == "export" || op == "export_run")
+                {
+                    if (user.Pending->contains("started"))
+                    {
+                        if (!user.Pending->contains("reply"))
+                            return J(J::value_t::discarded);
+                        log();
+                        return std::move(user.Pending->at("reply"));
+                    }
+                    exporting = SceneOperations::ExportOptions(
+                        m_ProjectFile, op, args, user.FullAccess ? OperationAccess::All : OperationAccess::Edit);
+                    if (args.contains("status"))
+                        return ExportService::Status(*exporting);
+                    if (m_Export.Busy())
+                        throw std::runtime_error("An export is already running");
+                }
+#endif
                 const bool code  = op.rfind("project.", 0) == 0 || op == "cs_run";
                 if (code && !user.FullAccess)
                     throw std::runtime_error("Running code requires --access all");
@@ -723,6 +743,14 @@ namespace Kans
                     row.Label  = op + " " + target;
                 }
                 std::string critical;
+#ifdef _WIN32
+                if (exporting)
+                {
+                    auto destination = (m_ProjectFile.parent_path() / exporting->Output).lexically_normal();
+                    critical         = (exporting->Launch ? "Export and run the game in " : "Export the game to ") +
+                               destination.u8string() + " (replaces an existing export and runs build scripts)";
+                }
+#endif
                 if (op == "open" && !assetEdit)
                     CommitSceneEdits();
                 if (op == "open" && !assetEdit && LevelHistory().IsModified())
@@ -791,6 +819,28 @@ namespace Kans
                     m_Question = 0;
                 auto before = LevelHistory().UndoStamp();
                 J    result = J::object();
+#ifdef _WIN32
+                if (exporting)
+                {
+                    if (auto reason = ExportBlock(); !reason.empty())
+                        throw std::runtime_error(reason);
+                    if (!DirtyDocuments().empty())
+                        throw std::runtime_error("Save all changes before exporting");
+                    if (m_Export.File != m_ProjectFile)
+                        m_Export.Bind(m_ProjectFile);
+                    exporting->Resources   = KansFileSystem::GetResoucesFolder();
+                    exporting->Fonts       = KansFileSystem::GetFontsFolder();
+                    exporting->EditorState = [this, file = m_ProjectFile, client = std::weak_ptr<J>(user.Pending)] {
+                        if (client.expired() || file != m_ProjectFile)
+                            throw std::runtime_error("Export client disconnected or project changed");
+                        return ExportEditorState {
+                            m_Play.IsActive(), bool(m_TestStep), m_Scripts.Building(), !DirtyDocuments().empty()};
+                    };
+                    (*user.Pending)["started"] = true;
+                    m_Export.Begin(std::move(*exporting), *m_AssetImports, m_Progress, user.Pending);
+                    return J(J::value_t::discarded);
+                }
+#endif
                 if (op == "export_plan")
                 {
                     if (!m_AssetImports || m_Play.IsActive())

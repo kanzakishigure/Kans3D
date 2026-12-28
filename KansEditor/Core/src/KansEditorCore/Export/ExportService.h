@@ -26,6 +26,8 @@ namespace Kans
         ExportDispatch                             Dispatch;
         std::function<void(const ExportProgress&)> Progress;
         std::function<ExportEditorState()>         EditorState;
+        bool                                       Launch  = false;
+        nlohmann::json                             Options = nlohmann::json::object();
     };
     struct ExportResult
     {
@@ -44,6 +46,14 @@ namespace Kans
         // The coordinator polls and joins this job. Only progress crosses threads before Poll finishes.
         static std::shared_ptr<ExportTask> Start(ExportRequest request, EditorAssetImportService& editor);
         void                               Cancel();
+        const std::atomic<bool>*           Cancellation() const { return &m_Cancelled; }
+        static nlohmann::json
+        CheckGame(const std::filesystem::path& folder, unsigned frames, const std::filesystem::path& input, bool trace);
+        static std::filesystem::path PlayerProgram();
+        static unsigned
+        RunGame(const std::filesystem::path& program, const std::filesystem::path& log = {}, unsigned frames = 0);
+        static nlohmann::json Status(const ExportRequest& request);
+        static nlohmann::json Reply(const ExportResult& result);
 
     private:
         ExportResult      Execute(const ExportRequest& request, EditorAssetImportService* editor, Project* worker);

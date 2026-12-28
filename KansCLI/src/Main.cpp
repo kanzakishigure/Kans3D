@@ -4,12 +4,15 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
+#include <set>
+#include <thread>
 #include "Kans3D/Core/Log/Log.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
-#include "KansEditorCore/SceneQueries.h"
 #include "KansEditorCore/Profiling/BenchmarkProgress.h"
 #include "KansEditorCore/Profiling/BenchmarkRun.h"
+#include "KansEditorCore/SceneQueries.h"
 
 #ifdef _WIN32
 #include <io.h>
@@ -28,8 +31,11 @@ namespace Kans::CLI
             "KansCLI project info <project>\n"
             "KansCLI export plan <project>\n"
 #ifdef _WIN32
-            "KansCLI export <project> --out <folder> [--configuration Development|Release] "
-            "[--scripts CoreCLR|NativeAot] [--json]\n"
+            "KansCLI export check <folder> [--frames count] [--input events.json] [--trace-files]\n"
+            "KansCLI export|export_run <project> --out <folder> [--configuration Development|Release] "
+            "[--scripts CoreCLR|NativeAot] [--name name] [--version version] [--icon file] [--startup scene] "
+            "[--no-encryption] [--json]\n"
+            "KansCLI export_run <project> --out <folder> [--frames count | --status buildId]\n"
 #endif
             "KansCLI assets list <project> [--type T] [--path glob]\n"
             "KansCLI assets import <project> [paths...|--all] [--force]\n"
@@ -138,9 +144,30 @@ namespace Kans::CLI
             Editor,
             Headless
         };
+#ifdef _WIN32
+        struct ExportInterrupt
+        {
+            static inline std::atomic<bool> Requested {false};
+            static BOOL WINAPI              Handle(DWORD signal)
+            {
+                if (signal != CTRL_C_EVENT && signal != CTRL_BREAK_EVENT)
+                    return FALSE;
+                Requested = true;
+                return TRUE;
+            }
+            ExportInterrupt()
+            {
+                Requested = false;
+                if (!SetConsoleCtrlHandler(Handle, TRUE))
+                    throw std::runtime_error("Cannot listen for Ctrl+C");
+            }
+            ~ExportInterrupt() { SetConsoleCtrlHandler(Handle, FALSE); }
+        };
+#endif
         struct Backend
         {
             std::unique_ptr<EditorConnection> Link;
+            std::shared_ptr<EditorConnection> ExportLink;
             std::unique_ptr<HeadlessTools>    Local;
             fs::path                          Project;
             OperationAccess                   Access;
@@ -161,12 +188,58 @@ namespace Kans::CLI
                 }
                 Local = std::make_unique<HeadlessTools>(path, live, access);
             }
+            PendingExport StartExport(const std::string& name, const Json& args)
+            {
+#ifdef _WIN32
+                if (Local)
+                    return Local->StartExport(name, args);
+                auto cancel = std::make_shared<std::atomic<bool>>(false);
+                // A second connection keeps ordinary requests moving and retains approval for this client.
+                if (!ExportLink || !ExportLink->Connected())
+                {
+                    Link->Call("identify", Json::object(), true);
+                    ExportLink       = std::make_shared<EditorConnection>(Project.parent_path(), true, Project);
+                    ExportLink->Name = Link->Name;
+                }
+                auto worker = std::make_shared<std::future<Json>>(
+                    std::async(std::launch::async,
+                               [connection = ExportLink, full = Access == OperationAccess::All, name, args, cancel] {
+                                   return connection->Call(name, args, !full, full, cancel.get());
+                               }));
+                return [worker, cancel](bool stop) {
+                    if (stop)
+                        *cancel = true;
+                    if (worker->wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                        return Json(Json::value_t::discarded);
+                    return worker->get();
+                };
+#else
+                throw std::runtime_error("Windows export requires Windows");
+#endif
+            }
             Json Invoke(Tool tool, const Json& arguments)
             {
                 if (tool == Tool::Operation)
                 {
                     auto operation = arguments.at("name").get<std::string>();
                     auto args = arguments.value("args", Json::object());
+                    if (operation == "export" || operation == "export_run")
+                    {
+#ifdef _WIN32
+                        ExportInterrupt interrupt;
+                        auto&           stop = ExportInterrupt::Requested;
+#else
+                        constexpr bool stop = false;
+#endif
+                        auto poll = StartExport(operation, args);
+                        for (;;)
+                        {
+                            auto reply = poll(stop);
+                            if (!reply.is_discarded())
+                                return reply;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        }
+                    }
                     if ((operation == "cs_run" || operation.rfind("project.", 0) == 0) &&
                         Access != OperationAccess::All)
                         throw std::invalid_argument("Running code requires --access all");
@@ -297,42 +370,64 @@ namespace Kans::CLI
         {
             if (args.size() < 3 || args[2].rfind("--", 0) == 0)
                 throw std::invalid_argument("Expected export <project> --out <folder>");
-            ExportRequest request;
-            for (size_t i = 3; i < args.size(); i += 2)
+            if (args[1] == "export" && args[2] == "check")
+            {
+                if (args.size() < 4)
+                    throw std::invalid_argument("Choose an exported game folder");
+                unsigned              frames = 60;
+                fs::path              input;
+                bool                  trace = false;
+                std::set<std::string> seen;
+                for (size_t i = 4; i < args.size(); ++i)
+                {
+                    const auto& option = args[i];
+                    if (!seen.insert(option).second)
+                        throw std::invalid_argument("Repeated option " + option);
+                    if (option == "--trace-files")
+                        trace = true;
+                    else if (option == "--frames" && ++i < args.size())
+                    {
+                        auto count = Json::parse(args[i]);
+                        if (!count.is_number_unsigned() || count == 0 || count > UINT32_MAX)
+                            throw std::invalid_argument("Choose a positive frame count");
+                        frames = count.get<unsigned>();
+                    }
+                    else if (option == "--input" && ++i < args.size())
+                        input = fs::absolute(fs::u8path(args[i]));
+                    else
+                        throw std::invalid_argument("Unknown or incomplete option " + option);
+                }
+                usage = false;
+                return ExportService::CheckGame(fs::u8path(args[3]), frames, input, trace);
+            }
+            Json options = Json::object();
+            for (size_t i = 3; i < args.size(); ++i)
             {
                 const auto& option = args[i];
-                if (i + 1 == args.size() || args[i + 1].empty() || args[i + 1].rfind("--", 0) == 0)
-                    throw std::invalid_argument("Expected a value for " + option);
-                const auto& value = args[i + 1];
-                if (option == "--out" && request.Output.empty())
-                    request.Output = fs::u8path(value);
-                else if (option == "--configuration" && !request.Development)
-                {
-                    if (value != "Development" && value != "Release")
-                        throw std::invalid_argument("Choose Development or Release");
-                    request.Development = value == "Development";
-                }
-                else if (option == "--scripts" && !request.Scripts)
-                {
-                    if (value != "CoreCLR" && value != "NativeAot")
-                        throw std::invalid_argument("Choose CoreCLR or NativeAot");
-                    request.Scripts = value == "CoreCLR" ? ScriptBackend::CoreCLR : ScriptBackend::NativeAot;
-                }
-                else
+                if (option.rfind("--", 0) != 0 || options.contains(option.substr(2)))
                     throw std::invalid_argument("Unknown or repeated export option: " + option);
+                if (option == "--no-encryption")
+                    options["no-encryption"] = true;
+                else
+                {
+                    if (++i == args.size() || args[i].rfind("--", 0) == 0)
+                        throw std::invalid_argument("Expected a value for " + option);
+                    if (option == "--frames")
+                        options["frames"] = Json::parse(args[i]);
+                    else
+                        options[option.substr(2)] = args[i];
+                }
             }
-            if (request.Output.empty())
-                throw std::invalid_argument("Choose a game folder with --out");
+            auto request   = SceneOperations::ExportOptions({}, args[1], options, OperationAccess::All);
             usage          = false;
             auto selection = Launcher::ResolveSelection(fs::u8path(args[2]));
             auto file      = std::get_if<fs::path>(&selection);
             if (!file)
                 throw std::runtime_error("Cannot open project " + args[2]);
-            request.File   = fs::canonical(*file);
-            auto bin       = KansFileSystem::GetExecutableDirectory();
-            request.Player = bin / "KansPlayer.exe";
-            if (!fs::exists(request.Player))
-                request.Player = bin.parent_path().parent_path() / "KansPlayer" / bin.filename() / "KansPlayer.exe";
+            request.File = fs::canonical(*file);
+            if (options.contains("status"))
+                return ExportService::Status(request);
+            EditorConnection editor(request.File.parent_path(), false, request.File);
             request.Progress = [](const ExportProgress& event) {
                 std::fprintf(stderr,
                              "%s %llu %s\n",
@@ -350,6 +445,24 @@ namespace Kans::CLI
             };
             if (!SetConsoleCtrlHandler(handler, TRUE))
                 throw std::runtime_error("Cannot listen for Ctrl+C");
+            if (editor.Connected())
+            {
+                try
+                {
+                    auto response = editor.Call(args[1], options, false, true, job.Cancellation());
+                    SetConsoleCtrlHandler(handler, FALSE);
+                    return response;
+                }
+                catch (const std::exception&)
+                {
+                    SetConsoleCtrlHandler(handler, FALSE);
+                    if (*job.Cancellation())
+                        return Json {
+                            {"status", "cancelled"},
+                            {"error", {{"code", "cancelled"}, {"stage", "Export"}, {"message", "Export cancelled"}}}};
+                    throw;
+                }
+            }
             auto result = job.Run(request);
             SetConsoleCtrlHandler(handler, FALSE);
             return result.Summary;
@@ -358,7 +471,8 @@ namespace Kans::CLI
         Json Run(std::vector<std::string> args, const Output& output, bool& usage)
         {
 #ifdef _WIN32
-            if (args.size() > 1 && args[1] == "export" && (args.size() < 3 || args[2] != "plan"))
+            if (args.size() > 1 &&
+                (args[1] == "export_run" || (args[1] == "export" && (args.size() < 3 || args[2] != "plan"))))
                 return Export(args, usage);
 #endif
             Mode mode = Mode::Auto;
@@ -433,7 +547,8 @@ namespace Kans::CLI
                     throw std::invalid_argument("Expected mcp <project>");
                 usage = false;
                 Backend backend(fs::u8path(subcommand), true, access, mode);
-                ServeMcp([&](Tool tool, const Json& arguments) { return backend.Invoke(tool, arguments); },
+                ServeMcp([&](const std::string& name, const Json& args) { return backend.StartExport(name, args); },
+                         [&](Tool tool, const Json& arguments) { return backend.Invoke(tool, arguments); },
                          output,
                          backend.Link ? &backend.Link->Name : nullptr);
                 return nullptr;
@@ -559,7 +674,8 @@ int main(int argc, char** argv)
         if (args.size() > 2 && args[1] == "export" && args[2] == "plan" && result.contains("errors") &&
             !result.at("errors").empty())
             return 1;
-        if (args.size() > 1 && args[1] == "export" && result.value("status", "") == "cancelled")
+        if (args.size() > 1 && (args[1] == "export" || args[1] == "export_run") &&
+            result.value("status", "") == "cancelled")
             return 130;
         return result.contains("error") ? 1 : 0;
     }

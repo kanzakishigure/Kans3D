@@ -50,8 +50,15 @@ namespace Kans::Player
                 result.Profile = true;
             else if (key == "--scene")
                 result.Scene = fs::u8path(value());
-            else if (key == "--log")
-                result.LogFile = fs::u8path(value());
+            else if (key == "--log" || key == "--export-log")
+            {
+                result.ExportLog = key == "--export-log";
+                result.LogFile   = fs::u8path(value());
+            }
+            else if (key == "--trace-files")
+                result.TraceFiles = true;
+            else if (key == "--input")
+                result.InputFile = fs::u8path(value());
             else if (key == "--exit-after-frames")
                 result.Frames = Positive(value(), UINT32_MAX);
             else if (key == "--windowed" || key == "--fullscreen")

@@ -412,7 +412,9 @@ namespace Kans
                 if (r["readOnly"] == true)
                     user.Access = 0;
                 user.FullAccess = user.Access && r.value("fullAccess", false);
-                auto result = handler(user, r["op"].get<std::string>(), r["args"], Clock::now() - p.Since);
+                auto result     = r["op"] == "identify" ?
+                                      Json::object() :
+                                      handler(user, r["op"].get<std::string>(), r["args"], Clock::now() - p.Since);
                 if (result.is_discarded())
                 {
                     deferred = p.Order;
@@ -470,7 +472,8 @@ namespace Kans
             throw std::runtime_error("Editor unavailable or stale discovery file");
     }
     bool EditorConnection::Connected() const { return Data->Pipe != Invalid; }
-    Json EditorConnection::Call(std::string op, Json args, bool readOnly, bool fullAccess)
+    Json
+    EditorConnection::Call(std::string op, Json args, bool readOnly, bool fullAccess, const std::atomic<bool>* cancel)
     {
         std::string request = Json {{"name", Name},
                                     {"token", Data->Token},
@@ -483,23 +486,24 @@ namespace Kans
         if (request.size() > Limit)
             throw std::runtime_error("Editor request exceeds 1 MiB");
         // Asset requests can wait for imports to publish. Create and save also start an import.
-        const int  seconds  = (op == "test_run" || op == "export_plan")                             ? 3600 :
-                              op == "cs_run"                                                        ? 240 :
-                              op.rfind("project.", 0) == 0                                          ? 180 :
-                              (args.contains("asset") || (op == "create" && args.contains("path"))) ? 180 :
-                              op == "assets_import" || op == "assets_list" || op == "place" || op == "render_frame" ||
+        const bool exporting = op == "export" || op == "export_run";
+        const int  seconds   = (op == "test_run" || op == "export_plan")                             ? 3600 :
+                               op == "cs_run"                                                        ? 240 :
+                               op.rfind("project.", 0) == 0                                          ? 180 :
+                               (args.contains("asset") || (op == "create" && args.contains("path"))) ? 180 :
+                               op == "assets_import" || op == "assets_list" || op == "place" || op == "render_frame" ||
                                     op == "script_build" ?
-                                                                                                      180 :
-                              op == "open" || op == "save" || op == "delete" || op == "batch" ? 65 :
-                              op == "wait" || op == "watch"                                   ? 40 :
-                              op == "capture" || op == "play_start"                           ? 30 :
-                                                                                                10;
+                                                                                                       180 :
+                               op == "open" || op == "save" || op == "delete" || op == "batch" ? 65 :
+                               op == "wait" || op == "watch"                                   ? 40 :
+                               op == "capture" || op == "play_start"                           ? 30 :
+                                                                                                 10;
         const auto deadline = Clock::now() + std::chrono::seconds(seconds);
         auto       transfer = [&](char* ptr, size_t length, bool writing) {
 #ifndef _WIN32
             auto spinUntil = Clock::now() + std::chrono::microseconds(400);
 #endif
-            while (Clock::now() < deadline)
+            while ((exporting || Clock::now() < deadline) && !(cancel && *cancel))
             {
 #ifdef _WIN32
                 // One outstanding operation per connection. Wake on the reply instead of sleeping
@@ -510,10 +514,14 @@ namespace Kans
                                              ReadFile(Data->Pipe, ptr, DWORD(length), &count, &operation) != 0;
                 if (!done && GetLastError() == ERROR_IO_PENDING)
                 {
-                    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
-                    const auto wait      = remaining.count() > 0 ?
-                                               WaitForSingleObject(Data->Pipe, DWORD(remaining.count())) :
-                                               WAIT_TIMEOUT;
+                    DWORD wait;
+                    do
+                    {
+                        auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+                        wait           = !exporting && remaining <= 0 ?
+                                             WAIT_TIMEOUT :
+                                             WaitForSingleObject(Data->Pipe, exporting ? 50 : DWORD(remaining));
+                    } while (exporting && wait == WAIT_TIMEOUT && !(cancel && *cancel));
                     if (wait != WAIT_OBJECT_0)
                     {
                         // The kernel must release the stack buffer before we leave this scope.
@@ -546,6 +554,8 @@ namespace Kans
             }
             Close(Data->Pipe);
             Data->Pipe = Invalid;
+            if (cancel && *cancel)
+                throw std::runtime_error("Export cancelled");
             throw std::runtime_error("Editor unresponsive during " + op + " after " + std::to_string(seconds) +
                                      " seconds. Check for a paused debugger or busy editor and reconnect.");
         };

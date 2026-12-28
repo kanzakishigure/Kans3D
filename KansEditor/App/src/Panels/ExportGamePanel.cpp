@@ -1,12 +1,15 @@
 #include "ExportGamePanel.h"
 #ifdef _WIN32
 #include <Windows.h>
+#include <cmath>
 #include <cstring>
+#include <set>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Project/PlayerAssets.h"
 #include "KansEditorCore/Export/ExportDestination.h"
+#include "KansEditorCore/Export/PlayerResources.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "UI/PropertyGrid.h"
 
@@ -15,6 +18,47 @@ namespace Kans
     namespace fs   = std::filesystem;
     namespace Grid = PropertyGrid;
 
+    namespace
+    {
+        std::string SizeText(uint64_t bytes)
+        {
+            if (bytes < 1024)
+                return std::to_string(bytes) + " B";
+            char   buffer[64];
+            double amount = double(bytes);
+            for (auto unit : {"KB", "MB", "GB", "TB", "PB", "EB"})
+            {
+                amount /= 1024;
+                if (amount < 1024)
+                {
+                    std::snprintf(buffer, sizeof(buffer), "%.1f %s", amount, unit);
+                    return buffer;
+                }
+            }
+            return std::to_string(bytes) + " B";
+        }
+        void Message(const char* label, const std::string& value, bool warning = false)
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text,
+                                  warning ? EditorTheme::Colors().Warning : EditorTheme::Colors().Danger);
+            Grid::Text(label, value);
+            ImGui::PopStyleColor();
+        }
+        float ButtonWidth(const char* title)
+        {
+            return ImGui::CalcTextSize(title).x + 2 * ImGui::GetStyle().FramePadding.x;
+        }
+        void Field(std::string value, const char* button)
+        {
+            auto width = std::fmax(
+                1.f, ImGui::GetContentRegionAvail().x - ButtonWidth(button) - ImGui::GetStyle().ItemSpacing.x);
+            ImGui::SetNextItemWidth(width);
+            ImGui::InputText("##path", value.data(), value.size() + 1, ImGuiInputTextFlags_ReadOnly);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", value.c_str());
+            ImGui::SameLine();
+        }
+    } // namespace
     void ExportGamePanel::Bind(const fs::path& file)
     {
         *this = {};
@@ -25,10 +69,7 @@ namespace Kans
             Project       = Kans::Player::Require(LoadProjectFile(file), file);
             m_Saved = Settings = ExportSettings::Load(file.parent_path(), Project);
             Folder             = (file.parent_path().parent_path() / fs::u8path(Project.Name + " Game")).u8string();
-            auto bin           = KansFileSystem::GetExecutableDirectory();
-            Player             = bin / "KansPlayer.exe";
-            if (!fs::exists(Player))
-                Player = bin.parent_path().parent_path() / "KansPlayer" / bin.filename() / "KansPlayer.exe";
+            Player             = ExportService::PlayerProgram();
             RefreshKey();
             CheckTools();
         }
@@ -91,26 +132,92 @@ namespace Kans
         }
     }
 
-    std::string ExportGamePanel::Problem() const
+    void ExportGamePanel::CheckFiles(bool force)
+    {
+        const auto            root  = File.parent_path();
+        auto                  scene = Settings.StartupScene.empty() ? Project.StartupScene : Settings.StartupScene;
+        std::vector<fs::path> files {File,
+                                     root / scene,
+                                     root / Settings.Icon,
+                                     Player,
+                                     root / fs::u8path(Folder),
+                                     root / "Scripts/GameScripts.csproj"};
+        for (auto& watch : m_Watches)
+            if (WaitForSingleObject(watch.get(), 0) != WAIT_TIMEOUT)
+                force = true;
+        if (!force && files == m_Watched && Folder == m_CheckedFolder)
+            return;
+        if (force && !m_Watched.empty())
+            CheckTools();
+        RefreshProject();
+        scene     = Settings.StartupScene.empty() ? Project.StartupScene : Settings.StartupScene;
+        files[1]  = root / scene;
+        m_Watched = files;
+        m_Watches.clear();
+        std::set<fs::path> dirs;
+        for (auto& file : files)
+        {
+            auto dir = file.parent_path();
+            while (!dir.empty() && dirs.insert(dir).second)
+            {
+                auto handle = FindFirstChangeNotificationW(dir.c_str(),
+                                                           FALSE,
+                                                           FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
+                                                               FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
+                if (handle != INVALID_HANDLE_VALUE)
+                {
+                    m_Watches.emplace_back(handle, FindCloseChangeNotification);
+                    break;
+                }
+                if (dir.parent_path() == dir)
+                    break;
+                dir = dir.parent_path();
+            }
+        }
+        if (!Folder.empty())
+            CheckFolder();
+        else
+        {
+            m_CheckedFolder.clear();
+            m_FolderError.clear();
+        }
+        std::error_code ec;
+        m_SceneReady  = !scene.empty() && fs::is_regular_file(files[1], ec);
+        m_PlayerReady = fs::is_regular_file(Player, ec);
+        m_Preview.clear();
+        m_IconError.clear();
+        if (!Settings.Icon.empty())
+        {
+            try
+            {
+                ValidatePlayerIcon(files[2]);
+            }
+            catch (const std::exception& error)
+            {
+                m_IconError = "Cannot use this icon. " + std::string(error.what());
+            }
+        }
+    }
+    std::string ExportGamePanel::Problem()
     {
         if (!m_LoadError.empty())
             return m_LoadError;
-        if (!Block.empty())
-            return Block;
         try
         {
+            CheckFiles(false);
+            if (!Block.empty())
+                return Block;
+            if (Folder.empty())
+                return "Choose a game folder";
             Settings.Validate();
             if (Folder == m_CheckedFolder && !m_FolderError.empty())
                 return m_FolderError;
-            if (Folder.empty())
-                return "Choose a game folder";
-            const auto root  = File.parent_path();
-            const auto scene = Settings.StartupScene.empty() ? Project.StartupScene : Settings.StartupScene;
-            if (scene.empty() || !fs::is_regular_file(root / scene))
+
+            if (!m_SceneReady)
                 return "Choose a start scene";
-            if (!Settings.Icon.empty() && !fs::is_regular_file(root / Settings.Icon))
-                return "Choose a game icon inside the project";
-            if (!fs::is_regular_file(Player))
+            if (!m_IconError.empty())
+                return m_IconError;
+            if (!m_PlayerReady)
                 return "Cannot find KansPlayer.exe";
             if (Settings.Encrypt && !m_KeyError.empty())
                 return m_KeyError;
@@ -175,10 +282,8 @@ namespace Kans
         }
         try
         {
-            RefreshProject();
             RefreshKey();
-            CheckTools();
-            CheckFolder();
+            CheckFiles(true);
             Status = Problem();
             if (!Status.empty() || !Save())
                 return;
@@ -188,13 +293,7 @@ namespace Kans
                                    KansFileSystem::GetResoucesFolder(),
                                    KansFileSystem::GetFontsFolder()};
             request.EditorState = std::move(state);
-            Task                = ExportService::Start(std::move(request), service);
-            Progress            = {"Check", Folder};
-            Status.clear();
-            Result.reset();
-            m_Cancelling = false;
-            m_Start      = EditorProgress::Clock::now();
-            m_ID         = list.Begin(EditorProgressCategory::Export, "Export Game", [this] { Cancel(); });
+            Begin(std::move(request), service, list);
         }
         catch (const std::exception& error)
         {
@@ -202,6 +301,21 @@ namespace Kans
         }
     }
 
+    void ExportGamePanel::Begin(ExportRequest                   request,
+                                EditorAssetImportService&       service,
+                                EditorProgress&                 list,
+                                std::shared_ptr<nlohmann::json> client)
+    {
+        Progress = {"Check", request.Output.u8string()};
+        Task     = ExportService::Start(std::move(request), service);
+        m_Client = client;
+        m_Agent  = bool(client);
+        Status.clear();
+        Result.reset();
+        m_Cancelling = false;
+        m_Start      = EditorProgress::Clock::now();
+        m_ID         = list.Begin(EditorProgressCategory::Export, "Export Game", [this] { Cancel(); });
+    }
     void ExportGamePanel::Cancel()
     {
         if (!Waiting.empty())
@@ -220,7 +334,7 @@ namespace Kans
     {
         if (!Task)
             return;
-        if (project != File)
+        if (project != File || (m_Agent && m_Client.expired()))
             Cancel();
         {
             std::lock_guard lock(Task->Mutex);
@@ -233,6 +347,9 @@ namespace Kans
                     Progress.Total);
         if (!Task->Finished)
             return;
+        if (auto client = m_Client.lock())
+            (*client)["reply"] = ExportService::Reply(Task->Result);
+        m_Client.reset();
         Result = std::move(Task->Result);
         Task.reset();
         RefreshKey();
@@ -269,41 +386,35 @@ namespace Kans
                             {
                                 const auto exe =
                                     folder / fs::u8path(report.at("settings").at("name").get<std::string>() + ".exe");
-                                STARTUPINFOW        startup {sizeof(STARTUPINFOW)};
-                                PROCESS_INFORMATION process {};
-                                if (CreateProcessW(exe.c_str(),
-                                                   nullptr,
-                                                   nullptr,
-                                                   nullptr,
-                                                   FALSE,
-                                                   0,
-                                                   nullptr,
-                                                   folder.c_str(),
-                                                   &startup,
-                                                   &process))
+                                try
                                 {
-                                    CloseHandle(process.hThread);
-                                    CloseHandle(process.hProcess);
+                                    ExportService::RunGame(exe);
                                     Status.clear();
                                 }
-                                else
-                                    Status = "Cannot run the game. Windows error " + std::to_string(GetLastError());
+                                catch (const std::exception& error)
+                                {
+                                    Status = error.what();
+                                }
                             }
                         }
-                        Grid::Text("Package", std::to_string(report.value("packageBytes", uint64_t {})) + " bytes");
-                        Grid::Text("Installed", std::to_string(report.value("installedBytes", uint64_t {})) + " bytes");
+                        Grid::Text("Package", SizeText(report.value("packageBytes", uint64_t {})));
+                        Grid::Text("Installed", SizeText(report.value("installedBytes", uint64_t {})));
                         Grid::Text("Shaders", std::to_string(report.value("shaders", uint64_t {})));
                         Grid::Text("Pipelines", std::to_string(report.value("pipelines", uint64_t {})));
                     }
-                    Grid::Text("Elapsed", std::to_string(report.value("milliseconds", uint64_t {})) + " ms");
+                    char elapsed[64];
+                    std::snprintf(elapsed, sizeof(elapsed), "%.1f s", report.value("milliseconds", 0.0) / 1000);
+                    Grid::Text("Elapsed", elapsed);
                 }
                 if (!Status.empty())
-                    Grid::Text("Message", Status);
+                    Message("Message", Status);
                 auto issue = [&](const std::string& message) {
                     if (!Grid::Row("Error"))
                         return;
                     ImGui::AlignTextToFramePadding();
+                    ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Danger);
                     ImGui::TextWrapped("%s", message.c_str());
+                    ImGui::PopStyleColor();
                     if (ImGui::IsItemHovered())
                     {
                         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -321,14 +432,13 @@ namespace Kans
                 else if (!Result->Error.empty() && !Result->Cancelled)
                     issue(Result->Error);
                 for (const auto& warning : Result->Warnings)
-                    Grid::Text("Warning", warning);
+                    Message("Warning", warning, true);
                 Grid::EndGroup();
             }
             if (report.contains("largest") && Grid::BeginGroup("Largest files"))
             {
                 for (const auto& row : report.at("largest"))
-                    Grid::Text((std::to_string(row.at("bytes").get<uint64_t>()) + " B").c_str(),
-                               row.at("name").get<std::string>());
+                    Grid::Text(SizeText(row.at("bytes").get<uint64_t>()).c_str(), row.at("name").get<std::string>());
                 Grid::EndGroup();
             }
         }
@@ -375,7 +485,7 @@ namespace Kans
         }
         if (!m_HasIcon)
         {
-            Grid::Text("Preview", "Cannot read this icon");
+            Message("Preview", "Cannot read this icon");
             return;
         }
         if (Grid::Row("Preview"))
@@ -461,7 +571,11 @@ namespace Kans
             ImGui::InputText("##password", &m_Password, ImGuiInputTextFlags_Password);
         }
         if (!m_Answer.empty())
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Danger);
             ImGui::TextWrapped("%s", m_Answer.c_str());
+            ImGui::PopStyleColor();
+        }
         bool close = false;
         if (ImGui::Button(replace ? "Replace" : backup ? "Back Up" : "Import"))
         {
@@ -496,7 +610,9 @@ namespace Kans
         const auto root   = File.parent_path();
         if (!m_LoadError.empty())
         {
+            ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Danger);
             ImGui::TextWrapped("%s", m_LoadError.c_str());
+            ImGui::PopStyleColor();
             if (ImGui::Button("Reload"))
                 Bind(fs::path(File));
             return Action::None;
@@ -540,33 +656,52 @@ namespace Kans
             return DrawResult();
         if (ImGui::IsWindowAppearing())
         {
-            CheckTools();
             RefreshKey();
+            CheckFiles(true);
         }
-        if (Folder != m_CheckedFolder || ImGui::IsWindowAppearing())
-            CheckFolder();
-        const auto  problem = Problem();
-        auto        message = Feedback(problem);
+        const auto  problem   = Problem();
+        auto        message   = Feedback(problem);
+        const float available = ImGui::GetContentRegionAvail().x;
+        const float gap       = ImGui::GetStyle().ItemSpacing.x;
+        int         lines     = 1;
+        float       used      = 0;
+        auto        next      = [&](const char* name) {
+            float width = ButtonWidth(name);
+            bool  same  = used > 0 && used + gap + width <= available;
+            if (used > 0 && !same)
+                ++lines;
+            used = same ? used + gap + width : width;
+            return same;
+        };
+        next("Save Settings");
+        bool        exportLine = next("Export"), reloadLine = next("Reload"), closeLine = next("Close");
         const float footer =
-            ImGui::GetFrameHeightWithSpacing() +
+            lines * ImGui::GetFrameHeightWithSpacing() +
             (message.empty() ?
                  0 :
                  ImGui::CalcTextSize(message.c_str(), nullptr, false, ImGui::GetContentRegionAvail().x).y +
                      ImGui::GetStyle().ItemSpacing.y);
-        if (ImGui::BeginChild("##ExportRows", {0, -footer}))
+        if (available < EditorTheme::Px(340))
+            ImGui::SetNextWindowContentSize({EditorTheme::Px(455), 0});
+        if (ImGui::BeginChild("##ExportRows", {0, -footer}, 0, ImGuiWindowFlags_HorizontalScrollbar))
         {
             if (Grid::BeginGroup("Destination"))
             {
                 Grid::Text("Platform", "Windows x64");
                 if (Grid::Row("Folder"))
-                    ImGui::InputText("##folder", &Folder);
-                if (!m_FolderError.empty())
-                    Grid::Text("Folder issue", m_FolderError);
-                if (Grid::Row("Location") && ImGui::Button("Browse"))
                 {
-                    m_Pick = Pick::Folder;
-                    m_Browser.Open(FolderBrowser::Mode::Folder, root.parent_path(), "Game folder");
+                    ImGui::SetNextItemWidth(
+                        std::fmax(1.f, ImGui::GetContentRegionAvail().x - ButtonWidth("Browse") - gap));
+                    ImGui::InputText("##folder", &Folder);
+                    ImGui::SameLine();
+                    if (ImGui::Button("Browse"))
+                    {
+                        m_Pick = Pick::Folder;
+                        m_Browser.Open(FolderBrowser::Mode::Folder, root.parent_path(), "Game folder");
+                    }
                 }
+                if (!m_FolderError.empty())
+                    Message("Folder issue", m_FolderError);
                 Grid::Text(
                     "Executable",
                     (root / fs::u8path(Folder) / fs::u8path(Settings.Name + ".exe")).lexically_normal().u8string());
@@ -582,18 +717,18 @@ namespace Kans
                 }
                 catch (const std::exception& error)
                 {
-                    Grid::Text("Check", error.what());
+                    Message("Check", error.what());
                 }
                 auto choose = [&](bool icon) {
-                    auto& path = icon ? Settings.Icon : Settings.StartupScene;
-                    Grid::Text(icon ? "Icon" : "Start scene",
-                               !path.empty()                ? path.generic_u8string() :
-                               icon                         ? "Default" :
-                               Project.StartupScene.empty() ? "None" :
-                                                              Project.StartupScene.generic_u8string());
+                    auto& path    = icon ? Settings.Icon : Settings.StartupScene;
+                    auto  display = std::string(!path.empty()                ? path.generic_u8string() :
+                                               icon                         ? "Default" :
+                                               Project.StartupScene.empty() ? "None" :
+                                                                              Project.StartupScene.generic_u8string());
                     ImGui::PushID(icon);
-                    if (Grid::Row(icon ? "Icon file" : "Scene file"))
+                    if (Grid::Row(icon ? "Icon" : "Start scene"))
                     {
+                        Field(display, "Browse");
                         if (ImGui::Button("Browse"))
                         {
                             m_Pick = icon ? Pick::Icon : Pick::Scene;
@@ -604,23 +739,37 @@ namespace Kans
                         }
                         if (!path.empty())
                         {
-                            ImGui::SameLine();
                             if (ImGui::Button(icon ? "Reset" : "Use default"))
+                            {
                                 path.clear();
+                                if (icon)
+                                {
+                                    m_Preview.clear();
+                                    m_RefusedIcon.clear();
+                                }
+                            }
                         }
                     }
                     ImGui::PopID();
                 };
                 choose(true);
-                if (!Settings.Icon.empty())
+                if (!m_RefusedIcon.empty())
+                    Message("Icon issue", m_RefusedIcon);
+                if (!m_IconError.empty())
+                    Message("Icon issue", m_IconError);
+                else if (!Settings.Icon.empty())
                     DrawIconPreview();
                 choose(false);
                 const char* modes[] = {"Windowed", "Fullscreen", "Windowed fullscreen"};
-                Grid::Text("Resolution",
-                           std::to_string(Project.GameResolution.x) + " x " + std::to_string(Project.GameResolution.y));
+                if (Grid::Row("Resolution"))
+                {
+                    Field(std::to_string(Project.GameResolution.x) + " x " + std::to_string(Project.GameResolution.y),
+                          "Project Settings");
+                    if (ImGui::Button("Project Settings"))
+                        action = Action::Settings;
+                }
                 Grid::Text("Window mode", modes[int(Project.WindowMode)]);
-                if (Grid::Row("Window") && ImGui::Button("Project Settings"))
-                    action = Action::Settings;
+
                 if (Grid::Row("Background", "Keep running when the game window loses focus"))
                     ImGui::Checkbox("Run in background", &Settings.RunInBackground);
                 if (Grid::Row("Always include") && ImGui::Button("Edit list"))
@@ -645,7 +794,10 @@ namespace Kans
                     Status.clear();
                     CheckTools();
                 }
-                Grid::Text("Tools", Tools.empty() ? "Ready" : Tools);
+                if (Tools.empty())
+                    Grid::Text("Tools", "Ready");
+                else
+                    Message("Tools", Tools);
                 Grid::EndGroup();
             }
             if (Grid::BeginGroup("Protection"))
@@ -654,10 +806,10 @@ namespace Kans
                 if (Grid::Row("Encryption"))
                     ImGui::Checkbox("Encrypt package", &Settings.Encrypt);
                 ImGui::EndDisabled();
-                Grid::Text("Active key",
-                           !m_KeyError.empty() ? m_KeyError :
-                           Key.ID.empty()      ? "Created on first encrypted export" :
-                                                 Key.ID);
+                if (!m_KeyError.empty())
+                    Message("Active key", m_KeyError);
+                else
+                    Grid::Text("Active key", Key.ID.empty() ? "Created on first encrypted export" : Key.ID);
                 if (Grid::Row("Key"))
                 {
                     ImGui::BeginGroup();
@@ -689,19 +841,31 @@ namespace Kans
                 Folder = path->u8string();
             else
             {
+                if (m_Pick == Pick::Icon)
+                {
+                    m_Preview.clear();
+                    m_RefusedIcon.clear();
+                    m_Watched.clear();
+                }
                 auto relative = path->lexically_relative(root);
                 if (relative.empty() || *relative.begin() == "..")
-                    Status = "Choose a file inside the project";
+                    (m_Pick == Pick::Icon ? m_RefusedIcon : Status) = "Choose a file inside the project";
                 else
                     (m_Pick == Pick::Icon ? Settings.Icon : Settings.StartupScene) = relative;
             }
         }
         if (!message.empty())
+        {
+            ImGui::PushStyleColor(
+                ImGuiCol_Text, message == "Settings saved" ? EditorTheme::Colors().Text : EditorTheme::Colors().Danger);
             ImGui::TextWrapped("%s", message.c_str());
+            ImGui::PopStyleColor();
+        }
         ImGui::BeginDisabled(m_KeyAction != ExportProtection::Action::Inspect);
         if (ImGui::Button("Save Settings"))
             Save();
-        ImGui::SameLine();
+        if (exportLine)
+            ImGui::SameLine();
         auto reason = Problem();
         ImGui::BeginDisabled(!reason.empty());
         if (ImGui::Button("Export"))
@@ -709,10 +873,12 @@ namespace Kans
         ImGui::EndDisabled();
         if (!reason.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s", reason.c_str());
-        ImGui::SameLine();
+        if (reloadLine)
+            ImGui::SameLine();
         if (ImGui::Button("Reload"))
             Bind(fs::path(File));
-        ImGui::SameLine();
+        if (closeLine)
+            ImGui::SameLine();
         if (ImGui::Button("Close"))
             action = Action::Close;
         ImGui::EndDisabled();

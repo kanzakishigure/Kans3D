@@ -46,22 +46,42 @@ namespace Kans
             fs::path    File;
             std::string ID;
 
-            Assignment(const std::string& identity, const std::string& fallback) :
+            bool Damaged = false;
+            Assignment(const std::string& identity, const std::string& fallback, bool recover = false) :
                 File(Player::UserDirectory("Kans3D") / "Export" / (identity + ".id")), ID(fallback)
             {
                 if (!fs::exists(File))
                     return;
-                auto bytes = Player::Require(ReadProductFile(File, 32), File);
-                if (bytes.size() != 32)
+                if (fs::file_size(File) == 32)
+                {
+                    auto bytes = Player::Require(ReadProductFile(File, 32), File);
+                    if (!bytes.empty())
+                        ID.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                    else
+                        ID.clear();
+                    if (ID.size() == 32 && ID.find_first_not_of("0123456789abcdef") == std::string::npos)
+                        return;
+                }
+                if (!recover)
                     throw std::runtime_error("Invalid key assignment: " + File.u8string());
-                ID.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-                if (ID.find_first_not_of("0123456789abcdef") != std::string::npos)
-                    throw std::runtime_error("Invalid key assignment: " + File.u8string());
+                ID.clear();
+                Damaged = true;
             }
 
             void Select(const std::string& id)
             {
                 fs::create_directories(File.parent_path());
+                if (Damaged)
+                {
+                    auto backup = File;
+                    backup += ".damaged";
+                    for (unsigned n = 1; fs::exists(backup); ++n)
+                    {
+                        backup = File;
+                        backup += ".damaged." + std::to_string(n);
+                    }
+                    fs::copy_file(File, backup);
+                }
                 WriteExportFile(File, id, true);
                 ID = id;
             }
@@ -77,8 +97,9 @@ namespace Kans
         auto       settings = Player::Require(LoadProjectFile(project), project);
         auto       identity = ExportDestination::ProjectIdentity(project, settings.ExportKeyId);
         auto       lock     = JobLock(identity);
-        Assignment current(identity, settings.ExportKeyId);
-        auto       keys = KeyStore(settings);
+        Assignment current(
+            identity, settings.ExportKeyId, action == Action::Import || (action == Action::Replace && confirmed));
+        auto keys = KeyStore(settings);
         switch (action)
         {
             case Action::Inspect:
@@ -100,6 +121,205 @@ namespace Kans
         return {current.ID, keys.GetKeyStatus(current.ID) == KeyStatus::Ready};
     }
 
+    namespace
+    {
+        PROCESS_INFORMATION
+        LaunchPlayer(const fs::path& program, const fs::path& log, unsigned frames, const fs::path& input, bool trace)
+        {
+            auto command = L"\"" + program.wstring() + L"\"";
+            if (!log.empty())
+                command += L" --export-log \"" + log.wstring() + L"\"";
+            if (frames)
+                command += L" --exit-after-frames " + std::to_wstring(frames);
+            if (!input.empty())
+                command += L" --input \"" + input.wstring() + L"\"";
+            if (trace)
+                command += L" --trace-files";
+            STARTUPINFOW        startup {sizeof(STARTUPINFOW)};
+            PROCESS_INFORMATION process {};
+
+            if (!CreateProcessW(program.c_str(),
+                                command.data(),
+                                nullptr,
+                                nullptr,
+                                FALSE,
+                                0,
+                                nullptr,
+                                program.parent_path().c_str(),
+                                &startup,
+                                &process))
+                throw std::system_error(GetLastError(), std::system_category(), "Cannot start the game");
+            CloseHandle(process.hThread);
+
+            return process;
+        }
+        // File logger format is [date time] [logger] [level] message.
+        std::string_view LogRecord(const std::string& line)
+        {
+            auto end = line.find("] [", 1);
+            if (end == std::string::npos || line.front() != '[')
+                return {};
+            end = line.find("] [", end + 3);
+            return end == std::string::npos ? std::string_view {} : std::string_view(line).substr(end + 1);
+        }
+        fs::path LaunchLog(const std::string& id)
+        {
+            if (id.empty() || id.find_first_not_of("abcdefABCDEF0123456789-") != std::string::npos)
+                throw std::invalid_argument("Invalid build ID");
+            return Player::UserDirectory("Kans3D") / "Export" / fs::u8path(id + ".log");
+        }
+    } // namespace
+    nlohmann::json ExportService::CheckGame(const fs::path& folder, unsigned frames, const fs::path& input, bool trace)
+    {
+        using Json   = nlohmann::json;
+        auto program = ExportDestination::VerifyGame(fs::canonical(folder));
+        auto data    = Player::UserDirectory(program.stem().u8string());
+        auto id      = SourceAssetID::Generate().ToString();
+        auto log     = data / "logs" / ("check-" + id + ".log");
+        fs::create_directories(log.parent_path());
+        auto                                          process = LaunchPlayer(program, log, frames, input, trace);
+        std::unique_ptr<void, decltype(&CloseHandle)> handle(process.hProcess, CloseHandle);
+        DWORD                                         code = 0;
+        if (WaitForSingleObject(handle.get(), INFINITE) != WAIT_OBJECT_0 || !GetExitCodeProcess(handle.get(), &code))
+            throw std::system_error(GetLastError(), std::system_category(), "Cannot wait for the game");
+        Json result = {
+            {"log", log.u8string()}, {"exitCode", code}, {"missingShaderVariants", 0}, {"errors", Json::array()}};
+        std::string        prefix   = " [info] Player file ";
+        bool               complete = false;
+        std::set<fs::path> roots;
+        if (trace)
+        {
+            wchar_t system[MAX_PATH];
+            auto    length = GetWindowsDirectoryW(system, MAX_PATH);
+            if (!length || length >= MAX_PATH)
+                throw std::runtime_error("Cannot locate Windows");
+            roots                  = {program.parent_path(), fs::canonical(data), fs::canonical(system)};
+            result["foreignFiles"] = Json::array();
+        }
+        std::ifstream stream(log);
+        std::string   marker = " [info] Export check ";
+        for (std::string line; std::getline(stream, line);)
+        {
+            auto record = LogRecord(line);
+            if (trace)
+            {
+                if (record == prefix + "trace complete")
+                    complete = true;
+                else if (record.find(prefix) == 0)
+                {
+                    auto path = fs::u8path(Json::parse(std::string(record.substr(prefix.size()))).get<std::string>());
+                    auto canonical = fs::weakly_canonical(path);
+                    auto inside    = [&](const fs::path& root) {
+                        auto it = canonical.begin();
+                        for (auto& part : root)
+                        {
+                            if (it == canonical.end() ||
+                                CompareStringOrdinal(part.c_str(), -1, it->c_str(), -1, TRUE) != CSTR_EQUAL)
+                                return false;
+                            ++it;
+                        }
+                        return true;
+                    };
+                    if (!std::any_of(roots.begin(), roots.end(), inside))
+                        result["foreignFiles"].push_back(path.u8string());
+                }
+            }
+            if (record.find(marker) == 0)
+            {
+                auto stats = Json::parse(std::string(record.substr(marker.size())));
+                for (auto key : {"frames",
+                                 "firstFrameMs",
+                                 "frameTimesMs",
+                                 "missingShaderVariants",
+                                 "queuedInputEvents",
+                                 "inputEvents",
+                                 "pipelinesDuringPlay",
+                                 "shaderCompilerCalls"})
+                    result[key] = stats.at(key);
+            }
+            if (record.find(" [error] ") == 0 || record.find(" [critical] ") == 0)
+                result["errors"].push_back(line);
+        }
+        if (stream.bad() || !stream.eof())
+            throw std::runtime_error("Cannot read " + log.u8string());
+        std::string failure;
+        if (trace)
+            result["traceComplete"] = complete;
+        if (trace && !result["foreignFiles"].empty())
+            failure = "Opened a file outside the game: " + result["foreignFiles"].front().get<std::string>();
+        else if (trace && !complete)
+            failure = "Incomplete file trace. Check Windows tracing permissions and the player log.";
+        else if (code)
+            failure = "Player exited with code " + std::to_string(code);
+        else if (result.value("frames", 0u) != frames)
+            failure = "Game did not finish the requested frames";
+        else if (result.at("queuedInputEvents") != result.at("inputEvents"))
+            failure = "Game ended before all scripted input was delivered";
+        else if (!result["errors"].empty())
+            failure = result["errors"].front().get<std::string>();
+        else if (result["missingShaderVariants"] != 0 || result["shaderCompilerCalls"] != 0)
+            failure = "Shader library is incomplete";
+        if (!failure.empty())
+            result["error"] = {{"code", "check_failed"}, {"stage", "Play"}, {"message", failure}};
+        result["status"] = failure.empty() ? "succeeded" : "failed";
+        return result;
+    }
+    fs::path ExportService::PlayerProgram()
+    {
+        auto bin     = KansFileSystem::GetExecutableDirectory();
+        auto program = bin / "KansPlayer.exe";
+        if (!fs::exists(program))
+            program = bin.parent_path().parent_path() / "KansPlayer" / bin.filename() / "KansPlayer.exe";
+        return program;
+    }
+    unsigned ExportService::RunGame(const fs::path& program, const fs::path& log, unsigned frames)
+    {
+        auto process = LaunchPlayer(program, log, frames, {}, false);
+        CloseHandle(process.hProcess);
+        return process.dwProcessId;
+    }
+    nlohmann::json ExportService::Status(const ExportRequest& request)
+    {
+        auto          id     = request.Options.at("status").get<std::string>();
+        auto          folder = request.File.parent_path() / request.Output;
+        std::ifstream marker(folder / ".kans-export.json");
+        if (!marker || nlohmann::json::parse(marker).at("buildId") != id)
+            throw std::runtime_error("This folder does not contain the requested build");
+        auto          log = LaunchLog(id);
+        std::ifstream input(log);
+        bool          ready = false;
+        for (std::string line; std::getline(input, line);)
+            if (LogRecord(line) == R"( [info] Export ready {"firstFrame":true})")
+            {
+                ready = true;
+                break;
+            }
+        if (input.bad() || (!input.is_open() && fs::exists(log)))
+            throw std::runtime_error("Cannot read " + log.u8string());
+        return {{"buildId", id}, {"log", log.u8string()}, {"firstFrame", ready}};
+    }
+    nlohmann::json ExportService::Reply(const ExportResult& result)
+    {
+        auto reply = result.Summary;
+        if (!reply.is_object())
+            reply = nlohmann::json::object();
+        if (!result.Error.empty() && !reply.contains("error"))
+        {
+            reply["error"]  = {{"stage", result.Phase}, {"code", "export_failed"}, {"message", result.Error}};
+            reply["status"] = "failed";
+        }
+        // Keep the protocol envelope (including its duplicate text) small. The report has every issue.
+        if (reply.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).size() > 160000)
+        {
+            for (auto field : {"errors", "warnings", "largest", "files", "phases", "settings"})
+                reply.erase(field);
+            if (reply.contains("error"))
+                reply["error"]["message"] = result.Error.substr(0, 4096);
+            reply["warningCount"] = result.Warnings.size();
+            reply["truncated"]    = true;
+        }
+        return reply;
+    }
     void ExportService::Cancel()
     {
         m_Cancelled = true;
@@ -220,6 +440,15 @@ namespace Kans
             }
             if (request.Scripts)
                 config.Scripts = *request.Scripts;
+            const auto& overrides = request.Options;
+            config.Name           = overrides.value("name", config.Name);
+            config.Version        = overrides.value("version", config.Version);
+            if (overrides.contains("icon"))
+                config.Icon = fs::u8path(overrides.at("icon").get<std::string>());
+            if (overrides.contains("startup"))
+                config.StartupScene = fs::u8path(overrides.at("startup").get<std::string>());
+            if (overrides.value("no-encryption", false))
+                config.Encrypt = false;
             config.Validate();
             if (!config.Icon.empty())
             {
@@ -342,7 +571,7 @@ namespace Kans
                 settings.StartupScene,
                 &recheck);
             result.Warnings.insert(result.Warnings.end(), plan.Warnings.begin(), plan.Warnings.end());
-            report.Errors = plan.Errors;
+            report.Errors  = plan.Errors;
             result.Targets = std::move(plan.Targets);
             poll();
             if (!plan.Errors.empty())
@@ -437,8 +666,19 @@ namespace Kans
             }
             poll();
             target.Publish(stage, result.Warnings);
-            result.Phase = "Done";
             report.Installed(target.Sizes);
+            if (request.Launch)
+            {
+                phase("Launch", output);
+                auto log = LaunchLog(target.BuildID());
+                fs::create_directories(log.parent_path());
+                auto program = output / exe.filename();
+                poll();
+                report.Data["pid"]      = RunGame(program, log, request.Options.value("frames", 0u));
+                report.Data["log"]      = log.u8string();
+                report.Data["launched"] = true;
+            }
+            result.Phase = "Done";
         }
         catch (const std::exception& error)
         {

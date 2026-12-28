@@ -489,7 +489,8 @@ namespace Kans
         void TrackSceneEdits();
         void CommitSceneEdits();
         void PumpTools();
-        void OnMinimized() override { PumpTools(); }
+        void OnMinimized() override;
+        void PollImports();
         double m_PumpMs = 0;
         EditorLink::Clock::time_point m_LastToolPump {};
         double m_ImportMs = 0, m_ReloadMs = 0;
@@ -632,6 +633,7 @@ namespace Kans
         ScriptTools::Index m_ScriptSources;
         bool m_AttachHint=false;
         void BindScriptActions();
+        void                                                                         ScriptCreated();
         std::function<std::string(const std::filesystem::path&, const std::string&)> m_CreateScriptFile;
         AssetID m_NewActionClip; // Chosen for the action that is being created.
         void DropScript(const std::filesystem::path& path,Entity target,bool inspector=false);
@@ -784,6 +786,7 @@ namespace Kans
         ProjectSettingsPanel m_ProjectSettingsPanel;
 #ifdef _WIN32
         ExportGamePanel m_Export;
+        std::filesystem::path m_DeferredScriptProject;
         void DrawExportGame();
         std::string ExportBlock();
         void RequestExport();

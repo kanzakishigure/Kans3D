@@ -91,7 +91,8 @@ namespace Kans
         }
         Json Inventory(const Path&                          folder,
                        const ExportDestination::Checkpoint& poll,
-                       ExportDestination::Protection*       protection = nullptr)
+                       ExportDestination::Protection*       protection = nullptr,
+                       bool                                 readOnly   = false)
         {
             Json              files = Json::object();
             std::vector<char> buffer(1024 * 1024);
@@ -145,6 +146,12 @@ namespace Kans
                     continue;
                 }
                 owner.reset();
+                if (readOnly)
+                {
+                    if (name != Marker)
+                        files[name] = {{"bytes", size}, {"sha256", hash.Finish()}};
+                    continue;
+                }
                 // Do not exclude a player starting up during a long package read.
                 // Its package handle denies write access until the game exits.
                 auto probe = CreateFileW(file.c_str(),
@@ -311,6 +318,38 @@ namespace Kans
         return preview.Folder();
     }
 
+    ExportDestination::Path ExportDestination::VerifyGame(const Path& folder)
+    {
+        auto record = Json::parse(ReadText(folder / Marker));
+        if (record.at("producer") != "Kans3D" || record.at("format") != 1)
+            throw std::runtime_error("Unknown game manifest");
+        auto        actual   = Inventory(folder, [] {}, nullptr, true);
+        const auto& expected = record.at("files");
+        for (const auto& [name, entry] : expected.items())
+        {
+            if (!actual.contains(name))
+                throw std::runtime_error("Missing game file: " + name);
+            if (actual.at(name) != entry)
+                throw std::runtime_error("Changed game file: " + name);
+        }
+        if (actual.size() != expected.size())
+            throw std::runtime_error("Unexpected files in the game folder");
+        if (!actual.contains("Game.kpak"))
+            throw std::runtime_error("Missing Game.kpak");
+        Path program;
+        for (const auto& [name, entry] : actual.items())
+        {
+            auto path = fs::u8path(name);
+            if (path.has_parent_path() || path.extension() != ".exe")
+                continue;
+            if (!program.empty())
+                throw std::runtime_error("Ambiguous game executable");
+            program = folder / path;
+        }
+        if (program.empty())
+            throw std::runtime_error("Missing game executable");
+        return program;
+    }
     void ExportDestination::Resolve(const Path& project, const Path& folder, const Path& player)
     {
         m_Player = fs::absolute(player);
