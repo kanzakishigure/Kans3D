@@ -1,4 +1,5 @@
 #include "AssetScanner.h"
+#include "Kans3D/Core/WorkCancellation.h"
 #include "Importer/ImporterRegistry.h"
 #include "Importer/TextureImportSettings.h"
 #include "SourceAssetMetaSerializer.h"
@@ -176,6 +177,7 @@ namespace Kans
         // inaccessible subtrees: an incomplete traversal is not a complete snapshot.
         while (it != end)
         {
+            WorkCancellation::Check();
             const fs::path path   = it->path();
             const auto     status = it->symlink_status(ec);
             if (ec)
@@ -204,7 +206,10 @@ namespace Kans
         // Sidecars are independent. Register in path order so a duplicate identity
         // still reports every conflicting source in the same order on each scan.
         std::vector<std::variant<SourceAssetMetadata, AssetError>> records(files.size());
-        auto                                                       read = [&](size_t i) {
+        const auto*                                                cancel = WorkCancellation::Flag();
+        auto                                                       read   = [&](size_t i) {
+            if (cancel && cancel->load())
+                return;
             try
             {
                 records[i] = ReadSource(files[i], assetRoot, readOnly);
@@ -215,6 +220,7 @@ namespace Kans
             }
         };
         RunImportJobs(files.size(), &read, [](void* data, size_t i) { (*static_cast<decltype(read)*>(data))(i); });
+        WorkCancellation::Check();
         std::unordered_map<SourceAssetID, size_t> occurrences;
         for (size_t i = 0; i < records.size(); ++i)
             if (const auto* error = std::get_if<AssetError>(&records[i]))
@@ -226,6 +232,7 @@ namespace Kans
                 ++occurrences[std::get<SourceAssetMetadata>(records[i]).sourceAssetID];
         for (const auto& record : records)
         {
+            WorkCancellation::Check();
             if (std::holds_alternative<AssetError>(record))
                 continue;
             const auto& metadata = std::get<SourceAssetMetadata>(record);

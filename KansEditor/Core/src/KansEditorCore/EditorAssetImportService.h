@@ -165,6 +165,8 @@ namespace Kans
 
     private:
         friend class HeadlessSession;
+        friend class ExportService;
+        bool m_Exporting = false;
         explicit EditorAssetImportService(Scope<Project> project);
         std::optional<AssetError> CheckOwner() const;
         std::optional<AssetError> CheckIdle() const;

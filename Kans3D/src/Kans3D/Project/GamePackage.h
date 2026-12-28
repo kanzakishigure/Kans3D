@@ -11,6 +11,7 @@ namespace Kans
     struct GamePackage
     {
         std::shared_ptr<std::atomic<uint64_t>>       ShaderBytes = std::make_shared<std::atomic<uint64_t>>(0);
+        bool                                         Development = false;
         PackageReader                                Reader;
         ProjectFile                                  Settings;
         PluginResolution                             Plugins;
@@ -25,11 +26,13 @@ namespace Kans
         static void                   Activate(Ref<const GamePackage> package);
     };
     class ExportKeys;
+    class ShaderCook;
     struct GameInputs
     {
         std::filesystem::path Resources, Fonts;
-        PublishedScripts                             Scripts;
-        const ExportKeys*                            Keys = nullptr;
+        PublishedScripts      Scripts;
+        const ExportKeys*     Keys    = nullptr;
+        const ShaderCook*     Shaders = nullptr;
     };
     PackageKey PackGame(const std::filesystem::path& destination,
                         const Project&               project,

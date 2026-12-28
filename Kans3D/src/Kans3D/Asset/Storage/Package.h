@@ -44,6 +44,7 @@ namespace Kans
         bool                  Development = false;
         bool                  Encrypt     = true;
         std::function<bool()> Cancel;
+        std::function<void(const std::string&, uint64_t)> Stored;
     };
     class ExportPackageWriter
     {
@@ -58,7 +59,7 @@ namespace Kans
         static PackageReader     Open(const std::filesystem::path&, const PackageKey&, bool development = false);
         Ref<const AssetRegistry> Registry() const;
         const std::string&       Manifest() const;
-        PackageBytes             Read(const std::string& name, PackageKind kind) const;
+        PackageBytes Read(const std::string& name, PackageKind kind, const std::function<bool()>& cancel = {}) const;
         PackageBytes             ReadRange(const std::string& name, uint64_t offset, size_t length) const;
         uint64_t                 BytesRead() const;
         void                     Verify() const;

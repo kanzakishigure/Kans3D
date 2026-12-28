@@ -13,6 +13,9 @@
 
 #ifdef _WIN32
 #include <io.h>
+#include <Windows.h>
+#include "KansEditorCore/Export/ExportService.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #else
 #include <unistd.h>
 #endif
@@ -24,6 +27,10 @@ namespace Kans::CLI
         constexpr auto Usage =
             "KansCLI project info <project>\n"
             "KansCLI export plan <project>\n"
+#ifdef _WIN32
+            "KansCLI export <project> --out <folder> [--configuration Development|Release] "
+            "[--scripts CoreCLR|NativeAot] [--json]\n"
+#endif
             "KansCLI assets list <project> [--type T] [--path glob]\n"
             "KansCLI assets import <project> [paths...|--all] [--force]\n"
             "KansCLI scene validate <project> <scene>\n"
@@ -285,8 +292,75 @@ namespace Kans::CLI
             }
         };
 
+#ifdef _WIN32
+        Json Export(const std::vector<std::string>& args, bool& usage)
+        {
+            if (args.size() < 3 || args[2].rfind("--", 0) == 0)
+                throw std::invalid_argument("Expected export <project> --out <folder>");
+            ExportRequest request;
+            for (size_t i = 3; i < args.size(); i += 2)
+            {
+                const auto& option = args[i];
+                if (i + 1 == args.size() || args[i + 1].empty() || args[i + 1].rfind("--", 0) == 0)
+                    throw std::invalid_argument("Expected a value for " + option);
+                const auto& value = args[i + 1];
+                if (option == "--out" && request.Output.empty())
+                    request.Output = fs::u8path(value);
+                else if (option == "--configuration" && !request.Development)
+                {
+                    if (value != "Development" && value != "Release")
+                        throw std::invalid_argument("Choose Development or Release");
+                    request.Development = value == "Development";
+                }
+                else if (option == "--scripts" && !request.Scripts)
+                {
+                    if (value != "CoreCLR" && value != "NativeAot")
+                        throw std::invalid_argument("Choose CoreCLR or NativeAot");
+                    request.Scripts = value == "CoreCLR" ? ScriptBackend::CoreCLR : ScriptBackend::NativeAot;
+                }
+                else
+                    throw std::invalid_argument("Unknown or repeated export option: " + option);
+            }
+            if (request.Output.empty())
+                throw std::invalid_argument("Choose a game folder with --out");
+            usage          = false;
+            auto selection = Launcher::ResolveSelection(fs::u8path(args[2]));
+            auto file      = std::get_if<fs::path>(&selection);
+            if (!file)
+                throw std::runtime_error("Cannot open project " + args[2]);
+            request.File   = fs::canonical(*file);
+            auto bin       = KansFileSystem::GetExecutableDirectory();
+            request.Player = bin / "KansPlayer.exe";
+            if (!fs::exists(request.Player))
+                request.Player = bin.parent_path().parent_path() / "KansPlayer" / bin.filename() / "KansPlayer.exe";
+            request.Progress = [](const ExportProgress& event) {
+                std::fprintf(stderr,
+                             "%s %llu %s\n",
+                             event.Phase.c_str(),
+                             static_cast<unsigned long long>(event.Number),
+                             event.Name.c_str());
+            };
+            // Direct commands run once. Keep the cancellation target alive for console callbacks.
+            static ExportService job;
+            PHANDLER_ROUTINE     handler = [](DWORD signal) -> BOOL {
+                if (signal != CTRL_C_EVENT && signal != CTRL_BREAK_EVENT)
+                    return FALSE;
+                job.Cancel();
+                return TRUE;
+            };
+            if (!SetConsoleCtrlHandler(handler, TRUE))
+                throw std::runtime_error("Cannot listen for Ctrl+C");
+            auto result = job.Run(request);
+            SetConsoleCtrlHandler(handler, FALSE);
+            return result.Summary;
+        }
+#endif
         Json Run(std::vector<std::string> args, const Output& output, bool& usage)
         {
+#ifdef _WIN32
+            if (args.size() > 1 && args[1] == "export" && (args.size() < 3 || args[2] != "plan"))
+                return Export(args, usage);
+#endif
             Mode mode = Mode::Auto;
             for (auto it = args.begin() + 1; it != args.end();)
             {
@@ -485,6 +559,8 @@ int main(int argc, char** argv)
         if (args.size() > 2 && args[1] == "export" && args[2] == "plan" && result.contains("errors") &&
             !result.at("errors").empty())
             return 1;
+        if (args.size() > 1 && args[1] == "export" && result.value("status", "") == "cancelled")
+            return 130;
         return result.contains("error") ? 1 : 0;
     }
     catch (const std::exception& error)

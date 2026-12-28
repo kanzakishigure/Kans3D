@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Core/WorkCancellation.h"
 #include "RuntimeFiles.h"
 #ifdef _WIN32
 #include <Windows.h>
@@ -88,6 +89,7 @@ namespace Kans
                                                    const Path&        notice = {},
                                                    bool               native = false)
             {
+                WorkCancellation::Check();
                 if (!fs::is_regular_file(source))
                     throw std::runtime_error("Missing " + reason + ": " + source.u8string());
                 auto [it, added] =
@@ -240,6 +242,7 @@ namespace Kans
                                                     "shcore.dll",   "wininet.dll",    "wtsapi32.dll"};
         for (size_t i = 0; i < list.Libraries.size(); ++i)
         {
+            WorkCancellation::Check();
             auto library = list.Libraries[i];
             for (const auto& name : Imports(library))
             {

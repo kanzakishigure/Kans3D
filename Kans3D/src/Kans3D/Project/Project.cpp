@@ -408,7 +408,10 @@ namespace Kans
             auto modules = CompiledRuntimePluginModules();
             modules.insert(modules.end(), options.EditorModules.begin(), options.EditorModules.end());
             if (auto error = project->m_PluginHost.Start(project->m_Plugins, modules, options.Editor))
+            {
+                project->m_PluginStartupError = error->Message;
                 project->m_AssetWarnings.push_back(*error);
+            }
             return project;
         }
         catch (const std::exception& error)

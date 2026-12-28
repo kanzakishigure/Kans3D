@@ -18,6 +18,7 @@ namespace Kans
         ShaderLibrary            Library;
         PipelineLibrary          Pipelines;
         size_t                   Reused = 0;
+        std::function<void()>    Checkpoint;
         std::vector<std::string> Warnings;
 
         std::function<bool()> Cancel;

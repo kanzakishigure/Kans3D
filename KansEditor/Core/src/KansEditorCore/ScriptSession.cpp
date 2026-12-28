@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Core/WorkCancellation.h"
 #include "ScriptSession.h"
 #include <fstream>
 #include <iomanip>
@@ -41,6 +42,7 @@ namespace Kans
                 continue;
             for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
             {
+                WorkCancellation::Check();
                 auto path = it->path();
                 auto name = path.filename().u8string();
                 if (name == "bin" || name == "obj")

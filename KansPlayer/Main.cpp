@@ -204,6 +204,21 @@ namespace Kans::Player
                 }
                 list->AddImage(static_cast<ImTextureID>(Target->GetOutput(0)), {0, 0}, extent, {0, 1}, {1, 0});
 #ifndef KS_DIST
+#ifdef _WIN32
+                if (auto game = GamePackage::Active())
+                {
+                    if (!game->Development)
+                        return;
+                    auto status = std::to_string(int(ImGui::GetIO().Framerate)) + " FPS";
+                    list->AddText({12, 32}, IM_COL32_WHITE, status.c_str());
+                    if (auto entries = Log::Since(LogPosition); !entries.empty())
+                    {
+                        LogPosition = entries.back().Position;
+                        LastMessage = entries.back().Text;
+                    }
+                    list->AddText({12, 52}, IM_COL32_WHITE, LastMessage.c_str());
+                }
+#endif
                 if (const auto message = ShaderFaultMessage(); !message.empty())
                     list->AddText({12, 12}, IM_COL32(255, 176, 72, 255), message.c_str());
 #endif
@@ -665,6 +680,20 @@ namespace Kans::Player
                 Session.PlayLoaded(*World);
                 if (!Session.IsActive())
                     throw std::runtime_error(Session.GetLastUpdateError() + ImportHint);
+#ifdef _WIN32
+                // Offscreen captures have no window event pump. Use the same device as editor play tests.
+                if (Limit && _wgetenv(L"KANS_PLAYER_TEST_SPACE"))
+                {
+                    using InputEvent = ScenePlaySession::DeviceEvent;
+                    TestDevice       = std::make_shared<int>(0);
+                    Session.QueueInput(TestDevice,
+                                       {{InputEvent::Kind::Key, .03f, int(KeyCode::Space), {1, 0}},
+                                        { InputEvent::Kind::Key,
+                                          .08f,
+                                          int(KeyCode::Space),
+                                          {0, 0} }});
+                }
+#endif
                 Ready = true;
                 First = Clock::now();
                 CORE_INFO("First picture in {} ms", std::chrono::duration<double, std::milli>(First - Start).count());
@@ -693,7 +722,7 @@ namespace Kans::Player
                               std::chrono::duration<double, std::milli>(now - Start).count());
                 PreviousFrame = now;
             }
-            if (Limit && ++Frames == Limit)
+            if (Limit && (++Frames == Limit || Done))
             {
                 CORE_INFO("Longest frame in the first minute: {} ms", LongestFrame);
 #ifdef _WIN32
@@ -707,7 +736,8 @@ namespace Kans::Player
                           Frames,
                           std::chrono::duration<double, std::milli>(Clock::now() - First).count() /
                               (Frames > 1 ? Frames - 1 : 1));
-                Finish();
+                if (!Done)
+                    Finish();
             }
         }
 
@@ -716,6 +746,10 @@ namespace Kans::Player
         WindowState              Window;
         LoadingProgress          Watch;
         bool                     Background;
+#if defined(_WIN32) && !defined(KS_DIST)
+        uint64_t                 LogPosition = 0;
+        std::string              LastMessage;
+#endif
         unsigned                 Limit, Frames = 0;
         Clock::time_point        Start, First;
         GLFWwindow*              Handle          = nullptr;
@@ -731,6 +765,9 @@ namespace Kans::Player
         RenderFeatureSet         Features;
         Ref<Scene>               World;
         ScenePlaySession         Session;
+#ifdef _WIN32
+        std::shared_ptr<void>    TestDevice;
+#endif
         UIInputState             Input;
     };
 
@@ -854,8 +891,9 @@ namespace Kans::Player
             }
             if (!options.LogFile.empty())
                 log = fs::absolute(options.LogFile);
-            const auto executable = KansFileSystem::GetExecutableDirectory();
+            const auto        executable = KansFileSystem::GetExecutableDirectory();
             ScriptInitOptions scripts;
+            bool              showLog = true;
             fs::path          file;
             ProjectFile       project;
 #ifdef _WIN32
@@ -869,6 +907,7 @@ namespace Kans::Player
                 bool development = false;
                 auto key         = ReadPlayerKey(development);
                 auto game        = GamePackage::Open(file, key, development);
+                showLog          = development;
                 project          = game->Settings;
                 scripts.Packaged = true;
                 scripts.Backend  = game->Backend;
@@ -909,7 +948,7 @@ namespace Kans::Player
                     throw std::runtime_error("Choose a log file outside the project folder");
                 }
             }
-            if (!Log::StartFileLogging(data / "logs", 5, log))
+            if (showLog && !Log::StartFileLogging(data / "logs", 5, log))
                 throw std::runtime_error("Cannot open the game log");
             FatalError::Install();
             const auto stored   = Resolve(project, data / "settings.yaml", {});

@@ -518,6 +518,8 @@ namespace Kans
     {
         if (Cancel && Cancel())
             throw std::runtime_error("Shader preparation cancelled");
+        if (Checkpoint)
+            Checkpoint();
         if (auto existing = Library.Find(key))
             return *existing;
         const auto* cached = m_Previous ? m_Previous->Find(key) : nullptr;
@@ -1011,7 +1013,13 @@ namespace Kans
     {
         if (!plan.Errors.empty() || !plan.Registry)
             throw std::invalid_argument(plan.Errors.empty() ? "Missing export registry" : plan.Errors.front());
-        GameOnly     = true;
+        GameOnly           = true;
+        auto includeCamera = [&](AntiAliasing mode) {
+            Samples |= AntiAliasingSamples(mode);
+            Temporal |= mode == AntiAliasing::TAA;
+        };
+        for (auto mode : plan.InstanceCameraModes)
+            includeCamera(mode);
         auto inspect = [&](const YAML::Node scene, bool prefab) {
             const auto environment = scene["Environment"];
             if (environment && environment["GlobalIllumination"])
@@ -1029,11 +1037,7 @@ namespace Kans
                 Canvas |= bool(entity["UIScreenComponent"]);
 
                 if (const auto camera = entity["CameraComponent"])
-                {
-                    auto mode = AntiAliasing(camera["AntiAliasing"].as<unsigned>(unsigned(AntiAliasing::TAA)));
-                    Samples |= AntiAliasingSamples(mode);
-                    Temporal |= mode == AntiAliasing::TAA;
-                }
+                    includeCamera(AntiAliasing(camera["AntiAliasing"].as<unsigned>(unsigned(AntiAliasing::TAA))));
             }
         };
         for (const auto& entry : plan.Entries)

@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Core/WorkCancellation.h"
 #include "TextureBlocks.h"
 #include <bc7decomp.h>
 #include <bc7enc.h>
@@ -27,12 +28,15 @@ namespace Kans
             const std::byte*             Source;
             std::byte*                   Target;
             bc7enc_compress_block_params Parameters;
+            const std::atomic<bool>* Cancel = WorkCancellation::Flag();
 
             static void Row(void* context, size_t blockY)
             {
                 const auto& level = *static_cast<const EncodeLevel*>(context);
                 for (uint32_t blockX = 0; blockX < level.Columns; ++blockX)
                 {
+                    if (level.Cancel && level.Cancel->load())
+                        return;
                     std::array<uint8_t, 64> rgba;
                     for (uint32_t y = 0; y < BlockExtent; ++y)
                     {
@@ -193,6 +197,7 @@ namespace Kans
             else
                 for (size_t row = 0; row < rows; ++row)
                     EncodeLevel::Row(&job, row);
+            WorkCancellation::Check();
             pixels = std::move(encoded);
         }
         texture.Format    = format;

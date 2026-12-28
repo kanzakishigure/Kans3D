@@ -1,10 +1,15 @@
 #include "kspch.h"
+#include "Kans3D/Core/WorkCancellation.h"
 #include "ShaderLibrary.h"
 #include <filesystem>
 #include <set>
 #include <sstream>
 #include <spirv-tools/libspirv.hpp>
+#if __has_include(<spirv/unified1/spirv.hpp>)
 #include <spirv/unified1/spirv.hpp>
+#else
+#include <spirv-headers/spirv.hpp>
+#endif
 #include "Kans3D/Asset/Product/ShaderProduct.h"
 #include "Kans3D/Asset/Runtime/EngineShaderEnvironment.h"
 #include "Kans3D/Core/Log/Log.h"
@@ -293,6 +298,7 @@ namespace Kans
         records.Count(m_Programs.size());
         for (const auto& [key, program] : m_Programs)
         {
+            WorkCancellation::Check();
             records.Text(key);
             records.Count(program.Modules.size());
             for (const auto& module : program.Modules)
@@ -310,6 +316,7 @@ namespace Kans
         uint32_t index = 0;
         for (auto module : modules)
         {
+            WorkCancellation::Check();
             writer.Word(uint32_t(module->Stage));
             writer.Text(module->EntryPoint);
             if (!store)
@@ -374,6 +381,7 @@ namespace Kans
         writer.Count(m_Builtins.size());
         for (const auto& [key, pending] : m_Builtins)
         {
+            WorkCancellation::Check();
             const auto& data    = pending.get();
             auto encoded = EncodeShaderProduct(data.Code,
                                                data.ParameterDefaults,

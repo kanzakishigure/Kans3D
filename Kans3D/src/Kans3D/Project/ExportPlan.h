@@ -1,5 +1,7 @@
 #pragma once
+#include <set>
 #include "ProjectFile.h"
+#include "Kans3D/Renderer/Passes/AntiAliasing.h"
 
 namespace Kans
 {
@@ -19,6 +21,7 @@ namespace Kans
         std::vector<ExportEntry> Entries;
         std::vector<std::string> Errors, Warnings;
         Ref<const AssetRegistry> Registry;
+        std::set<AntiAliasing>   InstanceCameraModes;
         std::map<std::string, std::string> ScriptDigests;
         int                                ValidatedBackend = -1;
         bool                               UsesHrtf         = false;
@@ -35,5 +38,7 @@ namespace Kans
                           const std::function<void(const AssetSourceProgress&)>& progress = {},
                           const std::function<bool()>&                           cancel   = {},
                           const ExportDispatch&                                  dispatch = {},
-                          const PublishedScripts*                                scripts  = nullptr);
+                          const PublishedScripts*                                scripts  = nullptr,
+                          const std::filesystem::path&                           startup = {},
+                          std::function<void()>*                                 recheck = nullptr);
 } // namespace Kans

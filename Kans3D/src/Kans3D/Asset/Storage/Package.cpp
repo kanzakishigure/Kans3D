@@ -234,7 +234,7 @@ namespace Kans
             const auto path = std::filesystem::u8path(name);
             return path.lexically_normal().generic_u8string() == name && *path.begin() != ".." && name != ".";
         }
-        Bytes Range(const Entry& entry, uint64_t offset, size_t length) const
+        Bytes Range(const Entry& entry, uint64_t offset, size_t length, const std::function<bool()>& cancel = {}) const
         {
             Check(offset <= entry.Size && length <= entry.Size - offset, "Read outside game file");
             if (!length && entry.Size)
@@ -246,6 +246,8 @@ namespace Kans
             });
             for (; it != end && it->Offset < offset + length; ++it)
             {
+                if (cancel && cancel())
+                    throw std::runtime_error("Export cancelled");
                 const uint64_t index = it - Blocks.begin();
                 auto           bytes = Decode(*it, it->Associated(Header, entry.Index, index), index + 1);
                 auto           start = (std::max)(offset, it->Offset);
@@ -275,11 +277,12 @@ namespace Kans
     Ref<const AssetRegistry> PackageReader::Registry() const { return m_Data->Products; }
     const std::string&       PackageReader::Manifest() const { return m_Data->Config; }
     uint64_t                 PackageReader::BytesRead() const { return m_Data->Physical.load(); }
-    PackageBytes             PackageReader::Read(const std::string& name, PackageKind kind) const
+    PackageBytes
+    PackageReader::Read(const std::string& name, PackageKind kind, const std::function<bool()>& cancel) const
     {
         auto& entry = m_Data->Find(name);
         Check(entry.Kind == kind);
-        return m_Data->Range(entry, 0, entry.Size);
+        return m_Data->Range(entry, 0, entry.Size, cancel);
     }
     PackageBytes PackageReader::ReadRange(const std::string& name, uint64_t offset, size_t length) const
     {
@@ -370,6 +373,7 @@ namespace Kans
                     for (auto& entry : contents.Entries)
                     {
                         poll();
+                        const auto start  = physical;
                         auto data   = entry.Load();
                         auto digest = HashBytes(data);
                         Put(directory, uint8_t(entry.Kind), 1);
@@ -411,6 +415,8 @@ namespace Kans
                             offset += length;
                             ++ordinal;
                         }
+                        if (options.Stored)
+                            options.Stored(entry.Name, physical - start);
                         Put(directory, ordinal - first, 4);
                         ++index;
                         Check(directory.size() + blocks.size() <= MaxDirectory, "Game directory is too large");
@@ -436,7 +442,7 @@ namespace Kans
                     for (const auto& entry : contents.Entries)
                     {
                         poll();
-                        reader.Read(entry.Name, entry.Kind);
+                        reader.Read(entry.Name, entry.Kind, options.Cancel);
                     }
                     poll();
                 },

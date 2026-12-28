@@ -151,14 +151,23 @@ namespace Kans
                 Cache.Skies[file] = digest;
             }
 
+            bool                  RequireCamera = false;
+            Path                  CameraScene;
             ExportDispatch        Dispatch;
             std::function<bool()> Cancel;
-            void                  References(const YAML::Node& document, const std::string& reason, bool decode = false)
+            void                  References(const YAML::Node&  document,
+                                             const std::string& reason,
+                                             bool               decode        = false,
+                                             bool               requireCamera = false)
             {
                 auto inspect = [&] {
                     Visit(document, reason);
                     if (decode)
-                        Checked(SceneSerializer::DeserializeNodeChecked(document));
+                    {
+                        auto scene = Checked(SceneSerializer::DeserializeNodeChecked(document));
+                        if (requireCamera && CameraScene.empty() && !scene->GetCameraEntity())
+                            throw std::runtime_error("Choose a camera in the start scene");
+                    }
                 };
                 if (Dispatch)
                     Dispatch(inspect);
@@ -238,6 +247,9 @@ namespace Kans
                                 if (!instance.Expanded || instance.Missing)
                                     throw std::runtime_error("Cannot expand prefab " + instance.Prefab.ToString());
                             }
+                            if (!prepare && entity.HasComponent<CameraComponent>())
+                                Plan.InstanceCameraModes.insert(
+                                    entity.GetComponent<CameraComponent>().SceneCamera.GetAntiAliasing());
                             if (!prepare &&
                                 (entity.HasComponent<ScriptComponent>() ||
                                  entity.HasComponent<AudioSourceComponent>()) &&
@@ -256,6 +268,8 @@ namespace Kans
                         for (Entity root : scene->GetRootEntities())
                             visit(visit, root, true);
                         scene->UpdatePrefabs(*assets);
+                        if (item.Input == CameraScene && !scene->GetCameraEntity())
+                            throw std::runtime_error("Choose a camera in the start scene");
                         const auto state = scene->GetLoadState();
                         if (state.HasFailures())
                             throw std::runtime_error(state.Describe());
@@ -293,7 +307,12 @@ namespace Kans
                 Attempt(reason, [&] {
                     File(file, "Scene", path, from);
                     auto document = Document(file);
-                    References(*document, reason, true);
+                    const bool start    = RequireCamera && from == "Start scene";
+                    if (start)
+                        for (const YAML::Node row : (*document)["Entities"])
+                            if (row["PrefabInstanceComponent"])
+                                CameraScene = file;
+                    References(*document, reason, true, start);
                     const YAML::Node environment = (*document)["Environment"];
                     if (!environment)
                     {
@@ -527,12 +546,15 @@ namespace Kans
                           const std::function<void(const AssetSourceProgress&)>& progress,
                           const std::function<bool()>&                           cancel,
                           const ExportDispatch&                                  dispatch,
-                          const PublishedScripts*                                scripts)
+                          const PublishedScripts*                                scripts,
+                          const std::filesystem::path&                           startup,
+                          std::function<void()>*                                 recheck)
     {
         ScopedFontSystem sceneFonts(fonts);
         Collector        collector {project, project.GetConfig().RootDirectory, resources, fonts};
         auto&            cache   = collector.Cache;
         const auto       initial = cache.Digests.BytesRead();
+        collector.RequireCamera  = !startup.empty();
         collector.Dispatch = dispatch;
         collector.Cancel   = cancel;
         auto onMain              = [&](std::function<void()> action) {
@@ -595,9 +617,24 @@ namespace Kans
                 cache.Settings    = {digest, Checked(LoadProjectFile(projectFile))};
                 cache.ProjectPath = projectFile;
             }
-            const auto& settings = cache.Settings.second;
+            auto settings = cache.Settings.second;
+            if (!startup.empty())
+                settings.StartupScene = startup;
             collector.Plan.UsesHrtf = settings.DefaultAudioSpatializer == AudioSpatializer::HRTF;
             Checked(project.RefreshAssets());
+            const auto& plugins = project.GetPlugins();
+            for (const auto& [name, enabled] : settings.Plugins)
+            {
+                if (!enabled)
+                    continue;
+                auto found = plugins.Plugins.find(name);
+                if (found == plugins.Plugins.end())
+                    throw std::runtime_error("Unknown plugin override " + name);
+                const auto& plugin = found->second;
+                if (plugin.Manifest.Type == PluginType::Runtime && !plugin.Enabled)
+                    throw std::runtime_error(
+                        name + ": " + (plugin.Errors.empty() ? "Runtime plugin is disabled" : plugin.Errors.front()));
+            }
             auto importers = Checked(project.GetPluginHost().CreateImporters());
             collector.Roots(settings, importers);
             collector.FollowScenes();
@@ -634,6 +671,24 @@ namespace Kans
             cache.Skies.clear();
             cache.Discoveries.clear();
             cache.Settings.first.clear();
+        }
+        if (recheck && plan.Errors.empty())
+        {
+            // The same coordinator owns the project and its digest cache until publication.
+            *recheck = [&project,
+                        cancel,
+                        inputs  = std::move(collector.Inputs),
+                        sources = std::move(collector.Sources),
+                        built   = std::move(collector.Built)]() mutable {
+                Collector check {project, project.GetConfig().RootDirectory, {}, {}};
+                check.Cancel  = cancel;
+                check.Inputs  = std::move(inputs);
+                check.Sources = std::move(sources);
+                check.Built   = std::move(built);
+                check.Verify();
+                if (!check.Plan.Errors.empty())
+                    throw std::runtime_error(check.Plan.Errors.front());
+            };
         }
         return std::move(plan);
     }

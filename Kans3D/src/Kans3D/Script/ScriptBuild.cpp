@@ -406,6 +406,12 @@ namespace Kans
     <BaseIntermediateOutputPath>$(MSBuildProjectExtensionsPath)</BaseIntermediateOutputPath>
     <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
   </PropertyGroup>
+  <Target Name="RecordExportInputs" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <KansInput Include="$(MSBuildProjectFullPath);$(DirectoryBuildPropsPath);$(DirectoryBuildTargetsPath);$(MSBuildAllProjects);@(Compile);@(AdditionalFiles);@(EmbeddedResource);@(Analyzer);@(ReferencePath)" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(KansOutput)inputs.list" Lines="@(KansInput->'%(FullPath)')" Overwrite="true" />
+  </Target>
   <Target Name="CheckExportPaths" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(OutDir)' != '$(KansOutput)bin/' Or '$(IntermediateOutputPath)' != '$(KansOutput)obj/'"
            Text="Conflicting export output paths in $(MSBuildProjectFullPath)" />

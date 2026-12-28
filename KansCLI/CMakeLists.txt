@@ -1,4 +1,7 @@
 add_executable(KansCLI src/Main.cpp src/Tools.cpp src/Mcp.cpp src/Scenes.cpp)
+if(WIN32)
+    add_dependencies(KansCLI KansPlayer)
+endif()
 target_include_directories(KansCLI PRIVATE "${VENDOR_DIR}/json/include")
 if(UNIX AND NOT APPLE)
     target_link_libraries(KansCLI PRIVATE -Wl,--start-group KansEditorPlugins KansEditorCore Kans3D -Wl,--end-group)

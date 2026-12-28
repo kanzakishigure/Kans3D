@@ -16,6 +16,8 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/Utilities/YamlFields.h"
 #include "Kans3D/Project/ExportPlan.h"
+#include "Kans3D/Project/PlayerAssets.h"
+#include "KansEditorCore/Export/ExportSettings.h"
 #include "Kans3D/Scene/SceneAssetReferences.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "KansEditorCore/AssetChoiceNames.h"
@@ -952,15 +954,18 @@ namespace Kans
                                  const AssetBuildOptions&     options,
                                  const ExportDispatch&        dispatch)
     {
-        auto     plan    = PlanExport(project,
+        const auto settings = ExportSettings::Load(file.parent_path(), Player::Require(LoadProjectFile(file), file));
+        auto       plan     = PlanExport(project,
                                file,
                                KansFileSystem::GetResoucesFolder(),
                                KansFileSystem::GetFontsFolder(),
                                options.SourceProgress,
                                options.CancelRequested,
-                               dispatch);
-        auto     entries = nlohmann::json::array();
-        uint64_t total   = 0;
+                               dispatch,
+                               nullptr,
+                               settings.StartupScene);
+        auto       entries  = nlohmann::json::array();
+        uint64_t   total    = 0;
         for (const auto& entry : plan.Entries)
         {
             total += entry.Bytes;
@@ -978,6 +983,8 @@ namespace Kans
     {
         if (auto error = CheckOwner())
             return error;
+        if (m_Exporting)
+            return AssetError {AssetErrorCode::Cancelled, "Project is busy exporting"};
         if (m_Future.valid())
             return AssetError {AssetErrorCode::Cancelled, "Project is busy importing"};
         return {};

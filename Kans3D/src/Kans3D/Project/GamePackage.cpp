@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "GamePackage.h"
 #include "ScriptPaths.h"
 #ifdef _WIN32
@@ -110,6 +111,8 @@ namespace Kans
         ScriptPathIndex            paths(MakeProjectConfig(project.GetConfig().RootDirectory, settings));
         for (const auto& item : plan.Entries)
         {
+            if (item.ID.IsValid() && IsBuiltinAsset(item.ID))
+                continue;
             if (item.ID.IsValid())
             {
                 auto record = plan.Registry->Find(item.ID, "vulkan12");
@@ -169,11 +172,15 @@ namespace Kans
             }
         }
         contents.Registry = Player::Require(AssetRegistry::FromProducts(records), destination);
-        ShaderCook cook;
-        cook.Cancel = options.Cancel;
-        cook.Game(plan, *Player::Require(LooseFileAssetProvider::Open(products), products));
-        for (const auto& warning : cook.Warnings)
-            CORE_WARN("{}", warning);
+        ShaderCook local;
+        if (!inputs.Shaders)
+        {
+            local.Cancel = options.Cancel;
+            local.Game(plan, *Player::Require(LooseFileAssetProvider::Open(products), products));
+            for (const auto& warning : local.Warnings)
+                CORE_WARN("{}", warning);
+        }
+        const auto& cook     = inputs.Shaders ? *inputs.Shaders : local;
         auto artifact = [&](std::string name, PackageBytes bytes) {
             if (options.Cancel && options.Cancel())
                 throw std::runtime_error("Game export cancelled");
@@ -214,7 +221,8 @@ namespace Kans
             throw std::runtime_error("This game needs a different engine version. Export the game again.");
         game->ShaderIdentity = manifest["ShaderIdentity"].as<std::string>("");
         std::istringstream input(text);
-        game->Settings = Player::Require(ReadProjectSource(file, input), file);
+        game->Settings    = Player::Require(ReadProjectSource(file, input), file);
+        game->Development = development;
         if (!IsValidProjectName(game->Settings.Name))
             throw std::runtime_error("Invalid game name");
         for (const auto& pair : manifest["ScriptPaths"])

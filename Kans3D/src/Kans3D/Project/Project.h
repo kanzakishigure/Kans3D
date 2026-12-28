@@ -195,6 +195,7 @@ namespace Kans
         [[nodiscard]] Ref<IAssetProvider> CreateAssetProvider();
         std::filesystem::path        GetProductDirectory() const { return m_Config.CacheDirectory / "Products"; }
         const ProductStore&          GetProductStore() const { return *m_ProductStore; }
+        const std::string&                PluginStartupError() const { return m_PluginStartupError; }
         PluginHost&                       GetPluginHost() { return m_PluginHost; }
         const PluginResolution&           GetPlugins() const { return m_Plugins; }
         const std::map<std::string, std::filesystem::path>& GetContentMounts() const { return m_ContentMounts; }
@@ -230,6 +231,7 @@ namespace Kans
         std::filesystem::path                      SourceFile(const SourceAssetMetadata& metadata) const;
 
         PluginHost                                   m_PluginHost;
+        std::string                                  m_PluginStartupError;
         PluginResolution                             m_Plugins;
         std::map<std::string, std::filesystem::path> m_ContentMounts, m_ShaderRoots;
         ProjectConfig           m_Config;
