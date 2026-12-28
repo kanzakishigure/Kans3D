@@ -1,6 +1,5 @@
 #include "kspch.h"
 #include "ParticleRenderFeature.h"
-#include "Kans3D/Renderer/Temporal.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
@@ -11,6 +10,8 @@
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
+#include "Kans3D/Renderer/Shading/MaterialPipeline.h"
+#include "Kans3D/Renderer/Temporal.h"
 #include "Kans3D/VFX/VfxGpu.h"
 namespace Kans
 {
@@ -959,17 +960,16 @@ namespace Kans
                 pass.Environment        = frame->GetMaterialEnvironment();
                 pass.EnvironmentSampler = frame->Services.GetMaterialEnvironmentSampler();
                 pass.AreaLighting       = frame->View.AreaLighting;
-                pass.Samples            = half ? 1 : frame->Samples;
+                pass.Samples            = frame->Samples;
                 pass.Shadows            = context.View.Shadows;
                 pass.ColorFormats.clear();
                 const bool previousHDR = workingHDR;
-                pass.WriteCoverage = half;
                 pass.WriteTemporalMasks         = frame->TemporalMasks != invalid;
                 auto uses = half ? std::vector<GraphUse> {{halfDepth, GraphAccess::DepthReadWrite},
                                                           {halfColor, GraphAccess::ColorReadWrite}} :
                                    context.Target;
                 if (half)
-                    pass.ColorFormats.push_back(Format::RGBA16Float);
+                    ConfigureHalfResolutionParticle(pass);
                 else
                     for (const auto& color : frame->Output.Target(LoadOp::Load, materialHDR).Colors)
                         pass.ColorFormats.push_back(color.Target->GetDesc().PixelFormat);

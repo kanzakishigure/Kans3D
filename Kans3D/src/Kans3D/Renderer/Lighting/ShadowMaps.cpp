@@ -15,6 +15,7 @@
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/ViewPipeline.h"
 #include "Kans3D/VFX/VfxWorld.h"
 #include "LightTexture.h"
 
@@ -2384,19 +2385,8 @@ namespace Kans
                     PipelineDesc desc;
                     desc.Program        = Shaders::OpaqueShadow().Program(frame.Services);
                     desc.GroupLayouts   = {device->CreateBindGroupLayout({0, {{0, BindingType::UniformBuffer}}})};
-                    desc.VertexBindings = {{0, sizeof(MeshVertexData), false}, {3, sizeof(InstanceMatrices), true}};
-                    desc.Attributes     = {{0, 0, 0, VertexFormat::Float3}, {15, 3, 112, VertexFormat::Float4}};
-                    for (uint32_t column = 0; column < 4; ++column)
-                        desc.Attributes.push_back({8 + column, 3, column * 16, VertexFormat::Float4});
-                    desc.ColorFormats.clear();
-                    desc.HasDepthStencil        = true;
-                    desc.DepthStencilFormat     = Format::Depth32Float;
-                    desc.DepthStencil.DepthTest = desc.DepthStencil.DepthWrite = true;
-                    desc.DepthStencil.DepthCompare                             = CompareOp::LessEqual;
-                    desc.Rasterizer.Front             = point ? FrontFace::Clockwise : FrontFace::CounterClockwise;
-                    desc.Rasterizer.Cull = list.Topology->DoubleSidedOpaque ? CullMode::None : CullMode::Back;
-                    desc.Rasterizer.DepthBiasConstant = settings.ConstantBias;
-                    desc.Rasterizer.DepthBiasSlope    = settings.SlopeBias;
+                    ConfigureOpaqueShadow(
+                        desc, point, list.Topology->DoubleSidedOpaque, settings.ConstantBias, settings.SlopeBias);
                     opaquePipeline = frame.Services.CachedPipeline(desc);
                 }
                 commands->BindPipeline(opaquePipeline);

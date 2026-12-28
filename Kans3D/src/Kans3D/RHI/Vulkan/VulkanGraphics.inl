@@ -70,6 +70,13 @@ void NameObject(const State&, VkObjectType, uint64_t, const std::string&);
 constexpr VkShaderStageFlags RayStages = VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR |
     VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
     VK_SHADER_STAGE_INTERSECTION_BIT_KHR | VK_SHADER_STAGE_CALLABLE_BIT_KHR;
+struct StageMetadata
+{
+    std::vector<ShaderBinding> Bindings;
+    std::string                PushLayout;
+    uint32_t                   PushBytes = 0;
+    std::array<uint32_t, 3>    Workgroup {};
+};
 struct VKShader final : Shader
 {
     Allocation                         Memory;
@@ -110,6 +117,7 @@ struct VKShader final : Shader
         const auto                         device = Memory.Owner->Native.Logical;
         std::set<Kans::ShaderProductStage> kinds;
         std::string                        pushLayout;
+        std::vector<VkShaderModule>        owned;
         try
         {
             for (const auto& module : data.Code.Modules)
@@ -119,189 +127,235 @@ struct VKShader final : Shader
                          module.Stage == Kans::ShaderProductStage::Compute) &&
                             kinds.insert(module.Stage).second,
                         "Unsupported or duplicate shader stage");
-                spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_2);
-                std::string          diagnostic;
-                validator.SetMessageConsumer(
-                    [&](spv_message_level_t, const char*, const spv_position_t&, const char* message) {
-                        diagnostic = message;
-                    });
-                if (!validator.Validate(module.Words))
-                    throw std::invalid_argument("Invalid shader bytecode: " + diagnostic);
-                for (size_t cursor = 5; cursor < module.Words.size(); cursor += module.Words[cursor] >> 16)
-                    if ((module.Words[cursor] & 65535) == spv::OpCapability &&
-                        module.Words[cursor + 1] == spv::CapabilitySampleRateShading)
-                    {
-                        Require(features.sampleRateShading, "Sample rate shading is unavailable");
-                    }
-                for (size_t cursor = 5; cursor < module.Words.size(); cursor += module.Words[cursor] >> 16)
-                    if ((module.Words[cursor] & 65535) == spv::OpCapability)
-                    {
-                        const auto capability = module.Words[cursor + 1];
-                        Require(capability != spv::CapabilityRayQueryKHR || Memory.Owner->Native.Rays.RayQuery,
-                                "Ray queries unavailable");
-                        Require(capability != spv::CapabilityPhysicalStorageBufferAddresses ||
-                                    Memory.Owner->Native.Rays.AccelerationStructures, "Device addresses unavailable");
-                        Require(capability != spv::CapabilityStorageImageExtendedFormats ||
-                                    Memory.Owner->Native.ExtendedStorageFormats,
-                                "Shader requires shaderStorageImageExtendedFormats");
-                        Require(capability != spv::CapabilityStorageImageReadWithoutFormat ||
-                                    features.shaderStorageImageReadWithoutFormat,
-                                "Shader requires shaderStorageImageReadWithoutFormat");
-                        Require(capability != spv::CapabilityStorageImageWriteWithoutFormat ||
-                                    features.shaderStorageImageWriteWithoutFormat,
-                                "Shader requires shaderStorageImageWriteWithoutFormat");
-                    }
-                // SDK 1.3.243 SPIRV-Cross predates OpTypeHitObjectNV. The type
-                // is private to raygen, never a descriptor or push member.
-                // Substitute another two-word scalar declaration for reflection
-                // only. Vulkan receives the original shader module below.
-                auto words = module.Words;
-                if (ray)
-                    for (size_t i = 5; i < words.size(); i += words[i] >> 16)
-                        if (words[i] == ((2u << 16) | 5281u)) // OpTypeHitObjectNV
-                            words[i] = (2u << 16) | spv::OpTypeBool;
-                spirv_cross::Compiler reflection(std::move(words));
-                reflection.set_entry_point(module.EntryPoint, static_cast<spv::ExecutionModel>(module.Stage));
-                auto resources = reflection.get_shader_resources();
-                if (Compute)
+                const auto*                    digest = module.Words.SourceDigest();
+                std::unique_lock               moduleLock(Memory.Owner->ModuleMutex, std::defer_lock);
+                std::shared_ptr<StageMetadata> info;
+                std::string                    stageKey;
+                if (digest)
                 {
-                    for (uint32_t axis = 0; axis < 3; ++axis)
-                        Workgroup[axis] = reflection.get_execution_mode_argument(spv::ExecutionModeLocalSize, axis);
-                    const auto& limits      = Memory.Owner->Native.Properties.limits;
-                    uint64_t    invocations = 1;
-                    for (uint32_t axis = 0; axis < 3; ++axis)
-                    {
-                        Require(Workgroup[axis] && Workgroup[axis] <= limits.maxComputeWorkGroupSize[axis],
-                                "Compute local size exceeds device limits");
-                        invocations *= Workgroup[axis];
-                    }
-                    Require(invocations <= limits.maxComputeWorkGroupInvocations,
-                            "Compute local invocations exceed device limits");
-                }
-                Require(resources.subpass_inputs.empty() && resources.atomic_counters.empty(),
-                        "Unsupported shader resource");
-                auto collect = [&](const auto& list, BindingType type) {
-                    for (const auto& resource : list)
-                    {
-                        const auto& nativeType = reflection.get_type(resource.type_id);
-                        const bool bindless = !nativeType.array.empty();
-                        Require(!bindless ||
-                                    ((ray || module.Stage == Kans::ShaderProductStage::Fragment || module.Stage == Kans::ShaderProductStage::Compute) &&
-                                     Memory.Owner->Native.BindlessTextureLimit &&
-                                     type == BindingType::CombinedTextureSampler &&
-                                     nativeType.array.size() == 1 && nativeType.array.front() == 0),
-                                "Unsupported shader descriptor array");
-                        ShaderBinding binding {reflection.get_decoration(resource.id, spv::DecorationDescriptorSet),
-                                               reflection.get_decoration(resource.id, spv::DecorationBinding),
-                                               type,
-                                               0,
-                                               TextureDimension::Texture2D};
-                        binding.Bindless = bindless;
-                        if (type == BindingType::StorageBuffer &&
-                            reflection.get_buffer_block_flags(resource.id).get(spv::DecorationNonWritable))
-                            binding.Type = BindingType::ReadOnlyStorageBuffer;
-                        if ((binding.Type == BindingType::StorageBuffer ||
-                             binding.Type == BindingType::StorageTexture) &&
-                            !Compute && !ray)
-                        {
-                            VkPhysicalDeviceFeatures features {};
-                            vkGetPhysicalDeviceFeatures(Memory.Owner->Native.Physical, &features);
-                            Require(module.Stage == Kans::ShaderProductStage::Vertex ?
-                                        features.vertexPipelineStoresAndAtomics :
-                                        features.fragmentStoresAndAtomics,
-                                    "Storage writes unavailable in shader stage");
-                        }
-                        Require(binding.Group < 4, "Group exceeds backend capacity");
-                        if (type == BindingType::UniformBuffer || type == BindingType::StorageBuffer)
-                            binding.Bytes =
-                                reflection.get_declared_struct_size(reflection.get_type(resource.base_type_id));
-                        if (type == BindingType::SampledTexture || type == BindingType::CombinedTextureSampler ||
-                            type == BindingType::StorageTexture)
-                        {
-                            auto image = nativeType.image;
-                            Require((image.dim == spv::Dim2D || image.dim == spv::DimCube || image.dim == spv::Dim3D) &&
-                                        (!image.arrayed || image.dim != spv::Dim3D),
-                                    "Unsupported shader image dimension");
-                            binding.Multisampled = image.ms;
-                            if (type == BindingType::StorageTexture)
-                                binding.StorageFormat = image.format;
-                            binding.Comparison = image.depth;
-                            binding.Unsigned = reflection.get_type(image.type).basetype == spirv_cross::SPIRType::UInt;
-                            binding.Dimension  = image.dim == spv::Dim3D   ? TextureDimension::Texture3D :
-                                                 image.arrayed && image.dim == spv::Dim2D ? TextureDimension::Texture2DArray :
-                                                 image.arrayed ? TextureDimension::CubeArray :
-                                                 image.dim == spv::DimCube ? TextureDimension::Cube :
-                                                                             TextureDimension::Texture2D;
-                        }
-                        auto old = std::find_if(Bindings.begin(), Bindings.end(), [&](const auto& b) {
-                            return b.Group == binding.Group && b.Slot == binding.Slot;
-                        });
-                        if (old == Bindings.end())
-                            Bindings.push_back(binding);
-                        else
-                            Require(old->Type == binding.Type && old->Bytes == binding.Bytes &&
-                                        old->Dimension == binding.Dimension && old->Comparison == binding.Comparison &&
-                                        old->Unsigned == binding.Unsigned &&
-                                        old->Multisampled == binding.Multisampled &&
-                                        old->StorageFormat == binding.StorageFormat &&
-                                        old->Bindless == binding.Bindless,
-                                    "Shader stages disagree about a binding");
-                    }
-                };
-                collect(resources.acceleration_structures, BindingType::AccelerationStructure);
-                collect(resources.uniform_buffers, BindingType::UniformBuffer);
-                collect(resources.storage_buffers, BindingType::StorageBuffer);
-                collect(resources.storage_images, BindingType::StorageTexture);
-                collect(resources.sampled_images, BindingType::CombinedTextureSampler);
-                collect(resources.separate_images, BindingType::SampledTexture);
-                collect(resources.separate_samplers, BindingType::Sampler);
-                Require(resources.push_constant_buffers.size() <= 1, "Only one push constant block is supported");
-                for (const auto& resource : resources.push_constant_buffers)
-                {
-                    auto bytes = reflection.get_declared_struct_size(reflection.get_type(resource.base_type_id));
-                    Require(bytes <= 128, "Push constant block exceeds 128 bytes");
-                    auto layout = PushLayout(reflection, resource.base_type_id);
-                    Require(!PushBytes || (PushBytes == bytes && pushLayout == layout),
-                            "Shader stages disagree about push layout");
-                    PushBytes  = uint32_t(bytes);
-                    pushLayout = std::move(layout);
-                }
-                VkShaderModuleCreateInfo create {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-                create.codeSize = module.Words.size() * sizeof(uint32_t);
-                create.pCode    = module.Words.data();
-                // On devices lacking imageCubeArray, a material's zero-count list makes its
-                // probe lookup unreachable. Bind a plain cube in its place. Explicit-LOD
-                // SPIR-V image samples allow unused trailing coordinate components.
-                std::vector<uint32_t> fallback;
-                if (!Memory.Owner->Native.CubeArrays && std::any_of(Bindings.begin(), Bindings.end(),
-                    [](const auto& b){return b.Dimension==TextureDimension::CubeArray;}))
-                {
-                    Require(!Compute, "Compute shader requires cube arrays");
-                    auto words=module.Words;
-                    for (size_t i=5; i<words.size();)
-                    {
-                        const auto op=words[i]&65535;
-                        if (op==spv::OpCapability && (words[i+1]==spv::CapabilitySampledCubeArray ||
-                            words[i+1]==spv::CapabilityImageCubeArray))
-                        {
-                            words.erase(words.begin()+i,words.begin()+i+2);
-                            continue;
-                        }
-                        if (op==spv::OpTypeImage && words[i+3]==spv::DimCube) words[i+5]=0;
-                        i+=words[i]>>16;
-                    }
-                    spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_2);
-                    optimizer.RegisterPass(spvtools::CreateRemoveDuplicatesPass());
-                    Require(optimizer.Run(words.data(),words.size(),&fallback,spvtools::ValidatorOptions{},true) &&
-                            validator.Validate(fallback), "Cannot lower material cube-array sampling");
-                    create.codeSize=fallback.size()*sizeof(uint32_t);
-                    create.pCode=fallback.data();
+                    moduleLock.lock();
+                    stageKey = *digest + "/" + std::to_string(uint32_t(module.Stage)) + "/" + module.EntryPoint;
+                    info     = Memory.Owner->ModuleReflection[stageKey];
                 }
                 VkShaderModule native;
-                Check(vkCreateShaderModule(device, &create, nullptr, &native));
+                if (!info)
+                {
+                    info = std::make_shared<StageMetadata>();
+                    if (!digest)
+                        ++Memory.Owner->ModuleValidations;
+                    spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_2);
+                    std::string          diagnostic;
+                    validator.SetMessageConsumer(
+                        [&](spv_message_level_t, const char*, const spv_position_t&, const char* message) {
+                            diagnostic = message;
+                        });
+                    if (!module.Words.SourceDigest() && !validator.Validate(module.Words))
+                        throw std::invalid_argument("Invalid shader bytecode: " + diagnostic);
+                    for (size_t cursor = 5; cursor < module.Words.size(); cursor += module.Words[cursor] >> 16)
+                        if ((module.Words[cursor] & 65535) == spv::OpCapability &&
+                            module.Words[cursor + 1] == spv::CapabilitySampleRateShading)
+                        {
+                            Require(features.sampleRateShading, "Sample rate shading is unavailable");
+                        }
+                    for (size_t cursor = 5; cursor < module.Words.size(); cursor += module.Words[cursor] >> 16)
+                        if ((module.Words[cursor] & 65535) == spv::OpCapability)
+                        {
+                            const auto capability = module.Words[cursor + 1];
+                            Require(capability != spv::CapabilityRayQueryKHR || Memory.Owner->Native.Rays.RayQuery,
+                                    "Ray queries unavailable");
+                            Require(capability != spv::CapabilityPhysicalStorageBufferAddresses ||
+                                        Memory.Owner->Native.Rays.AccelerationStructures,
+                                    "Device addresses unavailable");
+                            Require(capability != spv::CapabilityStorageImageExtendedFormats ||
+                                        Memory.Owner->Native.ExtendedStorageFormats,
+                                    "Shader requires shaderStorageImageExtendedFormats");
+                            Require(capability != spv::CapabilityStorageImageReadWithoutFormat ||
+                                        features.shaderStorageImageReadWithoutFormat,
+                                    "Shader requires shaderStorageImageReadWithoutFormat");
+                            Require(capability != spv::CapabilityStorageImageWriteWithoutFormat ||
+                                        features.shaderStorageImageWriteWithoutFormat,
+                                    "Shader requires shaderStorageImageWriteWithoutFormat");
+                        }
+                    // SDK 1.3.243 SPIRV-Cross predates OpTypeHitObjectNV. The type
+                    // is private to raygen, never a descriptor or push member.
+                    // Substitute another two-word scalar declaration for reflection
+                    // only. Vulkan receives the original shader module below.
+                    auto words = module.Words.Read();
+                    if (ray)
+                        for (size_t i = 5; i < words.size(); i += words[i] >> 16)
+                            if (words[i] == ((2u << 16) | 5281u)) // OpTypeHitObjectNV
+                                words[i] = (2u << 16) | spv::OpTypeBool;
+                    spirv_cross::Compiler reflection(std::move(words));
+                    reflection.set_entry_point(module.EntryPoint, static_cast<spv::ExecutionModel>(module.Stage));
+                    auto resources = reflection.get_shader_resources();
+                    if (Compute)
+                    {
+                        for (uint32_t axis = 0; axis < 3; ++axis)
+                            Workgroup[axis] = reflection.get_execution_mode_argument(spv::ExecutionModeLocalSize, axis);
+                        const auto& limits      = Memory.Owner->Native.Properties.limits;
+                        uint64_t    invocations = 1;
+                        for (uint32_t axis = 0; axis < 3; ++axis)
+                        {
+                            Require(Workgroup[axis] && Workgroup[axis] <= limits.maxComputeWorkGroupSize[axis],
+                                    "Compute local size exceeds device limits");
+                            invocations *= Workgroup[axis];
+                        }
+                        Require(invocations <= limits.maxComputeWorkGroupInvocations,
+                                "Compute local invocations exceed device limits");
+                    }
+                    Require(resources.subpass_inputs.empty() && resources.atomic_counters.empty(),
+                            "Unsupported shader resource");
+                    auto collect = [&](const auto& list, BindingType type) {
+                        for (const auto& resource : list)
+                        {
+                            const auto& nativeType = reflection.get_type(resource.type_id);
+                            const bool  bindless   = !nativeType.array.empty();
+                            Require(!bindless || ((ray || module.Stage == Kans::ShaderProductStage::Fragment ||
+                                                   module.Stage == Kans::ShaderProductStage::Compute) &&
+                                                  Memory.Owner->Native.BindlessTextureLimit &&
+                                                  type == BindingType::CombinedTextureSampler &&
+                                                  nativeType.array.size() == 1 && nativeType.array.front() == 0),
+                                    "Unsupported shader descriptor array");
+                            ShaderBinding binding {reflection.get_decoration(resource.id, spv::DecorationDescriptorSet),
+                                                   reflection.get_decoration(resource.id, spv::DecorationBinding),
+                                                   type,
+                                                   0,
+                                                   TextureDimension::Texture2D};
+                            binding.Bindless = bindless;
+                            if (type == BindingType::StorageBuffer &&
+                                reflection.get_buffer_block_flags(resource.id).get(spv::DecorationNonWritable))
+                                binding.Type = BindingType::ReadOnlyStorageBuffer;
+                            if ((binding.Type == BindingType::StorageBuffer ||
+                                 binding.Type == BindingType::StorageTexture) &&
+                                !Compute && !ray)
+                            {
+                                VkPhysicalDeviceFeatures features {};
+                                vkGetPhysicalDeviceFeatures(Memory.Owner->Native.Physical, &features);
+                                Require(module.Stage == Kans::ShaderProductStage::Vertex ?
+                                            features.vertexPipelineStoresAndAtomics :
+                                            features.fragmentStoresAndAtomics,
+                                        "Storage writes unavailable in shader stage");
+                            }
+                            Require(binding.Group < 4, "Group exceeds backend capacity");
+                            if (type == BindingType::UniformBuffer || type == BindingType::StorageBuffer)
+                                binding.Bytes =
+                                    reflection.get_declared_struct_size(reflection.get_type(resource.base_type_id));
+                            if (type == BindingType::SampledTexture || type == BindingType::CombinedTextureSampler ||
+                                type == BindingType::StorageTexture)
+                            {
+                                auto image = nativeType.image;
+                                Require(
+                                    (image.dim == spv::Dim2D || image.dim == spv::DimCube || image.dim == spv::Dim3D) &&
+                                        (!image.arrayed || image.dim != spv::Dim3D),
+                                    "Unsupported shader image dimension");
+                                binding.Multisampled = image.ms;
+                                if (type == BindingType::StorageTexture)
+                                    binding.StorageFormat = image.format;
+                                binding.Comparison = image.depth;
+                                binding.Unsigned =
+                                    reflection.get_type(image.type).basetype == spirv_cross::SPIRType::UInt;
+                                binding.Dimension = image.dim == spv::Dim3D ? TextureDimension::Texture3D :
+                                                    image.arrayed && image.dim == spv::Dim2D ?
+                                                                              TextureDimension::Texture2DArray :
+                                                    image.arrayed             ? TextureDimension::CubeArray :
+                                                    image.dim == spv::DimCube ? TextureDimension::Cube :
+                                                                                TextureDimension::Texture2D;
+                            }
+                            info->Bindings.push_back(binding);
+                        }
+                    };
+                    collect(resources.acceleration_structures, BindingType::AccelerationStructure);
+                    collect(resources.uniform_buffers, BindingType::UniformBuffer);
+                    collect(resources.storage_buffers, BindingType::StorageBuffer);
+                    collect(resources.storage_images, BindingType::StorageTexture);
+                    collect(resources.sampled_images, BindingType::CombinedTextureSampler);
+                    collect(resources.separate_images, BindingType::SampledTexture);
+                    collect(resources.separate_samplers, BindingType::Sampler);
+                    Require(resources.push_constant_buffers.size() <= 1, "Only one push constant block is supported");
+                    for (const auto& resource : resources.push_constant_buffers)
+                    {
+                        auto bytes = reflection.get_declared_struct_size(reflection.get_type(resource.base_type_id));
+                        Require(bytes <= 128, "Push constant block exceeds 128 bytes");
+                        auto layout      = PushLayout(reflection, resource.base_type_id);
+                        info->PushBytes  = uint32_t(bytes);
+                        info->PushLayout = std::move(layout);
+                    }
+                    VkShaderModuleCreateInfo create {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+                    create.codeSize = module.Words.size() * sizeof(uint32_t);
+                    create.pCode    = module.Words.data();
+                    // On devices lacking imageCubeArray, a material's zero-count list makes its
+                    // probe lookup unreachable. Bind a plain cube in its place. Explicit-LOD
+                    // SPIR-V image samples allow unused trailing coordinate components.
+                    std::vector<uint32_t> fallback;
+                    if (!Memory.Owner->Native.CubeArrays &&
+                        std::any_of(info->Bindings.begin(), info->Bindings.end(), [](const auto& b) {
+                            return b.Dimension == TextureDimension::CubeArray;
+                        }))
+                    {
+                        Require(!Compute, "Compute shader requires cube arrays");
+                        auto words = module.Words.Read();
+                        for (size_t i = 5; i < words.size();)
+                        {
+                            const auto op = words[i] & 65535;
+                            if (op == spv::OpCapability && (words[i + 1] == spv::CapabilitySampledCubeArray ||
+                                                            words[i + 1] == spv::CapabilityImageCubeArray))
+                            {
+                                words.erase(words.begin() + i, words.begin() + i + 2);
+                                continue;
+                            }
+                            if (op == spv::OpTypeImage && words[i + 3] == spv::DimCube)
+                                words[i + 5] = 0;
+                            i += words[i] >> 16;
+                        }
+                        spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_2);
+                        optimizer.RegisterPass(spvtools::CreateRemoveDuplicatesPass());
+                        Require(
+                            optimizer.Run(words.data(), words.size(), &fallback, spvtools::ValidatorOptions {}, true) &&
+                                validator.Validate(fallback),
+                            "Cannot lower material cube-array sampling");
+                        create.codeSize = fallback.size() * sizeof(uint32_t);
+                        create.pCode    = fallback.data();
+                    }
+                    info->Workgroup = Workgroup;
+                    Check(vkCreateShaderModule(device, &create, nullptr, &native));
+                    ++Memory.Owner->ModuleCreations;
+                    if (digest)
+                    {
+                        Memory.Owner->PackagedModules[stageKey]  = native;
+                        Memory.Owner->ModuleReflection[stageKey] = info;
+                    }
+                    else
+                        owned.push_back(native);
+                    NameObject(*Memory.Owner,
+                               VK_OBJECT_TYPE_SHADER_MODULE,
+                               (uint64_t)native,
+                               DebugName + "/" + module.EntryPoint);
+                }
+                else
+                    native = Memory.Owner->PackagedModules.at(stageKey);
+                Workgroup = info->Workgroup;
+                if (info->PushBytes)
+                {
+                    Require(!PushBytes || (PushBytes == info->PushBytes && pushLayout == info->PushLayout),
+                            "Shader stages disagree about push layout");
+                    PushBytes  = info->PushBytes;
+                    pushLayout = info->PushLayout;
+                }
+                for (const auto& binding : info->Bindings)
+                {
+                    auto old = std::find_if(Bindings.begin(), Bindings.end(), [&](const auto& b) {
+                        return b.Group == binding.Group && b.Slot == binding.Slot;
+                    });
+                    if (old == Bindings.end())
+                        Bindings.push_back(binding);
+                    else
+                        Require(old->Type == binding.Type && old->Bytes == binding.Bytes &&
+                                    old->Dimension == binding.Dimension && old->Comparison == binding.Comparison &&
+                                    old->Unsigned == binding.Unsigned && old->Multisampled == binding.Multisampled &&
+                                    old->StorageFormat == binding.StorageFormat && old->Bindless == binding.Bindless,
+                                "Shader stages disagree about a binding");
+                }
                 Modules.push_back(native);
-                NameObject(
-                    *Memory.Owner, VK_OBJECT_TYPE_SHADER_MODULE, (uint64_t)native, DebugName + "/" + module.EntryPoint);
                 EntryPoints.push_back(module.EntryPoint);
                 constexpr VkShaderStageFlagBits rayBits[] = {VK_SHADER_STAGE_RAYGEN_BIT_KHR, VK_SHADER_STAGE_INTERSECTION_BIT_KHR,
                     VK_SHADER_STAGE_ANY_HIT_BIT_KHR, VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, VK_SHADER_STAGE_MISS_BIT_KHR,
@@ -346,14 +400,14 @@ struct VKShader final : Shader
                                                          TextureDimension::Texture2D),
                                 "Asset image dimension disagrees with bytecode");
                 }
-            Memory.Delete = [device, modules = Modules] {
+            Memory.Delete = [device, modules = owned] {
                 for (auto module : modules)
                     vkDestroyShaderModule(device, module, nullptr);
             };
         }
         catch (...)
         {
-            for (auto module : Modules)
+            for (auto module : owned)
                 vkDestroyShaderModule(device, module, nullptr);
             throw;
         }

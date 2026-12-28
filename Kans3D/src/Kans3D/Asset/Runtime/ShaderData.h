@@ -1,6 +1,9 @@
 #pragma once
 #include <array>
+#include <functional>
 #include <map>
+#include <memory>
+#include <mutex>
 #include <variant>
 #include <vector>
 #include "Kans3D/Asset/Asset.h"
@@ -17,11 +20,79 @@ namespace Kans
         RayGeneration = 5313, Intersection = 5314, AnyHit = 5315,
         ClosestHit = 5316, Miss = 5317, Callable = 5318
     };
+    // Shader transformations edit private copies. Unchanged modules, including
+    // the bytes retained by Vulkan diagnostics, share a single allocation.
+    class ShaderWords
+    {
+        using Words = std::vector<uint32_t>;
+        struct Storage
+        {
+            Words                  Data;
+            std::function<Words()> Load;
+            std::once_flag         Once;
+            std::string            Source;
+        };
+        std::shared_ptr<Storage> m_Storage;
+
+    public:
+        ShaderWords() = default;
+        ShaderWords(Words data) : m_Storage(std::make_shared<Storage>()) { m_Storage->Data = std::move(data); }
+        ShaderWords(std::initializer_list<uint32_t> data) : ShaderWords(Words(data)) {}
+
+        template<class Iterator>
+        ShaderWords(Iterator first, Iterator last) : ShaderWords(Words(first, last))
+        {}
+
+        static ShaderWords Deferred(std::string source, std::function<Words()> load)
+        {
+            ShaderWords result;
+            result.m_Storage         = std::make_shared<Storage>();
+            result.m_Storage->Source = std::move(source);
+            result.m_Storage->Load   = std::move(load);
+            return result;
+        }
+
+        const Words& Read() const
+        {
+            static const Words emptyWords;
+            if (!m_Storage)
+                return emptyWords;
+            std::call_once(m_Storage->Once, [&] {
+                if (m_Storage->Load)
+                    m_Storage->Data = m_Storage->Load();
+            });
+            return m_Storage->Data;
+        }
+
+        const std::string* SourceDigest() const { return m_Storage && m_Storage->Load ? &m_Storage->Source : nullptr; }
+
+        Words& Edit()
+        {
+            if (!m_Storage || !m_Storage.unique() || m_Storage->Load)
+                *this = ShaderWords(Read());
+            return m_Storage->Data;
+        }
+                    operator const Words&() const { return Read(); }
+        friend bool operator==(const ShaderWords& lhs, const ShaderWords& other)
+        {
+            return lhs.m_Storage == other.m_Storage || lhs.Read() == other.Read();
+        }
+        friend bool     operator!=(const ShaderWords& lhs, const ShaderWords& other) { return !(lhs == other); }
+        size_t          size() const { return Read().size(); }
+        bool            empty() const { return Read().empty(); }
+        auto            begin() const { return Read().begin(); }
+        auto            end() const { return Read().end(); }
+        const uint32_t* data() const { return Read().data(); }
+        const uint32_t& front() const { return Read().front(); }
+        const uint32_t& operator[](size_t index) const { return Read()[index]; }
+        uint32_t&       operator[](size_t index) { return Edit()[index]; }
+        uint32_t&       at(size_t index) { return Edit().at(index); }
+    };
     struct ShaderModuleCode
     {
         ShaderProductStage    Stage      = ShaderProductStage::Vertex;
         std::string           EntryPoint = "main";
-        std::vector<uint32_t> Words;
+        ShaderWords           Words;
     };
     // Target contract: SPIR-V for Vulkan 1.2; no native handles or source files.
     struct ShaderProgramCode

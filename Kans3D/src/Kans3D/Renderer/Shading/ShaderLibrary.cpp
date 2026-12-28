@@ -20,6 +20,8 @@ namespace Kans
         std::mutex                           faultMutex;
         std::set<std::string>                faults;
         std::string                          display;
+        std::atomic<bool>                    checkPipelines {false};
+        thread_local unsigned                cooking      = 0;
         thread_local const std::string*      drawMaterial = nullptr;
         bool                                 SameModule(const ShaderModuleCode& a, const ShaderModuleCode& b)
         {
@@ -76,6 +78,21 @@ namespace Kans
         display = "Missing shader in " + pass + " (" + key.substr(0, 8) + ")";
         if (Log::GetCoreLogger())
             CORE_ERROR("{}", what());
+    }
+
+    void CheckPackagedPipelines() { checkPipelines = true; }
+
+    void ReportPipelineMiss(const char* kind, const std::string& key)
+    {
+        if (!checkPipelines)
+            return;
+        const auto                        digest = ComputeContentDigest(key.data(), key.size());
+        const std::lock_guard<std::mutex> lock(faultMutex);
+        if (!faults.insert(digest).second)
+            return;
+        display = std::string("Missing ") + kind + " pipeline (" + digest.substr(0, 8) + ")";
+        if (Log::GetCoreLogger())
+            CORE_ERROR("Game package is missing {} pipeline {}", kind, digest);
     }
 
     std::string ShaderFaultMessage()
@@ -159,11 +176,14 @@ namespace Kans
     void SetShaderLibrary(std::shared_ptr<const ShaderLibrary> library)
     {
         const std::lock_guard<std::mutex> lock(faultMutex);
+        checkPipelines = false;
         faults.clear();
         display.clear();
         std::atomic_store(&active, std::move(library));
     }
-    std::shared_ptr<const ShaderLibrary> GetShaderLibrary() { return std::atomic_load(&active); }
+    ShaderCookingScope::ShaderCookingScope() { ++cooking; }
+    ShaderCookingScope::~ShaderCookingScope() { --cooking; }
+    std::shared_ptr<const ShaderLibrary> GetShaderLibrary() { return cooking ? nullptr : std::atomic_load(&active); }
 
     std::string ShaderSourceKey(ShaderOperation                           operation,
                                 const std::string&                        first,
@@ -244,7 +264,7 @@ namespace Kans
     void ShaderLibrary::AddBuiltin(const std::string& key, const ShaderData& data)
     {
         Add(key, data.Code);
-        m_Builtins.emplace(key, data);
+        m_Builtins.emplace(key, std::async(std::launch::deferred, [data] { return data; }).share());
     }
 
     const ShaderData& ShaderLibrary::Builtin(const std::string& key) const
@@ -252,7 +272,7 @@ namespace Kans
         auto found = m_Builtins.find(key);
         if (found == m_Builtins.end())
             throw MissingShader(key, "built-in material", "surface");
-        return found->second;
+        return found->second.get();
     }
 
     const ShaderProgramCode* ShaderLibrary::Find(const std::string& key) const
@@ -261,11 +281,11 @@ namespace Kans
         return found == m_Programs.end() ? nullptr : &found->second;
     }
 
-    std::vector<std::byte> ShaderLibrary::Encode() const
+    std::vector<std::byte> ShaderLibrary::Encode(const StoreModule& store) const
     {
         Writer writer;
         writer.Text("KansShaderLibrary");
-        writer.Word(1);
+        writer.Word(store ? 3 : 2);
         writer.Text(GetEngineShaderDigest());
         std::map<std::string, uint32_t>      indices;
         std::vector<const ShaderModuleCode*> modules;
@@ -287,20 +307,74 @@ namespace Kans
             }
         }
         writer.Count(modules.size());
+        uint32_t index = 0;
         for (auto module : modules)
         {
             writer.Word(uint32_t(module->Stage));
             writer.Text(module->EntryPoint);
-            writer.Count(module->Words.size());
-            for (auto word : module->Words)
-                writer.Word(word);
+            if (!store)
+            {
+                writer.Count(module->Words.size());
+                for (auto word : module->Words)
+                    writer.Word(word);
+                continue;
+            }
+            const auto& words = module->Words.Read();
+            writer.Text(ComputeContentDigest(words.data(), words.size() * sizeof(uint32_t)));
+            // Vertex bytecode is edited by MakeSurfacePositionInvariant before
+            // the material key is computed. Preserve its exact input.
+            if (module->Stage == ShaderProductStage::Vertex)
+            {
+                ValidateModule(*module);
+                writer.Count(words.size());
+                Bytes binary(words.size() * sizeof(uint32_t));
+                std::memcpy(binary.data(), words.data(), binary.size());
+                store(index++, std::move(binary));
+                continue;
+            }
+            // Keep the names of resources and their members for material reflection.
+            std::set<uint32_t> resources;
+            for (size_t pos = 5; pos < words.size();)
+            {
+                const auto count = words[pos] >> 16;
+                Check(count && count <= words.size() - pos, "Invalid shader instruction");
+                const auto op = spv::Op(words[pos] & 65535);
+                if (op == spv::OpVariable && count >= 4 && words[pos + 3] != spv::StorageClassFunction &&
+                    words[pos + 3] != spv::StorageClassPrivate)
+                    resources.insert(words[pos + 2]);
+                if (op == spv::OpTypeStruct && count >= 2)
+                    resources.insert(words[pos + 1]);
+                pos += count;
+            }
+            Check(words.size() >= 5, "Invalid shader header");
+            Writer binary;
+            for (size_t pos = 0; pos < 5; ++pos)
+                binary.Word(words[pos]);
+            for (size_t pos = 5; pos < words.size(); pos += words[pos] >> 16)
+            {
+                const auto op = spv::Op(words[pos] & 65535);
+                if (op == spv::OpSource || op == spv::OpSourceContinued || op == spv::OpSourceExtension ||
+                    op == spv::OpLine || op == spv::OpNoLine || op == spv::OpModuleProcessed || op == spv::OpString ||
+                    (op == spv::OpName && !resources.count(words.at(pos + 1))))
+                    continue;
+                for (uint32_t i = 0; i < words[pos] >> 16; ++i)
+                    binary.Word(words[pos + i]);
+            }
+            std::vector<uint32_t> finalWords(binary.Data.size() / sizeof(uint32_t));
+            std::memcpy(finalWords.data(), binary.Data.data(), binary.Data.size());
+            auto finalModule  = *module;
+            finalModule.Words = std::move(finalWords);
+            ValidateModule(finalModule);
+            writer.Count(binary.Data.size() / 4);
+            store(index++, std::move(binary.Data));
         }
         writer.Data.insert(writer.Data.end(), records.Data.begin(), records.Data.end());
         // Store the built-in material metadata using the existing product codec.
         // Its stage table is already in the shared module pool.
         writer.Count(m_Builtins.size());
-        for (const auto& [key, data] : m_Builtins)
+        for (const auto& [key, pending] : m_Builtins)
         {
+            const auto& data    = pending.get();
             auto encoded = EncodeShaderProduct(data.Code,
                                                data.ParameterDefaults,
                                                data.ParameterHints,
@@ -323,10 +397,11 @@ namespace Kans
         return writer.Finish();
     }
 
-    ShaderLibrary ShaderLibrary::Decode(const std::vector<std::byte>& bytes)
+    ShaderLibrary ShaderLibrary::Decode(const std::vector<std::byte>& bytes, const ReadModule& read)
     {
         Reader reader(bytes);
-        Check(reader.Text() == "KansShaderLibrary" && reader.Word() == 1 && reader.Text() == GetEngineShaderDigest(),
+        Check(reader.Text() == "KansShaderLibrary" && reader.Word() == (read ? 3u : 2u) &&
+                  reader.Text() == GetEngineShaderDigest(),
               "Incompatible shader library");
         std::vector<ShaderModuleCode> modules;
         for (auto count = reader.Count(32); count; --count)
@@ -334,10 +409,28 @@ namespace Kans
             ShaderModuleCode module;
             module.Stage      = ShaderProductStage(reader.Word());
             module.EntryPoint = reader.Text();
-            module.Words.resize(reader.Count());
-            for (auto& word : module.Words)
-                word = reader.Word();
-            ValidateModule(module);
+            if (read)
+            {
+                auto       digest = reader.Text();
+                const auto length = reader.Word();
+                Check(IsContentDigest(digest) && length >= 5, "Invalid packaged shader");
+                module.Words =
+                    ShaderWords::Deferred(std::move(digest), [read, index = uint32_t(modules.size()), length] {
+                        const auto binary = read(index);
+                        Check(binary.size() == uint64_t(length) * 4, "Incomplete packaged shader");
+                        std::vector<uint32_t> words(length);
+                        std::memcpy(words.data(), binary.data(), binary.size());
+                        return words;
+                    });
+            }
+            else
+            {
+                auto& output = module.Words.Edit();
+                output.resize(reader.Count());
+                for (auto& word : output)
+                    word = reader.Word();
+                ValidateModule(module);
+            }
             modules.push_back(std::move(module));
         }
         ShaderLibrary library;
@@ -365,14 +458,21 @@ namespace Kans
             Check(surface <= 1, "Invalid surface flag");
             const auto warning = reader.Text();
             const auto tail    = reader.Text();
-            Bytes      product;
-            AppendShaderModules(product, *program, 7);
-            for (char c : tail)
-                product.push_back(std::byte(c));
-            auto data              = RequireShader(DecodeShaderProduct(product.data(), product.size()));
-            data.HasSurface        = surface != 0;
-            data.RayTracingWarning = warning;
-            library.m_Builtins.emplace(key, std::move(data));
+            auto       decode  = [code = *program, surface, warning, tail] {
+                Bytes product;
+                AppendShaderModules(product, code, 7);
+                for (char c : tail)
+                    product.push_back(std::byte(c));
+                auto data              = RequireShader(DecodeShaderProduct(product.data(), product.size()));
+                data.HasSurface        = surface != 0;
+                data.RayTracingWarning = warning;
+                data.Code              = code;
+                return data;
+            };
+            auto pending = std::async(std::launch::deferred, std::move(decode)).share();
+            if (!read)
+                pending.get();
+            library.m_Builtins.emplace(key, std::move(pending));
         }
         reader.Finish();
         return library;

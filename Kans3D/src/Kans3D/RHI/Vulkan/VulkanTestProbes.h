@@ -20,6 +20,7 @@ namespace Kans::RenderHardware::VulkanTestProbes
         uint64_t CommandBufferAllocations;
         uint64_t FrameSlotWaits;
         uint64_t RayLibraryCompiles, RayCacheHits, LiveRayPipelines, LiveShaderTables;
+        uint64_t ModuleCreations, ModuleValidations;
     };
     using BuildBarrierObserver = std::function<void(const VkMemoryBarrier2&)>;
     void SetBuildBarrierObserver(const Device&, BuildBarrierObserver);

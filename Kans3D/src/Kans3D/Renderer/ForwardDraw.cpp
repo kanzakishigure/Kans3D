@@ -1,5 +1,4 @@
 #include "kspch.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/2D/UIRenderer.h"
@@ -8,6 +7,8 @@
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
 #include "Kans3D/Renderer/Shading/SceneShaders.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/ViewPipeline.h"
 #include "MeshLod.h"
 #include "RenderFrame.h"
 #include "RenderPipeline.h"
@@ -1758,16 +1759,7 @@ namespace Kans
             return;
         desc.Samples                   = Samples > 1 && !MSAAResolved ? Samples : 1;
         const auto& cube               = Services.GetCube();
-        desc.VertexBindings            = {{0, 64, false}};
-        desc.Attributes                = {{0, 0, 0, VertexFormat::Float3}};
-        desc.DepthStencil.DepthCompare = state.DepthCompare;
-        desc.DepthStencil.DepthWrite   = state.DepthWrite;
-        desc.Blends[0].Enabled         = state.Blend;
-        desc.Blends[0].WriteMask       = state.WriteMask;
-        desc.Blends[0].SourceColor = desc.Blends[0].SourceAlpha = BlendFactor::SourceAlpha;
-        desc.Blends[0].DestinationColor = desc.Blends[0].DestinationAlpha = BlendFactor::OneMinusSourceAlpha;
-        if (desc.Blends.size() > 1)
-            desc.Blends[1] = desc.Blends[0];
+        ConfigureSky(desc, state);
         SceneDrawData data;
         data.DeviceClip     = DeviceProjection(glm::mat4(1), Services.GetDevice()->GetCoordinateConventions());
         data.ViewProjection  = SceneCamera().GetProjectionMatrix();

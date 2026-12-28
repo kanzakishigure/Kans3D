@@ -35,7 +35,7 @@ if(NOT KANS_PLAYER_PROJECT)
     target_sources(KansPlayer PRIVATE ${family_units})
     # Only the translation units containing authoring calls differ from the engine archive.
     foreach(unit Asset/Importer/ImporterRegistry Asset/Runtime/StandardShader Asset/Runtime/EngineShaderEnvironment
-                 RHI/Vulkan/VulkanDevice
+                 Project/GamePackage RHI/Vulkan/VulkanDevice
                  Renderer/Shading/ShaderVariant Renderer/Shading/Skinning Renderer/Shading/InternalShader
                  Renderer/Shading/RenderTextureShader Renderer/Shading/DepthNormals
                  Renderer/Particles/ParticleSprite VFX/VfxCompiler Renderer/Shading/ShaderLibrary)

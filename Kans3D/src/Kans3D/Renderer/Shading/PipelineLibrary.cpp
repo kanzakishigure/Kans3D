@@ -3,10 +3,58 @@
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <spirv/unified1/spirv.hpp>
+#include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/RHI/RayTracing.h"
+#include "../Passes/AntiAliasing.h"
+#include "../Passes/Fsr3Upscaler.h"
 #include "ShaderArchive.h"
 
 namespace Kans
 {
+    void ShaderLibrary::RememberTrace(const std::shared_ptr<RenderHardware::RayTracingPipeline>& pipeline) const
+    {
+        auto launch = pipeline->GetDesc();
+        launch.HitGroups.clear();
+        launch.Libraries.clear();
+        const std::lock_guard lock(m_Traces->Mutex);
+        m_Traces->Pipelines[RenderHardware::Detail::RayPipelineKey(launch)] = pipeline;
+    }
+
+    std::shared_ptr<RenderHardware::RayTracingPipeline>
+    ShaderLibrary::PreparedTrace(const RenderHardware::RayTracingPipelineDesc& launch) const
+    {
+        const std::lock_guard lock(m_Traces->Mutex);
+        auto                  found = m_Traces->Pipelines.find(RenderHardware::Detail::RayPipelineKey(launch));
+        return found == m_Traces->Pipelines.end() ? nullptr : found->second.lock();
+    }
+
+    std::optional<uint32_t> PreparedHitIndex(const RenderHardware::RayTracingPipelineDesc& pipeline,
+                                             const RenderHardware::RayTracingHitGroup&     hit)
+    {
+        // Native groups start with ray generation and misses. Linked libraries follow local callables.
+        uint32_t   index   = uint32_t(1 + pipeline.Miss.size());
+        const auto matches = [&](const auto& candidate) {
+            return candidate.ClosestHit == hit.ClosestHit && candidate.AnyHit == hit.AnyHit &&
+                   candidate.Intersection == hit.Intersection;
+        };
+        for (const auto& candidate : pipeline.HitGroups)
+        {
+            if (matches(candidate))
+                return index;
+            ++index;
+        }
+        index += uint32_t(pipeline.Callable.size());
+        for (const auto& library : pipeline.Libraries)
+            for (const auto& candidate : library->GetDesc().HitGroups)
+            {
+                if (matches(candidate))
+                    return index;
+                ++index;
+            }
+        return {};
+    }
+
     namespace
     {
         using namespace ShaderArchive;
@@ -67,6 +115,8 @@ namespace Kans
             archive.Field(record.Program);
             archive.Field(record.PushBytes, 128);
             Check(record.PushBytes % 4 == 0, "Unaligned push constants");
+            flag(record.Fsr);
+            flag(record.ExtendedStorage);
             flag(record.Bindless);
             flag(record.RayQuery);
             flag(record.InvocationReorder);
@@ -215,6 +265,37 @@ namespace Kans
                   "Ray groups require a ray pipeline");
         Check(recipe.Kind == PipelineKind::Graphics || (recipe.Vertex.empty() && recipe.Fragment.empty()),
               "Graphics stages require a graphics pipeline");
+        const auto inspect = [&](const std::string& name) {
+            if (name.empty())
+                return;
+            const auto* program = shaders.Find(name);
+            Check(program != nullptr, "Missing pipeline program");
+            for (const auto& module : program->Modules)
+            {
+                if (module.Words.SourceDigest())
+                    continue;
+                const auto& words = module.Words;
+                for (size_t pos = 5; pos < words.size() && (words[pos] & 65535) == spv::OpCapability; pos += 2)
+                {
+                    Check((words[pos] >> 16) == 2 && pos + 1 < words.size(), "Invalid shader capability");
+                    if (words[pos + 1] == spv::CapabilityStorageImageExtendedFormats)
+                        recipe.ExtendedStorage = true;
+                }
+            }
+        };
+        inspect(recipe.Program);
+        inspect(recipe.Vertex);
+        inspect(recipe.Fragment);
+        for (const auto& miss : recipe.Miss)
+            inspect(miss);
+        for (const auto& callable : recipe.Callable)
+            inspect(callable);
+        for (const auto& hit : recipe.Hits)
+        {
+            inspect(hit.Any);
+            inspect(hit.Closest);
+            inspect(hit.Intersection);
+        }
         const auto bytes   = Serialize(recipe);
         const auto key     = ComputeContentDigest(bytes);
         auto       require = [&](const std::string& reference, Stage stage) {
@@ -275,11 +356,177 @@ namespace Kans
         return key;
     }
 
+    std::vector<std::future<void>> PipelineLibrary::Prepare(Device&                                  device,
+                                                            std::shared_ptr<const ShaderLibrary>     shaders,
+                                                            std::shared_ptr<const std::atomic<bool>> cancelled) const
+    {
+        uint32_t selected = 1;
+        if (RequestedSamples > 1 && device.SupportsSampleRateShading())
+        {
+            TextureDesc color;
+            color.Usage       = TextureUsage::RenderTarget | TextureUsage::Sampled | TextureUsage::CopySource |
+                                TextureUsage::CopyDestination;
+            color.PixelFormat = Format::RGBA8Unorm;
+            auto supported    = device.GetSupportedSampleCounts(color);
+            color.PixelFormat = Format::RGBA16Float;
+            supported &= device.GetSupportedSampleCounts(color);
+            TextureDesc depth;
+            depth.PixelFormat = Format::Depth24Stencil8;
+            depth.Usage       = TextureUsage::DepthStencil | TextureUsage::Sampled | TextureUsage::CopySource;
+            supported &= device.GetSupportedSampleCounts(depth);
+            for (auto mode : {AntiAliasing::MSAA2, AntiAliasing::MSAA4, AntiAliasing::MSAA8})
+                if (RequestedSamples & AntiAliasingSamples(mode))
+                    selected |= AntiAliasingSamples(EffectiveAntiAliasing(mode, supported));
+        }
+        const bool  fsr = Fsr3Upscaler::Supported(device);
+        TextureDesc storage;
+        storage.PixelFormat                     = Format::R8Unorm;
+        storage.Usage                           = TextureUsage::Storage;
+        const bool                     extended = (device.GetSupportedSampleCounts(storage) & 1u) != 0;
+        const auto                     rays     = device.GetRayTracingCapabilities();
+        const auto                     limit    = device.GetBindlessTextureLimit();
+        std::vector<std::future<void>> jobs;
+        using LibraryJob = std::shared_future<Handle<RayTracingPipeline>>;
+        std::map<std::string, LibraryJob> libraries;
+        // Submit dependencies first. Workers can wait only on earlier jobs.
+        for (bool dependency : {true, false})
+            for (const auto& [key, recipe] : m_Records)
+            {
+                if ((recipe.ExtendedStorage && !extended) || (recipe.Fsr && !fsr) ||
+                    (recipe.Kind == PipelineKind::HitLibrary) != dependency || (recipe.Bindless && !limit) ||
+                    (recipe.RayQuery && !rays.RayQuery))
+                    continue;
+                if (recipe.Kind == PipelineKind::Ray || dependency)
+                {
+                    if (!rays.RayTracingPipeline || (dependency && !rays.PipelineLibrary) ||
+                        (!dependency && rays.PipelineLibrary && recipe.Libraries.empty() && !recipe.Hits.empty()) ||
+                        (recipe.InvocationReorder && !rays.InvocationReorderNV) ||
+                        (!recipe.Libraries.empty() && !rays.PipelineLibrary))
+                        continue;
+                }
+                if (recipe.Kind == PipelineKind::Graphics && recipe.Graphics.Samples > 1)
+                {
+                    if (!(selected & recipe.Graphics.Samples))
+                        continue;
+                    TextureDesc target;
+                    target.Usage       = TextureUsage::RenderTarget | TextureUsage::Sampled;
+                    uint32_t supported = device.SupportsSampleRateShading() ? ~0u : 1u;
+                    for (auto format : recipe.Graphics.ColorFormats)
+                    {
+                        target.PixelFormat = format;
+                        supported &= device.GetSupportedSampleCounts(target);
+                    }
+                    if (recipe.Graphics.HasDepthStencil)
+                    {
+                        target.PixelFormat = recipe.Graphics.DepthStencilFormat;
+                        target.Usage       = TextureUsage::DepthStencil | TextureUsage::Sampled;
+                        supported &= device.GetSupportedSampleCounts(target);
+                    }
+                    if (!(supported & recipe.Graphics.Samples))
+                        continue;
+                }
+                if (std::any_of(recipe.Libraries.begin(), recipe.Libraries.end(), [&](const auto& id) {
+                        return !libraries.count(id);
+                    }))
+                    continue;
+                std::vector<LibraryJob> inputs;
+                for (const auto& id : recipe.Libraries)
+                    inputs.push_back(libraries.at(id));
+                auto output = std::make_shared<std::promise<Handle<RayTracingPipeline>>>();
+                if (dependency)
+                    libraries.emplace(key, output->get_future().share());
+                auto done = std::make_shared<std::promise<void>>();
+                jobs.push_back(done->get_future());
+                device.QueueRayCompilation(
+                    [&device, shaders, record = recipe, id = key, limit, inputs, output, done, cancelled] {
+                        try
+                        {
+                            if (cancelled && cancelled->load())
+                                throw std::runtime_error("Pipeline preparation cancelled");
+                            auto program = [&](const std::string& reference) -> Handle<Shader> {
+                                if (reference.empty())
+                                    return {};
+                                ShaderData data;
+                                data.DebugName = reference;
+                                data.Code      = *shaders->Find(reference);
+                                return device.CreateShader(data);
+                            };
+                            std::vector<Handle<BindGroupLayout>> layouts;
+                            for (auto layout : record.Layouts)
+                            {
+                                for (auto& binding : layout.Entries)
+                                {
+                                    if (binding.BindlessCount == UINT32_MAX)
+                                        binding.BindlessCount = limit;
+                                    if (!limit)
+                                        binding.PartiallyBound = false;
+                                }
+                                layouts.push_back(device.CreateBindGroupLayout(layout));
+                            }
+                            if (record.Kind == PipelineKind::Graphics)
+                            {
+                                ShaderData data;
+                                data.DebugName         = id;
+                                data.Code              = record.GraphicsProgram(*shaders);
+                                auto desc              = record.Graphics;
+                                desc.Program           = device.CreateShader(data);
+                                desc.GroupLayouts      = layouts;
+                                desc.PushConstantBytes = record.PushBytes;
+                                desc.DebugName         = id;
+                                device.CreatePipeline(desc);
+                            }
+                            else if (record.Kind == PipelineKind::Compute)
+                                device.CreateComputePipeline({program(record.Program), layouts, record.PushBytes, id});
+                            else
+                            {
+                                RayTracingPipelineDesc desc;
+                                desc.Library           = record.Kind == PipelineKind::HitLibrary;
+                                desc.RayGeneration     = program(record.Program);
+                                desc.DebugName         = id;
+                                desc.GroupLayouts      = layouts;
+                                desc.PushConstantBytes = record.PushBytes;
+                                desc.MaxRecursionDepth = record.Recursion;
+                                desc.PayloadBytes      = record.PayloadBytes;
+                                desc.AttributeBytes    = record.AttributeBytes;
+                                for (const auto& miss : record.Miss)
+                                    desc.Miss.push_back(program(miss));
+                                for (const auto& call : record.Callable)
+                                    desc.Callable.push_back(program(call));
+                                for (const auto& hit : record.Hits)
+                                    desc.HitGroups.push_back(
+                                        {program(hit.Closest), program(hit.Any), program(hit.Intersection)});
+                                for (const auto& input : inputs)
+                                    desc.Libraries.push_back(input.get());
+                                auto pipeline = device.CreateRayTracingPipeline(desc);
+                                if (!desc.Library)
+                                    shaders->RememberTrace(pipeline);
+                                output->set_value(std::move(pipeline));
+                            }
+                            done->set_value();
+                        }
+                        catch (const std::exception& error)
+                        {
+                            auto failure =
+                                std::make_exception_ptr(std::runtime_error("Pipeline " + id + ": " + error.what()));
+                            output->set_exception(failure);
+                            done->set_exception(failure);
+                        }
+                        catch (...)
+                        {
+                            output->set_exception(std::current_exception());
+                            done->set_exception(std::current_exception());
+                        }
+                    });
+            }
+        return jobs;
+    }
+
     std::vector<std::byte> PipelineLibrary::Encode() const
     {
         Writer writer;
         writer.Text("KansPipelines");
-        writer.Word(1);
+        writer.Word(4);
+        writer.Word(RequestedSamples);
         writer.Count(m_Records.size());
         for (bool libraries : {true, false})
             for (const auto& [key, recipe] : m_Records)
@@ -295,8 +542,10 @@ namespace Kans
     PipelineLibrary PipelineLibrary::Decode(const std::vector<std::byte>& bytes, const ShaderLibrary& shaders)
     {
         Reader reader(bytes);
-        Check(reader.Text() == "KansPipelines" && reader.Word() == 1, "Incompatible pipeline library");
+        Check(reader.Text() == "KansPipelines" && reader.Word() == 4, "Incompatible pipeline library");
         PipelineLibrary result;
+        result.RequestedSamples = reader.Word();
+        Check(result.RequestedSamples <= 15 && (result.RequestedSamples & 1), "Invalid view samples");
         Input           input {reader};
         for (auto count = reader.Count(68); count; --count)
         {

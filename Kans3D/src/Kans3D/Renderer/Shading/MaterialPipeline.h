@@ -6,6 +6,7 @@ namespace Kans
     RenderHardware::BindGroupLayoutDesc FogLayoutDescription();
     struct MaterialPassData;
     struct ShaderPassState;
+    void ConfigureHalfResolutionParticle(MaterialPassData& data);
     void ConfigureMaterialPipeline(RenderHardware::PipelineDesc& pipeline,
                                    const MaterialPassData&       data,
                                    const ShaderPassState*        extraPass);

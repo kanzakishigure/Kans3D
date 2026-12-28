@@ -2,6 +2,7 @@
 #include "Kans3D/Renderer/Passes/ToneMappingPass.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/ViewPipeline.h"
 namespace Kans
 {
     float ToneMappingPass::EffectiveExposure(float exposure)
@@ -161,12 +162,7 @@ namespace Kans
             desc.Program         = program;
             desc.Samples         = samples;
             desc.GroupLayouts    = {layout};
-            desc.ColorFormats    = formats;
-            desc.Rasterizer.Cull = CullMode::None;
-            desc.Blends.resize(formats.size());
-            // Secondary compatibility target is preserved, as with all material draws.
-            for (size_t i = 1; i < formats.size(); ++i)
-                desc.Blends[i].WriteMask = 0;
+            ConfigureToneMapping(desc, formats);
             if (asynchronous)
             {
                 state.Pending = device.CompilePipeline(desc);

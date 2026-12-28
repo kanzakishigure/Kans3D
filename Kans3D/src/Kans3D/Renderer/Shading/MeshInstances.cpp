@@ -113,7 +113,7 @@ namespace Kans
                 matrixType.vecsize != 4 || matrixType.columns != 4)
                 return false;
 
-            auto&                                  words = module.Words;
+            auto&                                  words = module.Words.Edit();
             std::unordered_map<uint32_t, uint32_t> constants, pointees, inputPointers;
             size_t                                 types = words.size(), functions = words.size();
             uint32_t                               unsignedType = 0;

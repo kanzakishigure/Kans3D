@@ -127,7 +127,7 @@ namespace Kans
             {
                 if (module.Stage != ShaderProductStage::Vertex)
                     continue;
-                auto&                 words = module.Words;
+                const auto&           words = module.Words.Read();
                 std::vector<uint32_t> decorations;
                 size_t                insertion = words.size();
                 for (size_t at = 5; at < words.size(); at += words[at] >> 16)
@@ -157,7 +157,11 @@ namespace Kans
                         decorations.push_back(spv::DecorationInvariant);
                     }
                 }
-                words.insert(words.begin() + insertion, decorations.begin(), decorations.end());
+                if (!decorations.empty())
+                {
+                    auto& edited = module.Words.Edit();
+                    edited.insert(edited.begin() + insertion, decorations.begin(), decorations.end());
+                }
             }
         };
         patch(data.Code);

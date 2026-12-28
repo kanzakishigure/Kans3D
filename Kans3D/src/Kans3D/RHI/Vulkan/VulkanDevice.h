@@ -1,4 +1,5 @@
 #pragma once
+#include <filesystem>
 #include <functional>
 #include <string>
 #include "Kans3D/RHI/RHI.h"
@@ -41,6 +42,9 @@ namespace Kans::RenderHardware
         TextureSubresource Subresource;
     };
     void                    SubmitVulkanInitialUploads(Device&, const std::vector<InitialUpload>&);
+    void                    ConfigurePlayerCache(const std::filesystem::path& directory, const std::string& identity);
+    void                    RetainPlayerPipelines(Device& device);
+    uint64_t                VulkanPipelineCount(const Device& device);
     void                    FlushVulkanPipelineCache(Device&) noexcept;
     VulkanDeviceIdentity    GetVulkanDeviceIdentity(const Device& device);
     std::unique_ptr<Device> CreateVulkanDevice(const DeviceDesc& desc = {});

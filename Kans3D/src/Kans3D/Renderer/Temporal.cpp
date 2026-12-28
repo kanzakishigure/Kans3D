@@ -8,6 +8,7 @@
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/Renderer/Shading/SkinningSource.h"
+#include "Kans3D/Renderer/Shading/ViewPipeline.h"
 #include "RenderFrame.h"
 #include "Shading/MaterialPass.h"
 
@@ -576,38 +577,11 @@ void main() {
                 pipeline.GroupLayouts.push_back(state.SkinLayout);
             pipeline.VertexBindings = mesh.VertexBindings;
             pipeline.Attributes     = mesh.Attributes;
-            if (skinned)
-            {
-                pipeline.VertexBindings.push_back({2, 64, false});
-                pipeline.Attributes.push_back({8, 2, 0, VertexFormat::Float3});
-            }
-            else
-            {
-                pipeline.VertexBindings.resize(1);
-                pipeline.Attributes.resize(5);
-                if (!instanced)
-                {
-                    pipeline.VertexBindings.push_back({1, pipeline.VertexBindings.front().Stride, false});
-                    pipeline.Attributes.push_back({8, 1, 0, VertexFormat::Float3});
-                }
-            }
-            if (instanced)
-                AddInstanceMatrixInput(pipeline);
-            if (pooled)
-                pipeline.VertexBindings.back().Stride = sizeof(PooledMotion);
-            if (bindless)
-                pipeline.Attributes.push_back({5, 3, offsetof(PooledMotion, Material), VertexFormat::Uint});
-            pipeline.ColorFormats              = {Format::RG16Float};
-            pipeline.HasDepthStencil           = true;
-            pipeline.DepthStencilFormat        = Output.GetDepth()->GetDesc().PixelFormat;
-            pipeline.DepthStencil.DepthTest    = true;
-            pipeline.DepthStencil.DepthWrite   = false;
-            pipeline.DepthStencil.DepthCompare = surfaceDepth ? CompareOp::Equal : CompareOp::LessEqual;
-            pipeline.Rasterizer.Cull           = render.DoubleSided ? CullMode::None : CullMode::Back;
-            pipeline.Rasterizer.Polygon        = wireframe ? PolygonMode::Line : PolygonMode::Fill;
-            // One D24 quantization step, no slope term: cannot reach meaningfully occluded geometry.
-            pipeline.Rasterizer.DepthBiasConstant = surfaceDepth ? 0 : -1;
-            pipeline.Blends.resize(1);
+            static_assert(sizeof(PooledMotion) == sizeof(InstanceMatrices) + sizeof(uint32_t));
+            static_assert(offsetof(PooledMotion, Material) == sizeof(InstanceMatrices));
+            ConfigureVelocityGeometry(pipeline, skinned, instanced, pooled, bindless);
+            ConfigureVelocity(
+                pipeline, surfaceDepth, render.DoubleSided, wireframe, Output.GetDepth()->GetDesc().PixelFormat);
             lastPipeline   = Services.CachedPipeline(pipeline);
             lastState      = pipelineState;
             lastBindings   = mesh.VertexBindings;
@@ -1038,11 +1012,7 @@ void main() {
         PipelineDesc pipeline;
         pipeline.Program                = Shaders::DisplayDepth().Program(Services);
         pipeline.GroupLayouts    = {layout};
-        pipeline.Rasterizer.Cull = CullMode::None;
-        pipeline.HasDepthStencil = true;
-        pipeline.DepthStencilFormat     = output->GetDesc().PixelFormat;
-        pipeline.DepthStencil.DepthTest = pipeline.DepthStencil.DepthWrite = true;
-        pipeline.DepthStencil.DepthCompare                                 = CompareOp::Always;
+        ConfigureDisplayDepth(pipeline, output->GetDesc().PixelFormat, false);
         auto gpu                                                           = Services.CachedPipeline(pipeline);
         Order(graph,
               graph.AddPass(
@@ -1075,12 +1045,7 @@ void main() {
         stencilGroup.Entries.back().Subresource = TextureSubresource {};
         auto stencilBindings                    = device->CreateBindGroup(stencilGroup);
         pipeline.Program                        = Shaders::DisplayStencil().Program(Services);
-        pipeline.DepthStencil.DepthTest = pipeline.DepthStencil.DepthWrite = false;
-        pipeline.DepthStencil.StencilTest                                  = true;
-        pipeline.DepthStencil.Front.Compare                                = CompareOp::Always;
-        pipeline.DepthStencil.Front.Reference                              = 1;
-        pipeline.DepthStencil.Front.Pass                                   = StencilOp::Replace;
-        pipeline.DepthStencil.Back                                         = pipeline.DepthStencil.Front;
+        ConfigureDisplayDepth(pipeline, output->GetDesc().PixelFormat, true);
         auto stencilPipeline                                               = Services.CachedPipeline(pipeline);
         Order(graph,
               graph.AddPass(

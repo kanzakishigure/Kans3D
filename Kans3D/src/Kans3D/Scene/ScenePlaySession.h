@@ -1,16 +1,17 @@
 #pragma once
 #include <chrono>
-#include <functional>
-#include <memory>
-#include <vector>
-#include <deque>
-#include "Kans3D/Script/ScriptInput.h"
 #include <cstdint>
+#include <deque>
 #include <filesystem>
+#include <functional>
+#include <future>
+#include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 #include "Kans3D/Asset/Asset.h"
 #include "Kans3D/Core/TimeStep.h"
+#include "Kans3D/Script/ScriptInput.h"
 #include "Kans3D/UI/UIInput.h"
 #include "SceneSnapshot.h"
 
@@ -72,6 +73,9 @@ namespace Kans
             double Remove = 0, Install = 0, Physics = 0, Scripts = 0, Total = 0;
         };
         SwitchTimes                  GetSwitchTimes() const { return m_Times; }
+        using PollPreparation = std::function<bool(bool wait)>;
+        using PrepareScene    = std::function<std::future<PollPreparation>(const std::filesystem::path&)>;
+        void SetScenePreparation(PrepareScene prepare) { m_PrepareScene = std::move(prepare); }
         using SceneSource = std::function<std::vector<std::byte>(const std::filesystem::path&)>;
         void                         SetSceneSource(SceneSource source) { m_SceneSource = std::move(source); }
         void SetProjectRoot(std::filesystem::path root) { m_ProjectRoot = std::move(root); }
@@ -152,6 +156,7 @@ namespace Kans
         double                       m_PlayTime      = 0;
         uint64_t                    m_FrameCount = 0;
         std::filesystem::path       m_ProjectRoot;
+        PrepareScene                 m_PrepareScene;
         SceneSource                  m_SceneSource;
         std::string                 m_LoadedScene, m_LoadError;
         std::string                  m_UpdateError;

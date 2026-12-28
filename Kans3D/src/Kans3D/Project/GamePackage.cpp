@@ -4,7 +4,10 @@
 #ifdef _WIN32
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Product/ContentDigest.h"
+#include "Kans3D/Asset/Runtime/EngineShaderEnvironment.h"
 #include "Kans3D/Asset/Storage/ExportKeys.h"
+#include "Kans3D/Renderer/Shading/ShaderCook.h"
+#include "Kans3D/Renderer/Shading/ShaderVariant.h"
 #include "PlayerAssets.h"
 namespace Kans
 {
@@ -15,6 +18,34 @@ namespace Kans
     }
     Ref<const GamePackage> GamePackage::Active() { return std::atomic_load(&ActiveGame); }
     void GamePackage::Activate(Ref<const GamePackage> package) { std::atomic_store(&ActiveGame, std::move(package)); }
+    namespace
+    {
+        std::string ModulePath(uint32_t index) { return "Shaders/Modules/" + std::to_string(index); }
+    } // namespace
+
+    std::shared_ptr<PipelineLibrary> GamePackage::LoadShaders() const
+    {
+        try
+        {
+            auto library = std::make_shared<ShaderLibrary>(
+                ShaderLibrary::Decode(Reader.Read("Shaders/Library", PackageKind::ShaderArtifact),
+                                      [reader = Reader, resident = ShaderBytes](uint32_t index) {
+                                          auto bytes = reader.Read(ModulePath(index), PackageKind::ShaderArtifact);
+                                          *resident += bytes.size();
+                                          return bytes;
+                                      }));
+            auto pipelines = std::make_shared<PipelineLibrary>(
+                PipelineLibrary::Decode(Reader.Read("Shaders/Pipelines", PackageKind::ShaderArtifact), *library));
+            SetShaderLibrary(std::move(library));
+            return pipelines;
+        }
+        catch (const std::exception& error)
+        {
+            throw std::runtime_error(std::string("Cannot open the game's shader library. ") + error.what());
+        }
+    }
+
+#ifndef KANS_COOKED_PLAYER
     PackageKey PackGame(const fs::path&       destination,
                         const Project&        project,
                         ProjectFile           settings,
@@ -138,10 +169,35 @@ namespace Kans
             }
         }
         contents.Registry = Player::Require(AssetRegistry::FromProducts(records), destination);
+        ShaderCook cook;
+        cook.Cancel = options.Cancel;
+        cook.Game(plan, *Player::Require(LooseFileAssetProvider::Open(products), products));
+        for (const auto& warning : cook.Warnings)
+            CORE_WARN("{}", warning);
+        auto artifact = [&](std::string name, PackageBytes bytes) {
+            if (options.Cancel && options.Cancel())
+                throw std::runtime_error("Game export cancelled");
+            // The package writer may retry with a fresh header.
+            contents.Entries.push_back(
+                {PackageKind::ShaderArtifact,
+                 std::move(name),
+                 {},
+                 [bytes = std::make_shared<const PackageBytes>(std::move(bytes))] { return *bytes; }});
+        };
+        auto indexBytes = cook.Library.Encode(
+            [&](uint32_t index, PackageBytes bytes) { artifact(ModulePath(index), std::move(bytes)); });
+        auto recordsBytes          = cook.Pipelines.Encode();
+        manifest["ShaderIdentity"] = ComputeContentDigest(indexBytes) + ComputeContentDigest(recordsBytes);
+        artifact("Shaders/Library", std::move(indexBytes));
+        artifact("Shaders/Pipelines", std::move(recordsBytes));
+        manifest["EngineVersion"] = GameEngineVersion;
+        manifest["ShaderKeyABI"]  = ShaderKeyABI;
+        manifest["ShaderLibrary"] = GetEngineShaderDigest();
         contents.Manifest = YAML::Dump(manifest);
         return ExportPackageWriter::Write(
             destination, std::move(contents), projectKey ? &*projectKey : nullptr, options);
     }
+#endif
     Ref<GamePackage> GamePackage::Open(const fs::path& file, const PackageKey& key, bool development)
     {
         auto game                 = CreateRef<GamePackage>();
@@ -150,6 +206,13 @@ namespace Kans
         const YAML::Node manifest = YAML::Load(text);
         if (manifest["PackageVersion"].as<int>() != 1 || manifest["Target"].as<std::string>() != "vulkan12")
             throw std::runtime_error("Unsupported game package");
+        if (!manifest["ShaderLibrary"])
+            throw std::runtime_error("This package has no shader library. Export the game again.");
+        if (manifest["EngineVersion"].as<uint32_t>(0) != GameEngineVersion ||
+            manifest["ShaderKeyABI"].as<uint32_t>(0) != ShaderKeyABI ||
+            manifest["ShaderLibrary"].as<std::string>() != GetEngineShaderDigest())
+            throw std::runtime_error("This game needs a different engine version. Export the game again.");
+        game->ShaderIdentity = manifest["ShaderIdentity"].as<std::string>("");
         std::istringstream input(text);
         game->Settings = Player::Require(ReadProjectSource(file, input), file);
         if (!IsValidProjectName(game->Settings.Name))

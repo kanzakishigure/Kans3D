@@ -23,6 +23,7 @@
 #include "FogShaders.h"
 #include "ShadowMaps.h"
 
+#include "../Shading/ViewPipeline.h"
 namespace Kans
 {
     using namespace RenderHardware;
@@ -704,16 +705,7 @@ namespace Kans
             PipelineDesc pipeline;
             pipeline.Program           = state->MarchShader[ms];
             pipeline.GroupLayouts      = {BeamLightingLayout(*device), state->MarchLayout};
-            pipeline.ColorFormats      = {Format::RGBA16Float};
-            pipeline.Rasterizer.Cull   = CullMode::None;
-            pipeline.PushConstantBytes = 4;
-            pipeline.Blends.resize(1);
-            auto& blend            = pipeline.Blends[0];
-            blend.Enabled          = true;
-            blend.SourceColor      = BlendFactor::One;
-            blend.DestinationColor = BlendFactor::One;
-            blend.SourceAlpha      = BlendFactor::One;
-            blend.DestinationAlpha = BlendFactor::Zero;
+            ConfigureBeam(pipeline, true, false, 1);
             state->MarchPipeline = frame.Services.CachedPipeline(pipeline);
         }
         for (bool composite : {false, true})
@@ -721,18 +713,7 @@ namespace Kans
             PipelineDesc pipeline;
             pipeline.Program         = composite ? state->CompositeShader[ms] : state->TemporalShader;
             pipeline.GroupLayouts    = {state->ResolveLayout};
-            pipeline.ColorFormats    = {Format::RGBA16Float};
-            pipeline.Rasterizer.Cull = CullMode::None;
-            pipeline.Samples         = composite ? frame.Samples : 1;
-            pipeline.Blends.resize(1);
-            if (composite)
-            {
-                auto& blend            = pipeline.Blends[0];
-                blend.Enabled          = true;
-                blend.SourceColor      = BlendFactor::One;
-                blend.DestinationColor = BlendFactor::One;
-                blend.WriteMask        = 7;
-            }
+            ConfigureBeam(pipeline, false, composite, frame.Samples);
             auto& target = composite ? state->CompositePipeline : state->TemporalPipeline;
             target = frame.Services.CachedPipeline(pipeline);
         }
@@ -1280,15 +1261,7 @@ namespace Kans
                 d.Program = program;
                 // Explicit set numbers allow the RHI to supply empty layouts for 0..2.
                 d.GroupLayouts    = {state->SampleLayout};
-                d.Samples         = frame.Samples;
-                d.ColorFormats    = {Format::RGBA16Float};
-                d.Rasterizer.Cull = CullMode::None;
-                d.Blends.resize(1);
-                auto& b                = d.Blends[0];
-                b.Enabled              = true;
-                b.SourceColor          = BlendFactor::One;
-                b.DestinationColor     = BlendFactor::SourceAlpha;
-                b.WriteMask            = 7;
+                ConfigureFogBackground(d, frame.Samples);
                 frame.DeferToneMapping = frame.PostProcessHDR = true;
                 RenderingDesc render;
                 render.Colors.push_back({c.Texture(hdr), {}, LoadOp::Load});
@@ -1464,36 +1437,21 @@ void main() {
                 pipeline.GroupLayouts = {bindings};
                 if (fog)
                     pipeline.GroupLayouts.push_back(frame.Fog->SampleLayout);
-                pipeline.Samples         = targetTexture->GetDesc().Samples;
-                pipeline.Rasterizer.Cull = CullMode::None;
+                ConfigureHalfEffects(pipeline,
+                                     targetTexture->GetDesc().Samples,
+                                     targetTexture->GetDesc().PixelFormat,
+                                     depthOnly,
+                                     resolve,
+                                     fog,
+                                     temporal);
                 RenderingDesc output;
                 if (depthOnly)
-                {
-                    pipeline.HasDepthStencil        = true;
-                    pipeline.DepthStencilFormat     = targetTexture->GetDesc().PixelFormat;
-                    pipeline.DepthStencil.DepthTest = pipeline.DepthStencil.DepthWrite = true;
-                    pipeline.DepthStencil.DepthCompare                                 = CompareOp::Always;
-                    output.Depth.Target                                                = targetTexture;
-                }
+                    output.Depth.Target = targetTexture;
                 else
                 {
                     output.Colors.push_back({targetTexture, {}, resolve ? LoadOp::Load : LoadOp::Clear});
-                    pipeline.ColorFormats.push_back(targetTexture->GetDesc().PixelFormat);
-                    BlendState blend;
-                    blend.Enabled          = resolve;
-                    blend.SourceColor      = BlendFactor::One;
-                    blend.DestinationColor = fog ? BlendFactor::SourceAlpha : BlendFactor::OneMinusSourceAlpha;
-                    blend.WriteMask        = resolve ? 7 : 15;
-                    pipeline.Blends.push_back(blend);
                     if (temporal)
-                    {
                         output.Colors.push_back({c.Texture(frame.TemporalMasks), {}, LoadOp::Load});
-                        pipeline.ColorFormats.push_back(Format::RG8Unorm);
-                        blend.SourceColor = blend.DestinationColor = BlendFactor::One;
-                        blend.ColorOp                              = BlendOp::Max;
-                        blend.WriteMask                            = 3;
-                        pipeline.Blends.push_back(blend);
-                    }
                 }
                 c.Commands.BeginRendering(output);
                 c.Commands.SetViewport({0, 0, float(outputExtent.x), float(outputExtent.y)});

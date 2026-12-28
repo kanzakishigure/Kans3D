@@ -4,6 +4,7 @@
 
 namespace Kans
 {
+    inline constexpr uint32_t ShaderKeyABI = 3;
     enum class ShaderOperation : uint32_t
     {
         Original,

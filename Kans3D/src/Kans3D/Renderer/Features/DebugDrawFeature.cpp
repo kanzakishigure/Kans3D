@@ -3,6 +3,7 @@
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/ViewPipeline.h"
 namespace Kans
 {
     namespace
@@ -19,11 +20,7 @@ layout(location=0) in vec4 LineColor;
 layout(location=0) out vec4 Color;
 void main() { Color=LineColor; }
 )glsl";
-        struct LineVertex
-        {
-            glm::vec3 Position;
-            glm::vec4 Color;
-        };
+        using LineVertex               = DebugLineVertex;
     } // namespace
     void DebugDrawFeature::Record(Renderer&                            renderer,
                                   RenderHardware::CommandList&         commands,
@@ -46,30 +43,15 @@ void main() { Color=LineColor; }
         const auto linesProgram   = Shaders::DebugLines();
         auto       desc           = renderer.ScenePipeline(
             "DebugDraw lines", linesProgram.Vertex.c_str(), linesProgram.Fragment.c_str(), false);
-        desc.Primitive      = Topology::LineList;
-        desc.VertexBindings = {{0, sizeof(LineVertex), false}};
-        desc.Attributes     = {{0, 0, uint32_t(offsetof(LineVertex, Position)), VertexFormat::Float3},
-                               {1, 0, uint32_t(offsetof(LineVertex, Color)), VertexFormat::Float4}};
-        desc.DebugName      = depth == DebugDepth::Tested ? "DebugDraw/Depth" : "DebugDraw/Overlay";
+        desc.DebugName = depth == DebugDepth::Tested ? "DebugDraw/Depth" : "DebugDraw/Overlay";
         desc.ColorFormats.clear();
-        desc.Blends.clear();
-        for (size_t i = 0; i < target.Colors.size(); ++i)
-        {
-            desc.ColorFormats.push_back(target.Colors[i].Target->GetDesc().PixelFormat);
-            BlendState blend;
-            blend.Enabled          = true;
-            blend.SourceColor      = BlendFactor::SourceAlpha;
-            blend.DestinationColor = BlendFactor::OneMinusSourceAlpha;
-            blend.WriteMask        = i == 0 ? 15 : 0;
-            desc.Blends.push_back(blend);
-        }
+        for (const auto& color : target.Colors)
+            desc.ColorFormats.push_back(color.Target->GetDesc().PixelFormat);
         desc.HasDepthStencil = bool(target.Depth.Target);
         if (desc.HasDepthStencil)
             desc.DepthStencilFormat = target.Depth.Target->GetDesc().PixelFormat;
-        desc.DepthStencil.DepthTest    = depth == DebugDepth::Tested && desc.HasDepthStencil;
-        desc.DepthStencil.DepthWrite   = false;
-        desc.DepthStencil.DepthCompare = CompareOp::LessEqual;
-        desc.Samples                   = target.Colors[0].Target->GetDesc().Samples;
+        desc.Samples = target.Colors[0].Target->GetDesc().Samples;
+        ConfigureDebugLines(desc, depth == DebugDepth::Tested);
         const auto vp =
             DeviceProjection(view.Scene.sceneCamera.camera.GetProjectionMatrix() * view.Scene.sceneCamera.viewMatrix,
                              device->GetCoordinateConventions());

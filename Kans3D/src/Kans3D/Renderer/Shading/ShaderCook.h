@@ -4,6 +4,10 @@
 
 namespace Kans
 {
+    namespace Vfx
+    {
+        struct CompiledEmitter;
+    }
     struct ExportPlan;
     class IAssetProvider;
 
@@ -16,6 +20,9 @@ namespace Kans
         size_t                   Reused = 0;
         std::vector<std::string> Warnings;
 
+        std::function<bool()> Cancel;
+        void                  Game(const ExportPlan& plan, const IAssetProvider& provider);
+        bool UsesSamples(uint32_t count) const { return !GameOnly || (Samples & count) || (count > 1 && Samples > 1); }
         void Builtins();
         void Products(const ExportPlan& plan, const IAssetProvider& provider);
         void Material(ShaderData shader, bool standard = false, bool smoke = false);
@@ -27,10 +34,19 @@ namespace Kans
                       bool               bindless  = false);
         void Compute(const std::string&                        name,
                      const std::string&                        source,
-                     const std::map<std::string, std::string>& includes = {});
+                     const std::map<std::string, std::string>& includes = {},
+                     bool                                      fsr      = false);
         void Ray(ShaderProductStage stage, const std::string& source, const std::string& name);
 
     private:
+        void     ParticleKernels(const Vfx::CompiledEmitter& emitter);
+        uint32_t Samples      = 1;
+        bool     Probes       = false;
+        bool     ParticleMesh = false, ParticleSprite = false, ParticleRibbon = false;
+        bool     GameOnly = false, Mesh = false, Effects = false, Skin = false, Instances = false;
+        bool     Fog = false, Temporal = false, Canvas = false;
+        std::map<AssetID, std::vector<MaterialRenderState>> Materials;
+        std::vector<MaterialRenderState>                    States;
         const ShaderLibrary* m_Previous;
         using RayLayoutKey = std::pair<uint32_t, bool>;
         std::multimap<RayLayoutKey, PipelineRecipe> m_RayLayouts;

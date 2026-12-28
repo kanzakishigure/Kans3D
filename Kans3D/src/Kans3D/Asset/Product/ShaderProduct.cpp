@@ -267,9 +267,10 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Shader module payload"};
             module.EntryPoint.assign(reinterpret_cast<const char*>(cursor), entryBytes);
             cursor += entryBytes;
-            module.Words.reserve(words);
+            auto& output = module.Words.Edit();
+            output.reserve(words);
             for (uint32_t j = 0; j < words; ++j)
-                module.Words.push_back(Read(cursor));
+                output.push_back(Read(cursor));
             result.Code.Modules.push_back(std::move(module));
         }
         if (version >= 2)

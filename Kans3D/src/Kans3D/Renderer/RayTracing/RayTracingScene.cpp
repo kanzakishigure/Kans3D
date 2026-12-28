@@ -13,6 +13,7 @@
 #include "Kans3D/Renderer/Shading/FrameDeformation.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/ViewTarget.h"
+#include "../Shading/PipelineLibrary.h"
 #include "../Shading/ShaderLibrary.h"
 #include "RayAO.h"
 #include "RayShadowShaders.h"

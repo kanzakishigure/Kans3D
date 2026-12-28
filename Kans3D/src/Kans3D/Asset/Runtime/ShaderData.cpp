@@ -201,7 +201,8 @@ namespace Kans
                     });
                 spvtools::ValidatorOptions limits;
                 limits.SetUniversalLimit(spv_validator_limit_max_struct_depth, 32);
-                if (!validator.Validate(module.Words.data(), module.Words.size(), limits))
+                if (!module.Words.SourceDigest() &&
+                    !validator.Validate(module.Words.data(), module.Words.size(), limits))
                     return AssetError {AssetErrorCode::InvalidData,
                                        "Invalid SPIR-V: " + std::string(diagnostic.data(), diagnosticSize)};
                 for (size_t cursor = 5; cursor < module.Words.size(); cursor += module.Words[cursor] >> 16)

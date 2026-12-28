@@ -793,7 +793,7 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
         d.PayloadBytes      = RayPayloadSize(kind);
         // The raygen differs across views. Reuse compatible material libraries
         // including the base-colour groups when replacing a view or GI atlas.
-        if (m_Device->GetRayTracingCapabilities().PipelineLibrary)
+        if (!GetShaderLibrary() && m_Device->GetRayTracingCapabilities().PipelineLibrary)
             for (auto& [pass, other] : m_TraceCache)
                 if (other.get() != &c && other->Desc.PayloadBytes == d.PayloadBytes &&
                     other->Desc.PushConstantBytes == d.PushConstantBytes &&
@@ -822,6 +822,9 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
             else
                 d.Miss.push_back(shader);
         }
+        if (library)
+            if (auto trace = library->PreparedTrace(d))
+                d = trace->GetDesc();
     }
     auto prepared = m_Prepared && !m_Prepared->Pending.load() ? m_Prepared : nullptr;
     auto add      = [device = m_Device.get(), path, textures, prepared, kind](TraceCache& c, const MaterialHit& row) {
@@ -838,6 +841,14 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
             }
             if (!hit.ClosestHit)
                 hit = CompileMaterialHit(device, row, kind, textures);
+            if (GetShaderLibrary())
+                if (const auto group = PreparedHitIndex(d, hit))
+                {
+                    c.Owners.push_back(row.Program);
+                    c.Groups.emplace(identity, *group);
+                    return;
+                }
+            const auto group = uint32_t(1 + d.Miss.size() + d.HitGroups.size() + d.Libraries.size());
             if (device->GetRayTracingCapabilities().PipelineLibrary)
             {
                 RH::RayTracingPipelineDesc lib;
@@ -851,7 +862,7 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
             else
                 d.HitGroups.push_back(hit);
             c.Owners.push_back(row.Program);
-            c.Groups.emplace(identity, uint32_t(1 + d.Miss.size() + c.Groups.size()));
+            c.Groups.emplace(identity, group);
         }
     };
     RH::ShaderBindingTableDesc table;

@@ -202,6 +202,13 @@ namespace Kans
         return MaterialEngineGroup(cache, shader, data, shader.EngineLayout);
     }
 
+    void ConfigureHalfResolutionParticle(MaterialPassData& data)
+    {
+        data.Samples       = 1;
+        data.WriteCoverage = true;
+        data.ColorFormats  = {RenderHardware::Format::RGBA16Float};
+    }
+
     void ConfigureMaterialPipeline(RenderHardware::PipelineDesc& desc, const MaterialPassData& data,
                                    const ShaderPassState* extraPass)
     {

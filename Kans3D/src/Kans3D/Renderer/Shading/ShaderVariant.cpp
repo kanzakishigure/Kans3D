@@ -98,7 +98,7 @@ namespace Kans
         for (char c : GetEngineShaderDigest())
             bytes.push_back(std::byte(c));
         number(ShaderProductVersion);
-        number(1); // Vulkan 1.2 transformation ABI
+        number(ShaderKeyABI);
         number(uint32_t(variant.Operation));
         number(variant.Argument);
         number(variant.Location);
@@ -110,10 +110,13 @@ namespace Kans
             number(module.EntryPoint.size());
             for (char c : module.EntryPoint)
                 bytes.push_back(std::byte(c));
-            number(module.Words.size());
-            for (auto word : module.Words)
-                for (unsigned shift = 0; shift < 32; shift += 8)
-                    bytes.push_back(std::byte(word >> shift));
+            // Package modules can omit debug instructions. Variant selection
+            // still uses the original compiler output, including during chained transforms.
+            const auto* source = module.Words.SourceDigest();
+            const auto  digest =
+                source ? *source : ComputeContentDigest(module.Words.data(), module.Words.size() * sizeof(uint32_t));
+            for (char c : digest)
+                bytes.push_back(std::byte(c));
         }
         return ComputeContentDigest(bytes);
     }

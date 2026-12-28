@@ -28,6 +28,7 @@
 #include "RenderFrame.h"
 #include "RenderPipeline.h"
 #include "Resource/MeshFactory.h"
+#include "Shading/ViewPipeline.h"
 namespace Kans
 {
     namespace
@@ -259,10 +260,7 @@ namespace Kans
                     PipelineDesc pass;
                     pass.Program      = Shaders::Environment(3).Program(*this);
                     pass.GroupLayouts = {m_Device->CreateBindGroupLayout({0, {{0, BindingType::UniformBuffer}}})};
-                    pass.ColorFormats = {Format::RGBA16Float};
-                    pass.Blends.resize(1);
-                    pass.Rasterizer.Cull = CullMode::None;
-                    pass.Primitive = Topology::TriangleStrip;
+                    ConfigureEnvironment(pass, false, false);
                     if (asynchronous && !m_BrdfPipeline.valid())
                         m_BrdfPipeline = m_Device->CompilePipeline(pass);
                     if (asynchronous && m_BrdfPipeline.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
@@ -441,20 +439,7 @@ namespace Kans
             if (sampled)
                 layout.Entries.push_back({1, BindingType::CombinedTextureSampler});
             desc.GroupLayouts           = {m_Device->CreateBindGroupLayout(layout)};
-            desc.ColorFormats           = {Format::RGBA16Float};
-            desc.HasDepthStencil        = true;
-            desc.DepthStencilFormat     = Format::Depth24Stencil8;
-            desc.DepthStencil.DepthTest = desc.DepthStencil.DepthWrite = true;
-            desc.DepthStencil.DepthCompare                             = CompareOp::LessEqual;
-            desc.Blends.resize(1);
-            desc.Rasterizer.Cull = CullMode::None;
-            if (cube)
-            {
-                desc.VertexBindings = {{0, 64, false}};
-                desc.Attributes     = {{0, 0, 0, VertexFormat::Float3}};
-            }
-            else
-                desc.Primitive = Topology::TriangleStrip;
+            ConfigureEnvironment(desc, cube, true);
             return CachedPipeline(desc);
         };
         auto hdrPipeline        = pipeline(0, true, true);

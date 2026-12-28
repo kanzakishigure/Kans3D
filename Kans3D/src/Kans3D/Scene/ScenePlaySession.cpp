@@ -643,6 +643,9 @@ namespace Kans
         std::shared_ptr<std::atomic<unsigned>> Stage     = std::make_shared<std::atomic<unsigned>>(0);
         unsigned                               LastStage = 0;
         Ref<Scene>                             Next;
+        std::future<PollPreparation>           Preparation;
+        PollPreparation                        Poll;
+        bool                                   StartedPreparation = false;
         bool                                   Ready     = false;
         size_t                                 Peak      = 0;
         float                                  Progress  = 0;
@@ -765,6 +768,22 @@ namespace Kans
                             return;
                         }
                     }
+                    if (m_PrepareScene && !job.StartedPreparation)
+                    {
+                        job.Preparation =
+                            m_PrepareScene((m_ProjectRoot / std::filesystem::u8path(job.Path)).lexically_normal());
+                        job.StartedPreparation = true;
+                    }
+                    if (job.Preparation.valid())
+                    {
+                        if (job.Ticket &&
+                            job.Preparation.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                            return;
+                        job.Poll = job.Preparation.get();
+                    }
+                    if (job.Poll && !job.Poll(!job.Ticket))
+                        return;
+                    job.Poll = {};
                     job.Next->SetPrefabAssetManager(assets);
                     auto& running                        = scene.GetRenderWorld();
                     auto& incoming                       = job.Next->GetRenderWorld();

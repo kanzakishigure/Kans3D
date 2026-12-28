@@ -15,6 +15,7 @@
 #include <spirv-tools/libspirv.hpp>
 #include <spirv-tools/optimizer.hpp>
 #include <spirv_cross/spirv_cross.hpp>
+#include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Runtime/ShaderData.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
@@ -29,6 +30,7 @@
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/RHI/ProfileSubmission.h"
 #include "Kans3D/RHI/RayTracing.h"
+#include "Kans3D/Renderer/Shading/ShaderFault.h"
 #include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "VulkanInternal.h"
 #include "VulkanPresentation.h"
@@ -64,11 +66,14 @@ namespace Kans::RenderHardware
         struct VKSet;
         struct VKTexture;
         struct State;
+        struct StageMetadata;
         struct BuildArena;
         thread_local const State* s_RecordingDevice = nullptr;
         thread_local const State* s_PipelineDevice  = nullptr;
         thread_local unsigned     s_RecordingLane   = 0;
         void NameObject(const State&, VkObjectType, uint64_t, const std::string&);
+        std::filesystem::path     PlayerDirectory;
+        std::string               PlayerIdentity;
         constexpr size_t   PipelineCacheMaximumBytes = 32 * 1024 * 1024;
         constexpr uint32_t PipelineCacheFormat       = 1;
         constexpr size_t   PipelineCachePrefixBytes  = 2 * sizeof(uint32_t);
@@ -213,21 +218,31 @@ namespace Kans::RenderHardware
                     throw;
                 }
             }
+            const std::string CacheIdentity = PlayerIdentity;
             void CreatePipelineCache()
             {
+                const size_t prefix     = PipelineCachePrefixBytes + CacheIdentity.size();
                 const auto& properties = Native.Properties;
-                if (const auto directory = GetUserCacheDirectory(); !directory.empty())
+                if (!PlayerDirectory.empty())
+                {
+                    const auto key = CacheIdentity + ComputeContentDigest(properties.pipelineCacheUUID, VK_UUID_SIZE);
+                    PipelineCacheFile = PlayerDirectory / (ComputeContentDigest(key.data(), key.size()) + ".bin");
+                }
+                else if (const auto directory = GetUserCacheDirectory(); !directory.empty())
                     PipelineCacheFile = directory / "vulkan" /
                                         fmt::format("{:08x}-{:08x}.bin", properties.vendorID, properties.deviceID);
                 VkPipelineCacheCreateInfo cache {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
                 const auto                bytes = ReadUserCacheEntry(PipelineCacheFile, PipelineCacheMaximumBytes);
-                if (bytes && bytes->size() >= PipelineCachePrefixBytes + VulkanCacheHeaderBytes &&
+                if (bytes && bytes->size() >= prefix + VulkanCacheHeaderBytes &&
                     CacheWord(bytes->data()) == PipelineCacheFormat &&
                     CacheWord(bytes->data() + 4) == properties.driverVersion &&
-                    MatchesVulkanCache(bytes->data() + PipelineCachePrefixBytes, properties))
+                    (CacheIdentity.empty() || std::memcmp(bytes->data() + PipelineCachePrefixBytes,
+                                                          CacheIdentity.data(),
+                                                          CacheIdentity.size()) == 0) &&
+                    MatchesVulkanCache(bytes->data() + prefix, properties))
                 {
-                    cache.initialDataSize = bytes->size() - PipelineCachePrefixBytes;
-                    cache.pInitialData    = bytes->data() + PipelineCachePrefixBytes;
+                    cache.initialDataSize = bytes->size() - prefix;
+                    cache.pInitialData    = bytes->data() + prefix;
                     if (vkCreatePipelineCache(Native.Logical, &cache, nullptr, &PipelineCache) == VK_SUCCESS)
                     {
                         LoadedPipelineCacheBytes = cache.initialDataSize;
@@ -242,24 +257,27 @@ namespace Kans::RenderHardware
             void SavePipelineCache()
             {
                 CheckThread();
+                const size_t prefix    = PipelineCachePrefixBytes + CacheIdentity.size();
                 const auto creations = PipelineCreations.load();
                 if (PipelineCacheFile.empty() || SavedPipelineCreations == creations)
                     return;
                 size_t bytes = 0;
                 if (vkGetPipelineCacheData(Native.Logical, PipelineCache, &bytes, nullptr) != VK_SUCCESS ||
-                    bytes < VulkanCacheHeaderBytes || bytes > PipelineCacheMaximumBytes - PipelineCachePrefixBytes - 64)
+                    bytes < VulkanCacheHeaderBytes || bytes > PipelineCacheMaximumBytes - prefix - 64)
                     return;
-                std::vector<std::byte> entry(PipelineCachePrefixBytes + bytes);
-                if (vkGetPipelineCacheData(
-                        Native.Logical, PipelineCache, &bytes, entry.data() + PipelineCachePrefixBytes) != VK_SUCCESS ||
+                std::vector<std::byte> entry(prefix + bytes);
+                if (vkGetPipelineCacheData(Native.Logical, PipelineCache, &bytes, entry.data() + prefix) !=
+                        VK_SUCCESS ||
                     bytes < VulkanCacheHeaderBytes)
                     return;
-                entry.resize(PipelineCachePrefixBytes + bytes);
+                entry.resize(prefix + bytes);
                 for (size_t i = 0; i < sizeof(uint32_t); ++i)
                 {
                     entry[i]                    = std::byte((PipelineCacheFormat >> (i * 8)) & 0xff);
                     entry[sizeof(uint32_t) + i] = std::byte((Native.Properties.driverVersion >> (i * 8)) & 0xff);
                 }
+                if (!CacheIdentity.empty())
+                    std::memcpy(entry.data() + PipelineCachePrefixBytes, CacheIdentity.data(), CacheIdentity.size());
                 if (WriteUserCacheEntry(PipelineCacheFile, entry))
                     SavedPipelineCreations = creations;
             }
@@ -386,9 +404,15 @@ namespace Kans::RenderHardware
                     destroy(frame);
                 destroy(Standalone);
             }
+            std::mutex                                            ModuleMutex;
+            std::map<std::string, std::shared_ptr<StageMetadata>> ModuleReflection;
+            std::atomic<uint64_t>                                 ModuleCreations {0}, ModuleValidations {0};
+            std::map<std::string, VkShaderModule>                 PackagedModules;
             ~State()
             {
                 DestroyFrames();
+                for (const auto& item : PackagedModules)
+                    vkDestroyShaderModule(Native.Logical, item.second, nullptr);
                 if (UploadPool)
                     vkDestroyCommandPool(Native.Logical, UploadPool, nullptr);
                 if (UploadTimeline)
@@ -3002,6 +3026,17 @@ namespace Kans::RenderHardware
             std::deque<PipelineJob>  PipelineQueue;
             std::vector<std::thread> PipelineWorkers;
             bool                     StopPipelines = false;
+            std::mutex               ProgramMutex, ComputeMutex, RayMutex, RetainMutex, LayoutMutex;
+            std::unordered_map<std::string, Handle<Shader>> Programs;
+            std::vector<std::shared_ptr<Resource>>          Retained;
+            void                                            Keep(const std::shared_ptr<Resource>& resource)
+            {
+                if (Player)
+                {
+                    std::lock_guard lock(RetainMutex);
+                    Retained.push_back(resource);
+                }
+            }
 
             void CompilePipelines()
             {
@@ -3025,6 +3060,7 @@ namespace Kans::RenderHardware
             }
 
         public:
+            std::atomic<bool> Player {false};
             VKDevice(DeviceDesc desc, const VulkanDeviceOptions& options) : Desc(desc)
             {
                 Require(desc.FramesInFlight > 0, "FramesInFlight must be positive");
@@ -3042,6 +3078,8 @@ namespace Kans::RenderHardware
                 PipelineQueued.notify_all();
                 for (auto& worker : PipelineWorkers)
                     worker.join();
+                Retained.clear();
+                Programs.clear();
                 try
                 {
                     Owner->SubmitPending();
@@ -3187,7 +3225,9 @@ namespace Kans::RenderHardware
                                     ComputeCache;
             Handle<ComputePipeline> CreateComputePipeline(const ComputePipelineDesc& desc) override
             {
-                Owner->CheckThread();
+                if (!Player || s_PipelineDevice != Owner.get())
+                    Owner->CheckThread();
+                std::lock_guard lock(ComputeMutex);
                 Require(Cast<VKShader>(desc.Program, Owner)->Compute, "Compute pipeline requires a compute program");
                 for (const auto& layout : desc.GroupLayouts)
                     Cast<VKLayout>(layout, Owner);
@@ -3207,7 +3247,10 @@ namespace Kans::RenderHardware
                     }
                     else
                         it = bucket.erase(it);
+                if (Player)
+                    ReportPipelineMiss("compute", key);
                 auto pipeline = std::make_shared<VKComputePipeline>(Owner, desc);
+                Keep(pipeline);
                 bucket.emplace_back(std::move(key), pipeline);
                 return pipeline;
             }
@@ -3223,11 +3266,11 @@ namespace Kans::RenderHardware
             }
             Handle<RayTracingPipeline> CreateRayTracingPipeline(const RayTracingPipelineDesc& d) override
             {
-                // Workers share the internally synchronized VkPipelineCache, but
-                // never access the owning thread's weak object map.
-                if (s_PipelineDevice == Owner.get())
+                if (s_PipelineDevice != Owner.get())
+                    Owner->CheckThread();
+                else if (!Player)
                     return std::make_shared<VKRayPipeline>(Owner, d);
-                Owner->CheckThread();
+                std::lock_guard lock(RayMutex);
                 auto key = Detail::RayPipelineKey(d);
                 if (auto found = RayCache.find(key); found != RayCache.end())
                     if (auto cached = found->second.lock())
@@ -3235,12 +3278,15 @@ namespace Kans::RenderHardware
                         ++Owner->RayCacheHits;
                         return cached;
                     }
+                if (Player)
+                    ReportPipelineMiss("ray tracing", key);
                 auto pipeline = std::make_shared<VKRayPipeline>(Owner, d);
                 for (auto it = RayCache.begin(); it != RayCache.end();)
                     if (it->second.expired())
                         it = RayCache.erase(it);
                     else
                         ++it;
+                Keep(pipeline);
                 RayCache.emplace(std::move(key), pipeline);
                 return pipeline;
             }
@@ -3321,11 +3367,20 @@ namespace Kans::RenderHardware
             {
                 if (s_PipelineDevice != Owner.get())
                     Owner->CheckThread();
-                return std::make_shared<VKShader>(Owner, data);
+                if (!Player)
+                    return std::make_shared<VKShader>(Owner, data);
+                const auto      key = ShaderVariantKey(data.Code, {ShaderOperation::Original});
+                std::lock_guard lock(ProgramMutex);
+                auto&           shader = Programs[key];
+                if (!shader)
+                    shader = std::make_shared<VKShader>(Owner, data);
+                return shader;
             }
             Handle<BindGroupLayout> CreateBindGroupLayout(const BindGroupLayoutDesc& desc) override
             {
-                Owner->CheckThread();
+                if (!Player || s_PipelineDevice != Owner.get())
+                    Owner->CheckThread();
+                std::lock_guard lock(LayoutMutex);
                 auto canonical = desc;
                 std::sort(
                     canonical.Entries.begin(), canonical.Entries.end(), [](auto a, auto b) { return a.Slot < b.Slot; });
@@ -3395,7 +3450,7 @@ namespace Kans::RenderHardware
             std::mutex                    PipelineMisses;
             Handle<Pipeline> CreatePipeline(const PipelineDesc& desc) override
             {
-                const auto lane = Owner->RecordingLane();
+                const auto lane = Player && s_PipelineDevice == Owner.get() ? 0u : Owner->RecordingLane();
                 ValidatePipeline(Owner, desc);
                 auto  key   = Detail::PipelineKey(desc);
                 auto& shard = GraphicsPipelines[std::hash<std::string> {}(key) % GraphicsPipelines.size()];
@@ -3407,23 +3462,28 @@ namespace Kans::RenderHardware
                             return pipeline;
                 }
                 std::unique_lock shardLock(shard.Mutex, std::defer_lock);
-                if (lane)
+                if (lane || Player)
                     shardLock.lock();
-                auto& entry = shard.Entries[std::move(key)];
+                auto& entry = shard.Entries[key];
                 if (auto pipeline = entry.lock())
                     return pipeline;
+                if (Player)
+                    ReportPipelineMiss("graphics", key);
                 // Driver cache, diagnostic counters and failure reporting are shared on misses.
                 std::unique_lock compileLock(PipelineMisses, std::defer_lock);
                 if (lane)
                     compileLock.lock();
                 auto pipeline = std::make_shared<VKPipeline>(Owner, desc);
+                Keep(pipeline);
                 entry         = pipeline;
                 return pipeline;
             }
             std::shared_future<Handle<Pipeline>> CompilePipeline(const PipelineDesc& desc) override
             {
                 Owner->RecordingLane();
-                PipelineJob job([owner = Owner, desc] {
+                PipelineJob job([this, owner = Owner, desc]() -> Handle<Pipeline> {
+                    if (Player)
+                        return CreatePipeline(desc);
                     ValidatePipeline(owner, desc);
                     return std::make_shared<VKPipeline>(owner, desc);
                 });
@@ -4234,6 +4294,19 @@ namespace Kans::RenderHardware
 #endif
         return CreateVulkanDevice(desc, options);
     }
+    void ConfigurePlayerCache(const std::filesystem::path& directory, const std::string& identity)
+    {
+        PlayerDirectory = directory;
+        PlayerIdentity  = directory.empty() ? std::string {} : ComputeContentDigest(identity.data(), identity.size());
+    }
+
+    void RetainPlayerPipelines(Device& device) { dynamic_cast<VKDevice&>(device).Player = true; }
+
+    uint64_t VulkanPipelineCount(const Device& device)
+    {
+        return dynamic_cast<const VKDevice&>(device).GetState().PipelineCreations.load();
+    }
+
     void FlushVulkanPipelineCache(Device& device) noexcept
     {
         if (auto* vulkan = dynamic_cast<VKDevice*>(&device))
@@ -4419,7 +4492,9 @@ namespace Kans::RenderHardware::VulkanTestProbes
                 state.RayLibraryCompiles,
                 state.RayCacheHits,
                 state.LiveRayPipelines,
-                state.LiveShaderTables};
+                state.LiveShaderTables,
+                state.ModuleCreations,
+                state.ModuleValidations};
     }
     PipelineCacheInfo InspectPipelineCache(const Device& device)
     {
