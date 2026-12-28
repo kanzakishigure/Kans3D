@@ -6,6 +6,7 @@
 #include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/Project/PlayerSettings.h"
 #include "ExportDestination.h"
+#include "ExportProtection.h"
 #include "ExportReport.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/HeadlessSession.h"
@@ -32,26 +33,111 @@ namespace Kans
                 throw std::runtime_error("An export is already running for this project or folder");
             return owner;
         }
-        void AssignKey(ProjectFile& settings, const std::string& identity, const ExportKeys& keys)
+        ExportKeys KeyStore(const ProjectFile& settings)
         {
-            auto file = Player::UserDirectory("Kans3D") / "Export" / (identity + ".id");
-            if (!fs::exists(file))
-            {
-                fs::create_directories(file.parent_path());
-                auto id    = keys.CreateKey();
-                auto bytes = reinterpret_cast<const std::byte*>(id.data());
-                Player::Require(WriteProductFile(file, {bytes, bytes + id.size()}), file);
-            }
-            auto bytes = Player::Require(ReadProductFile(file, 32), file);
-            settings.ExportKeyId.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            // Existing projects with explicit IDs use the system store, as in PackGame.
+            return settings.ExportKeyId.empty() ? ExportKeys(Player::UserDirectory("Kans3D") / "ExportKeys") :
+                                                  ExportKeys();
         }
+
+        // The local assignment may change without changing destination ownership or rewriting a project.
+        struct Assignment
+        {
+            fs::path    File;
+            std::string ID;
+
+            Assignment(const std::string& identity, const std::string& fallback) :
+                File(Player::UserDirectory("Kans3D") / "Export" / (identity + ".id")), ID(fallback)
+            {
+                if (!fs::exists(File))
+                    return;
+                auto bytes = Player::Require(ReadProductFile(File, 32), File);
+                if (bytes.size() != 32)
+                    throw std::runtime_error("Invalid key assignment: " + File.u8string());
+                ID.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                if (ID.find_first_not_of("0123456789abcdef") != std::string::npos)
+                    throw std::runtime_error("Invalid key assignment: " + File.u8string());
+            }
+
+            void Select(const std::string& id)
+            {
+                fs::create_directories(File.parent_path());
+                WriteExportFile(File, id, true);
+                ID = id;
+            }
+        };
     } // namespace
+
+    ExportProtection ExportProtection::Access(const fs::path&    project,
+                                              Action             action,
+                                              const fs::path&    backup,
+                                              const std::string& password,
+                                              bool               confirmed)
+    {
+        auto       settings = Player::Require(LoadProjectFile(project), project);
+        auto       identity = ExportDestination::ProjectIdentity(project, settings.ExportKeyId);
+        auto       lock     = JobLock(identity);
+        Assignment current(identity, settings.ExportKeyId);
+        auto       keys = KeyStore(settings);
+        switch (action)
+        {
+            case Action::Inspect:
+                break;
+            case Action::Backup:
+                if (backup.empty())
+                    throw std::runtime_error("Choose a backup file");
+                keys.BackupKey(current.ID, backup, password);
+                break;
+            case Action::Import:
+                current.Select(keys.ImportKey(backup, password, current.ID, confirmed));
+                break;
+            case Action::Replace:
+                if (!confirmed)
+                    throw std::runtime_error("Confirm changing the project key");
+                current.Select(current.ID.empty() ? keys.CreateKey() : keys.RotateKey(current.ID, true));
+                break;
+        }
+        return {current.ID, keys.GetKeyStatus(current.ID) == KeyStatus::Ready};
+    }
+
     void ExportService::Cancel()
     {
         m_Cancelled = true;
         m_Build.Cancel();
     }
     ExportResult ExportService::Run(const ExportRequest& request, EditorAssetImportService* editor)
+    {
+        return Execute(request, editor, nullptr);
+    }
+
+    std::shared_ptr<ExportTask> ExportService::Start(ExportRequest request, EditorAssetImportService& editor)
+    {
+        if (auto error = editor.CheckIdle())
+            throw std::runtime_error(error->Message);
+        auto task         = std::make_shared<ExportTask>();
+        auto job          = CreateRef<EditorAssetImportService::Job>();
+        job->CancelExport = [task] { task->Service.Cancel(); };
+        job->FinishExport = [task](const AssetError* error) {
+            if (error)
+                task->Result.Error = error->Message;
+            task->Finished = true;
+        };
+        job->Export = [task, pending = std::move(request)](Project& project, const ExportDispatch& dispatch) mutable {
+            // Dispatch owns the coordinator job. Keep it on the worker stack to avoid a reference cycle.
+            auto request     = std::move(pending);
+            request.Dispatch = dispatch;
+            request.Progress = [task](const ExportProgress& progress) {
+                std::lock_guard lock(task->Mutex);
+                task->Progress = progress;
+            };
+            task->Result = task->Service.Execute(request, nullptr, &project);
+        };
+        editor.StartJob({}, {}, {}, {}, {}, {}, job);
+        editor.m_Exporting = true;
+        return task;
+    }
+
+    ExportResult ExportService::Execute(const ExportRequest& request, EditorAssetImportService* editor, Project* worker)
     {
         WorkCancellation cancellation(m_Cancelled);
         ExportResult     result;
@@ -78,11 +164,16 @@ namespace Kans
             report.Data["buildId"] = SourceAssetID::Generate().ToString();
             phase("Check", request.Output);
             auto checkEditor = [&] {
-                if (!editor)
+                if (!editor && !worker)
                     return;
                 if (!request.EditorState)
                     throw std::runtime_error("Check the editor state before exporting");
-                auto state = request.EditorState();
+                ExportEditorState state {};
+                poll();
+                if (worker)
+                    request.Dispatch([&] { state = request.EditorState(); });
+                else
+                    state = request.EditorState();
                 if (state.Playing || state.Testing || state.Building)
                     throw std::runtime_error("Stop Play, tests and builds before exporting");
                 if (state.Dirty)
@@ -101,6 +192,8 @@ namespace Kans
                 editor->m_Exporting      = false;
             };
             std::unique_ptr<Project, decltype(release)> lease(live, release);
+            if (worker)
+                live = worker;
             checkEditor();
             ExportDestination target(request.File, request.Output, request.Player, poll);
             auto              output      = target.Folder();
@@ -250,6 +343,7 @@ namespace Kans
                 &recheck);
             result.Warnings.insert(result.Warnings.end(), plan.Warnings.begin(), plan.Warnings.end());
             report.Errors = plan.Errors;
+            result.Targets = std::move(plan.Targets);
             poll();
             if (!plan.Errors.empty())
                 throw std::runtime_error(plan.Errors.front());
@@ -273,11 +367,14 @@ namespace Kans
             auto archive = stage / "Game.kpak";
             phase("Package", archive);
             PackageOptions options {config.Development, config.Encrypt, [&] { return m_Cancelled.load(); }};
-            ExportKeys     keys(Player::UserDirectory("Kans3D") / "ExportKeys");
-            if (options.Encrypt && settings.ExportKeyId.empty())
+            auto           keys = KeyStore(settings);
+            if (options.Encrypt)
             {
                 inputs.Keys = &keys;
-                AssignKey(settings, target.ProjectID(), keys);
+                Assignment current(target.ProjectID(), settings.ExportKeyId);
+                if (current.ID.empty())
+                    current.Select(keys.CreateKey());
+                settings.ExportKeyId = current.ID;
             }
             size_t entries = 0;
             options.Stored = [&](const std::string& name, uint64_t size) {

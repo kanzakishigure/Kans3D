@@ -1,6 +1,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <cstring>
+#include <charconv>
 #include <GLFW/glfw3.h>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -188,6 +189,11 @@ namespace Kans
         m_Panels.Register(
             spec(PanelID::Plugins, "Plugins", ICON_FA_CUBES, PanelCategory::Assets, PanelDock::Floating, false),
             [this] { m_PluginsPanel.Draw(); });
+#ifdef _WIN32
+        m_Panels.Register(spec(PanelID::ExportGame, "Export Game", ICON_FA_FILE_EXPORT, PanelCategory::Assets,
+                               PanelDock::Floating, false),
+                          [this] { DrawExportGame(); });
+#endif
         m_Panels.Register(spec(PanelID::ProjectSettings,
                                "Project Settings",
                                ICON_FA_GEAR,
@@ -514,6 +520,27 @@ namespace Kans
         auto start = EditorLink::Clock::now();
         PumpTools();
         m_PumpMs = std::chrono::duration<double, std::milli>(EditorLink::Clock::now() - start).count();
+#ifdef _WIN32
+        if (!m_ExportCloseReason.empty())
+        {
+            if (!ImGui::IsPopupOpen("Cancel Export?"))
+                ImGui::OpenPopup("Cancel Export?");
+            if (ImGui::BeginPopupModal("Cancel Export?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            {
+                const bool busy = m_Export.Busy();
+                ImGui::Text(busy ? "Cancel the game export before %s?" : "Export ended. Continue %s?",
+                            m_ExportCloseReason.c_str());
+                bool cancel = ImGui::Button(busy ? "Cancel Export and Continue" : "Continue");
+                ImGui::SameLine();
+                if (ImGui::Button("Stay Here") || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || cancel)
+                {
+                    ImGui::CloseCurrentPopup();
+                    ResolveExportClose(cancel);
+                }
+                ImGui::EndPopup();
+            }
+        }
+#endif
         if (m_Question)
         {
             ImGui::SetNextWindowSize({EditorTheme::Px(410), 0}, ImGuiCond_Always);
@@ -914,8 +941,160 @@ namespace Kans
         return true;
     }
 
+#ifdef _WIN32
+    std::string EditorLayer::ExportBlock()
+    {
+        if (m_Export.Busy())
+            return "An export is already running";
+        if (!m_AssetImports || m_ProjectFile.empty())
+            return "Open a project";
+        if (m_Play.IsActive() || m_WaitingPlay || m_Scripts.WaitingForPlay())
+            return "Stop Play before exporting";
+        if (m_TestStep)
+            return "Finish or cancel tests before exporting";
+        if (m_Scripts.Building() || m_ProbeBake.Progress)
+            return "Wait for the build to finish";
+        if (m_SceneOpen.IsOpening() || m_OpeningScene)
+            return "Wait for the scene to open";
+        if (!m_Recovery.empty() || m_Question || m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs())
+            return "Finish the open dialog";
+        if (auto error = m_AssetImports->CheckIdle())
+            return error->Message;
+        return {};
+    }
+
+    void EditorLayer::RequestExport()
+    {
+        if (auto reason = ExportBlock(); !reason.empty())
+        {
+            m_SceneFileError = reason;
+            return;
+        }
+        CommitSceneEdits();
+        auto documents = DirtyDocuments();
+        for (auto& document : documents)
+            document.RequireSave = true;
+        ConfirmListed(std::move(documents), "exporting the game", [this, file = m_ProjectFile] {
+            m_Export.Waiting = file;
+            PumpExport();
+        });
+    }
+
+    void EditorLayer::ResolveExportClose(bool accept)
+    {
+        auto close = std::exchange(m_AfterExport, {});
+        auto what  = std::exchange(m_ExportCloseReason, {});
+        if (!accept)
+            return;
+        m_Export.Cancel();
+        // Drain the worker before resuming the normal unsaved-document checks.
+        m_AfterExport = [this, what, close] {
+            if (RequestClose(what, close))
+                close();
+        };
+    }
+
+    void EditorLayer::PumpExport()
+    {
+        if (m_AfterExport && m_ExportCloseReason.empty() && !m_Export.Busy())
+        {
+            std::exchange(m_AfterExport, {})();
+            return;
+        }
+        if (m_Export.Waiting.empty())
+            return;
+        if (m_Export.Waiting != m_ProjectFile || m_Export.Waiting != m_Export.File || !m_AssetImports)
+        {
+            m_Export.Waiting.clear();
+            m_SceneFileError = m_Export.Status = "Project changed before export";
+            return;
+        }
+        const auto snapshot = m_AssetImports->GetSnapshot();
+        if (auto* job = std::get_if<EditorAssetImportSnapshot>(&snapshot);
+            job && job->State == EditorAssetImportState::Building)
+            return;
+        auto file      = std::exchange(m_Export.Waiting, {});
+        m_Export.Block = ExportBlock();
+        if (!m_Export.Block.empty() || !DirtyDocuments().empty())
+        {
+            m_SceneFileError = m_Export.Status =
+                m_Export.Block.empty() ? "Save changes before exporting" : m_Export.Block;
+            return;
+        }
+        m_Export.Start(*m_AssetImports, m_Progress, [this, file] {
+            if (file != m_ProjectFile)
+                throw std::runtime_error("Project changed during export");
+            return ExportEditorState {
+                m_Play.IsActive(), bool(m_TestStep), m_Scripts.Building(), !DirtyDocuments().empty()};
+        });
+        if (!m_Export.Task)
+            m_SceneFileError = m_Export.Status;
+    }
+
+    void EditorLayer::LocateExportIssue(const std::string& message)
+    {
+        if (!m_Export.Result)
+            return;
+        const auto& targets = m_Export.Result->Targets;
+        auto        found   = targets.find(message);
+        if (found == targets.end())
+        {
+            m_Export.Status = "No matching object or asset in this project";
+            return;
+        }
+        const auto& target = found->second;
+        if (m_ActiveScene && target.File == m_ScenePath.lexically_normal() && !target.Entity.empty())
+        {
+            uint64_t    id     = 0;
+            const auto& text   = target.Entity;
+            const auto  parsed = std::from_chars(text.data(), text.data() + text.size(), id);
+            if (parsed.ec == std::errc {} && parsed.ptr == text.data() + text.size())
+                if (auto entity = m_ActiveScene->GetEntityByUUID(UUID(id)))
+                {
+                    m_HierarchyPanel.SetSelected(entity);
+                    m_Panels.Open(PanelID::Hierarchy);
+                    return;
+                }
+        }
+        m_Panels.Open(PanelID::ContentBrowser);
+        m_ContentBrowserPanel.Reveal(target.File);
+    }
+
+    void EditorLayer::DrawExportGame()
+    {
+        if (ImGui::IsWindowAppearing() && !ImGui::IsWindowDocked() &&
+            !ImGui::FindWindowSettingsByID(ImGui::GetCurrentWindow()->ID))
+            ImGui::SetWindowSize({EditorTheme::Px(660), EditorTheme::Px(640)});
+        if (!m_Export.Busy() && m_Export.File != m_ProjectFile)
+            m_Export.Bind(m_ProjectFile);
+        m_Export.RefreshProject();
+        m_Export.Block = ExportBlock();
+        auto action    = m_Export.Draw();
+        if (action == ExportGamePanel::Action::Export)
+            RequestExport();
+        if (action == ExportGamePanel::Action::Locate)
+            LocateExportIssue(m_Export.Issue);
+        if (action == ExportGamePanel::Action::Close)
+            m_Panels.Close(PanelID::ExportGame);
+        if (action == ExportGamePanel::Action::Settings || action == ExportGamePanel::Action::Include)
+        {
+            m_ProjectSettingsPanel.ShowPage(action == ExportGamePanel::Action::Settings ?
+                                                ProjectSettingsPanel::Page::Game :
+                                                ProjectSettingsPanel::Page::Export);
+            m_Panels.Open(PanelID::ProjectSettings);
+        }
+    }
+#endif
+
     void EditorLayer::StartPlay()
     {
+#ifdef _WIN32
+        if (m_Export.Busy())
+        {
+            m_SceneFileError = "Finish or cancel the game export first";
+            return;
+        }
+#endif
         if (m_EditingPrefab && !ShowLevel())
             return;
         if (m_TestStep)
@@ -1148,6 +1327,13 @@ namespace Kans
 
     void EditorLayer::StartSimulate()
     {
+#ifdef _WIN32
+        if (m_Export.Busy())
+        {
+            m_SceneFileError = "Finish or cancel the game export first";
+            return;
+        }
+#endif
         if (m_EditingPrefab && !ShowLevel())
             return;
         if (m_TestStep)
@@ -1467,9 +1653,12 @@ namespace Kans
                 if (DrawItem(entry))
                     OpenEditorPreferences(EditorPreferencesPanel::Page::Play);
                 break;
+#ifdef _WIN32
+            case Item::ExportGame:
+#endif
             case Item::ProjectSettings:
                 if (DrawItem(entry))
-                    m_Panels.Open(entry.Panel); // PanelID::ProjectSettings.
+                    m_Panels.Open(entry.Panel);
                 break;
             case Item::Plugins:
                 if (DrawItem(entry))

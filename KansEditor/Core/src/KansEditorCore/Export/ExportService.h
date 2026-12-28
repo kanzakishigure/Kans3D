@@ -1,6 +1,7 @@
 #pragma once
 #ifdef _WIN32
 #include <atomic>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include "Kans3D/Project/RuntimeFiles.h"
 #include "ExportSettings.h"
@@ -28,21 +29,34 @@ namespace Kans
     };
     struct ExportResult
     {
-        std::string              Phase, Error;
-        nlohmann::json           Summary;
-        bool                     Cancelled = false;
-        std::vector<std::string> Warnings;
+        std::string                         Phase, Error;
+        nlohmann::json                      Summary;
+        bool                                Cancelled = false;
+        std::vector<std::string>            Warnings;
+        std::map<std::string, ExportTarget> Targets;
     };
+    struct ExportTask;
     class ExportService
     {
     public:
         // One instance per job. Live jobs run on the import coordinator owner thread.
         ExportResult Run(const ExportRequest& request, EditorAssetImportService* editor = nullptr);
-        void         Cancel();
+        // The coordinator polls and joins this job. Only progress crosses threads before Poll finishes.
+        static std::shared_ptr<ExportTask> Start(ExportRequest request, EditorAssetImportService& editor);
+        void                               Cancel();
 
     private:
-        std::atomic<bool>         m_Cancelled {false};
+        ExportResult      Execute(const ExportRequest& request, EditorAssetImportService* editor, Project* worker);
+        std::atomic<bool> m_Cancelled {false};
         ScriptBuild::Cancellation m_Build;
+    };
+    struct ExportTask
+    {
+        ExportService  Service;
+        std::mutex     Mutex;
+        ExportProgress Progress;
+        ExportResult   Result;
+        bool           Finished = false;
     };
 } // namespace Kans
 #endif

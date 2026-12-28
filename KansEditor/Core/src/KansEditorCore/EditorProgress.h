@@ -12,7 +12,8 @@ namespace Kans
     enum class EditorProgressCategory
     {
         Import,
-        Scripts
+        Scripts,
+        Export
     };
     enum class EditorProgressState
     {

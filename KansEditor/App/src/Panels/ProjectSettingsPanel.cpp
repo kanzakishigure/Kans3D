@@ -414,7 +414,7 @@ namespace Kans
             m_AlwaysInclude.push_back({kind, value});
             m_ExportPending = m_SavePending = true;
         };
-        ImGui::TextWrapped("Encryption blocks ordinary unpacking tools. The game holds the key, so a determined person can still read the files.");
+        ImGui::TextWrapped("Encryption stops ordinary unpacking. The game contains the key, so a determined person can still read the content.");
         const auto picker = [&](bool assets) {
             const char* popup = assets ? "Assets" : "Paths";
             if (ImGui::Button(assets ? "Add asset" : "Add scene or folder"))

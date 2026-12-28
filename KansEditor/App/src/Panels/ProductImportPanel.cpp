@@ -416,6 +416,11 @@ namespace Kans
             ImGui::TextUnformatted("Project is unavailable.");
             return;
         }
+        if (m_Service->IsExporting())
+        {
+            Hint("Wait for the game export to finish.");
+            return;
+        }
         auto result = m_Service->GetSnapshot();
         if (const auto* error = std::get_if<AssetError>(&result))
         {

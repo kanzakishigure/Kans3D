@@ -28,6 +28,7 @@ namespace Kans
         bool                     HasText           = false;
         bool                     StoredScriptsOnly = false;
         std::vector<std::string> Errors, Warnings, Scenes;
+        std::vector<std::string> ErrorOwners;
     };
     enum class SceneReferenceMode
     {

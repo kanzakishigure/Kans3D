@@ -22,8 +22,10 @@ namespace Kans
     {
     public:
         struct Protection;
+        static std::string ProjectIdentity(const std::filesystem::path& project, const std::string& key);
         using Path       = std::filesystem::path;
         using Checkpoint = std::function<void()>;
+        static Path ValidateFolder(const Path& project, const Path& folder, const Path& player);
         ExportDestination(const Path& project, const Path& folder, const Path& player, Checkpoint poll);
         void                            Publish(const Path& stage, std::vector<std::string>& warnings);
         const Path&                     Folder() const { return m_Output; }
@@ -36,7 +38,9 @@ namespace Kans
         std::string m_Project, m_Build, m_Before, m_Parent;
         Checkpoint  m_Poll;
         std::string Inspect(const Path& folder, Protection* protection = nullptr) const;
-        void        CheckLocation() const;
+        ExportDestination() = default;
+        void Resolve(const Path& project, const Path& folder, const Path& player);
+        void CheckLocation() const;
     };
     void WriteExportFile(const std::filesystem::path& file, const std::string& text, bool replace);
 } // namespace Kans

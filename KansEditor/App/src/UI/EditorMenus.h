@@ -21,6 +21,9 @@ namespace Kans::EditorMenus
         NewProject,
         OpenProject,
         RecentProjects,
+#ifdef _WIN32
+        ExportGame,
+#endif
         Exit,
         // Edit.
         Undo,

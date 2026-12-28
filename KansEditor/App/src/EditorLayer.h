@@ -54,6 +54,7 @@
 #include "Panels/ProductImportPanel.h"
 #include "Panels/ProfilerPanel.h"
 #include "Panels/ProjectSettingsPanel.h"
+#include "Panels/ExportGamePanel.h"
 #include "Panels/PropertiesPanel.h"
 #include "Panels/SceneSettingsPanel.h"
 #include "Panels/RagdollEditorWindow.h"
@@ -91,6 +92,7 @@ namespace Kans
         inline constexpr const char* Timeline       = "Timeline";
         inline constexpr const char* TakeRecorder   = "TakeRecorder";
         inline constexpr const char* Plugins         = "Plugins";
+        inline constexpr const char* ExportGame = "ExportGame";
         inline constexpr const char* ProjectSettings = "ProjectSettings";
         inline constexpr const char* EditorPreferences = "EditorPreferences";
         inline constexpr const char* MaterialParameterCollections = "MaterialParameterCollections";
@@ -780,6 +782,17 @@ namespace Kans
         TimelinePanel       m_TimelinePanel {m_HierarchyPanel};
         PluginsPanel         m_PluginsPanel;
         ProjectSettingsPanel m_ProjectSettingsPanel;
+#ifdef _WIN32
+        ExportGamePanel m_Export;
+        void DrawExportGame();
+        std::string ExportBlock();
+        void RequestExport();
+        void PumpExport();
+        void ResolveExportClose(bool accept);
+        std::function<void()> m_AfterExport;
+        std::string m_ExportCloseReason;
+        void LocateExportIssue(const std::string& message);
+#endif
         PhysicsMaterialPanel m_PhysicsMaterialPanel;
         AudioMixerPanel                  m_AudioMixerPanel;
         AudioProfilerPanel                       m_AudioProfilerPanel;

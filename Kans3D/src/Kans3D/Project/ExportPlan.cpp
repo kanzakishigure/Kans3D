@@ -99,6 +99,16 @@ namespace Kans
                 }
             }
 
+            std::map<std::string, ExportTarget> Origins;
+
+            void Error(const std::string& reason, const std::string& description)
+            {
+                auto message = reason + ": " + description;
+                if (auto it = Origins.find(reason); it != Origins.end())
+                    Plan.Targets.emplace(message, it->second);
+                Plan.Errors.push_back(std::move(message));
+            }
+
             template<class F>
             void Attempt(const std::string& reason, F action)
             {
@@ -108,7 +118,7 @@ namespace Kans
                 }
                 catch (const std::exception& error)
                 {
-                    Plan.Errors.push_back(reason + ": " + error.what());
+                    Error(reason, error.what());
                 }
             }
 
@@ -122,6 +132,12 @@ namespace Kans
                 {
                     Plan.Entries.push_back({"Builtin", id.ToString(), reason, 0, id});
                     return;
+                }
+                if (!Origins.count(reason))
+                {
+                    const auto source = Game.GetSourceAssetDatabase().FindByID(id.GetSourceID());
+                    if (source.Exists)
+                        Origins[reason] = {Game.ResolveSourcePath(source.Path)};
                 }
                 Build.emplace(id.GetSourceID(), reason);
                 Pending.push_back(id);
@@ -180,7 +196,9 @@ namespace Kans
                 const auto summary = VisitSceneReferences(
                     document,
                     [&](const SceneReference& ref) {
-                        Include(ref.ID, reason + " > " + ref.Name + " " + ref.Owner() + " " + ref.Field, ref.Type);
+                        const auto location = reason + " > " + ref.Name + " " + ref.Owner() + " " + ref.Field;
+                        Origins[location] = {Origins.at(reason).File, ref.Owner()};
+                        Include(ref.ID, location, ref.Type);
                     },
                     Mode);
                 Plan.UsesHrtf |= summary.UsesHrtf;
@@ -193,8 +211,15 @@ namespace Kans
                         LinkedScenes.emplace_back(file, reason);
                 }
                 Plan.Warnings.insert(Plan.Warnings.end(), summary.Warnings.begin(), summary.Warnings.end());
-                for (const auto& error : summary.Errors)
-                    Plan.Errors.push_back(reason + " > " + error);
+                for (size_t n = 0; n < summary.Errors.size(); ++n)
+                {
+                    auto message = reason + " > " + summary.Errors[n];
+                    const auto& owner = summary.ErrorOwners[n];
+                    if (auto it = Plan.Targets.find(message); it != Plan.Targets.end() && it->second.Entity != owner)
+                        message += " (" + owner + ")";
+                    Plan.Targets[message] = {Origins.at(reason).File, owner};
+                    Plan.Errors.push_back(std::move(message));
+                }
                 if (Text.empty() && summary.HasText)
                     Text = reason + " > TextComponent";
                 if (summary.StoredScriptsOnly)
@@ -224,6 +249,7 @@ namespace Kans
                             placed = true;
                     if (!placed)
                         continue;
+                    Origins[item.Path] = {item.Input};
                     Attempt(item.Path, [&] {
                         if (!assets)
                         {
@@ -260,7 +286,7 @@ namespace Kans
                                 row.remove("PrefabInstanceComponent");
                                 YAML::Node resolved;
                                 resolved["Entities"].push_back(row);
-                                References(resolved, item.Path);
+                                Visit(resolved, item.Path);
                             }
                             for (Entity child : scene->GetChildren(entity))
                                 self(self, child, prepare);
@@ -304,6 +330,7 @@ namespace Kans
                     return;
                 const auto path   = file.lexically_relative(Root).generic_u8string();
                 const auto reason = from + " > " + path;
+                Origins[reason] = {file};
                 Attempt(reason, [&] {
                     File(file, "Scene", path, from);
                     auto document = Document(file);
@@ -333,6 +360,7 @@ namespace Kans
 
             void Source(const Path& path, const std::string& reason)
             {
+                Origins[reason] = {path};
                 auto found = Sources.find(path);
                 if (found == Sources.end())
                     throw std::runtime_error("Missing source " + path.u8string());
@@ -369,6 +397,7 @@ namespace Kans
                         const auto path = (Root / fs::u8path(row.Value)).lexically_normal();
                         if (!Inside(fs::weakly_canonical(path), fs::canonical(Root)))
                             throw std::runtime_error("Outside the project");
+                        Origins[reason] = {path};
                         if (row.Kind == "Scene")
                             return SceneFile(path, "Always include");
                         if (row.Kind == "Source")
@@ -388,7 +417,11 @@ namespace Kans
                                 Source(file, reason + " > " + file.lexically_relative(Root).generic_u8string());
                         for (const auto& [name, error] : Game.GetScanFailures())
                             if (Inside(Game.GetConfig().AssetDirectory / fs::u8path(name), path))
-                                Plan.Errors.push_back(reason + " > " + name + ": " + error.Message);
+                            {
+                                const auto location = reason + " > " + name;
+                                Origins[location] = {Game.GetConfig().AssetDirectory / fs::u8path(name)};
+                                Error(location, error.Message);
+                            }
                     });
                 }
             }
@@ -437,7 +470,9 @@ namespace Kans
                         const auto source = Sources.at(file);
                         const auto name   = Game.GetSourceAssetDatabase().FindByID(source).Path.ToString();
                         const auto from   = Build.find(source);
-                        References(*Document(file), from == Build.end() ? name : from->second + " > " + name);
+                        const auto reason = from == Build.end() ? name : from->second + " > " + name;
+                        Origins[reason] = {file};
+                        References(*Document(file), reason);
                     }
                 };
                 std::set<SourceAssetID> done;
@@ -454,7 +489,11 @@ namespace Kans
                         if (selected.empty())
                         {
                             Plan.Registry = Game.GetRuntimeAssetRegistry();
-                            CheckInstances();
+                            // Decoding, expanding and destroying scenes can all invoke plugin code.
+                            if (Dispatch && Mode != SceneReferenceMode::Export && Plan.Errors.empty())
+                                Dispatch([&] { CheckInstances(); });
+                            else
+                                CheckInstances();
                             if (LinkedScenes.empty() && std::all_of(Build.begin(), Build.end(), [&](const auto& row) {
                                     return done.count(row.first);
                                 }))
@@ -465,7 +504,7 @@ namespace Kans
                         auto                 results = Game.BuildAssets(selected, options, importers, &report);
                         for (size_t i = 0; i < results.size(); ++i)
                             if (auto error = std::get_if<AssetError>(&results[i]))
-                                Plan.Errors.push_back(Build.at(selected[i]) + ": " + error->Message);
+                                Error(Build.at(selected[i]), error->Message);
                         for (const auto& result : report.Built)
                         {
                             done.insert(result.Source);
@@ -505,7 +544,7 @@ namespace Kans
                     {
                         Attempt(reason, [&] {
                             if (!MeshView(id, reason, options.Target))
-                                Plan.Errors.push_back(reason + ": Missing asset " + id.ToString());
+                                Error(reason, "Missing asset " + id.ToString());
                         });
                         continue;
                     }
@@ -515,6 +554,7 @@ namespace Kans
                     Plan.Entries.push_back({AssetTypeName(type), path, reason, record->Location.ByteSize, id});
                     if (Text.empty() && (type == AssetType::UI || type == AssetType::Font))
                         Text = reason + " > " + path;
+                    Origins[reason + " > " + path] = {Game.ResolveSourcePath(source.Path)};
                     for (auto dependency : record->Metadata.Dependencies)
                         Include(dependency,
                                 reason + " > " + path,
@@ -532,8 +572,9 @@ namespace Kans
                                                                                AssetType::Shader;
                     if (actual == key.second || (key.second == AssetType::Model && actual == AssetType::Prefab))
                         continue;
-                    Plan.Errors.push_back(reason + ": Expected " + AssetTypeName(key.second) + ", found " +
-                                          AssetTypeName(actual) + " " + key.first.ToString());
+                    Error(reason,
+                          std::string("Expected ") + AssetTypeName(key.second) + ", found " + AssetTypeName(actual) +
+                              " " + key.first.ToString());
                 }
             }
         };

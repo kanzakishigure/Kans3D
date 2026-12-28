@@ -192,6 +192,10 @@ namespace Kans
         auto& scene = *m_ActiveScene;
         if (op == "play_start")
         {
+#ifdef _WIN32
+            if (m_Export.Busy())
+                throw std::runtime_error("Finish or cancel the game export first");
+#endif
             if (m_ToolStartRequest != request)
             {
                 if (m_Play.IsActive())
@@ -592,6 +596,10 @@ namespace Kans
                         read = def["access"] == "read";
                 if (op == "open")
                     read = false;
+#ifdef _WIN32
+                if (m_Export.Busy() && (op == "test_run" || op == "script_build"))
+                    throw std::runtime_error("Finish or cancel the game export first");
+#endif
                 if (m_TestStep && !read && !(op == "test_run" && user.Pending == m_TestClient.lock()))
                     throw std::runtime_error("Finish or cancel tests first");
                 if (m_Play.IsActive() && op == "batch")

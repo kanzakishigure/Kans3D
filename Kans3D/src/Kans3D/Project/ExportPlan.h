@@ -16,16 +16,22 @@ namespace Kans
         std::string           Digest;
     };
 
+    struct ExportTarget
+    {
+        std::filesystem::path File;
+        std::string           Entity;
+    };
     struct ExportPlan
     {
-        std::vector<ExportEntry> Entries;
-        std::vector<std::string> Errors, Warnings;
-        Ref<const AssetRegistry> Registry;
-        std::set<AntiAliasing>   InstanceCameraModes;
-        std::map<std::string, std::string> ScriptDigests;
-        int                                ValidatedBackend = -1;
-        bool                               UsesHrtf         = false;
-        uint64_t                 DigestBytesRead = 0; // Content read for input and product integrity checks.
+        std::map<std::string, ExportTarget> Targets;
+        std::vector<ExportEntry>            Entries;
+        std::vector<std::string>            Errors, Warnings;
+        Ref<const AssetRegistry>            Registry;
+        std::set<AntiAliasing>              InstanceCameraModes;
+        std::map<std::string, std::string>  ScriptDigests;
+        int                                 ValidatedBackend = -1;
+        bool                                UsesHrtf         = false;
+        uint64_t                            DigestBytesRead = 0; // Content read for input and product integrity checks.
     };
 
     // Dispatch runs one scene's script and plugin callbacks on the editor thread and waits for them.

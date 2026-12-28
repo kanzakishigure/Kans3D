@@ -26,6 +26,9 @@ namespace Kans::EditorMenus
               {"Project",
                {{Item::NewProject, "New Project...", ICON_FA_PLUS},
                 {Item::OpenProject, "Open Project...", ICON_FA_FOLDER_OPEN},
+#ifdef _WIN32
+                {Item::ExportGame, "Export Game...", ICON_FA_FILE_EXPORT, nullptr, {}, "ExportGame"},
+#endif
                 {Item::RecentProjects, "Recent Projects", ICON_FA_CLOCK_ROTATE_LEFT}}},
               {nullptr, {{Item::Exit, "Exit", ICON_FA_XMARK}}}}},
             {"Edit",

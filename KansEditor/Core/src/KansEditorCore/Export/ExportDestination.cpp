@@ -295,10 +295,26 @@ namespace Kans
         return proof;
     }
 
-    ExportDestination::ExportDestination(const Path& project, const Path& folder, const Path& player, Checkpoint poll) :
-        m_Player(fs::absolute(player)), m_Root(fs::canonical(project.parent_path())),
-        m_Build(SourceAssetID::Generate().ToString()), m_Poll(std::move(poll))
+    std::string ExportDestination::ProjectIdentity(const Path& project, const std::string& key)
     {
+        // Ordinary saves replace the file. Its containing directory survives.
+        return key.empty() ? Digest("folder/" + Identity(fs::canonical(project.parent_path())) + "/" +
+                                    project.filename().u8string()) :
+                             Digest("project/" + key);
+    }
+
+    ExportDestination::Path
+    ExportDestination::ValidateFolder(const Path& project, const Path& folder, const Path& player)
+    {
+        ExportDestination preview;
+        preview.Resolve(project, folder, player);
+        return preview.Folder();
+    }
+
+    void ExportDestination::Resolve(const Path& project, const Path& folder, const Path& player)
+    {
+        m_Player = fs::absolute(player);
+        m_Root   = fs::canonical(project.parent_path());
         if (folder.empty() || folder.has_root_name() != folder.has_root_directory() ||
             folder.native().find(L'\0') != std::wstring::npos)
             throw std::runtime_error("Choose a game folder");
@@ -318,12 +334,15 @@ namespace Kans
         if (!m_Output.has_filename())
             m_Output = m_Output.parent_path();
         CheckLocation();
+    }
+
+    ExportDestination::ExportDestination(const Path& project, const Path& folder, const Path& player, Checkpoint poll) :
+        m_Build(SourceAssetID::Generate().ToString()), m_Poll(std::move(poll))
+    {
+        Resolve(project, folder, player);
         const auto settings = Player::Require(LoadProjectFile(project), project);
-        // Saving replaces the project file. The containing directory survives ordinary saves.
-        m_Project   = settings.ExportKeyId.empty() ?
-                          Digest("folder/" + Identity(m_Root) + "/" + project.filename().u8string()) :
-                          Digest("project/" + settings.ExportKeyId);
-        auto parent = m_Output.parent_path();
+        m_Project           = ProjectIdentity(project, settings.ExportKeyId);
+        auto parent         = m_Output.parent_path();
         if (!fs::exists(parent))
         {
             m_Poll();

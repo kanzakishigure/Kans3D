@@ -105,13 +105,17 @@ namespace Kans
         ValidateSceneGraph(document);
         SceneReferenceSummary summary;
         SceneReference        ref;
+        const auto addError = [&](std::string message) {
+            summary.Errors.push_back(std::move(message));
+            summary.ErrorOwners.push_back(ref.Owner());
+        };
         const auto            emit = [&](const std::string& text, const std::string& location) {
             ref.ID    = AssetID::FromString(text);
             ref.Field = location;
             if (ref.ID.IsValid())
                 visit(ref);
             else if (exporting && !text.empty() && text != AssetID {}.ToString())
-                summary.Errors.push_back(ref.Name + " " + ref.Owner() + " " + location + ": Invalid asset ID " + text);
+                addError(ref.Name + " " + ref.Owner() + " " + location + ": Invalid asset ID " + text);
         };
         const auto field = [&](auto&&            self,
                                const YAML::Node& node,
@@ -174,7 +178,7 @@ namespace Kans
                 if (mode == SceneReferenceMode::ValidatePrefab)
                     throw std::runtime_error(error);
                 if (exporting)
-                    summary.Errors.push_back(error);
+                    addError(error);
                 return;
             }
             script(value, location);
@@ -276,7 +280,7 @@ namespace Kans
                                 else
                                     ++it;
                         if (mode == SceneReferenceMode::NoScripts && !name.empty())
-                            summary.Errors.push_back(ref.Name + " needs " + name +
+                            addError(ref.Name + " needs " + name +
                                                      " but Scripts/GameScripts.csproj is missing");
                         if (published && !name.empty())
                         {
@@ -291,7 +295,7 @@ namespace Kans
                                 "export:" + Json {{"class", name}, {"fields", fields}}.dump());
                             auto rows = Json::parse(result, nullptr, false);
                             if (!rows.is_array())
-                                summary.Errors.push_back(ref.Name + " " + name + ": " +
+                                addError(ref.Name + " " + name + ": " +
                                                          (result.empty() ? "Cannot inspect script fields" : result));
                             else
                                 for (const auto& item : rows)

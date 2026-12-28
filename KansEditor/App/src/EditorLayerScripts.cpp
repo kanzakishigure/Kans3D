@@ -213,6 +213,13 @@ namespace Game
 
     void EditorLayer::BuildScripts()
     {
+#ifdef _WIN32
+        if (m_Export.Busy())
+        {
+            m_SceneFileError = "Finish or cancel the game export first";
+            return;
+        }
+#endif
         if (m_TestStep)
         {
             m_SceneFileError = "Finish or cancel tests before building";
@@ -306,6 +313,10 @@ namespace Game
         if (m_TestStep) return;
         m_Progress.Prune();
         m_ScriptBuildProgress.Poll(m_Progress);
+#ifdef _WIN32
+        if (m_Export.Busy())
+            return;
+#endif
         if (m_Scripts.Tick(m_Play.IsActive(), m_Preferences.Get().AutoBuildScripts))
             StartPlay();
         m_Panels.ScriptStatus = m_ScriptStatus = m_Scripts.Status();
@@ -411,6 +422,13 @@ namespace Game
             ImGui::TextDisabled("Build scripts to list tests");
             return;
         }
+#ifdef _WIN32
+        if (m_Export.Busy())
+        {
+            ImGui::TextDisabled("Finish or cancel the game export first");
+            return;
+        }
+#endif
         if (!m_ActiveScene || m_Play.IsActive() || m_Scripts.Building())
         {
             ImGui::TextDisabled("Stop Play and finish building to run tests");

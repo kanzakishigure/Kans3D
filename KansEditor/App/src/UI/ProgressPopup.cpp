@@ -29,11 +29,15 @@ namespace Kans
         }
         const char* CategoryIcon(EditorProgressCategory category)
         {
+            if (category == EditorProgressCategory::Export)
+                return ICON_FA_FILE_EXPORT;
             return category == EditorProgressCategory::Scripts ? ICON_FA_CODE : ICON_FA_FILE_IMPORT;
         }
         ImVec4 CategoryColor(EditorProgressCategory category)
         {
             const auto& p = EditorTheme::Colors();
+            if (category == EditorProgressCategory::Export)
+                return p.Text;
             return category == EditorProgressCategory::Scripts ? p.TypeScript : p.Accent;
         }
 

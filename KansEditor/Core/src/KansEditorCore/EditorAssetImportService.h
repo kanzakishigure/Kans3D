@@ -152,6 +152,8 @@ namespace Kans
         Ref<const AssetRegistry> GetRuntimeAssetRegistry() const { return m_Project->GetRuntimeAssetRegistry(); }
         [[nodiscard]] std::variant<std::vector<AssetError>, AssetError> GetProjectWarnings() const;
 
+        bool IsExporting() const { return m_Exporting; }
+        std::optional<AssetError> CheckIdle() const;
         void StartExportPlan(const std::filesystem::path& file, std::shared_ptr<nlohmann::json> reply);
         nlohmann::json                                      ExportPlanReport(const std::filesystem::path& projectFile);
         PluginHost&                                         GetPluginHost() { return m_Project->GetPluginHost(); }
@@ -169,13 +171,14 @@ namespace Kans
         bool m_Exporting = false;
         explicit EditorAssetImportService(Scope<Project> project);
         std::optional<AssetError> CheckOwner() const;
-        std::optional<AssetError> CheckIdle() const;
+        struct Job;
         std::variant<std::monostate, AssetError> StartJob(SourceAssetID                   source,
                                                           AssetBuildOptions               options,
                                                           std::shared_ptr<nlohmann::json> request    = {},
                                                           std::shared_ptr<nlohmann::json> reply      = {},
                                                           std::filesystem::path           exportFile = {},
-                                                          std::shared_ptr<PictureBatch>   pictures   = {});
+                                                          std::shared_ptr<PictureBatch>   pictures   = {},
+                                                          Ref<Job>                        job        = {});
         struct Extraction
         {
             std::map<std::string, std::string> Overrides;
@@ -191,6 +194,15 @@ namespace Kans
         struct Job
         {
             std::atomic<bool> Cancel {false};
+            std::function<void(Project&, const std::function<void(std::function<void()>)>&)> Export;
+            std::function<void()> CancelExport;
+            std::function<void(const AssetError*)> FinishExport;
+            void Stop()
+            {
+                Cancel.store(true);
+                if (CancelExport)
+                    CancelExport();
+            }
             std::mutex                      Mutex;
             AssetSourceProgress             Progress;
             std::optional<PublicationPhase> Phase;

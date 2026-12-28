@@ -912,7 +912,7 @@ namespace Kans
     EditorAssetImportService::~EditorAssetImportService()
     {
         if (m_Job)
-            m_Job->Cancel.store(true);
+            m_Job->Stop();
         if (m_Future.valid())
             m_Future.wait();
     }
@@ -1104,9 +1104,11 @@ namespace Kans
                                                                                 std::shared_ptr<Json> request,
                                                                                 std::shared_ptr<Json> reply,
                                                                                 std::filesystem::path exportFile,
-                                                                                std::shared_ptr<PictureBatch> pictures)
+                                                                                std::shared_ptr<PictureBatch> pictures,
+                                                                                Ref<Job> job)
     {
-        auto job         = CreateRef<Job>();
+        if (!job)
+            job = CreateRef<Job>();
         job->Reply       = std::move(reply);
         job->Pictures    = pictures;
         auto observer    = std::move(options.Progress);
@@ -1139,11 +1141,19 @@ namespace Kans
         options.CancelRequested = [job, cancelObserver = std::move(cancelObserver)] {
             return job->Cancel.load() || (cancelObserver && cancelObserver());
         };
-        m_Snapshot        = {};
-        m_Snapshot.Session = m_NextSession++;
-        m_Snapshot.State  = EditorAssetImportState::Building;
-        m_Snapshot.Source = source;
-        m_Snapshot.Target = options.Target;
+        if (job->Export)
+        {
+            // Preserve the last import, including the progress held by its completed job.
+            m_Snapshot = std::get<EditorAssetImportSnapshot>(GetSnapshot());
+        }
+        else
+        {
+            m_Snapshot         = {};
+            m_Snapshot.Session = m_NextSession++;
+            m_Snapshot.State   = EditorAssetImportState::Building;
+            m_Snapshot.Source  = source;
+            m_Snapshot.Target  = options.Target;
+        }
         if (source.IsValid())
         {
             m_Snapshot.SourcePath = m_Project->GetSourceAssetDatabase().FindByID(source).Path.ToString();
@@ -1195,36 +1205,41 @@ namespace Kans
                         }
                         return Project::BuildOutcome(std::move(summary));
                     }
+                    auto dispatch = [job](std::function<void()> inspect) {
+                        // Script fields and plugin deserialization access editor-owned state.
+                        std::packaged_task<void()> task(std::move(inspect));
+                        auto                       done = task.get_future();
+                        {
+                            std::lock_guard lock(job->Mutex);
+                            if (job->Cancel.load())
+                                throw std::runtime_error("Export plan cancelled");
+                            job->Inspect = std::move(task);
+                        }
+                        job->InspectionReady.notify_one();
+                        while (done.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
+                        {
+                            if (job->Cancel.load())
+                            {
+                                std::lock_guard lock(job->Mutex);
+                                // If Poll already took the callback, its captures must stay alive until it
+                                // returns.
+                                if (job->Inspect.valid())
+                                {
+                                    job->Inspect = {};
+                                    throw std::runtime_error("Export plan cancelled");
+                                }
+                            }
+                        }
+                        done.get();
+                    };
+                    if (job->Export)
+                    {
+                        job->Export(*project, dispatch);
+                        return Project::BuildOutcome(AssetBuildGraphResult {});
+                    }
                     if (!exportFile.empty())
                     {
-                        auto plan =
-                            MakeExportReport(*project, exportFile, options, [job](std::function<void()> inspect) {
-                                // Script fields and plugin deserialization access editor-owned state.
-                                std::packaged_task<void()> task(std::move(inspect));
-                                auto                       done = task.get_future();
-                                {
-                                    std::lock_guard lock(job->Mutex);
-                                    if (job->Cancel.load())
-                                        throw std::runtime_error("Export plan cancelled");
-                                    job->Inspect = std::move(task);
-                                }
-                                job->InspectionReady.notify_one();
-                                while (done.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
-                                {
-                                    if (job->Cancel.load())
-                                    {
-                                        std::lock_guard lock(job->Mutex);
-                                        // If Poll already took the callback, its captures must stay alive until it
-                                        // returns.
-                                        if (job->Inspect.valid())
-                                        {
-                                            job->Inspect = {};
-                                            throw std::runtime_error("Export plan cancelled");
-                                        }
-                                    }
-                                }
-                                done.get();
-                            });
+                        auto plan = MakeExportReport(*project, exportFile, options, dispatch);
                         if (job->Cancel.load())
                             return Project::BuildOutcome(
                                 AssetError {AssetErrorCode::Cancelled, "Export plan cancelled"});
@@ -1309,6 +1324,15 @@ namespace Kans
         if (m_Future.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
             return false;
         auto result = m_Future.get();
+        if (m_Job->Export)
+        {
+            // Publish the registry, but never treat a game export as an import editing the scene.
+            m_RegistryChange = m_Project->GetRuntimeAssetRegistry();
+            m_Job->FinishExport(std::get_if<AssetError>(&result));
+            m_Job.reset();
+            m_Exporting = false;
+            return false;
+        }
         const bool pictureBatch = bool(m_Job->Pictures);
         if (pictureBatch)
         {
@@ -1404,7 +1428,7 @@ namespace Kans
         if (auto error = CheckOwner())
             return *error;
         if (m_Future.valid())
-            m_Job->Cancel.store(true);
+            m_Job->Stop();
         return std::monostate {};
     }
 
@@ -1415,7 +1439,7 @@ namespace Kans
         if (m_Closed)
             return std::monostate {};
         if (m_Job)
-            m_Job->Cancel.store(true);
+            m_Job->Stop();
         if (m_Future.valid())
         {
             m_Future.wait();
@@ -1429,6 +1453,12 @@ namespace Kans
     {
         if (std::this_thread::get_id() != m_Owner)
             return AssetError {AssetErrorCode::InvalidArgument, "Import snapshot requires its owner thread"};
+        if (m_Job && m_Job->Export)
+        {
+            EditorAssetImportSnapshot busy;
+            busy.State = EditorAssetImportState::Building;
+            return busy;
+        }
         auto snapshot = m_Snapshot;
         if (m_Job)
         {

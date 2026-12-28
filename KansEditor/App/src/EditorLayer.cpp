@@ -96,6 +96,19 @@ namespace Kans
             Record(AssetError {AssetErrorCode::InvalidArgument, "Skipped " + what + ". A dialog is open."});
             return false;
         }
+#ifdef _WIN32
+        if (m_AfterExport)
+        {
+            Record(AssetError {AssetErrorCode::InvalidArgument, "Skipped " + what + ". A close request is pending."});
+            return false;
+        }
+        if (m_Export.Busy())
+        {
+            m_ExportCloseReason = what;
+            m_AfterExport = close ? std::move(close) : [] { Application::Get().Close(); };
+            return false;
+        }
+#endif
         if (m_EditingPrefab)
             CommitSceneEdits();
         if (m_Prefabs.HasUnsavedChanges())
@@ -350,6 +363,16 @@ namespace Kans
         SwitchSceneTab({});
         m_Tools.reset();
         m_TestStep = {};
+#ifdef _WIN32
+        if (m_Export.Task)
+        {
+            m_Export.Cancel();
+            if (auto stopped = m_AssetImports->Shutdown(); std::holds_alternative<AssetError>(stopped))
+                CORE_ERROR("Export shutdown: {}", std::get<AssetError>(stopped).Message);
+            m_Export.Poll(m_Progress, m_ProjectFile);
+        }
+        m_Export = {};
+#endif
         m_Scripts.Close();
         CancelSceneOpen();
         Application::Get().SetCloseRequestHandler({});
@@ -515,6 +538,9 @@ namespace Kans
         // The startup splash runs the startup stages (OnImGuiRender); nothing else runs until then.
         if (!m_Startup.Finished())
             return;
+#ifdef _WIN32
+        m_Export.Poll(m_Progress, m_ProjectFile);
+#endif
         PumpSceneOpen();
         auto importStart = EditorLink::Clock::now();
         if (m_AssetImports)
@@ -569,6 +595,9 @@ namespace Kans
         PlaceNextDrop();
         Record(m_Controllers.StartNextBuild());
         StartNextAutoImport();
+#ifdef _WIN32
+        PumpExport();
+#endif
         PumpWaitingPlay();
         m_ImportMs = std::chrono::duration<double, std::milli>(EditorLink::Clock::now() - importStart).count();
 
