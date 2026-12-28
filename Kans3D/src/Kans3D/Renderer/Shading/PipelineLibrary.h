@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <optional>
+#include <set>
 #include "Kans3D/RHI/RHI.h"
 #include "ShaderLibrary.h"
 
@@ -25,6 +26,7 @@ namespace Kans
         ShaderProgramCode                                GraphicsProgram(const ShaderLibrary& shaders) const;
         std::vector<RenderHardware::BindGroupLayoutDesc> Layouts;
         uint32_t                                         PushBytes = 0;
+        bool                                             SingleSampleView = false;
         bool                                             Fsr = false, ExtendedStorage = false;
         bool                                             Bindless = false, RayQuery = false, InvocationReorder = false;
         // Only value fields are encoded. Do not attach live resources.
@@ -38,6 +40,13 @@ namespace Kans
         uint32_t                 Recursion = 1, PayloadBytes = 0, AttributeBytes = 8;
     };
 
+    class ScenePipelineJobs
+    {
+    public:
+        std::map<std::string, std::vector<std::shared_future<void>>> Scenes;
+        bool                                                         Ready(const std::string& path) const;
+    };
+
     class PipelineLibrary
     {
     public:
@@ -47,10 +56,19 @@ namespace Kans
         static PipelineLibrary         Decode(const std::vector<std::byte>& bytes, const ShaderLibrary& shaders);
         std::vector<std::future<void>> Prepare(RenderHardware::Device&                  device,
                                                std::shared_ptr<const ShaderLibrary>     shaders,
-                                               std::shared_ptr<const std::atomic<bool>> cancelled = {}) const;
+                                               std::shared_ptr<const std::atomic<bool>> cancelled = {},
+                                               std::vector<std::string>*                keys      = nullptr) const;
+        void                           Prioritize(const PipelineLibrary& startup);
+        void                           RecordScene(const std::string& path, const PipelineLibrary& scene);
+        ScenePipelineJobs              PrepareScenes(RenderHardware::Device&                  device,
+                                                     std::shared_ptr<const ShaderLibrary>     shaders,
+                                                     std::shared_ptr<const std::atomic<bool>> cancelled) const;
+        PipelineLibrary                TakeLater();
         const auto&            Records() const { return m_Records; }
 
     private:
         std::map<std::string, PipelineRecipe> m_Records;
+        std::set<std::string>                        m_Later;
+        std::map<std::string, std::set<std::string>> m_Scenes;
     };
 } // namespace Kans

@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <set>
 #include "PipelineLibrary.h"
 
 namespace Kans
@@ -17,6 +18,7 @@ namespace Kans
         explicit ShaderCook(const ShaderLibrary* previous = nullptr) : m_Previous(previous) {}
         ShaderLibrary            Library;
         PipelineLibrary          Pipelines;
+        std::set<std::pair<float, float>> ShadowBiases;
         size_t                   Reused = 0;
         std::function<void()>    Checkpoint;
         std::vector<std::string> Warnings;
@@ -33,17 +35,19 @@ namespace Kans
                       bool               skin      = false,
                       bool               particles = false,
                       bool               bindless  = false);
-        void Compute(const std::string&                        name,
-                     const std::string&                        source,
-                     const std::map<std::string, std::string>& includes = {},
-                     bool                                      fsr      = false);
+        void                  Compute(const std::string&                        name,
+                                      const std::string&                        source,
+                                      const std::map<std::string, std::string>& includes = {},
+                                      bool                                      fsr      = false);
         void Ray(ShaderProductStage stage, const std::string& source, const std::string& name);
 
     private:
         void     ParticleKernels(const Vfx::CompiledEmitter& emitter);
         uint32_t Samples      = 1;
+        bool     Post         = false;
         bool     Probes       = false;
-        bool     StandardSprites = false;
+        bool     SingleSample = false, TraceShadows = false, TraceAO = false, TraceReflections = false;
+        bool     TraceGI = false, CaptureProbes = false, Video = false, VfxSystem = false;
         bool     ParticleMesh = false, ParticleSprite = false, ParticleRibbon = false;
         bool     GameOnly = false, Mesh = false, Effects = false, Skin = false, Instances = false;
         bool     Fog = false, Temporal = false, Canvas = false;

@@ -318,13 +318,13 @@ namespace Kans
                 }
                 if (&family == &OpaqueShadow)
                 {
-                    const ShadowSettings settings;
-                    for (bool point : {false, true})
-                        for (bool twoSides : {false, true})
-                        {
-                            ConfigureOpaqueShadow(desc, point, twoSides, settings.ConstantBias, settings.SlopeBias);
-                            cook.Pipelines.Add(recipe, cook.Library);
-                        }
+                    for (const auto& bias : cook.ShadowBiases)
+                        for (bool point : {false, true})
+                            for (bool twoSides : {false, true})
+                            {
+                                ConfigureOpaqueShadow(desc, point, twoSides, bias.first, bias.second);
+                                cook.Pipelines.Add(recipe, cook.Library);
+                            }
                     return;
                 }
                 desc.Rasterizer.Front   = FrontFace::CounterClockwise;
@@ -679,6 +679,7 @@ namespace Kans
                                         pipeline.Fragment   = fragment;
                                         if (fog)
                                             pipeline.Layouts.push_back(FogLayoutDescription());
+                                        pipeline.SingleSampleView = count == 1 && !particle;
                                         pipeline.Graphics.Samples = count;
                                         pipeline.Graphics.AlphaToCoverage =
                                             count > 1 && (render.AlphaMode == MaterialAlphaMode::Mask ||
@@ -740,6 +741,8 @@ namespace Kans
 
     void ShaderCook::Material(ShaderData shader, bool standard, bool smoke)
     {
+        const ShadowSettings defaults;
+        ShadowBiases.emplace(defaults.ConstantBias, defaults.SlopeBias);
         if (!shader.RaySurfaceSource.empty() && !standard)
             Hits(std::make_shared<const ShaderData>(shader));
         MakeSurfacePositionInvariant(shader);
@@ -816,11 +819,17 @@ namespace Kans
                         data.ColorFormats.clear();
                         if (shadow)
                         {
-                            const ShadowSettings settings;
                             data.ShadowDepth  = true;
                             data.DepthFront   = second ? FrontFace::Clockwise : FrontFace::CounterClockwise;
-                            data.ConstantBias = settings.ConstantBias;
-                            data.SlopeBias    = settings.SlopeBias;
+                            for (const auto& bias : ShadowBiases)
+                            {
+                                data.ConstantBias = bias.first;
+                                data.SlopeBias    = bias.second;
+                                auto pipeline     = shape;
+                                ConfigureMaterialPipeline(pipeline.Graphics, data, pass);
+                                Pipelines.Add(std::move(pipeline), Library);
+                            }
+                            continue;
                         }
                         else
                         {
@@ -834,10 +843,9 @@ namespace Kans
                         Pipelines.Add(std::move(pipeline), Library);
                     }
         };
-        if (standard && (!GameOnly || Skin || StandardSprites ||
-                         std::any_of(States.begin(), States.end(), [](const MaterialRenderState& state) {
-                             return state.AlphaMode != MaterialAlphaMode::Opaque;
-                         })))
+        // The material depth path also draws opaque meshes when the fast shadow path
+        // cannot batch them. Include both windings for local and directional lights.
+        if (standard)
         {
             const auto source = Shaders::ShadowDepth();
             auto       recipe = GraphicsRecipe(*this, original, true);
@@ -1032,7 +1040,10 @@ namespace Kans
         if (!plan.Errors.empty() || !plan.Registry)
             throw std::invalid_argument(plan.Errors.empty() ? "Missing export registry" : plan.Errors.front());
         GameOnly           = true;
+        bool scripts       = !plan.ScriptDigests.empty();
+        bool aoEnabled     = false;
         auto includeCamera = [&](AntiAliasing mode) {
+            SingleSample |= AntiAliasingSamples(mode) == 1;
             Samples |= AntiAliasingSamples(mode);
             Temporal |= mode == AntiAliasing::TAA;
         };
@@ -1059,12 +1070,26 @@ namespace Kans
                 }
             });
             const auto environment = scene["Environment"];
-            if (environment && environment["GlobalIllumination"])
-                Probes |= environment["GlobalIllumination"]["Method"].as<std::string>("RayTraced") == "RayTraced";
+            if (!prefab)
+            {
+                const auto method = [&](const char* section, const char* fallback) {
+                    const YAML::Node settings = environment ? environment[section] : YAML::Node {};
+                    return settings && settings.IsMap() ? settings["Method"].as<std::string>(fallback) :
+                                                          std::string(fallback);
+                };
+                TraceGI |= method("GlobalIllumination", "RayTraced") == "RayTraced";
+                TraceReflections |= method("Reflections", "RayTraced") == "RayTraced";
+                TraceAO |= method("AmbientOcclusion", "ScreenSpace") == "RayTraced";
+                if (environment && environment["AmbientOcclusion"])
+                    aoEnabled |= environment["AmbientOcclusion"]["Enabled"].as<bool>(false);
+            }
             if (environment && environment["Fog"])
                 Fog |= environment["Fog"]["Enabled"].as<bool>(false);
             for (const YAML::Node entity : scene["Entities"])
             {
+                if (const YAML::Node mesh = entity["MeshComponent"])
+                    if (const YAML::Node deformation = mesh["Deformation"])
+                        Post |= bool(deformation["Stack"]);
                 if (entity["MeshComponent"] || entity["EditableMeshComponent"] || entity["ModelComponent"])
                 {
                     Instances |= Mesh || prefab;
@@ -1072,9 +1097,24 @@ namespace Kans
                 }
                 Probes |= bool(entity["ParticleSystemComponent"]) || bool(entity["IrradianceVolumeComponent"]);
                 Canvas |= bool(entity["UIScreenComponent"]);
+                CaptureProbes |= bool(entity["ReflectionProbeComponent"]);
+                scripts |= bool(entity["ScriptComponent"]); // Project-folder play has no published assemblies.
+                for (const char* component :
+                     {"DirLightComponent", "PointLightComponent", "SpotLightComponent", "AreaLightComponent"})
+                    if (const YAML::Node light = entity[component])
+                        if (const YAML::Node shadows = light["Shadows"])
+                        {
+                            TraceShadows |= shadows["Enabled"].as<bool>(false) &&
+                                            shadows["Method"].as<std::string>("ShadowMap") == "RayTraced";
+                            ShadowSettings settings;
+                            settings.ConstantBias = shadows["ConstantBias"].as<float>(settings.ConstantBias);
+                            settings.SlopeBias    = shadows["SlopeBias"].as<float>(settings.SlopeBias);
+                            settings              = settings.Validated();
+                            ShadowBiases.emplace(settings.ConstantBias, settings.SlopeBias);
+                        }
 
                 if (const auto camera = entity["CameraComponent"])
-                    includeCamera(AntiAliasing(camera["AntiAliasing"].as<unsigned>(unsigned(AntiAliasing::TAA))));
+                    includeCamera(AntiAliasing(camera["AntiAliasing"].as<unsigned>(unsigned(AntiAliasing::None))));
             }
         };
         for (const auto& entry : plan.Entries)
@@ -1086,6 +1126,17 @@ namespace Kans
                     throw std::runtime_error(entry.Path + ": " + error->Message);
                 const YAML::Node scene = *std::get<0>(result);
                 inspect(scene, false);
+                if (auto it = plan.Instances.find(entry.Input); it != plan.Instances.end())
+                {
+                    const auto& requirements = it->second;
+                    for (auto mode : requirements.Cameras)
+                        includeCamera(mode);
+                    CaptureProbes |= requirements.Probes;
+                    Post |= requirements.Post;
+                    scripts |= requirements.Scripts;
+                    TraceShadows |= requirements.RayShadows;
+                    ShadowBiases.insert(requirements.Biases.begin(), requirements.Biases.end());
+                }
             }
             if (!entry.ID.IsValid() || IsBuiltinAsset(entry.ID))
                 continue;
@@ -1117,11 +1168,19 @@ namespace Kans
                         throw std::runtime_error(entry.Path + ": " + error->Message);
                     PostProcessSettings post;
                     EnvironmentSettings environment;
+                    environment.GlobalIllumination.Method = GlobalIlluminationMethod::None;
+                    environment.Reflections.Method        = ReflectionMethod::None;
                     std::get<Ref<VolumeProfileAsset>>(loaded)->GetData().Blend(post, environment, 1.f);
                     Fog |= environment.Fog.Enabled;
+                    TraceGI |= environment.GlobalIllumination.Method == GlobalIlluminationMethod::RayTraced;
+                    TraceReflections |= environment.Reflections.Method == ReflectionMethod::RayTraced;
+                    aoEnabled |= environment.AmbientOcclusion.Enabled;
+                    TraceAO |= environment.AmbientOcclusion.Method == AmbientOcclusionMethod::RayTraced;
                 }
             }
             Canvas |= type == AssetType::UI;
+            Video |= type == AssetType::VideoClip;
+            VfxSystem |= type == AssetType::VfxSystem;
             if (type == AssetType::Prefab)
             {
                 auto bytes = provider.Read(*record);
@@ -1172,20 +1231,26 @@ namespace Kans
         {
             if (auto builtin = GetSpriteMaterialAsset(id))
             {
-                StandardSprites = true;
                 includeState(StandardShaderID(), builtin->GetData().Render);
             }
             else if (auto it = materials.find(id); it != materials.end())
             {
                 const auto& [shader, state] = it->second;
-                StandardSprites |= IsStandardShader(shader);
                 if (state.AlphaMode == MaterialAlphaMode::Opaque || state.AlphaMode == MaterialAlphaMode::Mask ||
                     state.AlphaMode == MaterialAlphaMode::Blend)
                     includeState(shader, SpriteRenderState(state));
             }
         }
-        Pipelines.RequestedSamples = Samples;
+        TraceAO &= aoEnabled;
+        if (scripts)
+        {
+            TraceShadows = CaptureProbes = true;
+            includeCamera(AntiAliasing::None);
+        }
+        // Reflection captures render a single-sample scene even with an MSAA camera.
+        Pipelines.RequestedSamples = SingleSample || CaptureProbes || Samples == 1 ? Samples : Samples & ~1u;
         Effects                    = ParticleMesh || ParticleSprite || ParticleRibbon;
+        Probes |= Fog || VfxSystem;
         Builtins();
         Products(plan, provider);
         for (const auto& item : m_RayLayouts)
@@ -1197,10 +1262,43 @@ namespace Kans
             direct.Libraries.clear();
             Pipelines.Add(std::move(direct), Library);
         }
+
+        // Retain shared products and resolved prefab requirements. A second pass reuses
+        // the compiled programs and isolates variants introduced by later scenes.
+        const auto start = std::find_if(plan.Entries.begin(), plan.Entries.end(), [](const ExportEntry& entry) {
+            return entry.Kind == "Scene" && entry.Reason == "Start scene";
+        });
+        if (start != plan.Entries.end() &&
+            std::count_if(plan.Entries.begin(), plan.Entries.end(), [](const ExportEntry& entry) {
+                return entry.Kind == "Scene";
+            }) > 1)
+        {
+            auto prepare = [&](const ExportEntry& level) {
+                auto scene = plan;
+                scene.Entries.erase(std::remove_if(scene.Entries.begin(),
+                                                   scene.Entries.end(),
+                                                   [&](const ExportEntry& entry) {
+                                                       return entry.Kind == "Scene" && entry.Path != level.Path;
+                                                   }),
+                                    scene.Entries.end());
+                ShaderCook batch(&Library);
+                batch.Cancel = Cancel;
+                batch.Game(scene, provider);
+                return std::move(batch.Pipelines);
+            };
+            auto startup = prepare(*start);
+            Pipelines.Prioritize(startup);
+            Pipelines.RecordScene(start->Path, startup);
+            for (const auto& level : plan.Entries)
+                if (level.Kind == "Scene" && level.Path != start->Path)
+                    Pipelines.RecordScene(level.Path, prepare(level));
+        }
     }
 
     void ShaderCook::Builtins()
     {
+        const ShadowSettings defaults;
+        ShadowBiases.emplace(defaults.ConstantBias, defaults.SlopeBias);
         if (GetShaderLibrary())
             throw std::logic_error("Shader export requires project mode");
         const Shaders::Family* families[] = {
@@ -1213,7 +1311,15 @@ namespace Kans
             {
                 if (GameOnly &&
                     ((family == &Shaders::Object && (!Mesh || ((i & 4) && !Skin) || ((i & 2) && !Instances))) ||
-                     (family == &Shaders::OpaqueShadow && !Mesh) || (family == &Shaders::UI && !Canvas)))
+                     (family == &Shaders::Fsr && !Temporal) || (family == &Shaders::UIBlur && !Canvas) ||
+                     (family == &Shaders::VfxAuxiliary && !VfxSystem) || (family == &Shaders::Video && !Video) ||
+                     (family == &Shaders::RayAO && !TraceAO) || (family == &Shaders::ShadowFilters && !TraceShadows) ||
+                     (family == &Shaders::ProbeUpdates && !TraceGI) ||
+                     ((family == &Shaders::ProbeCapture || family == &Shaders::ProbeFilter) && !CaptureProbes) ||
+                     (family == &Shaders::SkinDeformation && !Skin) ||
+                     (family == &Shaders::PostDeformation && !Skin && !Post) ||
+                     (family == &Shaders::PathDistribution) || (family == &Shaders::OpaqueShadow && !Mesh) ||
+                     (family == &Shaders::UI && !Canvas)))
                     continue;
                 if (family == &Shaders::Beam && i < 2)
                 {
@@ -1243,7 +1349,13 @@ namespace Kans
         std::map<RayLayoutKey, PipelineRecipe> portable;
         if (!GameOnly || Mesh || Probes)
             VisitRayPrograms([&](const RaySources& row) {
-                if (GameOnly && !Mesh && (row.Kind != RayTracingScene::TraceKind::Probe || row.Textures))
+                using Kind = RayTracingScene::TraceKind;
+                // Path tracing is an editor view. The game uses the forward renderer.
+                if (GameOnly &&
+                    (row.Kind == Kind::Path || (row.Kind == Kind::Shadow && !TraceShadows) ||
+                     (row.Kind == Kind::Reflection && !TraceReflections) || (row.Kind == Kind::AO && !TraceAO) ||
+                     (row.Kind == Kind::Probe && (!TraceGI || (row.Flags & 1))) ||
+                     (!Mesh && (row.Kind != Kind::Probe || row.Textures))))
                     return;
                 RayLayoutKey   group {uint32_t(row.Kind), row.Textures};
                 PipelineRecipe recipe;
@@ -1256,6 +1368,7 @@ namespace Kans
                         if (!row.Reorder)
                             portable[group] = RayLayout(*Library.Find(key), row.Textures);
                         recipe                   = portable.at(group);
+                        recipe.SingleSampleView  = row.Kind == Kind::Reflection;
                         recipe.Program           = key;
                         recipe.PayloadBytes      = RayPayloadSize(row.Kind);
                         recipe.InvocationReorder = row.Reorder;
@@ -1269,8 +1382,11 @@ namespace Kans
             });
         if (!GameOnly || Mesh || Probes)
             Hits({});
-        Compute("CompactAlive", ComputeShaders::CompactAlive);
-        Compute("CompactAliveFinalize", ComputeShaders::CompactAliveFinalize);
+        if (!GameOnly || VfxSystem)
+        {
+            Compute("CompactAlive", ComputeShaders::CompactAlive);
+            Compute("CompactAliveFinalize", ComputeShaders::CompactAliveFinalize);
+        }
         for (auto op : {ShaderOperation::Standard, ShaderOperation::Smoke})
             for (auto choice : StandardVariants)
             {

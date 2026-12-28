@@ -584,6 +584,10 @@ void RayTracingScene::Prewarm(RH::Device& device, const std::vector<MaterialHit>
                                              [](auto& entry) { return entry.expired(); }), LoadedMaterials.end());
         LoadedMaterials.push_back(warm);
     }
+    // Cooked hit groups are already part of the prepared trace. Editor prewarming
+    // also asks for debug views which are deliberately absent from games.
+    if (GetShaderLibrary())
+        return;
     // Map nodes are stable. Each job writes its own node and publication is
     // gated on the atomic count, including when the disk cache is disabled.
     for (const auto& row : materials)

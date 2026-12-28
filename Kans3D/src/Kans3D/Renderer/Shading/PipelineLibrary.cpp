@@ -3,7 +3,11 @@
 #include <cmath>
 #include <cstring>
 #include <set>
+#if __has_include(<spirv/unified1/spirv.hpp>)
 #include <spirv/unified1/spirv.hpp>
+#else
+#include <spirv-headers/spirv.hpp>
+#endif
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/RHI/RayTracing.h"
 #include "../Passes/AntiAliasing.h"
@@ -96,7 +100,7 @@ namespace Kans
         };
 
         template<class Archive>
-        void Fields(Archive& archive, PipelineRecipe& record)
+        void Fields(Archive& archive, PipelineRecipe& record, bool legacy = false)
         {
             auto bounded = [&](auto& value, auto last) {
                 uint32_t number = uint32_t(value);
@@ -115,6 +119,8 @@ namespace Kans
             archive.Field(record.Program);
             archive.Field(record.PushBytes, 128);
             Check(record.PushBytes % 4 == 0, "Unaligned push constants");
+            if (!legacy)
+                flag(record.SingleSampleView);
             flag(record.Fsr);
             flag(record.ExtendedStorage);
             flag(record.Bindless);
@@ -343,6 +349,7 @@ namespace Kans
                           found->second.PayloadBytes == recipe.PayloadBytes &&
                           found->second.AttributeBytes == recipe.AttributeBytes &&
                           found->second.PushBytes == recipe.PushBytes && found->second.Bindless == recipe.Bindless &&
+                          found->second.SingleSampleView == recipe.SingleSampleView &&
                           found->second.RayQuery == recipe.RayQuery &&
                           found->second.InvocationReorder == recipe.InvocationReorder,
                       "Incompatible ray library");
@@ -358,9 +365,10 @@ namespace Kans
 
     std::vector<std::future<void>> PipelineLibrary::Prepare(Device&                                  device,
                                                             std::shared_ptr<const ShaderLibrary>     shaders,
-                                                            std::shared_ptr<const std::atomic<bool>> cancelled) const
+                                                            std::shared_ptr<const std::atomic<bool>> cancelled,
+                                                            std::vector<std::string>*                keys) const
     {
-        uint32_t selected = 1;
+        uint32_t selected = RequestedSamples & 1u;
         if (RequestedSamples > 1 && device.SupportsSampleRateShading())
         {
             TextureDesc color;
@@ -378,6 +386,8 @@ namespace Kans
                 if (RequestedSamples & AntiAliasingSamples(mode))
                     selected |= AntiAliasingSamples(EffectiveAntiAliasing(mode, supported));
         }
+        if (!selected)
+            selected = 1; // No multisample shading on this device.
         const bool  fsr = Fsr3Upscaler::Supported(device);
         TextureDesc storage;
         storage.PixelFormat                     = Format::R8Unorm;
@@ -388,13 +398,23 @@ namespace Kans
         std::vector<std::future<void>> jobs;
         using LibraryJob = std::shared_future<Handle<RayTracingPipeline>>;
         std::map<std::string, LibraryJob> libraries;
-        // Submit dependencies first. Workers can wait only on earlier jobs.
-        for (bool dependency : {true, false})
+        // Submit dependencies first. Start expensive material draws before short
+        // post-processing jobs so they don't leave the other workers idle at the end.
+        enum class Batch
+        {
+            Libraries,
+            Materials,
+            Other
+        };
+        for (auto batch : {Batch::Libraries, Batch::Materials, Batch::Other})
             for (const auto& [key, recipe] : m_Records)
             {
-                if ((recipe.ExtendedStorage && !extended) || (recipe.Fsr && !fsr) ||
-                    (recipe.Kind == PipelineKind::HitLibrary) != dependency || (recipe.Bindless && !limit) ||
-                    (recipe.RayQuery && !rays.RayQuery))
+                const bool dependency = recipe.Kind == PipelineKind::HitLibrary;
+                const bool material   = recipe.Kind == PipelineKind::Graphics && recipe.Layouts.size() > 1;
+                if (batch != (dependency ? Batch::Libraries : material ? Batch::Materials : Batch::Other))
+                    continue;
+                if ((recipe.SingleSampleView && !(selected & 1u)) || (recipe.ExtendedStorage && !extended) ||
+                    (recipe.Fsr && !fsr) || (recipe.Bindless && !limit) || (recipe.RayQuery && !rays.RayQuery))
                     continue;
                 if (recipe.Kind == PipelineKind::Ray || dependency)
                 {
@@ -437,10 +457,14 @@ namespace Kans
                     libraries.emplace(key, output->get_future().share());
                 auto done = std::make_shared<std::promise<void>>();
                 jobs.push_back(done->get_future());
+                if (keys)
+                    keys->push_back(key);
                 device.QueueRayCompilation(
                     [&device, shaders, record = recipe, id = key, limit, inputs, output, done, cancelled] {
                         try
                         {
+                            // Explicit preparation jobs are not missing draws, even after play starts.
+                            ShaderCookingScope preparing;
                             if (cancelled && cancelled->load())
                                 throw std::runtime_error("Pipeline preparation cancelled");
                             auto program = [&](const std::string& reference) -> Handle<Shader> {
@@ -521,11 +545,89 @@ namespace Kans
         return jobs;
     }
 
+    bool ScenePipelineJobs::Ready(const std::string& path) const
+    {
+        const auto found = Scenes.find(path);
+        if (found == Scenes.end())
+            throw std::runtime_error("No prepared scene " + path);
+        bool ready = true;
+        for (const auto& ticket : found->second)
+            if (ticket.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                ticket.get();
+            else
+                ready = false;
+        return ready;
+    }
+
+    void PipelineLibrary::RecordScene(const std::string& path, const PipelineLibrary& scene)
+    {
+        auto&                 keys = m_Scenes[path];
+        std::set<std::string> traces;
+        for (const auto& [key, recipe] : scene.m_Records)
+            if (recipe.Kind == PipelineKind::Ray)
+                traces.insert(recipe.Program);
+        for (const auto& key : m_Later)
+        {
+            const auto& recipe = m_Records.at(key);
+            if (scene.m_Records.count(key) || (recipe.Kind == PipelineKind::Ray && traces.count(recipe.Program)))
+            {
+                keys.insert(key);
+                for (const auto& dependency : recipe.Libraries)
+                    if (m_Later.count(dependency))
+                        keys.insert(dependency);
+            }
+        }
+    }
+
+    ScenePipelineJobs PipelineLibrary::PrepareScenes(Device&                                  device,
+                                                     std::shared_ptr<const ShaderLibrary>     shaders,
+                                                     std::shared_ptr<const std::atomic<bool>> cancelled) const
+    {
+        std::vector<std::string>                        keys;
+        auto                                            jobs = Prepare(device, shaders, cancelled, &keys);
+        std::map<std::string, std::shared_future<void>> tickets;
+        for (size_t i = 0; i < jobs.size(); ++i)
+            tickets.emplace(keys[i], jobs[i].share());
+        ScenePipelineJobs result;
+        for (const auto& [path, dependencies] : m_Scenes)
+        {
+            auto& scene = result.Scenes[path];
+            for (const auto& key : dependencies)
+                if (auto it = tickets.find(key); it != tickets.end())
+                    scene.push_back(it->second);
+        }
+        return result;
+    }
+
+    void PipelineLibrary::Prioritize(const PipelineLibrary& startup)
+    {
+        m_Later.clear();
+        for (const auto& [key, recipe] : m_Records)
+            if (!startup.m_Records.count(key))
+                m_Later.insert(key);
+    }
+
+    PipelineLibrary PipelineLibrary::TakeLater()
+    {
+        PipelineLibrary later;
+        later.RequestedSamples = RequestedSamples;
+        later.m_Scenes         = std::move(m_Scenes);
+        for (const auto& key : m_Later)
+            later.m_Records.insert(m_Records.extract(key));
+        m_Later.clear();
+        // Both batches must have the libraries their traces link against.
+        for (const auto& [key, recipe] : later.m_Records)
+            for (const auto& dependency : recipe.Libraries)
+                if (!later.m_Records.count(dependency))
+                    later.m_Records.emplace(dependency, m_Records.at(dependency));
+        return later;
+    }
+
     std::vector<std::byte> PipelineLibrary::Encode() const
     {
         Writer writer;
         writer.Text("KansPipelines");
-        writer.Word(4);
+        writer.Word(m_Later.empty() ? 5 : 6);
         writer.Word(RequestedSamples);
         writer.Count(m_Records.size());
         for (bool libraries : {true, false})
@@ -536,25 +638,76 @@ namespace Kans
                     const auto bytes = Serialize(recipe);
                     writer.Data.insert(writer.Data.end(), bytes.begin(), bytes.end());
                 }
+        if (!m_Later.empty())
+        {
+            writer.Count(m_Later.size());
+            for (const auto& key : m_Later)
+                writer.Text(key);
+            writer.Count(m_Scenes.size());
+            for (const auto& [path, keys] : m_Scenes)
+            {
+                writer.Text(path);
+                writer.Count(keys.size());
+                for (const auto& key : keys)
+                    writer.Text(key);
+            }
+        }
         return writer.Finish();
     }
 
     PipelineLibrary PipelineLibrary::Decode(const std::vector<std::byte>& bytes, const ShaderLibrary& shaders)
     {
         Reader reader(bytes);
-        Check(reader.Text() == "KansPipelines" && reader.Word() == 4, "Incompatible pipeline library");
+        Check(reader.Text() == "KansPipelines", "Incompatible pipeline library");
+        const auto version = reader.Word();
+        Check(version >= 4 && version <= 6, "Incompatible pipeline library");
+        std::map<std::string, std::string> translated;
         PipelineLibrary result;
         result.RequestedSamples = reader.Word();
-        Check(result.RequestedSamples <= 15 && (result.RequestedSamples & 1), "Invalid view samples");
+        Check(result.RequestedSamples <= 15 && result.RequestedSamples != 0 &&
+                  (version != 4 || (result.RequestedSamples & 1u)),
+              "Invalid view samples");
         Input           input {reader};
         for (auto count = reader.Count(68); count; --count)
         {
             const auto     key = reader.Text();
             PipelineRecipe recipe;
-            Fields(input, recipe);
+            Fields(input, recipe, version == 4);
+            if (version == 4)
+            {
+                Output old;
+                Fields(old, recipe, true);
+                Check(!translated.count(key) && ComputeContentDigest(old.Stream.Data) == key, "Invalid pipeline key");
+                for (auto& dependency : recipe.Libraries)
+                {
+                    const auto found = translated.find(dependency);
+                    Check(found != translated.end(), "Missing ray library");
+                    dependency = found->second;
+                }
+                translated.emplace(key, result.Add(std::move(recipe), shaders));
+                continue;
+            }
             Check(!result.m_Records.count(key) && result.Add(std::move(recipe), shaders) == key,
                   "Invalid pipeline key");
         }
+        if (version == 6)
+            for (auto count = reader.Count(68); count; --count)
+            {
+                const auto key = reader.Text();
+                Check(result.m_Records.count(key) && result.m_Later.insert(key).second, "Invalid later pipeline");
+            }
+        if (version == 6)
+            for (auto count = reader.Count(8); count; --count)
+            {
+                const auto path = reader.Text();
+                Check(!path.empty() && !result.m_Scenes.count(path), "Invalid pipeline scene");
+                auto& keys = result.m_Scenes[path];
+                for (auto n = reader.Count(68); n; --n)
+                {
+                    auto key = reader.Text();
+                    Check(result.m_Later.count(key) && keys.insert(key).second, "Invalid scene pipeline");
+                }
+            }
         reader.Finish();
         return result;
     }

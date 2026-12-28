@@ -5,6 +5,7 @@
 #include <fstream>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Core/FileSystem/FileTrace.h"
 #include "Kans3D/Core/Log/Log.h"
 
 namespace Kans::Player
@@ -115,6 +116,8 @@ namespace Kans::Player
         if (fs::exists(file))
         {
             std::ifstream input(file);
+            if (input)
+                FileTrace::Opened(file);
             if (!input)
                 throw std::runtime_error("Cannot read " + file.u8string());
             try
@@ -158,6 +161,8 @@ namespace Kans::Player
             }
         } cleanup {temporary};
         std::ofstream out(temporary);
+        if (out)
+            FileTrace::Opened(temporary);
         out.exceptions(std::ios::failbit | std::ios::badbit);
         out << "WindowMode: " << unsigned(Mode) << "\nWidth: " << Size.x << "\nHeight: " << Size.y
             << "\nMonitor: " << Monitor << "\nVSync: " << std::boolalpha << VSync << "\n";

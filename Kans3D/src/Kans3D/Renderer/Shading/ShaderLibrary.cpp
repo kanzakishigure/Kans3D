@@ -25,6 +25,7 @@ namespace Kans
         std::mutex                           faultMutex;
         std::set<std::string>                faults;
         unsigned                             missingShaders = 0;
+        std::atomic<unsigned>                missingPipelines {0};
         std::string                          display;
         std::atomic<bool>                    checkPipelines {false};
         thread_local unsigned                cooking      = 0;
@@ -87,16 +88,19 @@ namespace Kans
             CORE_ERROR("{}", what());
     }
 
+    unsigned MissingPipelineCount() { return missingPipelines.load(); }
+
     void CheckPackagedPipelines() { checkPipelines = true; }
 
     void ReportPipelineMiss(const char* kind, const std::string& key)
     {
-        if (!checkPipelines)
+        if (!checkPipelines || cooking)
             return;
         const auto                        digest = ComputeContentDigest(key.data(), key.size());
         const std::lock_guard<std::mutex> lock(faultMutex);
         if (!faults.insert(digest).second)
             return;
+        ++missingPipelines;
         display = std::string("Missing ") + kind + " pipeline (" + digest.substr(0, 8) + ")";
         if (Log::GetCoreLogger())
             CORE_ERROR("Game package is missing {} pipeline {}", kind, digest);
@@ -192,6 +196,7 @@ namespace Kans
         checkPipelines = false;
         faults.clear();
         missingShaders = 0;
+        missingPipelines = 0;
         display.clear();
         std::atomic_store(&active, std::move(library));
     }

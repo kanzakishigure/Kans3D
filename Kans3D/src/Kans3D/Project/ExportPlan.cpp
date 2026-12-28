@@ -21,6 +21,65 @@
 
 namespace Kans
 {
+    SceneRequirements
+    ResolveSceneRequirements(Scene& scene, AssetManager& assets, const std::function<void(Entity)>& resolved)
+    {
+        SceneRequirements result;
+        auto              visit = [&](auto&& self, Entity entity, bool prepare) -> void {
+            if (prepare && entity.HasComponent<PrefabInstanceComponent>())
+            {
+                auto id = entity.GetComponent<PrefabInstanceComponent>().Prefab;
+                if (id.IsValid())
+                    if (auto error = PreparePrefab(assets, id))
+                        throw std::runtime_error(error->Message);
+            }
+            if (!prepare && entity.HasComponent<PrefabInstanceComponent>())
+            {
+                const auto& instance = entity.GetComponent<PrefabInstanceComponent>();
+                if (!instance.Expanded || instance.Missing)
+                    throw std::runtime_error("Cannot expand prefab " + instance.Prefab.ToString());
+            }
+            if (!prepare)
+            {
+                result.Probes |= entity.HasComponent<ReflectionProbeComponent>();
+                result.Scripts |= entity.HasComponent<ScriptComponent>();
+                if (entity.HasComponent<MeshComponent>())
+                    result.Post |= !entity.GetComponent<MeshComponent>().Deformation.Stack.empty();
+                if (entity.HasComponent<CameraComponent>())
+                    result.Cameras.insert(entity.GetComponent<CameraComponent>().SceneCamera.GetAntiAliasing());
+                auto add = [&](const ShadowSettings& source) {
+                    auto settings = source.Validated();
+                    result.Biases.emplace(settings.ConstantBias, settings.SlopeBias);
+                    result.RayShadows |= settings.Enabled && settings.Method == ShadowMethod::RayTraced;
+                };
+                if (entity.HasComponent<DirLightComponent>())
+                    add(entity.GetComponent<DirLightComponent>().Shadows);
+                if (entity.HasComponent<SpotLightComponent>())
+                    add(entity.GetComponent<SpotLightComponent>().Shadows);
+                if (entity.HasComponent<PointLightComponent>())
+                    add(entity.GetComponent<PointLightComponent>().Shadows);
+                if (entity.HasComponent<AreaLightComponent>())
+                    add(entity.GetComponent<AreaLightComponent>().Shadows);
+            }
+            if (!prepare && (entity.HasComponent<ScriptComponent>() || entity.HasComponent<AudioSourceComponent>()) &&
+                (entity.HasComponent<PrefabOwnedComponent>() || entity.HasComponent<PrefabInstanceComponent>()))
+            {
+                if (resolved)
+                    resolved(entity);
+            }
+            for (Entity child : scene.GetChildren(entity))
+                self(self, child, prepare);
+        };
+        for (Entity root : scene.GetRootEntities())
+            visit(visit, root, true);
+        scene.UpdatePrefabs(assets);
+        const auto state = scene.GetLoadState();
+        if (state.HasFailures())
+            throw std::runtime_error(state.Describe());
+        for (Entity root : scene.GetRootEntities())
+            visit(visit, root, false);
+        return result;
+    }
     namespace
     {
         namespace fs = std::filesystem;
@@ -259,48 +318,15 @@ namespace Kans
                                 Checked(LooseFileAssetProvider::Open(Game.GetProductDirectory())), Plan.Registry, spec);
                         }
                         auto scene = Checked(SceneSerializer::DeserializeNodeChecked(*document));
-                        auto visit = [&](auto&& self, Entity entity, bool prepare) -> void {
-                            if (prepare && entity.HasComponent<PrefabInstanceComponent>())
-                            {
-                                auto id = entity.GetComponent<PrefabInstanceComponent>().Prefab;
-                                if (id.IsValid())
-                                    if (auto error = PreparePrefab(*assets, id))
-                                        throw std::runtime_error(error->Message);
-                            }
-                            if (!prepare && entity.HasComponent<PrefabInstanceComponent>())
-                            {
-                                const auto& instance = entity.GetComponent<PrefabInstanceComponent>();
-                                if (!instance.Expanded || instance.Missing)
-                                    throw std::runtime_error("Cannot expand prefab " + instance.Prefab.ToString());
-                            }
-                            if (!prepare && entity.HasComponent<CameraComponent>())
-                                Plan.InstanceCameraModes.insert(
-                                    entity.GetComponent<CameraComponent>().SceneCamera.GetAntiAliasing());
-                            if (!prepare &&
-                                (entity.HasComponent<ScriptComponent>() ||
-                                 entity.HasComponent<AudioSourceComponent>()) &&
-                                (entity.HasComponent<PrefabOwnedComponent>() ||
-                                 entity.HasComponent<PrefabInstanceComponent>()))
-                            {
-                                auto row = SceneSerializer::SerializeRow(entity);
-                                row.remove("PrefabInstanceComponent");
-                                YAML::Node resolved;
-                                resolved["Entities"].push_back(row);
-                                Visit(resolved, item.Path);
-                            }
-                            for (Entity child : scene->GetChildren(entity))
-                                self(self, child, prepare);
-                        };
-                        for (Entity root : scene->GetRootEntities())
-                            visit(visit, root, true);
-                        scene->UpdatePrefabs(*assets);
+                        Plan.Instances[item.Input] = ResolveSceneRequirements(*scene, *assets, [&](Entity entity) {
+                            auto row = SceneSerializer::SerializeRow(entity);
+                            row.remove("PrefabInstanceComponent");
+                            YAML::Node resolved;
+                            resolved["Entities"].push_back(row);
+                            Visit(resolved, item.Path);
+                        });
                         if (item.Input == CameraScene && !scene->GetCameraEntity())
                             throw std::runtime_error("Choose a camera in the start scene");
-                        const auto state = scene->GetLoadState();
-                        if (state.HasFailures())
-                            throw std::runtime_error(state.Describe());
-                        for (Entity root : scene->GetRootEntities())
-                            visit(visit, root, false);
                     });
                 }
             }

@@ -1,9 +1,10 @@
 #include "kspch.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
-#include "Kans3D/Project/Project.h"
-#include "Kans3D/UI/UIAsset.h"
 #include <mutex>
 #include <thread>
+#include "Kans3D/Core/FileSystem/FileTrace.h"
+#include "Kans3D/Project/Project.h"
+#include "Kans3D/UI/UIAsset.h"
 #if defined(_WIN32)
 #include <Windows.h>
 #endif
@@ -120,6 +121,8 @@ namespace Kans
     {
         Buffer        buffer;
         std::ifstream stream(path, std::ios::binary | std::ios::ate);
+        if (stream)
+            FileTrace::Opened(path);
         CORE_ASSERT(stream, "Load file Byte stream fail : " + path.string());
 
         std::streampos end = stream.tellg();
@@ -137,6 +140,8 @@ namespace Kans
     {
         std::ifstream stream(path, std::ios::in | std::ios::binary);
 
+        if (stream)
+            FileTrace::Opened(path);
         CORE_ASSERT(stream, "Load file Byte stream fail : " + path.string());
 
         stream.seekg(0, std::ios::end);
@@ -186,6 +191,8 @@ namespace Kans
     void FileSystemSpecification::ReadConfig()
     {
         std::ifstream config_file(m_ConfigPath);
+        if (config_file)
+            FileTrace::Opened(m_ConfigPath);
         std::string   config_line;
 
         while (std::getline(config_file, config_line))

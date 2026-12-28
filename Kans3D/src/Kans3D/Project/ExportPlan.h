@@ -21,6 +21,17 @@ namespace Kans
         std::filesystem::path File;
         std::string           Entity;
     };
+    class Scene;
+    class AssetManager;
+    class Entity;
+    struct SceneRequirements
+    {
+        std::set<AntiAliasing>            Cameras;
+        std::set<std::pair<float, float>> Biases;
+        bool                              Probes = false, Scripts = false, RayShadows = false, Post = false;
+    };
+    SceneRequirements
+    ResolveSceneRequirements(Scene& scene, AssetManager& assets, const std::function<void(Entity)>& visit = {});
     struct ExportPlan
     {
         std::map<std::string, ExportTarget> Targets;
@@ -28,6 +39,7 @@ namespace Kans
         std::vector<std::string>            Errors, Warnings;
         Ref<const AssetRegistry>            Registry;
         std::set<AntiAliasing>              InstanceCameraModes;
+        std::map<std::filesystem::path, SceneRequirements> Instances;
         std::map<std::string, std::string>  ScriptDigests;
         int                                 ValidatedBackend = -1;
         bool                                UsesHrtf         = false;

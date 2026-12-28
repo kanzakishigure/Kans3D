@@ -856,8 +856,9 @@ namespace Kans
         }
         if (!message.empty())
         {
-            ImGui::PushStyleColor(
-                ImGuiCol_Text, message == "Settings saved" ? EditorTheme::Colors().Text : EditorTheme::Colors().Danger);
+            const bool info = message == "Settings saved" || message == "Key backed up" || message == "Key replaced" ||
+                              message == "Key imported" || message == "Export cancelled";
+            ImGui::PushStyleColor(ImGuiCol_Text, info ? EditorTheme::Colors().Text : EditorTheme::Colors().Danger);
             ImGui::TextWrapped("%s", message.c_str());
             ImGui::PopStyleColor();
         }

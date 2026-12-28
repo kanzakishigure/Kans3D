@@ -4,6 +4,10 @@
 #include <string>
 #include "Kans3D/RHI/RHI.h"
 
+namespace Kans
+{
+    class Window;
+}
 namespace Kans::RenderHardware
 {
     // Backend-private construction policy. CPU-only selection is the safe default
@@ -33,6 +37,7 @@ namespace Kans::RenderHardware
     };
     // Retire the slot before scene update and return the time spent waiting on its fence.
     double   PrepareVulkanHeadlessFrame(Device& device);
+    bool     VulkanWindowPresented(Window& window);
     uint64_t GetVulkanQueueSubmits(const Device& device);
     struct InitialUpload
     {
@@ -45,6 +50,8 @@ namespace Kans::RenderHardware
     void                    ConfigurePlayerCache(const std::filesystem::path& directory, const std::string& identity);
     void                    RetainPlayerPipelines(Device& device);
     uint64_t                VulkanPipelineCount(const Device& device);
+    // Required pipelines only. Optional material specializations belong to their shader.
+    uint64_t                RetainedPlayerPipelineCount(Device& device);
     void                    FlushVulkanPipelineCache(Device&) noexcept;
     VulkanDeviceIdentity    GetVulkanDeviceIdentity(const Device& device);
     std::unique_ptr<Device> CreateVulkanDevice(const DeviceDesc& desc = {});

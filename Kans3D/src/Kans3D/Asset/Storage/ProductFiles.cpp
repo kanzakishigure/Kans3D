@@ -5,6 +5,7 @@
 #include <limits>
 #include <system_error>
 #include "Kans3D/Asset/Product/ContentDigest.h"
+#include "Kans3D/Core/FileSystem/FileTrace.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -106,6 +107,7 @@ namespace Kans
             CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
             return FileError(path, "create Product file", GetLastError());
+        FileTrace::Opened(path);
         IncompleteWrite cleanup {path};
         size_t offset = 0;
         int    error  = 0;
@@ -132,6 +134,7 @@ namespace Kans
         const int file = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0644);
         if (file < 0)
             return FileError(path, "create Product file", errno);
+        FileTrace::Opened(path);
         IncompleteWrite cleanup {path};
         size_t offset = 0;
         int    error  = 0;
@@ -250,6 +253,7 @@ namespace Kans
         std::ifstream input(path, std::ios::binary | std::ios::ate);
         if (!input)
             return AssetError {AssetErrorCode::IoError, "Cannot open Product file: " + path.u8string()};
+        FileTrace::Opened(path);
         const auto length = input.tellg();
         if (length < 0 || uint64_t(length) > maximumBytes ||
             uint64_t(length) > uint64_t(std::numeric_limits<size_t>::max()))

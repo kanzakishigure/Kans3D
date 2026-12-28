@@ -209,6 +209,24 @@ namespace Kans::Player
                     return;
                 }
                 list->AddImage(static_cast<ImTextureID>(Target->GetOutput(0)), {0, 0}, extent, {0, 1}, {1, 0});
+                if (First == Clock::time_point {})
+                    Application::Get().SubmitPostFrame([this] {
+                        // An out-of-date swapchain can drop this image. Retry on the next draw.
+                        if (!Limit && !RenderHardware::VulkanWindowPresented(Application::Get().GetWindow()))
+                            return;
+                        First = Clock::now();
+                        CORE_INFO("First picture in {} ms",
+                                  std::chrono::duration<double, std::milli>(First - Start).count());
+                        if (ReportFrames || !Limit)
+                        {
+                            CORE_INFO("Export ready {}", R"({"firstFrame":true})");
+                            Log::Flush();
+                        }
+                        if (ReportFrames)
+                            PreviousFrame = First;
+                        else if (Limit)
+                            CountFrame();
+                    });
 #ifndef KS_DIST
 #ifdef _WIN32
                 if (auto game = GamePackage::Active())
@@ -261,7 +279,11 @@ namespace Kans::Player
             int  count    = 0;
             auto monitors = glfwGetMonitors(&count);
             if (!count)
-                throw std::runtime_error("No display available");
+            {
+                // A disconnected Windows session can still have a usable native window.
+                CORE_WARN("No monitor detected. Keeping the current window placement.");
+                return;
+            }
             unsigned                primary = 0;
             std::vector<glm::ivec4> displays;
             for (int i = 0; i < count; ++i)
@@ -315,6 +337,8 @@ namespace Kans::Player
         std::future<ShaderCook>              Cooking;
         std::shared_ptr<const ShaderLibrary> Programs;
         std::vector<std::future<void>>       Jobs;
+        PipelineLibrary                      Later;
+        ScenePipelineJobs                    LaterJobs;
         const char*                          Phase     = "Opening game";
         size_t                               Completed = 0, Total = 1;
         uint64_t                             AtPlay = 0;
@@ -342,7 +366,21 @@ namespace Kans::Player
                 {
                     throw std::runtime_error(file.u8string() + ": " + error->Message);
                 }
-                const auto roots = CollectSceneAssetReferences(*std::get<0>(document));
+                const auto& node = *std::get<0>(document);
+                for (const YAML::Node row : node["Entities"])
+                    if (row["PrefabInstanceComponent"])
+                    {
+                        auto scene    = Require(SceneSerializer::DeserializeNodeChecked(node), file);
+                        auto provider = Require(
+                            LooseFileAssetProvider::Open(Config.RootDirectory / Config.CacheDirectory / "Products"),
+                            file);
+                        AssetManagerSpecification spec;
+                        spec.Target = "vulkan12";
+                        AssetManager local(provider, plan.Registry, spec);
+                        plan.Instances[file] = ResolveSceneRequirements(*scene, local);
+                        break;
+                    }
+                const auto roots = CollectSceneAssetReferences(node);
                 pending.insert(roots.begin(), roots.end());
                 identity += ComputeContentDigest(std::get<0>(bytes));
                 plan.Entries.push_back({"Scene", file.u8string(), {}, 0, {}, file});
@@ -454,12 +492,23 @@ namespace Kans::Player
             auto& device = *Graphics->GetDevice();
             if (Pipelines)
             {
+#ifdef _WIN32
+                if (GamePackage::Active())
+                    Later = Pipelines->TakeLater();
+#endif
                 Jobs = Pipelines->Prepare(device, Programs, Cancelled);
                 Pipelines.reset();
                 Phase = "Preparing graphics";
                 CORE_INFO("{}", Phase);
                 Log::Flush();
                 Total = Jobs.size();
+                // GLFW enumerates controllers on the first query. Let that overlap compilation
+                // instead of blocking the first gameplay update. No input state is consumed.
+                const auto scan = Clock::now();
+                glfwJoystickPresent(GLFW_JOYSTICK_1);
+                if (ReportFrames)
+                    CORE_INFO("Controller discovery in {} ms",
+                              std::chrono::duration<double, std::milli>(Clock::now() - scan).count());
             }
             // Bound the total wait per progress frame, including when VSync is off.
             const auto pollUntil = Clock::now() + std::chrono::milliseconds(5);
@@ -476,12 +525,12 @@ namespace Kans::Player
             }
             RenderHardware::FlushVulkanPipelineCache(device);
             CORE_INFO("Prepared {} pipelines in {} ms",
-                      RenderHardware::VulkanPipelineCount(device),
+                      RenderHardware::RetainedPlayerPipelineCount(device),
                       std::chrono::duration<double, std::milli>(Clock::now() - Began).count());
             Phase         = "Loading scene";
             Completed     = 0;
             Total         = 100;
-            AtPlay        = RenderHardware::VulkanPipelineCount(device);
+            AtPlay        = RenderHardware::RetainedPlayerPipelineCount(device);
             CompilerCalls = ShaderCompilerCalls.load();
 #ifdef _WIN32
             if (GamePackage::Active())
@@ -513,9 +562,6 @@ namespace Kans::Player
             RegisterGameFeatures(Features);
             Plugins.InstallRenderFeatures(Features);
             Cache = Graphics->AcquireAssetCache(*Assets);
-            // Driver parameters can change on any frame. Use the prepared Standard program
-            // for all combinations instead of launching a specialization job during play.
-            Cache->ForceStandardUber = true;
             World->SetAudioEngine(AudioSystem::Get());
             World->SetPrefabAssetManager(Assets.get());
             auto& world = World->GetRenderWorld();
@@ -644,6 +690,18 @@ namespace Kans::Player
             const UIViewport viewport {{0, 0}, logical, glm::vec2(size) / logical, Handle};
             if (Ready)
             {
+                if (First != Clock::time_point {} && !Later.Records().empty())
+                {
+                    LaterJobs = Later.PrepareScenes(*Graphics->GetDevice(), GetShaderLibrary(), Cancelled);
+                    Later     = {};
+                    Session.SetScenePreparation([this](const fs::path& file) {
+                        const auto path = file.lexically_relative(Config.RootDirectory).generic_u8string();
+                        std::promise<ScenePlaySession::PollPreparation> ticket;
+                        // Keep rendering the current world until the requested scene alone is ready.
+                        ticket.set_value([this, path](bool) { return LaterJobs.Ready(path); });
+                        return ticket.get_future();
+                    });
+                }
                 Input.GameFocused = focused;
                 ScriptInput::AllowCursorCapture(focused);
                 Input.PointerInside = focused && !ScriptInput::CursorLocked() && viewport.Contains(Input.Pointer);
@@ -679,7 +737,7 @@ namespace Kans::Player
                     return;
                 }
                 RenderHardware::FlushVulkanPipelineCache(*Graphics->GetDevice());
-                const auto count = RenderHardware::VulkanPipelineCount(*Graphics->GetDevice());
+                const auto count = RenderHardware::RetainedPlayerPipelineCount(*Graphics->GetDevice());
                 if (Limit)
                     CORE_INFO("{} pipelines created while loading the scene", count - AtPlay);
 
@@ -706,22 +764,12 @@ namespace Kans::Player
                     QueueScriptedInput(Session, Scripted, TestDevice);
                     CORE_INFO("Queued {} input events", Scripted.size());
                 }
-                PlayingPipelines = count;
+                PlayingPipelines = MissingPipelineCount();
                 Ready = true;
-                First = Clock::now();
-                CORE_INFO("First picture in {} ms", std::chrono::duration<double, std::milli>(First - Start).count());
-                if (ReportFrames || !Limit)
-                {
-                    CORE_INFO("Export ready {}", R"({"firstFrame":true})");
-                    Log::Flush();
-                }
-            }
-            Session.RecordRender(result.FrameStats);
-            if (ReportFrames && PreviousFrame == Clock::time_point {})
-            {
-                PreviousFrame = First;
+                Session.RecordRender(result.FrameStats);
                 return;
             }
+            Session.RecordRender(result.FrameStats);
             CountFrame();
         }
 
@@ -758,8 +806,7 @@ namespace Kans::Player
                         {"missingShaderVariants", MissingShaderCount()},
                         {"queuedInputEvents", Scripted.size()},
                         {"inputEvents", Session.DeliveredInputs()},
-                        {"pipelinesDuringPlay",
-                         RenderHardware::VulkanPipelineCount(*Graphics->GetDevice()) - PlayingPipelines},
+                        {"pipelinesDuringPlay", MissingPipelineCount() - PlayingPipelines},
                         {"shaderCompilerCalls", ShaderCompilerCalls.load() - CompilerCalls}};
                     CORE_INFO("Export check {}", stats.dump());
                 }
@@ -769,8 +816,11 @@ namespace Kans::Player
                     CORE_INFO("Resident shader modules: {} bytes", game->ShaderBytes->load());
 #endif
                 CORE_INFO("{} shader compiler calls since preparation", ShaderCompilerCalls.load() - CompilerCalls);
-                CORE_INFO("{} pipelines created during play",
-                          RenderHardware::VulkanPipelineCount(*Graphics->GetDevice()) - AtPlay);
+                CORE_INFO("{} pipelines created during play", MissingPipelineCount());
+                auto& device = *Graphics->GetDevice();
+                CORE_INFO("{} background material specializations",
+                          RenderHardware::VulkanPipelineCount(device) -
+                              RenderHardware::RetainedPlayerPipelineCount(device));
                 CORE_INFO("{} frames, {} ms per frame",
                           Frames,
                           std::chrono::duration<double, std::milli>(Clock::now() - First).count() /
@@ -897,7 +947,7 @@ namespace Kans::Player
         struct OpeningCancelled
         {};
         OpeningWindow opening(!testing);
-        std::unique_ptr<FileTrace> trace;
+        bool          trace = false;
 #endif
         Log::Init();
         FatalError::SetShowDialog(false);
@@ -949,12 +999,15 @@ namespace Kans::Player
                 {
                     if (!development)
                         throw std::invalid_argument("File tracing requires a Development game");
-                    trace = std::make_unique<FileTrace>();
-                    trace->Start();
-                    trace->Note(file);
+                    if (!SetEnvironmentVariableW(L"KANS_TRACE_ASSEMBLIES", L"1"))
+                        throw std::system_error(
+                            GetLastError(), std::system_category(), "Cannot enable assembly reporting");
+                    trace = true;
+                    FileTrace::Start();
                 }
                 loadLibrary();
                 auto game        = GamePackage::Open(file, key, development);
+                FileTrace::Opened(file);
                 showLog          = development || options.ExportLog;
                 project          = game->Settings;
                 scripts.Packaged = true;
@@ -963,6 +1016,8 @@ namespace Kans::Player
                     scripts.AotLibrary = executable / "KansScripts.dll";
                 else if (scripts.Backend == ScriptBackend::CoreCLR)
                 {
+                    if (trace)
+                        CORE_INFO("Managed file trace required");
                     scripts.CoreBytes = std::move(game->Assemblies.at("ScriptCore"));
                     game->Assemblies.erase("ScriptCore");
                     scripts.CoreAssembly = executable / "ScriptCore.dll";
@@ -1088,10 +1143,6 @@ namespace Kans::Player
                 }
             };
             app.run();
-#ifdef _WIN32
-            if (trace)
-                trace->RecordModules();
-#endif
             if (!game->Failure.empty())
                 throw std::runtime_error(game->Failure);
             const auto changed = game->CurrentSettings();
@@ -1134,8 +1185,9 @@ namespace Kans::Player
 #ifdef _WIN32
         if (trace)
         {
-            trace->Note(Log::GetFilePath());
-            trace->Finish();
+            if (!Log::GetFilePath().empty())
+                FileTrace::Opened(Log::GetFilePath());
+            RecordPlayerFiles();
         }
 #endif
         FatalError::Shutdown();

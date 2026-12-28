@@ -70,6 +70,14 @@ namespace Kans.Interop
             if (native->AgentCall == null) return -1;
             Scheduler.Initialize();
             InternalCalls.Api = *native;
+            if (RuntimeFeature.IsDynamicCodeSupported &&
+                System.Environment.GetEnvironmentVariable("KANS_TRACE_ASSEMBLIES") == "1")
+            {
+                assemblyPaths = new();
+                AppDomain.CurrentDomain.AssemblyLoad += LoadedAssembly;
+                foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+                    RecordAssembly(assembly);
+            }
             *managed = new ManagedApi {
                 Version = NativeApi.ApiVersion, Size = (uint)sizeof(ManagedApi), Shutdown = &Shutdown, LoadAssembly = &LoadAssembly,
                 ReloadAssembly = &ReloadAssembly, ClassCount = &ClassCount, ClassName = &ClassName,
@@ -96,6 +104,40 @@ namespace Kans.Interop
                 catch (Exception ex) { Fail(i, ex); }
             }
         }
+        // Store strings only. Holding Assembly instances would prevent collectible contexts unloading.
+        private static HashSet<(string Name, string Path)>? assemblyPaths;
+        private static readonly object assemblyLock = new();
+
+        private static void LoadedAssembly(object? sender, AssemblyLoadEventArgs args) =>
+            RecordAssembly(args.LoadedAssembly);
+
+        [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Only CoreCLR games using a private runtime report assembly paths.")]
+        private static void RecordAssembly(Assembly assembly)
+        {
+            if (assembly.IsDynamic) return;
+            lock (assemblyLock)
+                assemblyPaths?.Add((assembly.FullName ?? "", assembly.Location));
+        }
+
+        private static void ReportAssemblies()
+        {
+            AppDomain.CurrentDomain.AssemblyLoad -= LoadedAssembly;
+            HashSet<(string Name, string Path)>? snapshot;
+            lock (assemblyLock)
+            {
+                snapshot = assemblyPaths;
+                assemblyPaths = null;
+            }
+            if (snapshot == null) return;
+            foreach (var entry in snapshot)
+            {
+                var name = System.Text.Json.JsonEncodedText.Encode(entry.Name);
+                var path = System.Text.Json.JsonEncodedText.Encode(entry.Path);
+                InternalCalls.WriteLog(0, $"Player assembly [\"{name}\",\"{path}\"]");
+            }
+            InternalCalls.WriteLog(0, "Managed file trace complete");
+        }
+
         private static string Read(byte* text) => Marshal.PtrToStringUTF8((nint)text) ?? "";
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -109,6 +151,7 @@ namespace Kans.Interop
                 {
                     DetachContext();
                     CollectOldContext();
+                    ReportAssemblies();
                     s_Path = null;
                 }
             }

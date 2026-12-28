@@ -1,8 +1,8 @@
 #include "kspch.h"
-#include "Kans3D/Asset/Runtime/StandardShader.h"
-#include "MaterialPipeline.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
 #include <chrono>
+#include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
 #include "Kans3D/Renderer/Lighting/Fog.h"
@@ -11,6 +11,7 @@
 #include "Kans3D/Renderer/Shading/FrameUniforms.h"
 #include "Kans3D/Renderer/Shading/MaterialOffsets.h"
 #include "Kans3D/Renderer/Shading/ShaderFault.h"
+#include "MaterialPipeline.h"
 #include "ShaderVariant.h"
 
 namespace Kans
@@ -715,11 +716,25 @@ namespace Kans
                 }
                 else if (variant.Pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
                 {
-                    variant.Ready = variant.Pending.get();
+                    try
+                    {
+                        variant.Ready = variant.Pending.get();
+                    }
+                    catch (const std::exception& error)
+                    {
+                        // This optimization is optional. Keep the exact general shader and
+                        // remember the failure so a bad variant isn't retried on every draw.
+                        variant.Ready = pipeline;
+                        if (Log::GetCoreLogger())
+                            CORE_WARN("Cannot specialize {} for features {}: {}",
+                                      pipeline->GetDesc().DebugName,
+                                      data.StandardMask,
+                                      error.what());
+                    }
                     variant.Pending = {};
                 }
             }
-            if (variant.Ready)
+            if (variant.Ready && variant.Ready != pipeline)
             {
                 pipeline = variant.Ready;
                 cache.StandardVariants.Specialized |= bit;

@@ -12,7 +12,9 @@ namespace Kans
     {
         using namespace RenderHardware;
         auto& state = Output.GetTemporalState();
-        if (Samples != 1 || !View.Environment.AmbientOcclusion.Enabled)
+        if (Samples != 1 || !View.Environment.AmbientOcclusion.Enabled ||
+            (View.Environment.AmbientOcclusion.Method == AmbientOcclusionMethod::RayTraced &&
+             View.Meshes.empty() && View.Draws.empty() && View.MaterialOrder.empty()))
         {
             state.AOValid = false;
             state.AOFiltered.reset();

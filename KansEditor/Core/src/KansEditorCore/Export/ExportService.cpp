@@ -13,6 +13,7 @@
 #include "KansEditorCore/ScriptSession.h"
 #include "PlayerResources.h"
 #ifdef _WIN32
+#include <ShlObj.h>
 #include <Windows.h>
 #include "Kans3D/Asset/Storage/ExportKeys.h"
 #include "Kans3D/Project/GamePackage.h"
@@ -185,7 +186,10 @@ namespace Kans
         Json result = {
             {"log", log.u8string()}, {"exitCode", code}, {"missingShaderVariants", 0}, {"errors", Json::array()}};
         std::string        prefix   = " [info] Player file ";
-        bool               complete = false;
+        const std::string  libraryPrefix  = " [info] Player library ";
+        const std::string  assemblyPrefix = " [info] Player assembly ";
+        fs::path           defender;
+        bool               complete = false, managedRequired = false, managedComplete = false;
         std::set<fs::path> roots;
         if (trace)
         {
@@ -195,6 +199,16 @@ namespace Kans
                 throw std::runtime_error("Cannot locate Windows");
             roots                  = {program.parent_path(), fs::canonical(data), fs::canonical(system)};
             result["foreignFiles"] = Json::array();
+            PWSTR common           = nullptr;
+            if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramData, 0, nullptr, &common)))
+                throw std::runtime_error("Cannot locate Windows program data");
+            std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owner(common, CoTaskMemFree);
+            defender             = fs::weakly_canonical(fs::path(common) / "Microsoft/Windows Defender/Platform");
+            result["libraries"]  = Json::array();
+            result["assemblies"] = Json::array();
+            result["files"]      = Json::array();
+            result["coverage"]   = "Engine file opens, loaded libraries and .NET assemblies. Files opened directly by "
+                                   "scripts through .NET are not covered.";
         }
         std::ifstream stream(log);
         std::string   marker = " [info] Export check ";
@@ -203,11 +217,31 @@ namespace Kans
             auto record = LogRecord(line);
             if (trace)
             {
-                if (record == prefix + "trace complete")
+                if (record == " [info] Managed file trace required")
+                    managedRequired = true;
+                else if (record == " [info] Managed file trace complete")
+                    managedComplete = true;
+                else if (record == prefix + "trace complete")
                     complete = true;
-                else if (record.find(prefix) == 0)
+                else if (record.find(prefix) == 0 || record.find(assemblyPrefix) == 0 ||
+                         record.find(libraryPrefix) == 0)
                 {
-                    auto path = fs::u8path(Json::parse(std::string(record.substr(prefix.size()))).get<std::string>());
+                    fs::path   path;
+                    const bool library = record.find(libraryPrefix) == 0;
+                    if (library || record.find(prefix) == 0)
+                    {
+                        auto length = library ? libraryPrefix.size() : prefix.size();
+                        path        = fs::u8path(Json::parse(std::string(record.substr(length))).get<std::string>());
+                        result[library ? "libraries" : "files"].push_back(path.u8string());
+                    }
+                    else
+                    {
+                        auto assembly = Json::parse(std::string(record.substr(assemblyPrefix.size())));
+                        result["assemblies"].push_back(assembly.at(0));
+                        path = fs::u8path(assembly.at(1).get<std::string>());
+                        if (path.empty())
+                            continue; // Loaded from the package in memory.
+                    }
                     auto canonical = fs::weakly_canonical(path);
                     auto inside    = [&](const fs::path& root) {
                         auto it = canonical.begin();
@@ -220,7 +254,9 @@ namespace Kans
                         }
                         return true;
                     };
-                    if (!std::any_of(roots.begin(), roots.end(), inside))
+                    // CoreCLR loads Windows Defender's scan provider from ProgramData.
+                    if (!path.is_absolute() ||
+                        (!std::any_of(roots.begin(), roots.end(), inside) && !(library && inside(defender))))
                         result["foreignFiles"].push_back(path.u8string());
                 }
             }
@@ -242,13 +278,15 @@ namespace Kans
         }
         if (stream.bad() || !stream.eof())
             throw std::runtime_error("Cannot read " + log.u8string());
+        complete &= !managedRequired || managedComplete;
         std::string failure;
         if (trace)
             result["traceComplete"] = complete;
         if (trace && !result["foreignFiles"].empty())
             failure = "Opened a file outside the game: " + result["foreignFiles"].front().get<std::string>();
         else if (trace && !complete)
-            failure = "Incomplete file trace. Check Windows tracing permissions and the player log.";
+            failure = result["errors"].empty() ? "Incomplete file trace. Check the player log." :
+                                                 result["errors"].front().get<std::string>();
         else if (code)
             failure = "Player exited with code " + std::to_string(code);
         else if (result.value("frames", 0u) != frames)
@@ -314,7 +352,12 @@ namespace Kans
             for (auto field : {"errors", "warnings", "largest", "files", "phases", "settings"})
                 reply.erase(field);
             if (reply.contains("error"))
-                reply["error"]["message"] = result.Error.substr(0, 4096);
+            {
+                size_t bytes = (std::min)(result.Error.size(), size_t(4096));
+                while (bytes && bytes < result.Error.size() && (result.Error[bytes] & 0xc0) == 0x80)
+                    --bytes;
+                reply["error"]["message"] = result.Error.substr(0, bytes);
+            }
             reply["warningCount"] = result.Warnings.size();
             reply["truncated"]    = true;
         }

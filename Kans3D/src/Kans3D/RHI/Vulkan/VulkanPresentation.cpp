@@ -702,10 +702,10 @@ namespace Kans::RenderHardware
                 submit.pSignalSemaphores    = &CaptureComplete;
                 Submit(slot, submit, "capture");
             }
-            void Present(CaptureRequest* request = nullptr)
+            bool Present(CaptureRequest* request = nullptr)
             {
                 if (!Ready)
-                    return;
+                    return false;
                 const bool capture = request && request->Error;
                 if (capture)
                     CaptureImage();
@@ -781,6 +781,7 @@ namespace Kans::RenderHardware
                     CaptureComplete = VK_NULL_HANDLE;
                     DestroyCapture();
                 }
+                return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
             }
         };
         class OffscreenUI final : public ImGuiRenderer
@@ -1123,13 +1124,15 @@ namespace Kans::RenderHardware
             }
             // Retention ends at main-window present, after all platform draws.
             void EndFrame() override {}
+            bool Presented = false;
             void Present()
             {
+                Presented = false;
                 if (!Main || !Main->Ready)
                     return;
                 try
                 {
-                    Main->Present(&PendingCapture);
+                    Presented  = Main->Present(&PendingCapture);
                     Recovering = false;
                 }
                 catch (const SurfaceLost&)
@@ -1192,6 +1195,11 @@ namespace Kans::RenderHardware
         return dynamic_cast<OffscreenUI&>(renderer).Target;
     }
     void BeginVulkanWindowFrame(Device& device, Window&) { BeginVulkanDeviceWindowFrame(device); }
+    bool VulkanWindowPresented(Window& window)
+    {
+        const auto found = Renderers.find(&window);
+        return found != Renderers.end() && found->second->Presented;
+    }
     void PresentVulkanWindow(Device& device, Window& window)
     {
         auto found = Renderers.find(&window);
