@@ -3,6 +3,7 @@
 
 namespace Kans
 {
+    struct PublishedScripts;
     struct ExportEntry
     {
         std::string Kind, Path, Reason;
@@ -18,6 +19,9 @@ namespace Kans
         std::vector<ExportEntry> Entries;
         std::vector<std::string> Errors, Warnings;
         Ref<const AssetRegistry> Registry;
+        std::map<std::string, std::string> ScriptDigests;
+        int                                ValidatedBackend = -1;
+        bool                               UsesHrtf         = false;
         uint64_t                 DigestBytesRead = 0; // Content read for input and product integrity checks.
     };
 
@@ -30,5 +34,6 @@ namespace Kans
                           const std::filesystem::path&                           fonts,
                           const std::function<void(const AssetSourceProgress&)>& progress = {},
                           const std::function<bool()>&                           cancel   = {},
-                          const ExportDispatch&                                  dispatch = {});
+                          const ExportDispatch&                                  dispatch = {},
+                          const PublishedScripts*                                scripts  = nullptr);
 } // namespace Kans

@@ -146,10 +146,34 @@ set_target_properties(Kans3D PROPERTIES
 
 if(DOTNET)
     target_compile_definitions(Kans3D PRIVATE KANS_HAS_DOTNET=1 KANS_DOTNET_EXECUTABLE="${DOTNET}")
-    target_link_libraries(Kans3D PRIVATE kans_nethost)
+    if(WIN32)
+        # Resolve nethost only when requested. Native and script-free games have no .NET imports.
+        target_include_directories(Kans3D PRIVATE "${KANS_NETHOST_DIR}")
+
+    else()
+        target_link_libraries(Kans3D PRIVATE kans_nethost)
+    endif()
 else()
     target_compile_definitions(Kans3D PRIVATE KANS_HAS_DOTNET=0)
     target_link_libraries(Kans3D PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
+if(WIN32)
+    get_target_property(video_libraries Kans3D KANS_FFMPEG_DLLS)
+    set(video_names "")
+    if(video_libraries)
+        foreach(library IN LISTS video_libraries)
+            get_filename_component(name "${library}" NAME)
+            list(APPEND video_names "${name}")
+        endforeach()
+    endif()
+    list(JOIN video_names "|" video_names)
+    set_property(SOURCE "${KANS3D_SRC}/Kans3D/Project/ScriptPublish.cpp"
+                        "${KANS3D_SRC}/Kans3D/Project/RuntimeFiles.cpp"
+        APPEND PROPERTY COMPILE_DEFINITIONS KANS_VS_ROOT="${CMAKE_GENERATOR_INSTANCE}")
+    set_property(SOURCE "${KANS3D_SRC}/Kans3D/Project/RuntimeFiles.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
+        KANS_VIDEO_FILES="${video_names}" KANS_VIDEO_ROOT="${KANS_FFMPEG_ROOT}"
+        KANS_VENDOR_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/vendor" KANS_HAS_STEAM_AUDIO=$<BOOL:${KANS_STEAM_AUDIO}>)
 endif()
 
 # Embed the same renderer-agnostic include used by resource shaders into the

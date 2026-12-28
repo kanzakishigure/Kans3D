@@ -11,6 +11,9 @@ using System.Threading.Tasks;
 namespace Kans
 {
     /// <summary>Tests run on the game thread. Yield with Frames or Until. Cancellation and timeouts cannot interrupt code that never returns or yields.</summary>
+#if KANS_GAME
+    [Conditional("KANS_INCLUDE_PROJECT_TESTS")]
+#endif
     [AttributeUsage(AttributeTargets.Method)]
     public sealed class GameTestAttribute(string scene = "") : Attribute
     {
@@ -80,6 +83,9 @@ namespace Kans.Interop
 {
     public static unsafe partial class Host
     {
+#if KANS_GAME
+        private static void ClearTests() { }
+#else
         private static GameTest? runningTest;
         private static Task? testTask;
         private static MethodInfo[]? testMethods;
@@ -140,6 +146,7 @@ namespace Kans.Interop
                                ["line"] = location?.Item2 ?? frame?.GetFileLineNumber() ?? 0, ["message"] = failure.Message };
             }
         }
+#endif
     }
 }
 

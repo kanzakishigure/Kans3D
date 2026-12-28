@@ -36,7 +36,22 @@ namespace Kans
             manifest.remove(name);
         manifest["PackageVersion"] = 1;
         manifest["Target"]         = "vulkan12";
-        manifest["ScriptBackend"]  = inputs.Assemblies.empty() ? "None" : "CoreCLR";
+        const auto& scripts        = inputs.Scripts;
+        if (plan.ValidatedBackend != int(scripts.Backend) ||
+            plan.ScriptDigests.size() != scripts.Images.size() + (scripts.Backend == ScriptBackend::NativeAot))
+            throw std::runtime_error("Plan the export with the selected game scripts before packaging");
+        auto verify = [&](const std::string& name, const fs::path& path) {
+            if (!plan.ScriptDigests.count(name) ||
+                ComputeContentDigest(Player::Require(ReadProductFile(path), path)) != plan.ScriptDigests.at(name))
+                throw std::runtime_error("Game scripts changed after planning: " + path.u8string());
+        };
+        for (const auto& [name, path] : scripts.Images)
+            verify(name, path);
+        if (scripts.Backend == ScriptBackend::NativeAot)
+            verify("/native", scripts.Library);
+        manifest["ScriptBackend"]  = scripts.Backend == ScriptBackend::NativeAot ? "NativeAOT" :
+                                     scripts.Backend == ScriptBackend::CoreCLR   ? "CoreCLR" :
+                                                                                   "None";
         const auto& plugins        = project.GetPlugins();
         for (const auto& name : plugins.Order)
         {
@@ -107,15 +122,20 @@ namespace Kans
                     throw std::runtime_error("Unknown game content: " + item.Path);
             }
         }
-        if (inputs.Assemblies.empty() && fs::exists(project.GetConfig().RootDirectory / "Scripts/GameScripts.csproj"))
+        if (scripts.Backend == ScriptBackend::Disabled &&
+            fs::exists(project.GetConfig().RootDirectory / "Scripts/GameScripts.csproj"))
             throw std::runtime_error("Build and supply the game script libraries before exporting");
-        if (!inputs.Assemblies.empty() &&
-            (!inputs.Assemblies.count("ScriptCore") || !inputs.Assemblies.count("GameScripts")))
-            throw std::runtime_error("Supply ScriptCore and GameScripts together");
-        for (const auto& [name, path] : inputs.Assemblies)
+        if (scripts.Backend == ScriptBackend::NativeAot && !fs::is_regular_file(scripts.Library))
+            throw std::runtime_error("Missing native game scripts: " + scripts.Library.u8string());
+        if (scripts.Backend == ScriptBackend::CoreCLR)
         {
-            manifest["Assemblies"].push_back(name);
-            file(PackageKind::ManagedAssembly, "Scripts/" + name + ".dll", path);
+            if (!scripts.Images.count("ScriptCore") || !scripts.Images.count("GameScripts"))
+                throw std::runtime_error("Supply ScriptCore and GameScripts together");
+            for (const auto& [name, path] : scripts.Images)
+            {
+                manifest["Assemblies"].push_back(name);
+                file(PackageKind::ManagedAssembly, "Scripts/" + name + ".dll", path, plan.ScriptDigests.at(name));
+            }
         }
         contents.Registry = Player::Require(AssetRegistry::FromProducts(records), destination);
         contents.Manifest = YAML::Dump(manifest);
@@ -157,6 +177,13 @@ namespace Kans
                      .second)
                 throw std::runtime_error("Duplicate script library");
         }
+        auto backend = manifest["ScriptBackend"].as<std::string>();
+        if (backend == "CoreCLR" && game->Assemblies.count("ScriptCore") && game->Assemblies.count("GameScripts"))
+            game->Backend = ScriptBackend::CoreCLR;
+        else if (backend == "NativeAOT" && game->Assemblies.empty())
+            game->Backend = ScriptBackend::NativeAot;
+        else if (backend != "None" || !game->Assemblies.empty())
+            throw std::runtime_error("Invalid script libraries for " + backend);
         return game;
     }
 } // namespace Kans

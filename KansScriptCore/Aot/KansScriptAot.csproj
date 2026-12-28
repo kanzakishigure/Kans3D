@@ -13,7 +13,11 @@
     <WarningsAsErrors>$(WarningsAsErrors);IL2*;IL3*</WarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="$(KansScriptProject)" />
-    <ProjectReference Include="../Core/KansScriptCore.csproj" />
+    <ProjectReference Include="$(KansScriptProject)" Condition="'$(KansImages)' == ''" />
+    <Reference Include="$(KansImages)/*.dll" Condition="'$(KansImages)' != ''" />
+    <ProjectReference Include="../Core/KansScriptCore.csproj" Condition="'$(KansGame)' != 'true'" />
+    <Reference Include="ScriptCore" Condition="'$(KansGame)' == 'true' And '$(KansImages)' == ''">
+      <HintPath>$(KansScriptCoreDir)/ScriptCore.dll</HintPath>
+    </Reference>
   </ItemGroup>
 </Project>

@@ -362,7 +362,8 @@ namespace Kans
                                            Config                       config,
                                            const std::filesystem::path& scriptCoreDir,
                                            LineCallback                 onLine,
-                                           Cancellation*                cancel)
+                                           Cancellation*                cancel,
+                                           const Publication*           publication)
     {
         Result result;
         auto   args = BuildArguments(csproj, config, scriptCoreDir, result.Output);
@@ -373,6 +374,66 @@ namespace Kans
             if (onLine)
                 onLine(result.Output);
             return result;
+        }
+        std::filesystem::path working;
+        if (publication)
+        {
+            namespace fs = std::filesystem;
+            working      = fs::absolute(publication->Directory);
+            args[1]      = "publish";
+            // Imported after each project body, before MSBuild derives TargetPath and compiler outputs.
+            auto          props = working / "Export.props";
+            std::ofstream paths(props);
+            paths << R"xml(<Project>
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>$(KansExportRoot)/restore/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+    <MSBuildProjectExtensionsPath>$(BaseIntermediateOutputPath)</MSBuildProjectExtensionsPath>
+    <RestoreOutputPath>$(BaseIntermediateOutputPath)</RestoreOutputPath>
+  </PropertyGroup>
+</Project>)xml";
+            paths.close();
+            if (!paths)
+                throw std::runtime_error("Cannot write " + props.u8string());
+            args.push_back("-p:CustomAfterDirectoryBuildProps=" + props.u8string());
+            auto          targets = working / "Export.targets";
+            std::ofstream out(targets);
+            out << R"xml(<Project>
+  <PropertyGroup>
+    <KansOutput>$(KansExportRoot)/isolated/$(MSBuildProjectName)/$(TargetFramework)/$(RuntimeIdentifier)/</KansOutput>
+    <OutputPath>$(KansOutput)bin/</OutputPath>
+    <OutDir>$(OutputPath)</OutDir>
+    <IntermediateOutputPath>$(KansOutput)obj/</IntermediateOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildProjectExtensionsPath)</BaseIntermediateOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <Target Name="CheckExportPaths" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(OutDir)' != '$(KansOutput)bin/' Or '$(IntermediateOutputPath)' != '$(KansOutput)obj/'"
+           Text="Conflicting export output paths in $(MSBuildProjectFullPath)" />
+  </Target>
+</Project>)xml";
+            out.close();
+            if (!out)
+                throw std::runtime_error("Cannot write " + targets.u8string());
+            args.push_back("-p:CustomBeforeMicrosoftCommonTargets=" + targets.u8string());
+            args.insert(args.end(),
+                        {"-r",
+                         "win-x64",
+                         "-p:KansGame=true",
+                         "-p:KansExportRoot=" + (working / "artifacts").u8string(),
+                         "--output",
+                         (working / "publish").u8string(),
+                         "-p:Optimize=true",
+                         "-p:EmitCompilerGeneratedFiles=false",
+                         "-p:DebugType=None",
+                         "-p:DebugSymbols=false",
+                         "-p:PublishReadyToRun=false"});
+            if (!publication->NativeProject.empty())
+            {
+                args.push_back("-p:KansImages=" + (working.parent_path() / "images").u8string());
+                args[2] = fs::absolute(publication->NativeProject).u8string();
+            }
+            else
+                args.push_back("--no-self-contained");
         }
         if (config == Config::Debug)
         {
@@ -404,7 +465,7 @@ namespace Kans
             args.push_back("-p:KansScriptEntry=" + project.u8string());
             args.push_back("-p:CustomBeforeMicrosoftCommonTargets=" + targets.u8string());
         }
-        if (cancel)
+        if (cancel && !publication)
             args.push_back("--no-incremental");
         auto arm = [&](std::function<void()> kill) {
             if (!cancel)
@@ -453,16 +514,16 @@ namespace Kans
         PROCESS_INFORMATION process {};
         auto                executable  = std::filesystem::u8path(args[0]).wstring();
         auto                environment = ChildEnvironment();
-        bool                started = CreateProcessW(executable.c_str(),
-                                                     command.data(),
-                                                     nullptr,
-                                                     nullptr,
-                                                     TRUE,
-                                                     CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                                                     environment.data(),
-                                                     nullptr,
-                                                     &startup,
-                                                     &process);
+        bool                started     = CreateProcessW(executable.c_str(),
+                                      command.data(),
+                                      nullptr,
+                                      nullptr,
+                                      TRUE,
+                                      CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                                      environment.data(),
+                                      working.empty() ? nullptr : working.c_str(),
+                                      &startup,
+                                      &process);
         CloseHandle(write);
         if (!started)
         {

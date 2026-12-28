@@ -90,6 +90,10 @@ namespace Kans::Player
             const auto scripts = Config.RootDirectory / "Scripts";
             if (fs::exists(scripts / "GameScripts.csproj"))
             {
+#ifdef _WIN32
+                if (_wgetenv(L"KANS_PLAYER_NATIVE_SCRIPTS"))
+                    return;
+#endif
                 Assembly = scripts / "bin/Debug/net10.0/GameScripts.dll";
                 if (!fs::is_regular_file(Assembly))
                     throw std::runtime_error("Build the game scripts in the editor. " + Assembly.u8string());
@@ -282,7 +286,11 @@ namespace Kans::Player
             AudioSystem::LoadProjectBusLayout(Config, *Assets);
 #ifdef _WIN32
             if (auto game = GamePackage::Active();
-                game && !game->Assemblies.empty() && !ScriptEngine::LoadAppAssemblyBytes(game->Assemblies))
+                game && game->Backend != ScriptBackend::Disabled &&
+                (!ScriptEngine::IsInitialized() ||
+                 (game->Backend == ScriptBackend::CoreCLR && !ScriptEngine::LoadAppAssemblyBytes(game->Assemblies))))
+                throw std::runtime_error(ScriptEngine::GetLastError());
+            if (!GamePackage::Active() && _wgetenv(L"KANS_PLAYER_NATIVE_SCRIPTS") && !ScriptEngine::IsInitialized())
                 throw std::runtime_error(ScriptEngine::GetLastError());
 #endif
             if (!Assembly.empty() && (!ScriptEngine::IsInitialized() || !ScriptEngine::LoadAppAssembly(Assembly)))
@@ -540,13 +548,15 @@ namespace Kans::Player
                 auto key         = ReadPlayerKey(development);
                 auto game        = GamePackage::Open(file, key, development);
                 project          = game->Settings;
-                if (game->Assemblies.empty())
-                    scripts.Backend = ScriptBackend::Disabled;
-                else
+                scripts.Packaged = true;
+                scripts.Backend  = game->Backend;
+                if (scripts.Backend == ScriptBackend::NativeAot)
+                    scripts.AotLibrary = executable / "KansScripts.dll";
+                else if (scripts.Backend == ScriptBackend::CoreCLR)
                 {
                     scripts.CoreBytes = std::move(game->Assemblies.at("ScriptCore"));
                     game->Assemblies.erase("ScriptCore");
-                    scripts.CoreAssembly = executable / "Resources/Scripts/ScriptCore.dll";
+                    scripts.CoreAssembly = executable / "ScriptCore.dll";
                 }
                 GamePackage::Activate(game);
             }
@@ -555,6 +565,13 @@ namespace Kans::Player
             {
                 file    = FindProject(options, executable);
                 project = Require(LoadProjectFile(file), file);
+#ifdef _WIN32
+                if (auto library = _wgetenv(L"KANS_PLAYER_NATIVE_SCRIPTS"))
+                {
+                    scripts.Backend    = ScriptBackend::NativeAot;
+                    scripts.AotLibrary = library;
+                }
+#endif
             }
             const auto data       = UserDirectory(project.Name);
             if (!log.empty())

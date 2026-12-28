@@ -33,6 +33,7 @@ namespace Kans
         Scripting::InitializeFn                s_Initialize  = nullptr;
         // Only the Play thread owns managed callbacks. Detached reader scenes must see no context.
         thread_local Scene*                    s_Scene       = nullptr;
+        bool                                   s_Packaged       = false;
         bool                                   s_Initialized = false;
         bool                                   s_EditorCommands = false;
         ScriptBackend                          s_Backend     = ScriptBackend::Disabled;
@@ -76,25 +77,45 @@ namespace Kans
             return false;
         }
 #if KANS_HAS_DOTNET
-        Scripting::InitializeFn HostedInitialize(const std::filesystem::path&  assembly,
-                                                 const std::vector<std::byte>& bytes)
+        Scripting::InitializeFn
+        HostedInitialize(const std::filesystem::path& assembly, const std::vector<std::byte>& bytes, bool packaged)
         {
             // Keep hostfxr and runtime delegates alive across engine shutdown/re-init.
             static Scripting::InitializeFn cached = nullptr;
+            static bool                    privateHost = false;
             if (cached)
+            {
+                if (privateHost != packaged)
+                    throw std::runtime_error("Cannot switch between installed and private .NET in one process");
                 return cached;
+            }
+            privateHost = packaged;
+#if defined(_WIN32)
+            const auto host   = ExecutableDirectory() / "nethost.dll";
+            auto       module = OpenLibrary(host);
+            auto       locate =
+                module ? reinterpret_cast<decltype(&get_hostfxr_path)>(Symbol(module, "get_hostfxr_path")) : nullptr;
+            if (!locate)
+                throw std::runtime_error("Cannot load " + host.u8string());
+#else
+            auto locate = &get_hostfxr_path;
+#endif
             std::filesystem::path  root = ExecutableDirectory() / "dotnet";
             std::vector<char_t>    hostPath(32768);
             size_t                 size = hostPath.size();
             get_hostfxr_parameters parameters {sizeof(get_hostfxr_parameters), nullptr, root.c_str()};
             int                    status = -1;
             if (std::filesystem::is_directory(root))
-                status = get_hostfxr_path(hostPath.data(), &size, &parameters);
+                status = locate(hostPath.data(), &size, &parameters);
+            if (packaged && (status != 0 || !std::filesystem::equivalent(
+                                                root / "host/fxr",
+                                                std::filesystem::path(hostPath.data()).parent_path().parent_path())))
+                throw std::runtime_error("Missing private .NET runtime (hostfxr) in " + root.u8string());
             if (status != 0)
             {
                 root.clear();
                 size   = hostPath.size();
-                status = get_hostfxr_path(hostPath.data(), &size, nullptr);
+                status = locate(hostPath.data(), &size, nullptr);
             }
             if (status != 0)
                 return nullptr;
@@ -174,10 +195,11 @@ namespace Kans
         s_Error.clear();
         if (s_Initialized)
         {
-            if (options.Backend != s_Backend)
+            if (options.Backend != s_Backend || options.Packaged != s_Packaged)
                 return Fail("Stop the script engine before changing the backend.");
             return true;
         }
+        s_Packaged = options.Packaged;
         s_Backend = options.Backend;
         if (s_Backend == ScriptBackend::Disabled)
             return Fail("backend unavailable (disabled by init option)");
@@ -190,7 +212,12 @@ namespace Kans
                     options.CoreAssembly.empty() ? KansFileSystem::GetScriptAssemblyPath() : options.CoreAssembly;
                 if (assembly.empty() || (options.CoreBytes.empty() && !std::filesystem::exists(assembly)))
                     return Fail("core assembly missing: " + assembly.u8string());
-                s_Initialize = HostedInitialize(std::filesystem::absolute(assembly), options.CoreBytes);
+                if (s_Packaged && options.CoreBytes.empty())
+                    return Fail("Missing ScriptCore in game package");
+                s_Initialize = HostedInitialize(std::filesystem::absolute(assembly), options.CoreBytes, s_Packaged);
+                if (!s_Initialize && s_Packaged)
+                    return Fail("Cannot start private .NET. Check dotnet/shared/Microsoft.NETCore.App and "
+                                "ScriptCore.runtimeconfig.json");
 #else
                 return Fail("dotnet was not available at configure time");
 #endif
@@ -246,6 +273,8 @@ namespace Kans
     {
         if (!s_Initialized)
             return Fail("backend is not initialized");
+        if (s_Packaged)
+            return Fail("Packaged games cannot load loose scripts");
         if (s_Backend == ScriptBackend::NativeAot)
             return Fail("NativeAOT uses linked scripts; assembly loading is unsupported");
         if (s_Scene)
@@ -277,6 +306,8 @@ namespace Kans
     {
         if (!s_Initialized)
             return Fail("backend is not initialized");
+        if (s_Packaged)
+            return Fail("Packaged games cannot reload scripts");
         if (s_Backend == ScriptBackend::NativeAot)
             return Fail("NativeAOT reload is unsupported");
         return s_Api.ReloadAssembly() == 0 || Fail("reload failed; previous assembly retained");

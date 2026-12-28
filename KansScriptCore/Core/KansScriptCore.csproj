@@ -10,6 +10,7 @@
     <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900</WarningsNotAsErrors>
     <WarningsAsErrors>$(WarningsAsErrors);IL2*;IL3*</WarningsAsErrors>
     <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
+    <DefineConstants Condition="'$(KansGame)' == 'true'">$(DefineConstants);KANS_GAME</DefineConstants>
     <AssemblyName>ScriptCore</AssemblyName>
   </PropertyGroup>
   <ItemGroup>

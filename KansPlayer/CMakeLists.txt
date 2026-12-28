@@ -19,7 +19,8 @@ add_custom_command(OUTPUT "${module_index}" "${importer_index}" "${ray_index}" "
     COMMAND KansModuleIndex "${module_root}" "${module_index}" "${importer_index}" "${ray_index}" "${shader_index}"
     DEPENDS KansModuleIndex ${module_files} VERBATIM)
 option(KANS_PLAYER_PROJECT "Enable shader compilation for project-folder development" ON)
-add_executable(KansPlayer Main.cpp "${module_index}" "${importer_index}" "${ray_index}" "${shader_index}")
+add_executable(KansPlayer Main.cpp Template.cpp "${module_index}" "${importer_index}" "${ray_index}" "${shader_index}")
+target_compile_definitions(KansPlayer PRIVATE KANS_PLAYER_CORECLR=$<BOOL:${DOTNET}>)
 if(NOT KANS_PLAYER_PROJECT)
     set_property(TARGET KansPlayer PROPERTY KANS_COOKED_PLAYER ON)
     target_compile_definitions(KansPlayer PRIVATE KANS_COOKED_PLAYER)
@@ -56,6 +57,32 @@ foreach(component KansPlayer Kans3D)
         message(FATAL_ERROR "${component} must remain independent of editor libraries")
     endif()
 endforeach()
+# A game without video should start without the video libraries.
+if(MSVC)
+    get_target_property(video_libraries Kans3D KANS_FFMPEG_DLLS)
+    if(video_libraries)
+        target_link_libraries(KansPlayer PRIVATE delayimp)
+        foreach(library IN LISTS video_libraries)
+            get_filename_component(name "${library}" NAME)
+            if(name MATCHES "^av")
+                # GNU import archives bypass the MSVC delay-load helper. Use the
+                # matching export definition shipped with the FFmpeg binaries.
+                get_filename_component(stem "${library}" NAME_WE)
+                set(definition "${KANS_FFMPEG_ROOT}/lib/${stem}.def")
+                if(EXISTS "${definition}")
+                    set(archive "${CMAKE_CURRENT_BINARY_DIR}/${stem}.lib")
+                    add_custom_command(OUTPUT "${archive}"
+                        COMMAND "${CMAKE_AR}" /nologo /machine:x64 "/def:${definition}"
+                            "/name:${name}" "/out:${archive}"
+                        DEPENDS "${definition}" VERBATIM)
+                    target_sources(KansPlayer PRIVATE "${archive}")
+                    target_link_libraries(KansPlayer PRIVATE "${archive}")
+                endif()
+                target_link_options(KansPlayer PRIVATE "/DELAYLOAD:${name}")
+            endif()
+        endforeach()
+    endif()
+endif()
 kans_copy_ffmpeg_runtime(KansPlayer)
 kans_copy_steam_audio_runtime(KansPlayer)
 foreach(resource Shaders Environment Fonts/Roboto Fonts/NotoSansCJK)

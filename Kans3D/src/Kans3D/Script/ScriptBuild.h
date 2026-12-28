@@ -69,11 +69,17 @@ namespace Kans
             bool                  Requested = false;
             std::function<void()> Kill;
         };
+        struct Publication
+        {
+            std::filesystem::path Directory;
+            std::filesystem::path NativeProject;
+        };
         static bool   LaunchEditor(std::vector<std::string> args);
         static Result Build(const std::filesystem::path& csproj,
                             Config                       config,
                             const std::filesystem::path& scriptCoreDir = {},
                             LineCallback                 onLine        = {},
-                            Cancellation*                cancel        = nullptr);
+                            Cancellation*                cancel        = nullptr,
+                            const Publication*           publication   = nullptr);
     };
 } // namespace Kans

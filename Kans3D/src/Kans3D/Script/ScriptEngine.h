@@ -31,6 +31,7 @@ namespace Kans
         int32_t(KANS_SCRIPT_CALL* KeyPressed)(int32_t)       = nullptr;
         bool                     EditorCommands              = false;
         std::vector<std::byte>   CoreBytes;
+        bool                     Packaged = false;
         static ScriptInitOptions Editor()
         {
             ScriptInitOptions options;

@@ -1,5 +1,9 @@
 #include "kspch.h"
 #include "VideoDecoder.h"
+#if defined(_WIN32) && KANS_HAS_FFMPEG
+#include <Windows.h>
+#include "Kans3D/Core/FileSystem/FileSystem.h"
+#endif
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -464,6 +468,22 @@ namespace Kans
 #if KANS_HAS_FFMPEG && defined(KANS_FFMPEG_ALLOW_GPL)
         return true; // A GPL-enabled system FFmpeg accepted for a local, non-distributed build.
 #elif KANS_HAS_FFMPEG
+#ifdef _WIN32
+        // KansPlayer delay-loads FFmpeg. A scene can have an empty video slot.
+        static const bool available = [] {
+            const auto folder = KansFileSystem::GetExecutableDirectory();
+            for (const auto& name : {"avformat-" + std::to_string(LIBAVFORMAT_VERSION_MAJOR) + ".dll",
+                                     "avcodec-" + std::to_string(LIBAVCODEC_VERSION_MAJOR) + ".dll",
+                                     "avutil-" + std::to_string(LIBAVUTIL_VERSION_MAJOR) + ".dll"})
+                if (!LoadLibraryExW((folder / name).c_str(),
+                                    nullptr,
+                                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32))
+                    return false;
+            return true;
+        }();
+        if (!available)
+            return false;
+#endif
         return std::strncmp(avformat_license(), "LGPL", 4) == 0 && std::strncmp(avcodec_license(), "LGPL", 4) == 0 &&
                std::strncmp(avutil_license(), "LGPL", 4) == 0;
 #else

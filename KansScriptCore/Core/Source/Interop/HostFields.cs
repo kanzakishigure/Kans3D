@@ -218,6 +218,71 @@ public static unsafe partial class Host
         return size;
     }
 
+#if !KANS_GAME
+    // Inspect the exact release images without changing Play's registry or instances.
+    private static string InspectExport(string request)
+    {
+        try
+        {
+            if (request == "close")
+            {
+                try { inspectionLifetime?.Close(); }
+                finally
+                {
+                    inspectionLifetime = null;
+                    inspection?.Context.Unload();
+                    inspection = null;
+                }
+                return "ok";
+            }
+            var query = JsonNode.Parse(request)!.AsObject();
+            if (query["images"] is JsonObject files)
+            {
+                if (inspection != null) throw new InvalidOperationException("Another export is using scripts");
+                var images = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                foreach (var file in files)
+                    images.Add(file.Key, System.IO.File.ReadAllBytes(file.Value!.GetValue<string>()));
+                inspectionLifetime = new PlayContext(0, 0);
+                try
+                {
+                    using var scope = new UI.ScriptScope(inspectionLifetime);
+                    LoadHosted("GameScripts", images, true);
+                }
+                catch
+                {
+                    inspectionLifetime.Close();
+                    inspectionLifetime = null;
+                    throw;
+                }
+                return "ok";
+            }
+            using var lifetime = new UI.ScriptScope(inspectionLifetime!);
+            var registry = inspection!.Value.Registry;
+            string name = query["class"]!.GetValue<string>();
+            if (!registry.Names.Contains(name)) throw new ArgumentException($"Missing script class {name}");
+            var saved = query["fields"]!.AsObject();
+            foreach (var pair in saved.ToArray())
+                saved[pair.Key] = JsonNode.Parse(pair.Value!.GetValue<string>());
+            var rows = new JsonArray();
+            var fields = registry.Fields(name);
+            var sample = fields.Length == 0 ? null : registry.Create(name);
+            foreach (var field in fields)
+            {
+                var value = field.Stored(saved);
+                if (value != null)
+                {
+                    field.Validate(value["value"]);
+                    field.Apply(sample!, value["value"]);
+                }
+                else if (saved.ContainsKey(field.Name) || field.Aliases.Any(saved.ContainsKey))
+                    throw new ArgumentException($"Incompatible field {name}.{field.Name}");
+                rows.Add((JsonNode)new JsonObject { ["name"] = field.Name, ["authored"] = field.Capture(sample) });
+            }
+            return rows.ToJsonString();
+        }
+        catch (Exception ex) { return ex.Message; }
+    }
+#endif
     private static string testReply = "";
 
     // Null output starts a command. Copying its reply never executes it again.
@@ -229,9 +294,15 @@ public static unsafe partial class Host
             if (output == null)
             {
                 string key = Read(name);
-                testReply = RuntimeFeature.IsDynamicCodeSupported && key.StartsWith("agent:", StringComparison.Ordinal)
+#if KANS_GAME
+                if (!key.StartsWith("action:", StringComparison.Ordinal)) return -1;
+                testReply = InputAction.Mapping(key.Substring(7));
+#else
+                testReply = RuntimeFeature.IsDynamicCodeSupported && key.StartsWith("export:", StringComparison.Ordinal)
+                    ? InspectExport(key.Substring(7)) : RuntimeFeature.IsDynamicCodeSupported && key.StartsWith("agent:", StringComparison.Ordinal)
                     ? AgentCommand(key).ToJsonString() : key.StartsWith("action:", StringComparison.Ordinal)
                     ? InputAction.Mapping(key.Substring(7)) : TestCommand(key).ToJsonString();
+#endif
                 int count = Encoding.UTF8.GetByteCount(testReply);
                 if (count > 8 * 1024 * 1024) testReply = "";
                 return count;

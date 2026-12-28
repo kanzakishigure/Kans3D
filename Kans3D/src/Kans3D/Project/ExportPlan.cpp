@@ -4,15 +4,20 @@
 #include <deque>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Importer/TextureSource.h"
+#include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Product/ModelProduct.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
+#include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/Scene/SceneAssetReferences.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "Kans3D/Text/ScopedFontSystem.h"
+#include "../../../vendor/json/single_include/nlohmann/json.hpp"
 #include "ExportCache.h"
+#include "ScriptPublish.h"
 
 namespace Kans
 {
@@ -61,6 +66,8 @@ namespace Kans
                 Inputs.emplace(file, Cache.Digests.Describe(file));
             }
 
+            SceneReferenceMode                       Mode = SceneReferenceMode::Export;
+            std::deque<std::pair<Path, std::string>> LinkedScenes;
             void Verify()
             {
                 auto& cache = Cache.Digests;
@@ -166,7 +173,16 @@ namespace Kans
                     [&](const SceneReference& ref) {
                         Include(ref.ID, reason + " > " + ref.Name + " " + ref.Owner() + " " + ref.Field, ref.Type);
                     },
-                    SceneReferenceMode::Export);
+                    Mode);
+                Plan.UsesHrtf |= summary.UsesHrtf;
+                for (const auto& name : summary.Scenes)
+                {
+                    const auto relative = fs::u8path(name);
+                    const auto file     = (Root / relative).lexically_normal();
+                    if (!relative.has_root_path() && fs::is_regular_file(file) &&
+                        Inside(fs::weakly_canonical(file), fs::canonical(Root)))
+                        LinkedScenes.emplace_back(file, reason);
+                }
                 Plan.Warnings.insert(Plan.Warnings.end(), summary.Warnings.begin(), summary.Warnings.end());
                 for (const auto& error : summary.Errors)
                     Plan.Errors.push_back(reason + " > " + error);
@@ -175,6 +191,88 @@ namespace Kans
                 if (summary.StoredScriptsOnly)
                     Plan.Warnings.push_back(
                         "Only saved script fields were checked. Load the project scripts to check defaults.");
+            }
+
+            // Check the effective slots too. A row patch can change a script field
+            // without carrying its class name or the rest of the inherited values.
+            std::set<Path> CheckedInstances;
+            void           CheckInstances()
+            {
+                if (!Plan.Errors.empty() || Mode == SceneReferenceMode::Export)
+                    return;
+                Scope<AssetManager> assets;
+                // Resolved fields may append built-in products to Entries.
+                const auto count = Plan.Entries.size();
+                for (size_t index = 0; index < count; ++index)
+                {
+                    const auto item = Plan.Entries[index];
+                    if (item.Kind != "Scene" || !CheckedInstances.insert(item.Input).second)
+                        continue;
+                    const auto document = Document(item.Input);
+                    bool       placed   = false;
+                    for (const YAML::Node row : (*document)["Entities"])
+                        if (row["PrefabInstanceComponent"])
+                            placed = true;
+                    if (!placed)
+                        continue;
+                    Attempt(item.Path, [&] {
+                        if (!assets)
+                        {
+                            AssetManagerSpecification spec;
+                            spec.Target = "vulkan12";
+                            assets      = CreateScope<AssetManager>(
+                                Checked(LooseFileAssetProvider::Open(Game.GetProductDirectory())), Plan.Registry, spec);
+                        }
+                        auto scene = Checked(SceneSerializer::DeserializeNodeChecked(*document));
+                        auto visit = [&](auto&& self, Entity entity, bool prepare) -> void {
+                            if (prepare && entity.HasComponent<PrefabInstanceComponent>())
+                            {
+                                auto id = entity.GetComponent<PrefabInstanceComponent>().Prefab;
+                                if (id.IsValid())
+                                    if (auto error = PreparePrefab(*assets, id))
+                                        throw std::runtime_error(error->Message);
+                            }
+                            if (!prepare && entity.HasComponent<PrefabInstanceComponent>())
+                            {
+                                const auto& instance = entity.GetComponent<PrefabInstanceComponent>();
+                                if (!instance.Expanded || instance.Missing)
+                                    throw std::runtime_error("Cannot expand prefab " + instance.Prefab.ToString());
+                            }
+                            if (!prepare &&
+                                (entity.HasComponent<ScriptComponent>() ||
+                                 entity.HasComponent<AudioSourceComponent>()) &&
+                                (entity.HasComponent<PrefabOwnedComponent>() ||
+                                 entity.HasComponent<PrefabInstanceComponent>()))
+                            {
+                                auto row = SceneSerializer::SerializeRow(entity);
+                                row.remove("PrefabInstanceComponent");
+                                YAML::Node resolved;
+                                resolved["Entities"].push_back(row);
+                                References(resolved, item.Path);
+                            }
+                            for (Entity child : scene->GetChildren(entity))
+                                self(self, child, prepare);
+                        };
+                        for (Entity root : scene->GetRootEntities())
+                            visit(visit, root, true);
+                        scene->UpdatePrefabs(*assets);
+                        const auto state = scene->GetLoadState();
+                        if (state.HasFailures())
+                            throw std::runtime_error(state.Describe());
+                        for (Entity root : scene->GetRootEntities())
+                            visit(visit, root, false);
+                    });
+                }
+            }
+
+            void FollowScenes()
+            {
+                while (!LinkedScenes.empty())
+                {
+                    auto next = std::move(LinkedScenes.front());
+                    LinkedScenes.pop_front();
+                    SceneFile(next.first, next.second);
+                }
             }
 
             Ref<const YAML::Node> Document(const Path& file)
@@ -329,12 +427,21 @@ namespace Kans
                     {
                         if (options.CancelRequested && options.CancelRequested())
                             throw std::runtime_error("Export plan cancelled");
+                        FollowScenes();
                         std::vector<SourceAssetID> selected;
                         for (const auto& [source, reason] : Build)
                             if (done.insert(source).second)
                                 selected.push_back(source);
                         if (selected.empty())
-                            break;
+                        {
+                            Plan.Registry = Game.GetRuntimeAssetRegistry();
+                            CheckInstances();
+                            if (LinkedScenes.empty() && std::all_of(Build.begin(), Build.end(), [&](const auto& row) {
+                                    return done.count(row.first);
+                                }))
+                                break;
+                            continue;
+                        }
                         Project::BuildReport report;
                         auto                 results = Game.BuildAssets(selected, options, importers, &report);
                         for (size_t i = 0; i < results.size(); ++i)
@@ -410,7 +517,8 @@ namespace Kans
                           const std::filesystem::path&                           fonts,
                           const std::function<void(const AssetSourceProgress&)>& progress,
                           const std::function<bool()>&                           cancel,
-                          const ExportDispatch&                                  dispatch)
+                          const ExportDispatch&                                  dispatch,
+                          const PublishedScripts*                                scripts)
     {
         ScopedFontSystem sceneFonts(fonts);
         Collector        collector {project, project.GetConfig().RootDirectory, resources, fonts};
@@ -418,7 +526,59 @@ namespace Kans
         const auto       initial = cache.Digests.BytesRead();
         collector.Dispatch = dispatch;
         collector.Cancel   = cancel;
+        auto onMain              = [&](std::function<void()> action) {
+            if (dispatch)
+                dispatch(action);
+            else
+                action();
+        };
         collector.Attempt("Export", [&] {
+            if (scripts)
+            {
+                collector.Plan.ValidatedBackend = int(scripts->Backend);
+                for (const auto& [name, path] : scripts->Images)
+                {
+                    collector.Track(path);
+                    collector.Plan.ScriptDigests[name] = collector.Inputs.at(path).Digest;
+                }
+                if (scripts->Backend == ScriptBackend::NativeAot)
+                {
+                    collector.Track(scripts->Library);
+                    collector.Plan.ScriptDigests["/native"] = collector.Inputs.at(scripts->Library).Digest;
+                }
+                collector.Mode = SceneReferenceMode::NoScripts;
+                if (scripts->Backend != ScriptBackend::Disabled)
+                {
+                    nlohmann::json files;
+                    for (const auto& [name, path] : scripts->Images)
+                        if (name != "ScriptCore")
+                            files[name] = path.u8string();
+                    collector.Mode = SceneReferenceMode::PublishedScripts;
+                    // Each editor dispatch owns its inspection, including cleanup on cancellation.
+                    collector.Dispatch = [&, files](std::function<void()> inspect) {
+                        onMain([&] {
+                            const auto result =
+                                ScriptEngine::ProjectCommand("export:" + nlohmann::json {{"images", files}}.dump());
+                            if (result != "ok")
+                                throw std::runtime_error(result.empty() ?
+                                                             "Start the authoring script host before planning scripts" :
+                                                             result);
+                            try
+                            {
+                                inspect();
+                            }
+                            catch (...)
+                            {
+                                if (ScriptEngine::ProjectCommand("export:close") != "ok")
+                                    collector.Plan.Errors.push_back("Cannot close script inspection");
+                                throw;
+                            }
+                            if (ScriptEngine::ProjectCommand("export:close") != "ok")
+                                throw std::runtime_error("Cannot close script inspection");
+                        });
+                    };
+                }
+            }
             collector.Track(projectFile);
             const auto& digest = collector.Inputs.at(projectFile).Digest;
             if (cache.ProjectPath != projectFile || cache.Settings.first != digest)
@@ -427,9 +587,11 @@ namespace Kans
                 cache.ProjectPath = projectFile;
             }
             const auto& settings = cache.Settings.second;
+            collector.Plan.UsesHrtf = settings.DefaultAudioSpatializer == AudioSpatializer::HRTF;
             Checked(project.RefreshAssets());
             auto importers = Checked(project.GetPluginHost().CreateImporters());
             collector.Roots(settings, importers);
+            collector.FollowScenes();
             AssetBuildOptions options;
             options.Target         = "vulkan12";
             options.SourceProgress = progress;

@@ -56,30 +56,52 @@ namespace Kans
     {
         using Json = nlohmann::ordered_json;
         template<class Visitor>
-        void ScriptAssets(const Json& value, const std::string& location, const Visitor& visit, unsigned depth = 0)
+        void ScriptAssets(const Json&               value,
+                          const std::string&        location,
+                          const Visitor&            visit,
+                          unsigned                  depth  = 0,
+                          std::vector<std::string>* scenes = nullptr,
+                          std::string               type   = {})
         {
             if (depth > 256)
                 throw std::runtime_error(location + " is too deeply nested");
+            if (scenes && value.is_string())
+            {
+                const auto& path = value.get_ref<const std::string&>();
+                if (path.size() >= 5 && path.compare(path.size() - 5, 5, ".kans") == 0 && path.find('\0') == path.npos)
+                    scenes->push_back(path);
+            }
+            if (value.is_object() && value.contains("type") && value["type"].is_string())
+                type = value["type"].get<std::string>();
+            if (value.is_array())
+            {
+                if (type.rfind("List<", 0) == 0 && type.back() == '>')
+                    type = type.substr(5, type.size() - 6);
+                else if (type.size() >= 2 && type.substr(type.size() - 2) == "[]")
+                    type.resize(type.size() - 2);
+            }
             if (value.is_object() && value.contains("$asset"))
-                visit(value.at("$asset").get<std::string>(), location);
+                visit(value.at("$asset").get<std::string>(), location, type);
             if (value.is_structured())
                 for (const auto& item : value.items())
-                    ScriptAssets(item.value(), location + "." + item.key(), visit, depth + 1);
+                    ScriptAssets(item.value(), location + "." + item.key(), visit, depth + 1, scenes, type);
         }
     } // namespace
 
     void VisitStoredScriptAssets(const std::string& value, const std::function<void(const std::string&)>& visit)
     {
-        ScriptAssets(Json::parse(value), "Script field", [&](const std::string& text, const std::string&) {
-            if (AssetID::FromString(text).IsValid())
-                visit(text);
-        });
+        ScriptAssets(
+            Json::parse(value), "Script field", [&](const std::string& text, const std::string&, const std::string&) {
+                if (AssetID::FromString(text).IsValid())
+                    visit(text);
+            });
     }
 
     SceneReferenceSummary
     VisitSceneReferences(const YAML::Node& document, const SceneReferenceVisitor& visit, SceneReferenceMode mode)
     {
-        const bool exporting = mode == SceneReferenceMode::Export;
+        const bool published = mode == SceneReferenceMode::PublishedScripts;
+        const bool exporting = published || mode == SceneReferenceMode::Export || mode == SceneReferenceMode::NoScripts;
         ValidateSceneGraph(document);
         SceneReferenceSummary summary;
         SceneReference        ref;
@@ -125,7 +147,22 @@ namespace Kans
         };
         const auto script = [&](const Json& value, const std::string& location) {
             ref.Type = AssetType::None;
-            ScriptAssets(value, location, emit);
+            ScriptAssets(
+                value,
+                location,
+                [&](const std::string& id, const std::string& path, const std::string& type) {
+                    ref.Type = AssetType::None;
+                    if (published)
+                        for (int index = 1; index < int(AssetType::Count); ++index)
+                            if (type == std::string("Kans.") + AssetTypeName(AssetType(index)) + "Asset")
+                            {
+                                ref.Type = AssetType(index) == AssetType::Prefab ? AssetType::Model : AssetType(index);
+                                break;
+                            }
+                    emit(id, path);
+                },
+                0,
+                exporting ? &summary.Scenes : nullptr);
         };
         const auto stored = [&](const std::string& text, const std::string& location) {
             if (text.empty())
@@ -162,6 +199,8 @@ namespace Kans
         const auto row = [&](auto&& self, const YAML::Node& node) -> void {
             if (!node || !node.IsMap())
                 return;
+            if (const auto audio = node["AudioSourceComponent"])
+                summary.UsesHrtf |= audio["Spatializer"].as<int>(0) == 1;
             const auto parentPart = ref.Part;
             if (node["Node"] && !ref.Owner().empty())
             {
@@ -230,7 +269,36 @@ namespace Kans
                         std::map<std::string, std::string> fields;
                         if (entry["Fields"])
                             fields = entry["Fields"].as<decltype(fields)>();
-                        if (exporting && ScriptEngine::IsInitialized() && !name.empty())
+                        if (published && entry["Patch"].as<bool>(false))
+                            for (auto it = fields.begin(); it != fields.end();)
+                                if (it->second.empty())
+                                    it = fields.erase(it);
+                                else
+                                    ++it;
+                        if (mode == SceneReferenceMode::NoScripts && !name.empty())
+                            summary.Errors.push_back(ref.Name + " needs " + name +
+                                                     " but Scripts/GameScripts.csproj is missing");
+                        if (published && !name.empty())
+                        {
+                            // The scene loader also requests assets from unchanged, obsolete fields.
+                            for (const auto& [fieldName, text] : fields)
+                            {
+                                ref.Type = AssetType::None;
+                                VisitStoredScriptAssets(text,
+                                                        [&](const std::string& id) { emit(id, prefix + fieldName); });
+                            }
+                            auto result = ScriptEngine::ProjectCommand(
+                                "export:" + Json {{"class", name}, {"fields", fields}}.dump());
+                            auto rows = Json::parse(result, nullptr, false);
+                            if (!rows.is_array())
+                                summary.Errors.push_back(ref.Name + " " + name + ": " +
+                                                         (result.empty() ? "Cannot inspect script fields" : result));
+                            else
+                                for (const auto& item : rows)
+                                    script(item.at("authored"), prefix + item.at("name").get<std::string>());
+                            continue;
+                        }
+                        if (mode == SceneReferenceMode::Export && ScriptEngine::IsInitialized() && !name.empty())
                         {
                             const auto rows = Json::parse(
                                 ScriptEngine::Fields(

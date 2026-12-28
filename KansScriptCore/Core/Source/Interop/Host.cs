@@ -484,7 +484,7 @@ namespace Kans.Interop
                     if (names[i] == null || data[i] == null || lengths[i] <= 0) return -1;
                     images.Add(Read(names[i]), new ReadOnlySpan<byte>(data[i], lengths[i]).ToArray());
                 }
-                return LoadHosted("GameScripts", images);
+                return LoadHosted(count == 1 ? Read(names[0]) : "GameScripts", images);
             }
             catch (Exception e) { Error(e); return -1; }
         }
@@ -503,7 +503,7 @@ namespace Kans.Interop
         [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Only called when dynamic code is supported; JIT assemblies are not trimmed.")]
         [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Only called when RuntimeFeature.IsDynamicCodeSupported.")]
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static int LoadHosted(string path, Dictionary<string, byte[]>? images = null)
+        private static int LoadHosted(string path, Dictionary<string, byte[]>? images = null, bool inspect = false)
         {
             if (images == null) path = Path.GetFullPath(path);
             var candidate = new ScriptContext(path, images);
@@ -514,10 +514,31 @@ namespace Kans.Interop
                 string symbols = Path.ChangeExtension(path, ".pdb");
                 using var pdb = images == null && File.Exists(symbols) ? new MemoryStream(File.ReadAllBytes(symbols)) : null;
                 Assembly assembly = pdb == null ? candidate.LoadFromStream(bytes) : candidate.LoadFromStream(bytes, pdb);
+                if (images != null)
+                {
+                    // Resolve every reference before replacing the current registry, even for
+                    // code paths the first scene never executes.
+                    foreach (var key in images.Keys)
+                    {
+                        var library = key == path ? assembly : candidate.LoadFromAssemblyName(new AssemblyName(key));
+                        if (AssemblyLoadContext.GetLoadContext(library) != candidate ||
+                            !string.Equals(library.GetName().Name, key, StringComparison.OrdinalIgnoreCase))
+                            throw new BadImageFormatException($"Unexpected assembly identity for {key}");
+                        foreach (var reference in library.GetReferencedAssemblies())
+                            candidate.LoadFromAssemblyName(reference);
+                    }
+                }
                 // Forces the generated module initializer, without scanning types or methods.
                 RuntimeHelpers.RunModuleConstructor(assembly.ManifestModule.ModuleHandle);
                 var registry = ScriptRegistry.Pending ?? throw new InvalidOperationException("No generated script registry. Reference KansScriptCore.Generators as an analyzer.");
                 ScriptRegistry.Pending = null;
+#if !KANS_GAME
+                if (inspect)
+                {
+                    inspection = (candidate, registry);
+                    return 0;
+                }
+#endif
                 Flush();
                 RestoreCinematics();
                 var saved = SaveInstances();
@@ -540,6 +561,11 @@ namespace Kans.Interop
             return 0;
         }
 
+#if !KANS_GAME
+        private static (ScriptContext Context, IScriptRegistry Registry)? inspection;
+        private static PlayContext? inspectionLifetime;
+#endif
+
         private sealed class ScriptContext : AssemblyLoadContext
         {
             private readonly AssemblyDependencyResolver? m_Resolver;
@@ -551,12 +577,20 @@ namespace Kans.Interop
             }
             [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Only used by the JIT-only collectible loader.")]
             [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Only used by the JIT-only collectible loader.")]
+            [UnconditionalSuppressMessage("SingleFile", "IL3000", Justification = "Only the private folder runtime loads assemblies.")]
             protected override Assembly? Load(AssemblyName name)
             {
                 if (name.Name == typeof(Entity).Assembly.GetName().Name) return typeof(Entity).Assembly;
                 if (m_Images != null)
                 {
-                    if (name.Name == null || !m_Images.TryGetValue(name.Name, out var image)) return null;
+                    if (name.Name == null) throw new FileLoadException(name.FullName);
+                    if (!m_Images.TryGetValue(name.Name, out var image))
+                    {
+                        var framework = Default.LoadFromAssemblyName(name);
+                        if (Path.GetDirectoryName(framework.Location) != Path.GetDirectoryName(typeof(object).Assembly.Location))
+                            throw new FileLoadException($"Missing package dependency {name.FullName}");
+                        return framework;
+                    }
                     using var stream = new MemoryStream(image);
                     return LoadFromStream(stream);
                 }

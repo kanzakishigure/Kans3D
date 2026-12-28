@@ -24,15 +24,18 @@ namespace Kans
     using SceneReferenceVisitor = std::function<void(const SceneReference&)>;
     struct SceneReferenceSummary
     {
+        bool                     UsesHrtf          = false;
         bool                     HasText           = false;
         bool                     StoredScriptsOnly = false;
-        std::vector<std::string> Errors, Warnings;
+        std::vector<std::string> Errors, Warnings, Scenes;
     };
     enum class SceneReferenceMode
     {
         Stored,
         ValidatePrefab,
-        Export
+        Export,
+        PublishedScripts,
+        NoScripts
     };
     SceneReferenceSummary VisitSceneReferences(const YAML::Node&            document,
                                                const SceneReferenceVisitor& visit,
