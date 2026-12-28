@@ -72,19 +72,19 @@ void main() {
         Handle<BindGroupLayout>                           Layout;
         std::unordered_map<std::string, Handle<Pipeline>> Pipelines;
         Handle<RenderHardware::Texture>                   White;
-        Handle<RenderHardware::Buffer>                    Indices;
+        Handle<RenderHardware::Buffer>                    Indices, SceneFrame;
         std::vector<QuadVertex>                           Vertices;
         std::vector<std::shared_ptr<FrameUniforms>>       Uploads;
         std::shared_ptr<FrameUniforms>                    Storage;
         Ref<Texture2D>                                    Texture;
         glm::mat4                                         ViewProjection {1};
         SpriteBatch::Statistics                           Stats;
-        double                                            LastRecordMilliseconds = 0;
         ImmediatePassState                                State;
         std::shared_ptr<Device>                           TargetDevice;
         RenderingDesc                                     Target;
         std::function<void(ViewSpriteBatch)>              BatchSubmission;
         SubmissionSink                                    Submission;
+        SampleSink                                        Sampled;
         CommandList*                                      Recording = nullptr;
         uint32_t                                          Width = 0, Height = 0;
     };
@@ -199,15 +199,20 @@ void main() {
         m_Data->Submission      = {};
         m_Data->BatchSubmission = std::move(sink);
     }
-    void SpriteBatch::SetCommandList(CommandList* commands) { m_Data->Recording = commands; }
+    void SpriteBatch::SetCommandList(CommandList* commands, SampleSink sampled)
+    {
+        m_Data->Recording = commands;
+        m_Data->Sampled   = std::move(sampled);
+    }
     void SpriteBatch::ClearTarget()
     {
         m_Data->BatchSubmission = {};
-        m_Data->Submission = {};
-        m_Data->Recording  = nullptr;
+        m_Data->Submission      = {};
+        SetCommandList(nullptr);
         m_Data->Target     = {};
         m_Data->Storage.reset();
         m_Data->TargetDevice.reset();
+        m_Data->SceneFrame.reset();
     }
     void SpriteBatch::BeginScene(const OrthographicCamera& camera, ImmediatePassState state)
     {
@@ -217,6 +222,7 @@ void main() {
     {
         m_Data->Vertices.clear();
         m_Data->Texture.reset();
+        m_Data->SceneFrame.reset();
         m_Data->State = state;
         m_Data->ViewProjection =
             DeviceProjection(camera.GetProjectionMatrix() * view, m_Data->GPU->GetCoordinateConventions());
@@ -227,6 +233,7 @@ void main() {
         if (m_Data->Storage)
             m_Data->Storage->End();
         m_Data->Storage.reset();
+        m_Data->SceneFrame.reset();
     }
     void SpriteBatch::Shutdown()
     {
@@ -235,7 +242,6 @@ void main() {
             m_Data->GPU->WaitIdle();
         *m_Data = {};
     }
-    double SpriteBatch::GetLastRecordMilliseconds() const { return m_Data->LastRecordMilliseconds; }
     void   ConfigureSpritePipeline(RenderHardware::PipelineDesc& desc, const ImmediatePassState& state)
     {
         using namespace RenderHardware;
@@ -268,7 +274,6 @@ void main() {
             throw std::logic_error("Renderer2D requires an RHI target and initialized shader");
         if (m_Data->TargetDevice != m_Data->GPU)
             throw std::logic_error("Renderer2D target belongs to another device");
-        const auto  recordStart = RenderClockMilliseconds();
         auto&       device = *m_Data->GPU;
         auto        image  = m_Data->White;
         SamplerDesc sampling;
@@ -277,14 +282,24 @@ void main() {
             image    = m_Data->Texture->GetResource();
             sampling = m_Data->Texture->GetSampling();
         }
+        if (m_Data->Sampled)
+            m_Data->Sampled(image);
         if (!m_Data->Storage)
             m_Data->Storage = FrameUniforms::Acquire(m_Data->Uploads);
         auto vertices = m_Data->Storage->AcquireBuffer(
             device, {m_Data->Vertices.size() * sizeof(QuadVertex), BufferUsage::Vertex, MemoryUsage::Upload});
         vertices->Write(0, m_Data->Vertices.data(), m_Data->Vertices.size() * sizeof(QuadVertex));
-        auto frame =
-            m_Data->Storage->AcquireBuffer(device, {sizeof(glm::mat4), BufferUsage::Uniform, MemoryUsage::Upload});
-        frame->Write(0, &m_Data->ViewProjection, sizeof(glm::mat4));
+        // Texture runs in one scene share an immutable projection. Recorded batches
+        // can be jittered independently when replayed, so keep their private buffers.
+        auto frame = m_Data->BatchSubmission ? Handle<RenderHardware::Buffer> {} : m_Data->SceneFrame;
+        if (!frame)
+        {
+            frame = m_Data->Storage->AcquireBuffer(
+                device, {sizeof(glm::mat4), BufferUsage::Uniform, MemoryUsage::Upload});
+            frame->Write(0, &m_Data->ViewProjection, sizeof(glm::mat4));
+            if (!m_Data->BatchSubmission)
+                m_Data->SceneFrame = frame;
+        }
         PipelineDesc desc;
         desc.Program         = m_Data->Program;
         desc.Samples         = m_Data->Target.Colors[0].Target->GetDesc().Samples;
@@ -312,7 +327,6 @@ void main() {
         commands->BindIndexBuffer(m_Data->Indices, IndexType::Uint32);
         commands->DrawIndexed(uint32_t(m_Data->Vertices.size() / 4) * 6);
         commands->EndRendering();
-        m_Data->LastRecordMilliseconds = RenderClockMilliseconds() - recordStart;
         if (owned)
         {
             if (m_Data->BatchSubmission)

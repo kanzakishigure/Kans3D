@@ -185,7 +185,7 @@ namespace Kans
         frames.Draw     = DrawSpriteAnimator;
         auto& sprite    = registry.Register<SpriteRendererComponent>("Sprite Renderer", ICON_FA_IMAGE, "Rendering");
         sprite.IconRank = 6;
-        sprite.Add      = [](Entity e) { e.AddComponent<SpriteRendererComponent>(); };
+        sprite.Add      = AddEditorSprite;
         // Reset keeps the texture: it restores colour and tiling only.
         sprite.Reset = ResetEditorSprite;
         sprite.Draw       = DrawSprite;

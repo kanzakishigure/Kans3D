@@ -18,8 +18,8 @@ void main() { gl_Position = p.MVP * vec4(a_Position, 1.0); }
 )";
         const char* const IdFragment             = R"(#version 450
 layout(set = 0, binding = 0, std140) uniform Draw { mat4 MVP; uvec4 ID; } p;
-layout(location = 0) out uint o_ID;
-void main() { o_ID = p.ID.x; }
+layout(location = 0) out vec4 o_ID;
+void main() { o_ID = unpackUnorm4x8(p.ID.x); }
 )";
         const char* const InstancePositionVertex = R"(#version 450
 layout(location = 0) in vec3 a_Position;
@@ -30,8 +30,8 @@ void main() { gl_Position = a_MVP * vec4(a_Position, 1.0); v_ID = a_ID.x; }
 )";
         const char* const InstanceIdFragment     = R"(#version 450
 layout(location = 0) flat in uint v_ID;
-layout(location = 0) out uint o_ID;
-void main() { o_ID = v_ID; }
+layout(location = 0) out vec4 o_ID;
+void main() { o_ID = unpackUnorm4x8(v_ID); }
 )";
         const char* const MaskFragment      = R"(#version 450
 layout(location = 0) out float o_Mask;
@@ -116,7 +116,7 @@ void main()
                 program = Build(device,
                                 name,
                                 InstancePositionVertex,
-                                format == Format::R32Uint ? InstanceIdFragment : MaskFragment);
+                                format == Format::RGBA8Unorm ? InstanceIdFragment : MaskFragment);
             PipelineDesc desc;
             desc.Program        = program;
             desc.VertexBindings = {{0, 64, false}, {3, DrawDataStride(device), true}};
@@ -152,8 +152,8 @@ void main()
             std::vector<uint8_t> packed(stride * draws.size());
             for (size_t i = 0; i < draws.size(); ++i)
             {
-                const DrawData data {projection * draws[i].Transform,
-                                     glm::uvec4(pick ? uint32_t(i + 1) : draws[i].ID, 0, 0, 0)};
+                DrawData data {projection * draws[i].Transform,
+                               glm::uvec4(pick ? uint32_t(i + 1) : draws[i].ID, 0, 0, 0)};
                 std::memcpy(packed.data() + stride * i, &data, sizeof(data));
             }
             range.Buffer->Write(range.Offset, packed.data(), packed.size());
@@ -166,10 +166,16 @@ void main()
                 if (!draw.Mesh || !draw.Mesh->Vertices || !draw.Mesh->Indices ||
                     draw.Section >= draw.Mesh->Sections.size())
                     continue;
+                if (pick && draw.Coverage)
+                {
+                    draw.Coverage(commands, storage, projection, uint32_t(first + 1));
+                    continue;
+                }
                 const bool skinned = draw.Mesh->Skin && draw.Palette;
                 if (!draw.Mesh->Skin && draw.Mesh->MorphTargets.empty())
                     while (i < draws.size() && draws[i].Mesh == draw.Mesh && draws[i].Section == draw.Section &&
-                           draws[i].IgnoreDepth == draw.IgnoreDepth && draws[i].DoubleSided == draw.DoubleSided)
+                           (!pick || !draws[i].Coverage) && draws[i].IgnoreDepth == draw.IgnoreDepth &&
+                           draws[i].DoubleSided == draw.DoubleSided)
                         ++i;
                 auto active = pipeline;
                 if (skinned)
@@ -177,7 +183,7 @@ void main()
                     if (!skinnedPipeline)
                     {
                         auto       desc     = pipeline->GetDesc();
-                        const bool ids      = desc.ColorFormats[0] == Format::R32Uint;
+                        const bool ids      = desc.ColorFormats[0] == Format::RGBA8Unorm;
                         desc.Program        = GetSkinnedInternalProgram(device,
                                                                         ids ? "SkinnedPick" : "SkinnedMask",
                                                                         PositionVertex,
@@ -260,7 +266,7 @@ void main()
         TextureDesc desc;
         desc.Width       = size.x;
         desc.Height      = size.y;
-        desc.PixelFormat = Format::R32Uint;
+        desc.PixelFormat = Format::RGBA8Unorm;
         desc.Usage       = RenderHardware::TextureUsage::RenderTarget | RenderHardware::TextureUsage::CopySource;
         m_Color          = m_Device->CreateTexture(desc);
         desc.PixelFormat = Format::Depth32Float;
@@ -298,7 +304,7 @@ void main()
         }
         if (!m_Pipeline)
         {
-            auto desc = MeshPipeline(*m_Device, "EntityPicker", m_InstanceProgram, Format::R32Uint);
+            auto desc = MeshPipeline(*m_Device, "EntityPicker", m_InstanceProgram, Format::RGBA8Unorm);
             if (!desc.Program)
                 return {};
             desc.HasDepthStencil        = true;

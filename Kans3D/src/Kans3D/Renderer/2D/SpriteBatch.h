@@ -26,7 +26,8 @@ namespace Kans
         void SetSubmissionSink(SubmissionSink sink);
         // Retains projection metadata for RenderView's temporally jittered recorded-sprite path.
         void SetBatchSubmissionSink(std::function<void(ViewSpriteBatch)> sink);
-        void SetCommandList(RenderHardware::CommandList* commands);
+        using SampleSink = std::function<void(const RenderHardware::Handle<RenderHardware::Texture>&)>;
+        void SetCommandList(RenderHardware::CommandList* commands, SampleSink sampled = {});
 
         void BeginScene(const OrthographicCamera& camera, ImmediatePassState state = {});
         void BeginScene(const Camera& camera, const glm::mat4& view, ImmediatePassState state = {});
@@ -99,7 +100,6 @@ namespace Kans
 
         void        ResetStats();
         Statistics& GetStats();
-        double      GetLastRecordMilliseconds() const;
 
     private:
         void FlushAndReset();

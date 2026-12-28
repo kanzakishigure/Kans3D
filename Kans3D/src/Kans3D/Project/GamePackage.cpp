@@ -1,5 +1,4 @@
 #include "kspch.h"
-#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "GamePackage.h"
 #include "ScriptPaths.h"
 #ifdef _WIN32
@@ -111,7 +110,7 @@ namespace Kans
         ScriptPathIndex            paths(MakeProjectConfig(project.GetConfig().RootDirectory, settings));
         for (const auto& item : plan.Entries)
         {
-            if (item.ID.IsValid() && IsBuiltinAsset(item.ID))
+            if (item.Kind == "Builtin")
                 continue;
             if (item.ID.IsValid())
             {

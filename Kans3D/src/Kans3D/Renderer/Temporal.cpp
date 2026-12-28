@@ -643,6 +643,8 @@ void main() {
             state.DrawObjects.clear();
         const auto trackObject = [&](size_t index, const GpuMesh* mesh, VelocityObject& anonymous) {
             const auto&     draw   = View.Draws[index];
+            // A new frame can change a sprite's size and pivot without moving its entity.
+            const auto& pose = draw.Sprite ? draw.Sprite->EntityTransform : draw.Transform;
             VelocityObject* object = &anonymous;
             bool            first  = true;
             if (draw.EntityID != UUID(0))
@@ -667,7 +669,7 @@ void main() {
                 if (slot && first &&
                     (history->StationaryFrame == state.Frame ||
                      (!mesh->Skin && !draw.Mesh.Stream && !state.Reset && completed.LastSeen + 1 == state.Frame &&
-                      completed.Transform == draw.Transform && !completed.Deformed && completed.Palette.empty() &&
+                      completed.Transform == pose && !completed.Deformed && completed.Palette.empty() &&
                       completed.Identity == (draw.HistoryIdentity ?
                                                  draw.HistoryIdentity :
                                                  World.TemporalIdentity(draw.EntityID, draw.InstanceRoot)) &&
@@ -694,7 +696,7 @@ void main() {
             {
                 KANS_PROFILE_SCOPE("Update object velocity history");
                 ++DrawPreparation.VelocityHistoryUpdates;
-                current.Transform    = draw.Transform;
+                current.Transform    = pose;
                 current.LastSeen     = state.Frame;
                 current.Identity     = draw.HistoryIdentity ? draw.HistoryIdentity :
                                                               World.TemporalIdentity(draw.EntityID, draw.InstanceRoot);
@@ -849,6 +851,44 @@ void main() {
                     continue;
                 }
                 flush();
+                if (draw.Sprite)
+                {
+                    // Reproject this piece's current world positions into its previous pose.
+                    auto motion = frame;
+                    motion.PreviousViewProjectionNoJitter *= previous.Transform * glm::inverse(current.Transform);
+                    motion.Time                 = View.Time;
+                    motion.DirectionalAmbient.w = View.Environment.SurfaceWetness;
+                    motion.CameraPosition       = glm::vec4(View.Scene.sceneCamera.Position, 1);
+                    const EngineObjectUniforms objectData {
+                        draw.Transform,
+                        draw.NormalMatrix(),
+                        {float(item.Render.AlphaMode), item.Render.AlphaCutoff, 1, -2}};
+                    const auto uploadRange = AllocateUniforms(*commands, frameBytes + objectBytes);
+                    uploadRange.Buffer->Write(uploadRange.Offset, &motion, sizeof(motion));
+                    uploadRange.Buffer->Write(uploadRange.Offset + frameBytes, &objectData, sizeof(objectData));
+                    MaterialPassData data;
+                    data.ColorFormats   = {Format::RG16Float};
+                    data.UniformStorage = UniformStorage;
+                    data.Frame = data.Object = uploadRange.Buffer;
+                    data.FrameOffset         = uploadRange.Offset;
+                    data.ObjectOffset        = uploadRange.Offset + frameBytes;
+                    data.MaterialGroup       = surface->Material;
+                    data.MaterialParameters  = View.MaterialParameters;
+                    data.Environment         = environment;
+                    data.EnvironmentSampler  = sampler;
+                    use({importVelocityBuffer("Sprite motion", uploadRange.Buffer), GraphAccess::UniformRead});
+                    use({importVelocityBuffer("Sprite vertices", mesh->Vertices), GraphAccess::VertexRead});
+                    use({importVelocityBuffer("Sprite indices", mesh->Indices), GraphAccess::IndexRead});
+                    for (const auto& image : surface->Images)
+                        use({graph.ImportTexture("Velocity alpha input", image), GraphAccess::SampledRead});
+                    for (const auto& image : environment)
+                        use({graph.ImportTexture("Velocity engine input", image), GraphAccess::SampledRead});
+                    begin();
+                    Complete &= RecordSpriteCoverage(*Assets(), *commands, *shader, *bindings, *mesh, data);
+                    ++Stats.VelocityDrawCalls;
+                    ++drawsRecorded;
+                    continue;
+                }
                 const bool           standard = IsStandardShader(bindings->Shader);
                 const auto           uniform  = AllocateUniforms(*commands, objectBytes + sizeof(PreviousObject));
                 EngineObjectUniforms objectUniforms;

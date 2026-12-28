@@ -1,4 +1,7 @@
 #include <imgui.h>
+#include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
@@ -132,6 +135,23 @@ namespace Kans::ComponentEditors
         bool                                 changed = false;
         if (PropertyGrid::BeginGroup("Sprite"))
         {
+            changed |= ui.AssetPicker("Material", AssetType::Material, c.Material);
+            if (c.Material.IsValid())
+            {
+                if (auto* assets = ui.GetAssets())
+                {
+                    const auto material = assets->Request<MaterialDataAsset>(c.Material);
+                    if (material.IsReady())
+                    {
+                        const auto& data   = material.Asset->GetData();
+                        const auto  shader = assets->Request<ShaderDataAsset>(
+                            IsStandardShader(data.Shader) ? StandardShaderID() : data.Shader);
+                        if (shader.IsReady())
+                            if (const char* error = SpriteMaterialError(data.Render.AlphaMode, shader.Asset->GetData()))
+                                ImGui::TextWrapped("%s", error);
+                    }
+                }
+            }
             changed |= ui.AssetPicker("Sprite", AssetType::Sprite, c.Sprite);
             if (c.Sprite.IsValid())
             {
@@ -164,7 +184,23 @@ namespace Kans::ComponentEditors
                 ImGui::SameLine();
                 changed |= ImGui::Checkbox("Y", &c.FlipY);
             }
+            if (c.Material.IsValid())
+            {
+                // The short values below leave room for full labels in a narrow inspector.
+                PropertyGrid::BeginFree();
+                const float width = ImGui::CalcTextSize("Receive shadows").x + ImGui::GetStyle().ItemSpacing.x + 4;
+                PropertyGrid::Begin("##spriteFlags", width / EditorTheme::Scale());
+                if (PropertyGrid::Row("Cast shadows", nullptr, !c.CastShadows))
+                    changed |= ImGui::Checkbox("##cast", &c.CastShadows);
+                if (PropertyGrid::Row("Receive shadows", nullptr, !c.ReceiveShadows))
+                    changed |= ImGui::Checkbox("##receive", &c.ReceiveShadows);
+            }
             changed |= PropertyGrid::Int("Sorting order", c.SortingOrder, -1000, 1000, &defaults.SortingOrder);
+            if (c.Material.IsValid())
+            {
+                PropertyGrid::End();
+                PropertyGrid::EndFree();
+            }
             PropertyGrid::EndGroup();
         }
         // The part of the texture shown (atlas cells) and how often it repeats.

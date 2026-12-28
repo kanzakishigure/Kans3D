@@ -2903,6 +2903,12 @@ namespace Kans
                 const auto& sprite = entity.GetComponent<SpriteRendererComponent>();
 
                 value.reset(node["SpriteRendererComponent"]);
+                if (sprite.Material.IsValid())
+                    value["Material"] = IdentityText(sprite.Material);
+                if (!sprite.CastShadows)
+                    value["CastShadows"] = false;
+                if (!sprite.ReceiveShadows)
+                    value["ReceiveShadows"] = false;
                 value["Color"] = Vector(sprite.Color, 4);
                 Require(std::isfinite(sprite.TilingFactor) && sprite.TilingFactor >= 0, "Invalid Sprite tiling");
                 value["TilingFactor"] = sprite.TilingFactor;
@@ -4090,6 +4096,9 @@ namespace Kans
                           "TilingFactor",
                           "Texture",
                           "TextureAsset",
+                          "Material",
+                          "CastShadows",
+                          "ReceiveShadows",
                           "Sprite",
                           "UVRect",
                           "FlipX",
@@ -4099,6 +4108,10 @@ namespace Kans
                           "Size",
                           "Repeat"});
                     auto& sprite        = entity.AddComponent<SpriteRendererComponent>();
+                    if (value["Material"])
+                        sprite.Material = Identity(value["Material"]);
+                    sprite.CastShadows    = value["CastShadows"].as<bool>(true);
+                    sprite.ReceiveShadows = value["ReceiveShadows"].as<bool>(true);
                     sprite.Color        = Vec4(value["Color"]);
                     sprite.TilingFactor = Number(value["TilingFactor"]);
                     Require(sprite.TilingFactor >= 0, "Invalid Sprite tiling");

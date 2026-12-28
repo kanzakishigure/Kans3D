@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "MaterialPipeline.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
 #include <chrono>
@@ -202,6 +203,30 @@ namespace Kans
         return MaterialEngineGroup(cache, shader, data, shader.EngineLayout);
     }
 
+    bool RecordSpriteCoverage(RenderAssetCache&            cache,
+                              RenderHardware::CommandList& commands,
+                              const GpuShader&             shader,
+                              const GpuMaterialBindings&   bindings,
+                              const GpuMesh&               mesh,
+                              MaterialPassData&            data)
+    {
+        data.DepthPrepass         = true;
+        data.Render               = bindings.Render;
+        const GpuShaderPass* pass = nullptr;
+        if (IsStandardShader(bindings.Shader))
+            data.DepthProgram = shader.PrepareStandardDepthNormals(false, false);
+        else
+            for (const auto& candidate : shader.Passes)
+                if (candidate.Tag == "DepthNormals")
+                {
+                    pass = &candidate;
+                    break;
+                }
+        if (!pass && !data.DepthProgram)
+            return false;
+        return RecordMaterialDraw(cache, commands, shader, bindings, mesh, data, pass);
+    }
+
     void ConfigureHalfResolutionParticle(MaterialPassData& data)
     {
         data.Samples       = 1;
@@ -287,6 +312,14 @@ namespace Kans
             desc.Rasterizer.Polygon = data.Wireframe ? PolygonMode::Line : PolygonMode::Fill;
             blend.Enabled           = false;
             blend.WriteMask         = 15;
+        }
+        // Picking and motion use the same fragment program as the depth prepass.
+        if (data.DepthPrepass && data.ColorFormats.size() == 1 && data.ColorFormats.front() == Format::RGBA8Unorm)
+            desc.DepthStencilFormat = Format::Depth32Float;
+        if (data.DepthPrepass && data.ColorFormats.size() == 1 && data.ColorFormats.front() == Format::RG16Float)
+        {
+            desc.DepthStencil.DepthCompare = CompareOp::Equal;
+            desc.DepthStencil.DepthWrite   = false;
         }
         if (data.PrepassCovered && !extraPass)
         {

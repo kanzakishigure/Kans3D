@@ -187,6 +187,12 @@ namespace Kans
 
     std::variant<Ref<const Asset>, AssetError> AssetManager::ReadAndDecode(AssetID id, AssetType type)
     {
+        if (id == SpriteLitMaterialID() || id == SpriteUnlitMaterialID())
+        {
+            if (type != AssetType::Material)
+                return AssetError {AssetErrorCode::InvalidArgument, "Sprite materials require a Material field"};
+            return Ref<const Asset>(GetSpriteMaterialAsset(id));
+        }
         if (id == SixWaySmokeMaterialID())
         {
             if (type != AssetType::Material)
@@ -513,6 +519,16 @@ namespace Kans
 
     AssetLoadStatus<Asset> AssetManager::RequestUntyped(AssetID id, AssetType type)
     {
+        // These immutable engine assets need neither disk I/O nor a worker.
+        // A cold view must select the same pass as every following frame.
+        if (type == AssetType::Material)
+            if (auto sprite = GetSpriteMaterialAsset(id))
+            {
+                AssetLoadStatus<Asset> ready;
+                ready.State = AssetLoadState::Ready;
+                ready.Asset = std::move(sprite);
+                return ready;
+            }
         auto status = RequestEntry(id, type);
         if (id.IsValid() && !status.IsReady())
             RecordLoadIssue(id, type, status.Error);
@@ -646,8 +662,7 @@ namespace Kans
                 }
                 // Part views have no Registry entry. Their bindings may change on reimport.
                 if (replaced || it->second.State == AssetLoadState::Failed ||
-                    (it->first != StandardShaderID() && it->first != SixWaySmokeShaderID() &&
-                     it->first != SixWaySmokeMaterialID() && !registry->Find(it->first, m_Target)))
+                    (!IsBuiltinAsset(it->first) && !registry->Find(it->first, m_Target)))
                 {
                     NotifyChange(it->first);
                     retired.push_back(std::move(it->second.Value));

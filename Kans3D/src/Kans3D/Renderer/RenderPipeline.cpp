@@ -2,6 +2,7 @@
 #include "RenderPipeline.h"
 #include <map>
 #include <stdexcept>
+#include <unordered_set>
 #include "Kans3D/Renderer/2D/SpriteBatch.h"
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/2D/UIRenderer.h"
@@ -551,21 +552,21 @@ namespace Kans
             }
             else if (immediate.Kind == ViewImmediateKind::Sprites)
             {
-                // Flush reports the actual image, including the internal white fallback.
-                // Record each original batch once and declare its exact sampled resource.
-                auto& sprites = renderer.Services.GetSpriteBatch();
+                // All texture runs share the target and projection. Keep their exact blend
+                // order in one command list and declare each image, including the white fallback.
+                const auto recordStart = RenderClockMilliseconds();
+                auto       commands    = renderer.GetDevice()->CreateCommandList();
+                auto&      sprites     = renderer.Services.GetSpriteBatch();
                 sprites.ResetStats();
                 sprites.SetTarget(renderer.GetDevice(), renderer.SceneTarget(LoadOp::Load));
-                sprites.SetSubmissionSink([&](auto commands, auto image) {
-                    auto batchUses = target;
-                    sampled(batchUses, image, "SpriteTexture");
-                    auto pass = graph.AddRecordedPass("Renderer2D sprites",
-                                                      std::move(batchUses),
-                                                      std::move(commands),
-                                                      sprites.GetLastRecordMilliseconds());
-                    KANS_FRAME_STAT(graph.SetPassDrawCategory(pass, DrawCategory::Transparent);)
-                    if (pass)
-                        graph.OrderAfter(pass, pass - 1);
+                std::unordered_set<GraphTexture> declared;
+                for (const auto& use : uses)
+                    if (!use.IsBuffer)
+                        declared.insert(use.Texture);
+                sprites.SetCommandList(commands.get(), [&](const auto& image) {
+                    const auto texture = graph.ImportTexture("SpriteTexture", image);
+                    if (declared.insert(texture).second)
+                        uses.push_back({texture, GraphAccess::SampledRead});
                 });
                 ImmediatePassState spriteState;
                 spriteState.DepthCompare = CompareOp::Always;
@@ -583,6 +584,16 @@ namespace Kans
                 renderer.SpriteStats.DrawCalls += sprites.GetStats().DrawCalls;
                 renderer.SpriteStats.QuadCount += sprites.GetStats().QuadCount;
                 sprites.ClearTarget();
+                if (sprites.GetStats().DrawCalls)
+                {
+                    auto pass = graph.AddRecordedPass("Renderer2D sprites",
+                                                      std::move(uses),
+                                                      std::move(commands),
+                                                      RenderClockMilliseconds() - recordStart);
+                    KANS_FRAME_STAT(graph.SetPassDrawCategory(pass, DrawCategory::Transparent);)
+                    if (pass)
+                        graph.OrderAfter(pass, pass - 1);
+                }
             }
             else
             {

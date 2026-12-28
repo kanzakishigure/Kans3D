@@ -14,6 +14,7 @@
 #include "Kans3D/Renderer/Particles/ParticleSprite.h"
 #include "Kans3D/Renderer/Shading/MaterialVariants.h"
 #include "Kans3D/Scene/AuthoredPrefab.h"
+#include "Kans3D/Scene/SceneAssetReferences.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/VFX/VfxGpu.h"
@@ -789,6 +790,19 @@ namespace Kans
         if (GameOnly && !Mesh && (standard || smoke))
             return;
         Surface(GraphicsRecipe(*this, original, true), shader.OutputSpace, nullptr, false, false);
+        auto spriteMotion = [&](PipelineRecipe recipe, const ShaderPassState* pass) {
+            if (GameOnly && !Instances)
+                return;
+            const GpuMesh mesh;
+            recipe.Graphics.VertexBindings = mesh.VertexBindings;
+            recipe.Graphics.Attributes     = mesh.Attributes;
+            MaterialPassData data;
+            data.DepthPrepass       = true;
+            data.Render.DoubleSided = true;
+            data.ColorFormats       = {RenderHardware::Format::RG16Float};
+            ConfigureMaterialPipeline(recipe.Graphics, data, pass);
+            Pipelines.Add(std::move(recipe), Library);
+        };
         const auto depthVariants = [&](PipelineRecipe recipe, bool shadow, const ShaderPassState* pass) {
             for (const auto& shape : MeshShapes(Library, recipe, !GameOnly || Instances, !GameOnly || Skin))
                 for (const auto& render : States)
@@ -820,10 +834,10 @@ namespace Kans
                         Pipelines.Add(std::move(pipeline), Library);
                     }
         };
-        if (standard &&
-            (!GameOnly || Skin || std::any_of(States.begin(), States.end(), [](const MaterialRenderState& state) {
-                return state.AlphaMode != MaterialAlphaMode::Opaque;
-            })))
+        if (standard && (!GameOnly || Skin || StandardSprites ||
+                         std::any_of(States.begin(), States.end(), [](const MaterialRenderState& state) {
+                             return state.AlphaMode != MaterialAlphaMode::Opaque;
+                         })))
         {
             const auto source = Shaders::ShadowDepth();
             auto       recipe = GraphicsRecipe(*this, original, true);
@@ -841,6 +855,8 @@ namespace Kans
             Geometry(extra, true, !GameOnly || Effects, false, depth);
             auto recipe    = GraphicsRecipe(*this, original, true);
             recipe.Program = program;
+            if (pass.Tag == "DepthNormals" && shader.HasSurface)
+                spriteMotion(recipe, &pass.State);
             if (!depth)
                 Surface(recipe, shader.OutputSpace, &pass.State, false, false);
             else if (pass.Tag != "DepthOnly")
@@ -908,6 +924,8 @@ namespace Kans
                         recipe.Graphics.VertexBindings = mesh.VertexBindings;
                         recipe.Graphics.Attributes     = mesh.Attributes;
                         recipe.Fragment                = depth;
+                        if (!choice.Reflections)
+                            spriteMotion(recipe, nullptr);
                     }
                     for (const auto& render : States)
                     {
@@ -1020,7 +1038,26 @@ namespace Kans
         };
         for (auto mode : plan.InstanceCameraModes)
             includeCamera(mode);
+
+        std::set<AssetID>                                          spriteMaterials;
+        std::map<AssetID, std::pair<AssetID, MaterialRenderState>> materials;
+        const auto includeState = [&](AssetID shader, const MaterialRenderState& value) {
+            auto& states = Materials[shader];
+            if (std::none_of(states.begin(), states.end(), [&](const MaterialRenderState& other) {
+                    return value.DoubleSided == other.DoubleSided && value.AlphaMode == other.AlphaMode &&
+                           value.TemporalResponse == other.TemporalResponse;
+                }))
+                states.push_back(value);
+        };
         auto inspect = [&](const YAML::Node scene, bool prefab) {
+            // The scene visitor includes added components and nested prefab field overrides.
+            VisitSceneReferences(scene, [&](const SceneReference& ref) {
+                if (ref.Field == "SpriteRendererComponent.Material")
+                {
+                    spriteMaterials.insert(ref.ID);
+                    Mesh = Instances = true;
+                }
+            });
             const auto environment = scene["Environment"];
             if (environment && environment["GlobalIllumination"])
                 Probes |= environment["GlobalIllumination"]["Method"].as<std::string>("RayTraced") == "RayTraced";
@@ -1126,13 +1163,26 @@ namespace Kans
             if (auto error = std::get_if<AssetError>(&decoded))
                 throw std::runtime_error(entry.Path + ": " + error->Message);
             const auto& material = std::get<MaterialData>(decoded);
-            auto&       states   = Materials[material.Shader.IsValid() ? material.Shader : StandardShaderID()];
-            const auto& state    = material.Render;
-            if (std::none_of(states.begin(), states.end(), [&](const MaterialRenderState& other) {
-                    return state.DoubleSided == other.DoubleSided && state.AlphaMode == other.AlphaMode &&
-                           state.TemporalResponse == other.TemporalResponse;
-                }))
-                states.push_back(state);
+            const auto  shader   = material.Shader.IsValid() ? material.Shader : StandardShaderID();
+            materials.emplace(entry.ID, std::make_pair(shader, material.Render));
+            includeState(shader, material.Render);
+        }
+        // Products can precede the scene that uses them in the export plan.
+        for (auto id : spriteMaterials)
+        {
+            if (auto builtin = GetSpriteMaterialAsset(id))
+            {
+                StandardSprites = true;
+                includeState(StandardShaderID(), builtin->GetData().Render);
+            }
+            else if (auto it = materials.find(id); it != materials.end())
+            {
+                const auto& [shader, state] = it->second;
+                StandardSprites |= IsStandardShader(shader);
+                if (state.AlphaMode == MaterialAlphaMode::Opaque || state.AlphaMode == MaterialAlphaMode::Mask ||
+                    state.AlphaMode == MaterialAlphaMode::Blend)
+                    includeState(shader, SpriteRenderState(state));
+            }
         }
         Pipelines.RequestedSamples = Samples;
         Effects                    = ParticleMesh || ParticleSprite || ParticleRibbon;

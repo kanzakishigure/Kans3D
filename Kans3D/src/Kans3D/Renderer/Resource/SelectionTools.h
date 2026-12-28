@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <optional>
 #include <vector>
 #include <glm/glm.hpp>
@@ -15,10 +16,13 @@ namespace Kans
     {
         const GpuMesh* Mesh = nullptr;
         glm::mat4      Transform {1.0f};
-        uint32_t       ID = 0; // Non-zero.
-        uint32_t       Section = 0;
+        uint32_t                                       ID      = 0; // Non-zero.
+        uint32_t                                       Section = 0;
         RenderHardware::Handle<RenderHardware::Buffer> Palette;
         bool                                           IgnoreDepth = false, DoubleSided = true;
+        std::function<
+            void(RenderHardware::CommandList&, const std::shared_ptr<FrameUniforms>&, const glm::mat4&, uint32_t)>
+            Coverage;
     };
 
     struct PickHit
@@ -31,8 +35,8 @@ namespace Kans
     // Raster IDs are draw indices + 1, independent of caller IDs (which may repeat).
     PickHit ResolveMeshPickHit(const std::vector<MeshDraw>& draws, uint32_t rasterID);
 
-    // Finds what is under a pixel by rendering the draws' IDs into an integer
-    // target; only the requested pixel is rasterized.
+    // Finds what is under a pixel by rendering the draws' IDs as four bytes
+    // in a colour target; only the requested pixel is rasterized.
     class EntityPicker
     {
     public:

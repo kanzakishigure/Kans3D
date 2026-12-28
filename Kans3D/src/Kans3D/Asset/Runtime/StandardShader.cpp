@@ -16,6 +16,40 @@ namespace Kans
         static const AssetID id {SourceAssetID::FromString("ffffffffffffffff"), 1};
         return id;
     }
+    AssetID SpriteLitMaterialID()
+    {
+        static const AssetID id {StandardShaderID().GetSourceID(), 4};
+        return id;
+    }
+    AssetID SpriteUnlitMaterialID()
+    {
+        static const AssetID id {StandardShaderID().GetSourceID(), 5};
+        return id;
+    }
+    Ref<const MaterialDataAsset> GetSpriteMaterialAsset(AssetID id)
+    {
+        const auto make = [](AssetID key, const char* name) {
+            MaterialData data;
+            data.Name               = name;
+            data.Shader             = StandardShaderID();
+            data.Render.AlphaMode   = MaterialAlphaMode::Mask;
+            data.Render.DoubleSided = true;
+            auto asset              = CreateRef<MaterialDataAsset>(std::move(data));
+            asset->assetID          = key;
+            return asset;
+        };
+        static const auto lit   = make(SpriteLitMaterialID(), "Sprite Lit");
+        static const auto unlit = make(SpriteUnlitMaterialID(), "Sprite Unlit");
+        return id == SpriteLitMaterialID() ? lit : id == SpriteUnlitMaterialID() ? unlit : nullptr;
+    }
+    const char* SpriteMaterialError(MaterialAlphaMode mode, const ShaderData& shader)
+    {
+        if (shader.Domain != ShaderDomain::Surface || !shader.HasSurface)
+            return "Choose a Surface shader";
+        if (mode != MaterialAlphaMode::Opaque && mode != MaterialAlphaMode::Mask && mode != MaterialAlphaMode::Blend)
+            return "Blend mode not supported on sprites yet";
+        return nullptr;
+    }
     AssetID SixWaySmokeShaderID() { return AssetID {SourceAssetID::FromString("ffffffffffffffff"), 2}; }
     AssetID SixWaySmokeMaterialID() { return AssetID {SourceAssetID::FromString("ffffffffffffffff"), 3}; }
     Ref<const MaterialDataAsset> GetSixWaySmokeMaterialAsset()
@@ -35,7 +69,8 @@ namespace Kans
     }
     bool IsBuiltinAsset(AssetID id)
     {
-        return IsStandardShader(id) || id == SixWaySmokeShaderID() || id == SixWaySmokeMaterialID();
+        return IsStandardShader(id) || id == SixWaySmokeShaderID() || id == SixWaySmokeMaterialID() ||
+               id == SpriteLitMaterialID() || id == SpriteUnlitMaterialID();
     }
     bool IsStandardShader(AssetID id) { return !id.IsValid() || id == StandardShaderID(); }
 

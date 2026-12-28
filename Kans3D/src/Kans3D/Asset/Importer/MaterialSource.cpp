@@ -416,6 +416,8 @@ namespace Kans
                     return Invalid("descriptor arrays are not supported in materials ('" + resource.Name + "')");
                 if (resource.Kind == ShaderBindingKind::CombinedImageSampler)
                 {
+                    if (shader->HasSurface && resource.Name == "kans_SpriteImage")
+                        continue;
                     if (!names.insert(resource.Name).second)
                         return Invalid("duplicate material name '" + resource.Name + "'");
                     schema.Textures.push_back(resource.Name);

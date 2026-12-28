@@ -335,7 +335,7 @@ namespace Kans
                         if (parameter.Parameter == "TransmissionEnabled")
                             features = (features & ~StandardTransmission) | (parameter.Value[0] >= .5f ? StandardTransmission : 0);
                     }
-            draw.Scatter = (features & StandardSubsurface) && !(features & StandardTransmission) &&
+            draw.Scatter = !draw.Sprite && (features & StandardSubsurface) && !(features & StandardTransmission) &&
                            Samples == 1 && !debug && !View.CapturingProbe && !View.CapturingIrradiance &&
                            View.Pipeline == "Forward" && draw.Render.AlphaMode == MaterialAlphaMode::Opaque &&
                            IsStandardShader(state.Bindings->Shader) && draw.ViewMode == SceneViewMode::Lit;
@@ -385,10 +385,10 @@ namespace Kans
                 IsStandardShader(state.Bindings->Shader) && !IsTransparentMaterial(draw.Render.AlphaMode))
                 geometry->UploadMeshlets(BuildMeshlets(geometry->DeferredSource->GetGeometry()));
             const auto count = mode == ClusterMode::Off ? 0u : geometry->SectionMeshlets(draw.Section, draw.Lod);
-            if (count && !draw.Scatter &&
-                View.Pipeline == "Forward" && !debug && state.Shader &&
+            if (count && !draw.Sprite && !draw.Scatter && View.Pipeline == "Forward" && !debug && state.Shader &&
                 IsStandardShader(state.Bindings->Shader) && draw.Stencil == ModelStencilMode::Disabled &&
-                (draw.Render.AlphaMode == MaterialAlphaMode::Opaque || draw.Render.AlphaMode == MaterialAlphaMode::Mask))
+                (draw.Render.AlphaMode == MaterialAlphaMode::Opaque ||
+                 draw.Render.AlphaMode == MaterialAlphaMode::Mask))
             {
                 if (geometry->Deformed && !geometry->EnsureBuffers())
                     continue;
@@ -428,8 +428,8 @@ namespace Kans
                 // Authored positions may leave the mesh bounds, and display shaders can split the scope.
                 const bool standard  = IsStandardShader(state.Bindings->Shader);
                 draw.InstanceOrdered = !standard || debug || IsTransparentMaterial(draw.Render.AlphaMode);
-                draw.GpuCull = gpuCamera && standard && !draw.InstanceOrdered && !state.Bindings->Blocks.empty() &&
-                               draw.Stencil == ModelStencilMode::Disabled &&
+                draw.GpuCull         = !draw.Sprite && gpuCamera && standard && !draw.InstanceOrdered &&
+                               !state.Bindings->Blocks.empty() && draw.Stencil == ModelStencilMode::Disabled &&
                                (draw.Render.AlphaMode == MaterialAlphaMode::Opaque ||
                                 draw.Render.AlphaMode == MaterialAlphaMode::Mask);
                 if (poolGeometry && draw.GpuCull)
@@ -471,8 +471,8 @@ namespace Kans
     RenderFrame::CachedObjectUniforms(size_t index, bool gpu, size_t stride, const glm::vec4& materialRender)
     {
         const auto eligible = [](const ViewShaderDraw& draw) {
-            return draw.EntityID != UUID(0) && draw.InstanceMesh && !draw.Mesh.Stream && !draw.SkinPose &&
-                   !draw.Parameters;
+            return !draw.Sprite && draw.EntityID != UUID(0) && draw.InstanceMesh && !draw.Mesh.Stream &&
+                   !draw.SkinPose && !draw.Parameters;
         };
         if (!DrawCache || !eligible(View.Draws[index]))
             return {};
@@ -523,7 +523,7 @@ namespace Kans
                            bindings,
                            draw.InstanceProgram,
                            draw.WorldBounds,
-                           {draw.Transform, gpu ? glm::mat4(1) : glm::transpose(glm::inverse(draw.Transform)), state},
+                           {draw.Transform, gpu ? glm::mat4(1) : draw.NormalMatrix(), state},
                            true};
             }
             if (changed)
@@ -939,6 +939,12 @@ namespace Kans
                          uint32_t(draw.Render.ReceiveShadows) << 25 | uint32_t(draw.Render.TemporalResponse) << 26 |
                          (specialize ? uint32_t(material->Features) << 28 : 0u) :
                      0);
+            // Coverage is evaluated with this piece's own previous transform.
+            if (requireSurface && draw.Sprite)
+            {
+                batches.Add(i);
+                continue;
+            }
             groupByOrder[i] = batches.Add(i,
                                           {draw.InstanceMesh,
                                            material ? nullptr : draw.InstanceBindings,
@@ -1312,7 +1318,7 @@ namespace Kans
                                      UniformRange {};
             if (!objectUniform.Buffer)
             {
-                object.NormalMatrix = gpu ? glm::mat4(1) : glm::transpose(glm::inverse(draw.Transform));
+                object.NormalMatrix = gpu ? glm::mat4(1) : draw.NormalMatrix();
                 objectUniform       = {objects, objectUpload.Offset + range * objectStride};
                 objects->Write(objectUniform.Offset, &object, sizeof(object));
             }
@@ -1322,8 +1328,8 @@ namespace Kans
             if (!gpu && !batch.Rest.empty())
             {
                 pass.Instances = UploadInstanceMatrices(*UniformStorage, *GetDevice(), batch, matrices, [&](size_t i) {
-                    const auto& matrix = view.Draws[ready[i].DrawIndex].Transform;
-                    InstanceMatrices value {matrix, glm::transpose(glm::inverse(matrix))};
+                    const auto&      part = view.Draws[ready[i].DrawIndex];
+                    InstanceMatrices value {part.Transform, part.NormalMatrix()};
                     if (scatter)
                         value.NormalMatrix[3][0] = float(ready[i].DrawIndex + 1);
                     return value;
@@ -1479,6 +1485,11 @@ namespace Kans
                     }
             if (tag.empty() && recorded)
             {
+                if (draw.Sprite && primary)
+                {
+                    SpriteStats.QuadCount += batch.Count();
+                    SpriteStats.DrawCalls += calls;
+                }
                 if (VelocityActive && !suppliedView && !IsTransparentMaterial(render.AlphaMode))
                 {
                     if (bindless)
@@ -1811,9 +1822,9 @@ namespace Kans
     const GpuShader* RenderFrame::GetShader(AssetID material, AssetID shader) const
     {
         auto it = View.MaterialResources.find(material);
-        return it != View.MaterialResources.end() ? it->second.Shader.get() :
-               Assets()                           ? Assets()->GetShader(shader) :
-                                                    nullptr;
+        return it != View.MaterialResources.end() && it->second.Shader ? it->second.Shader.get() :
+               Assets()                                                ? Assets()->GetShader(shader) :
+                                                                         nullptr;
     }
 
 #ifndef KANS_COOKED_PLAYER

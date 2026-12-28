@@ -37,6 +37,7 @@ namespace Kans
                        Entity                   parent   = {},
                        std::optional<glm::vec3> position = {});
     void                             ResetEditorText(Entity);
+    void                             AddEditorSprite(Entity);
     void                             ResetEditorSprite(Entity);
     void                             ResetEditorVideo(Entity);
     void                             AddEditorMesh(Entity);

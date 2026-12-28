@@ -1,5 +1,6 @@
 #include "EntityCreation.h"
 #include "Kans3D/Animation/DeformationComponents.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Physics/PhysicsComponents.h"
 #include "Kans3D/Scene/ComponentRegistry.h"
 #include "Kans3D/Scene/Scene.h"
@@ -83,10 +84,12 @@ namespace Kans
                 auto entity = PlaceEntity(scene, asset.Name, parent, position);
                 if (asset.Type == AssetType::VideoClip)
                     entity.AddComponent<VideoPlayerComponent>().Clip = asset.ID;
-                else if (asset.Type == AssetType::Sprite)
-                    entity.AddComponent<SpriteRendererComponent>().Sprite = asset.ID;
                 else
-                    entity.AddComponent<SpriteRendererComponent>().Texture = asset.ID;
+                {
+                    AddEditorSprite(entity);
+                    auto& sprite = entity.GetComponent<SpriteRendererComponent>();
+                    (asset.Type == AssetType::Sprite ? sprite.Sprite : sprite.Texture) = asset.ID;
+                }
                 placed.push_back(entity);
             }
         }
@@ -103,6 +106,7 @@ namespace Kans
             c          = style;
         });
     }
+    void AddEditorSprite(Entity e) { e.AddComponent<SpriteRendererComponent>().Material = SpriteLitMaterialID(); }
     void ResetEditorSprite(Entity e)
     {
         e.PatchComponent<SpriteRendererComponent>([](auto& c) {
@@ -157,7 +161,7 @@ namespace Kans
             {typeid(MultiParentConstraintComponent),
              "Multi-Parent Constraint",
              [](Entity e) { e.AddComponent<MultiParentConstraintComponent>(); }},
-            {typeid(SpriteRendererComponent), "Sprite", [](Entity e) { e.AddComponent<SpriteRendererComponent>(); }},
+            {typeid(SpriteRendererComponent), "Sprite", AddEditorSprite},
             {typeid(VideoPlayerComponent), "Video Player", [](Entity e) { e.AddComponent<VideoPlayerComponent>(); }},
             {typeid(DirLightComponent), "Directional Light", [](Entity e) { e.AddComponent<DirLightComponent>(); }},
             {typeid(PointLightComponent), "Point Light", [](Entity e) { e.AddComponent<PointLightComponent>(); }},

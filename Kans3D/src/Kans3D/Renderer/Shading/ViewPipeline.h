@@ -1,9 +1,17 @@
 #pragma once
 #include "Kans3D/Asset/Runtime/MeshData.h"
+#include "Kans3D/Asset/Runtime/ModelData.h"
 #include "../ImmediatePassState.h"
 #include "MeshInstances.h"
 namespace Kans
 {
+    // Shared by live view bindings and the exported mesh recipes.
+    inline MaterialRenderState SpriteRenderState(MaterialRenderState state)
+    {
+        state.DoubleSided = true;
+        return state;
+    }
+
     inline void ConfigureSky(RenderHardware::PipelineDesc& desc, const ImmediatePassState& state)
     {
         using namespace RenderHardware;

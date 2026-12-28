@@ -567,9 +567,10 @@ namespace Kans
                     const auto record = Plan.Registry->Find(key.first, options.Target);
                     if (!record && !IsBuiltinAsset(key.first))
                         continue;
-                    const auto actual = record                               ? record->Metadata.Type :
-                                        key.first == SixWaySmokeMaterialID() ? AssetType::Material :
-                                                                               AssetType::Shader;
+                    const auto actual = record ? record->Metadata.Type :
+                                        key.first == SixWaySmokeMaterialID() || GetSpriteMaterialAsset(key.first) ?
+                                                 AssetType::Material :
+                                                 AssetType::Shader;
                     if (actual == key.second || (key.second == AssetType::Model && actual == AssetType::Prefab))
                         continue;
                     Error(reason,

@@ -43,6 +43,7 @@ namespace Kans
         void     ParticleKernels(const Vfx::CompiledEmitter& emitter);
         uint32_t Samples      = 1;
         bool     Probes       = false;
+        bool     StandardSprites = false;
         bool     ParticleMesh = false, ParticleSprite = false, ParticleRibbon = false;
         bool     GameOnly = false, Mesh = false, Effects = false, Skin = false, Instances = false;
         bool     Fog = false, Temporal = false, Canvas = false;

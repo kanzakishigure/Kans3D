@@ -286,8 +286,8 @@ namespace Kans
                 if (!gpu && !batch.Rest.empty())
                 {
                     data.Instances = UploadInstanceMatrices(*UniformStorage, *device, batch, matrices, [&](size_t i) {
-                        const auto& matrix = View.Draws[View.MaterialOrder[i].DrawIndex].Transform;
-                        return InstanceMatrices {matrix, glm::transpose(glm::inverse(matrix))};
+                        const auto& part = View.Draws[View.MaterialOrder[i].DrawIndex];
+                        return InstanceMatrices {part.Transform, part.NormalMatrix()};
                     });
                     data.InstanceData   = &matrices;
                     data.InstanceRender = object.MaterialRender;
@@ -296,7 +296,7 @@ namespace Kans
                 data.ObjectOffset        = cached.Buffer ? cached.Offset : upload.Offset + range * stride + frameBytes;
                 if (!cached.Buffer)
                 {
-                    object.NormalMatrix = gpu ? glm::mat4(1) : glm::transpose(glm::inverse(draw.Transform));
+                    object.NormalMatrix = gpu ? glm::mat4(1) : draw.NormalMatrix();
                     std::memcpy(packed.data() + range * stride + frameBytes, &object, sizeof(object));
                 }
                 const auto* instance =

@@ -1313,11 +1313,15 @@ namespace Kans
             const auto& component = sprites.get(it->second.Handle);
             const auto* animator  = m_Scene->m_Registry.try_get<SpriteAnimatorComponent>(it->second.Handle);
             const auto  id        = animator ? animator->Current(component.Sprite) : component.Sprite;
+            draw.Material         = component.Material;
+            draw.CastShadows      = component.CastShadows;
+            draw.ReceiveShadows   = component.ReceiveShadows;
             auto&      displayed = record.DisplayedSprite;
             if (!id.IsValid())
             {
                 displayed.reset();
-                draw.EntityID = UUID::None; // Texture-only renderers keep their original picking behaviour.
+                if (!component.Material.IsValid())
+                    draw.EntityID = UUID::None; // Texture-only renderers keep their original picking behaviour.
             }
             else if (assets)
             {
@@ -1370,6 +1374,8 @@ namespace Kans
                             SpriteLayout {component.Size, size, border, tiled || component.Repeat});
                         size = component.Size;
                     }
+                    if (draw.Material.IsValid())
+                        draw.EntityTransform = draw.Transform;
                     draw.Transform    = displayed->Transform(draw.Transform, draw.FlipX, draw.FlipY, size);
                     draw.TextureAsset = displayed->Texture;
                     draw.UVRect       = displayed->UV();
@@ -1380,6 +1386,12 @@ namespace Kans
             }
             else
                 draw.Color.a = 0;
+
+            // An unavailable picture is distinct from a deliberate white quad or zero
+            // tint. Omit it before any colour, shadow or picking lists are built.
+            const bool unavailable = id.IsValid() && (!assets || !displayed);
+            if (unavailable && component.Material.IsValid())
+                output.pop_back();
         }
     }
 

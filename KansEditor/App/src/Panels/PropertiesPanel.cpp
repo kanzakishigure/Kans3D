@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <set>
 #include "Kans3D/Asset/Runtime/MeshData.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/SceneSnapshot.h"
 #include "Kans3D/Renderer/Resource/Texture.h"
@@ -821,6 +822,9 @@ namespace Kans
         ImGui::PushID(label);
         bool        changed = false;
         std::string preview = id.IsValid() ? "(missing) " + id.ToString() : "(none)";
+        if (type == AssetType::Material)
+            if (auto builtin = GetSpriteMaterialAsset(id))
+                preview = builtin->GetData().Name;
         if (type == AssetType::Sprite)
         {
             if (id.IsValid() && OpenSprite)
@@ -879,6 +883,25 @@ namespace Kans
         if (ImGui::BeginCombo("##asset", preview.c_str(), ImGuiComboFlags_HeightLarge))
         {
             Picker::Filter();
+            if (type == AssetType::Material && !accept && m_DrawnComponent == typeid(SpriteRendererComponent))
+            {
+                if (Picker::None("(none)", !id.IsValid()))
+                {
+                    m_FilePicks.erase(field);
+                    changed |= id.IsValid();
+                    id = {};
+                }
+                for (auto key : {SpriteLitMaterialID(), SpriteUnlitMaterialID()})
+                {
+                    const auto& name = GetSpriteMaterialAsset(key)->GetData().Name;
+                    if (Picker::Matches(name) && ImGui::Selectable(name.c_str(), id == key))
+                    {
+                        m_FilePicks.erase(field);
+                        changed |= id != key;
+                        id = key;
+                    }
+                }
+            }
             for (const auto& choice : m_AssetChoices)
             {
                 if (!MatchesAssetType(type, choice.Type) || !Picker::Matches(choice.Name) ||

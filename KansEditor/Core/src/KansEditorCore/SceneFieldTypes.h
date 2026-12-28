@@ -773,6 +773,8 @@ namespace Kans::SceneFields
         {"SpriteAnimatorComponent.RandomStart", "boolean"},
         {"SpriteAnimatorComponent.PlayOnStart", "boolean"},
         {"SpriteAnimatorComponent.Unscaled", "boolean"},
+        {"SpriteRendererComponent.CastShadows", "boolean"},
+        {"SpriteRendererComponent.ReceiveShadows", "boolean"},
         {"SpriteRendererComponent.Color", "colour"},
         {"SpriteRendererComponent.DrawMode", "text"},
         {"SpriteRendererComponent.Size", "vector"},

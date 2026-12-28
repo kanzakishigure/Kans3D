@@ -31,6 +31,10 @@ namespace Kans
 
     // Reserved engine identity, never a project dependency or file.
     [[nodiscard]] AssetID                      StandardShaderID();
+    [[nodiscard]] AssetID                      SpriteLitMaterialID();
+    [[nodiscard]] AssetID                      SpriteUnlitMaterialID();
+    [[nodiscard]] Ref<const MaterialDataAsset> GetSpriteMaterialAsset(AssetID id);
+    [[nodiscard]] const char*                  SpriteMaterialError(MaterialAlphaMode mode, const ShaderData& shader);
     [[nodiscard]] AssetID                      SixWaySmokeShaderID();
     [[nodiscard]] AssetID                      SixWaySmokeMaterialID();
     [[nodiscard]] Ref<const MaterialDataAsset> GetSixWaySmokeMaterialAsset();

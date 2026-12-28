@@ -1,4 +1,5 @@
 #include "SceneOperations.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include <algorithm>
 #include <cctype>
@@ -164,7 +165,10 @@ namespace Kans
                 if constexpr (std::is_same_v<T, PrefabInstanceComponent>)
                     commands.Reset = ResetEditorPrefab;
                 if constexpr (std::is_same_v<T, SpriteRendererComponent>)
+                {
+                    commands.Add   = AddEditorSprite;
                     commands.Reset = ResetEditorSprite;
+                }
                 if constexpr (std::is_same_v<T, VideoPlayerComponent>)
                     commands.Reset = ResetEditorVideo;
                 if constexpr (std::is_same_v<T, EditableMeshComponent> || std::is_same_v<T, MeshComponent> ||
@@ -402,6 +406,9 @@ namespace Kans
                 if (row[component] && !row[component][key])
                     row[component][key] = value;
             };
+            fill("SpriteRendererComponent", "Material", AssetID {}.ToString());
+            fill("SpriteRendererComponent", "CastShadows", true);
+            fill("SpriteRendererComponent", "ReceiveShadows", true);
             fill("SpriteRendererComponent", "Sprite", AssetID {}.ToString());
             fill("SpriteRendererComponent", "DrawMode", "Simple");
             fill("SpriteRendererComponent", "Size", std::vector<float> {1, 1});
@@ -4223,7 +4230,10 @@ namespace Kans
                         value = J(value.at("asset"));
                     if (!value.is_string() || value == "" || value == AssetID {}.ToString())
                         return;
-                    if (!assetRows && AssetID::FromString(value.get<std::string>()).IsValid())
+                    const auto id = AssetID::FromString(value.get<std::string>());
+                    if (path == "SpriteRendererComponent.Material" && GetSpriteMaterialAsset(id))
+                        return;
+                    if (!assetRows && id.IsValid())
                         return;
                     J query = {{"asset", value}};
                     if (expected != "Any")

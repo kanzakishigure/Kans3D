@@ -13,11 +13,14 @@
 #include "Kans3D/RHI/DeviceLost.h"
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/Renderer/2D/SpriteBatch.h"
+#include "Kans3D/Renderer/2D/SpriteLayout.h"
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/2D/UIRenderer.h"
 #include "Kans3D/Renderer/Passes/AutoExposurePass.h"
 #include "Kans3D/Renderer/Passes/Fsr3Upscaler.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/FrameUniforms.h"
+#include "Kans3D/Renderer/Shading/MaterialPass.h"
 #include "Kans3D/Renderer/Shading/SceneShaders.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "Features/ParticleRenderFeature.h"
@@ -551,9 +554,200 @@ namespace Kans
 
 namespace Kans
 {
-    static void SortSprites(std::vector<ViewSprite>& sprites, const RenderView& view)
+    static const MeshKey& SpriteQuad()
     {
-        std::stable_sort(sprites.begin(), sprites.end(), [&](auto& a, auto& b) {
+        static const MeshKey quad = [] {
+            MeshData data;
+            for (auto uv : {glm::vec2(0), glm::vec2(1, 0), glm::vec2(1), glm::vec2(0, 1)})
+                data.Vertices.push_back({{uv.x - .5f, uv.y - .5f, 0}, {0, 0, 1}, {uv.x, uv.y}});
+            data.Indices = {0, 1, 2, 2, 3, 0};
+            BuildSingleSection(data);
+            return MeshKey(CreateRef<RuntimeMesh>(std::move(data)));
+        }();
+        return quad;
+    }
+
+    template<class Emit>
+    static void SpritePieces(const ViewSprite& sprite, Emit emit)
+    {
+        auto piece = [&](glm::vec4 box, glm::vec4 rect, glm::vec2 repeat) {
+            // Flips reverse the UV direction, never the lit face.
+            auto flip = [](float& first, float& last, float& start, float& end, float& count) {
+                if (first <= last)
+                    return;
+                std::swap(first, last);
+                if (count == 1)
+                    std::swap(start, end);
+                else
+                    count = -count;
+            };
+            flip(box.x, box.z, rect.x, rect.z, repeat.x);
+            flip(box.y, box.w, rect.y, rect.w, repeat.y);
+            const glm::vec2 size(box.z - box.x, box.w - box.y);
+            auto            transform = glm::translate(sprite.Transform, glm::vec3(glm::vec2(box) + size * .5f, 0));
+            emit(glm::scale(transform, glm::vec3(size, 1)), rect, repeat);
+        };
+        if (sprite.Layout)
+            SliceSprite(*sprite.Layout, sprite.UVRect, sprite.FlipX, sprite.FlipY, piece);
+        else
+        {
+            auto rect = sprite.UVRect * sprite.TilingFactor;
+            if (sprite.FlipX)
+                std::swap(rect.x, rect.z);
+            if (sprite.FlipY)
+                std::swap(rect.y, rect.w);
+            emit(sprite.Transform, rect, glm::vec2(1));
+        }
+    }
+
+    static ViewMaterialResources
+    SpriteBindings(const RenderView& view, RenderAssetCache& cache, AssetID material, AssetID page, bool& complete)
+    {
+        auto                       assigned = view.MaterialResources.find(material);
+        const GpuMaterialBindings* bindings;
+        const GpuShader*           shader;
+        ViewMaterialResources      result;
+        if (assigned != view.MaterialResources.end())
+        {
+            result.Shader = assigned->second.Shader;
+            bindings      = assigned->second.Bindings.get();
+            shader        = result.Shader.get();
+        }
+        else
+        {
+            const auto source = cache.GetAssetManager().Request<MaterialDataAsset>(material);
+            if (!source.IsReady())
+            {
+                complete &= source.State != AssetLoadState::Loading;
+                return {};
+            }
+            const auto id = source.Asset->GetData().Shader;
+            if (!IsStandardShader(id))
+            {
+                const auto program = cache.GetAssetManager().Request<ShaderDataAsset>(id);
+                if (!program.IsReady())
+                {
+                    complete &= program.State != AssetLoadState::Loading;
+                    return {};
+                }
+            }
+            shader   = cache.GetShader(id);
+            bindings = shader ? cache.GetMaterialBindings(material) : nullptr;
+        }
+        if (!shader || !bindings || !shader->Source() ||
+            SpriteMaterialError(bindings->Render.AlphaMode, *shader->Source()))
+            return {};
+        auto copy = std::make_shared<GpuMaterialBindings>(bindings->Snapshot());
+        copy->Group.reset();
+        copy->Images.clear();
+        copy->Render = SpriteRenderState(copy->Render);
+        for (const auto& stage : shader->Source()->Reflection)
+            for (const auto& resource : stage.Bindings)
+                if (resource.Set == 1 && resource.Kind == ShaderBindingKind::CombinedImageSampler &&
+                    (resource.Name == "BaseColorMap" || resource.Name == "kans_SpriteImage"))
+                {
+                    auto found = std::find_if(copy->Textures.begin(), copy->Textures.end(), [&](const auto& entry) {
+                        return entry.first == resource.Binding;
+                    });
+                    if (found == copy->Textures.end())
+                        copy->Textures.emplace_back(resource.Binding, page);
+                    else
+                        found->second = page;
+                }
+        result.Bindings = std::move(copy);
+        return result;
+    }
+
+    static void PrepareSpriteSurfaces(RenderView& view, bool& complete)
+    {
+        if (!view.Assets)
+            return;
+        const bool capture = view.CapturingProbe || view.CapturingIrradiance ||
+                             view.DebugMode == SceneViewMode::PathTraced;
+        std::map<std::pair<AssetID, AssetID>, AssetID> pages;
+        std::vector<size_t>                            kept;
+        size_t                                         next = 0;
+        for (size_t i = 0; i < view.Sprites.size(); ++i)
+        {
+            auto& sprite = view.Sprites[i];
+            if (!kept.empty())
+                kept[i] = next;
+            if (sprite.Material.IsValid())
+            {
+                auto [page, inserted] = pages.try_emplace({sprite.Material, sprite.TextureAsset});
+                if (inserted && !capture)
+                {
+                    auto resources = SpriteBindings(view, *view.Assets, sprite.Material, sprite.TextureAsset, complete);
+                    if (resources.Bindings)
+                    {
+                        // View-local material identity in the reserved engine namespace.
+                        uint64_t slot = UINT64_MAX - pages.size();
+                        while (view.MaterialResources.count({StandardShaderID().GetSourceID(), slot}))
+                            --slot;
+                        page->second = {StandardShaderID().GetSourceID(), slot};
+                        view.MaterialResources.emplace(page->second, std::move(resources));
+                    }
+                }
+                if (capture || page->second.IsValid())
+                {
+                    if (kept.empty())
+                    {
+                        kept.resize(view.Sprites.size() + 1);
+                        for (size_t j = 0; j <= i; ++j)
+                            kept[j] = j;
+                    }
+                    if (capture)
+                        continue;
+                    uint32_t piece = 0;
+                    SpritePieces(sprite, [&](const glm::mat4& transform, glm::vec4 rect, glm::vec2 repeat) {
+                        ViewShaderDraw draw {
+                            SpriteQuad(), transform, page->second, SceneViewMode::Lit, ModelStencilMode::Disabled};
+                        draw.EntityID       = sprite.EntityID;
+                        draw.InstanceRoot   = sprite.InstanceRoot;
+                        draw.CastShadows    = sprite.CastShadows;
+                        draw.ReceiveShadows = sprite.ReceiveShadows;
+                        draw.Sprite         = CreateRef<SpriteSurface>(SpriteSurface {
+                            sprite.Color,
+                            rect,
+                            repeat,
+                            sprite.Material == SpriteUnlitMaterialID(),
+                            piece++,
+                            sprite.EntityTransform.value_or(sprite.Transform)});
+                        view.Draws.push_back(std::move(draw));
+                    });
+                    continue;
+                }
+            }
+            if (next != i)
+                view.Sprites[next] = std::move(sprite);
+            ++next;
+        }
+        if (kept.empty())
+            return;
+        kept.back() = next;
+        view.Sprites.resize(next);
+        for (auto& item : view.ImmediateOrder)
+            if (item.Kind == ViewImmediateKind::Sprites)
+            {
+                if (item.Count != SIZE_MAX)
+                    item.Count = kept.at(item.Index + item.Count) - kept.at(item.Index);
+                item.Index = kept.at(item.Index);
+            }
+        view.ImmediateOrder.erase(std::remove_if(view.ImmediateOrder.begin(),
+                                                 view.ImmediateOrder.end(),
+                                                 [&](const auto& item) {
+                                                     return item.Kind == ViewImmediateKind::Sprites &&
+                                                            (!item.Count || item.Index == view.Sprites.size());
+                                                 }),
+                                  view.ImmediateOrder.end());
+    }
+
+    static void SortSprites(std::vector<ViewSprite>& sprites, const RenderView& view, bool picking = false)
+    {
+        auto first = sprites.begin();
+        if (picking)
+            first = std::stable_partition(first, sprites.end(), [](const auto& s) { return s.Material.IsValid(); });
+        std::stable_sort(first, sprites.end(), [&](auto& a, auto& b) {
             if (a.SortingOrder != b.SortingOrder)
                 return a.SortingOrder < b.SortingOrder;
             auto da = glm::vec3(a.Transform[3]) - view.Scene.sceneCamera.Position,
@@ -581,6 +775,19 @@ namespace Kans
             result.View = input;
         }
         auto& view = result.View;
+        const auto rayCaps = m_Device->GetRayTracingCapabilities();
+        if (!rayCaps.RayTracingPipeline)
+        {
+            static std::once_flag unsupported;
+            if (Log::GetCoreLogger())
+                std::call_once(unsupported, [] {
+                    CORE_WARN("VK_KHR_ray_tracing_pipeline unavailable. Using raster lighting and screen-space effects.");
+                });
+            if (view.DebugMode == SceneViewMode::PathTraced || view.DebugMode == SceneViewMode::RayTracedShadowMask)
+                view.DebugMode = SceneViewMode::Lit;
+        }
+        if (view.DebugMode == SceneViewMode::RayTracedInstances && !rayCaps.RayQuery)
+            view.DebugMode = SceneViewMode::Lit;
         if (!view.Features)
             view.Features = &target.GetDefaultFeatures();
         if (view.Viewport == glm::uvec2(0))
@@ -690,8 +897,10 @@ namespace Kans
                 result.Complete &=
                     GetUIRenderer().Prepare(view.UIs, view.Assets.get(), view.Viewport, nullptr, view.Time);
             }
+            bool surfaces = false;
             for (auto& sprite : view.Sprites)
             {
+                surfaces |= sprite.Material.IsValid();
                 result.Complete &= !sprite.Pending;
                 if (sprite.TextureAsset.IsValid() && view.Assets)
                 {
@@ -700,6 +909,8 @@ namespace Kans
                     sprite.Texture = view.Assets->GetTexture(sprite.TextureAsset);
                 }
             }
+            if (surfaces)
+                PrepareSpriteSurfaces(view, result.Complete);
             // SortingOrder precedes back-to-front distance; equal distances retain submission order.
             SortSprites(view.Sprites, view);
         }
@@ -763,19 +974,6 @@ namespace Kans
         view.MeshLodBias += meshLod.Bias;
         view.ShadowLodBias += meshLod.ShadowBias - 1;
         view.ApplyScalability();
-        const auto rayCaps = m_Device->GetRayTracingCapabilities();
-        if (!rayCaps.RayTracingPipeline)
-        {
-            static std::once_flag unsupported;
-            if (Log::GetCoreLogger())
-                std::call_once(unsupported, [] {
-                    CORE_WARN("VK_KHR_ray_tracing_pipeline unavailable. Using raster lighting and screen-space effects.");
-                });
-            if (view.DebugMode == SceneViewMode::PathTraced || view.DebugMode == SceneViewMode::RayTracedShadowMask)
-                view.DebugMode = SceneViewMode::Lit;
-        }
-        if (view.DebugMode == SceneViewMode::RayTracedInstances && !rayCaps.RayQuery)
-            view.DebugMode = SceneViewMode::Lit;
         RenderFrame frame {world, view, target, *this, result.Stats, result.SpriteStats, result.Complete};
         auto        pipeline = RenderPipelineRegistry::Create(view.Pipeline);
         std::optional<RenderView>    sceneView;
@@ -1267,9 +1465,71 @@ namespace Kans
         std::vector<ViewSprite> sprites;
         if (view.Highlights.Isolate.empty())
             world.CollectSprites(sprites, hidden, view.Assets.get());
-        SortSprites(sprites, view);
+        SortSprites(sprites, view, true);
+        UniformRange                                                 pickFrame;
+        std::map<std::pair<AssetID, AssetID>, ViewMaterialResources> pages;
         for (size_t i = 0; i < sprites.size(); ++i)
         {
+            const auto& sprite = sprites[i];
+            if (cache && sprite.Material.IsValid() && sprite.EntityID != UUID::None)
+            {
+                auto [page, inserted] = pages.try_emplace({sprite.Material, sprite.TextureAsset});
+                if (inserted)
+                {
+                    bool complete = true;
+                    page->second  = SpriteBindings(view, *cache, sprite.Material, sprite.TextureAsset, complete);
+                }
+                if (const auto& bindings = page->second.Bindings)
+                {
+                    const auto* shader =
+                        page->second.Shader ? page->second.Shader.get() : cache->GetShader(bindings->Shader);
+                    const auto* mesh = cache->GetMesh(SpriteQuad());
+                    if (!shader || !mesh || !mesh->EnsureBuffers())
+                        continue;
+                    SpritePieces(sprite, [&](const glm::mat4& transform, glm::vec4 rect, glm::vec2 repeat) {
+                        MeshDraw   draw {mesh, transform, uint32_t(proxies.size() + texts.size() + i + 1), 0};
+                        const auto normal =
+                            SpriteSurface {sprite.Color, rect, repeat, sprite.Material == SpriteUnlitMaterialID(), 0}
+                                .Instance(transform);
+                        draw.Coverage =
+                            [&, shader, mesh, transform, normal, material = bindings](
+                                auto& commands, const auto& storage, const glm::mat4& projection, uint32_t id) {
+                                if (!pickFrame.Buffer)
+                                {
+                                    auto frame                 = view.LightingUniforms ? *view.LightingUniforms :
+                                                                                         MakeLightingUniforms(view.Scene);
+                                    frame.CameraPosition       = glm::vec4(view.Scene.sceneCamera.Position, 1);
+                                    frame.DirectionalAmbient.w = view.Environment.SurfaceWetness;
+                                    frame.ViewProjection       = projection;
+                                    frame.Time                 = view.Time;
+                                    pickFrame                  = storage->Allocate(*m_Device, sizeof(frame));
+                                    pickFrame.Buffer->Write(pickFrame.Offset, &frame, sizeof(frame));
+                                }
+                                const auto&          state = material->Render;
+                                EngineObjectUniforms object {
+                                    transform, normal, {float(state.AlphaMode), state.AlphaCutoff, 1, -1}};
+                                // Two 16-bit halves preserve every raster ID through float transport.
+                                object.NormalMatrix[2].w = float(id & 65535u);
+                                object.NormalMatrix[3].z = float(id >> 16);
+                                auto o                   = storage->Allocate(*m_Device, sizeof(object));
+                                o.Buffer->Write(o.Offset, &object, sizeof(object));
+                                MaterialPassData data;
+                                data.ColorFormats       = {RenderHardware::Format::RGBA8Unorm};
+                                data.UniformStorage     = storage;
+                                data.Frame              = pickFrame.Buffer;
+                                data.FrameOffset        = pickFrame.Offset;
+                                data.Object             = o.Buffer;
+                                data.ObjectOffset       = o.Offset;
+                                data.Environment        = GetMaterialEnvironment({});
+                                data.EnvironmentSampler = GetMaterialEnvironmentSampler();
+                                data.MaterialParameters = view.MaterialParameters;
+                                RecordSpriteCoverage(*cache, commands, *shader, *material, *mesh, data);
+                            };
+                        draws.push_back(std::move(draw));
+                    });
+                    continue;
+                }
+            }
             if (sprites[i].EntityID == UUID::None || sprites[i].Color.a <= 0)
                 continue;
             MeshDraw draw {&GetTextRenderer().BoundsQuad(),

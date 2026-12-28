@@ -86,6 +86,7 @@ KANS_SHADER_TEXT(StandardVertex, "Standard/Vertex", R"(#version 450
 #include <Kans3D/Engine.glsl>
 #include <Kans3D/VertexInput.glsl>
 #include <Kans3D/MaterialInstance.glsl>
+#include <Kans3D/SpriteVertex.glsl>
 #ifdef KANS_SCATTER_INSTANCE
 layout(location=6) flat out float v_Owner;
 #endif
@@ -112,6 +113,7 @@ void main()
     v_WorldPosition = vec3(KANS_MATERIAL_TRANSFORM * vec4(a_Position, 1));
     v_Normal = mat3(KANS_MATERIAL_NORMAL_MATRIX) * a_Normal;
     v_Color = a_Color;
+    KansSpriteVertex(v_UV,v_Color);
     // Tangents are directions, normals are covectors. A mirrored object also
     // reverses the basis handedness.
     v_Tangent = vec4(mat3(KANS_MATERIAL_TRANSFORM) * a_Tangent.xyz,
@@ -133,6 +135,7 @@ KansSurfaceInput kans_Hit;
 #define KANS_FRONT_FACE gl_FrontFacing
 #include <Kans3D/Lighting.glsl>
 #include <Kans3D/Alpha.glsl>
+#include <Kans3D/SpriteFragment.glsl>
 layout(location = 0) in vec2 v_UV;
 layout(location = 1) in vec3 v_WorldPosition;
 layout(location = 2) in vec3 v_Normal;
@@ -165,7 +168,7 @@ float puddle, surfaceWetness;
 #else
 // Keep implicit LOD on the original UVs. Only displaced coordinates need
 // the gradients captured before ray marching.
-#define STANDARD_SAMPLE(tex) (KANS_STANDARD_PARAMETERS.HeightScale > 0 ? textureGrad(tex,uv,dx,dy) : texture(tex,uv))
+#define STANDARD_SAMPLE(tex) (KANS_STANDARD_PARAMETERS.HeightScale > 0 || (kans_SpriteMode < 0.0 && any(notEqual(kans_SpriteRect,vec4(0)))) ? textureGrad(tex,uv,dx,dy) : texture(tex,uv))
 #endif
 vec3 StandardNormal(vec2 uv)
 {
@@ -196,13 +199,18 @@ void StandardSurface(vec2 uv0, vec4 vertexColor, out vec2 uv, out vec4 baseColor
 #else
     dx = dFdx(uv);
     dy = dFdy(uv);
+    if ((kans_SpriteMode < 0.0 && any(notEqual(kans_SpriteRect,vec4(0))))) {
+        vec2 span = (kans_SpriteRect.zw-kans_SpriteRect.xy)*KANS_STANDARD_PARAMETERS.UVTiling;
+        dx = dFdx(v_UV)*span;
+        dy = dFdy(v_UV)*span;
+    }
     basis = KansSurfaceFrame(uv);
 #endif
     float side = u_Object.MaterialRender.z != 0.0 && !KANS_FRONT_FACE ? -1.0 : 1.0;
     vec3 geometric = side*basis[2];
     float sceneWetness = u_Frame.DirectionalAmbient.w;
 #ifndef KANS_RAY_TRACING
-    sceneWetness *= KansRainExposure(v_WorldPosition);
+    sceneWetness = kans_SpriteMode == -2.0 ? 0.0 : sceneWetness * KansRainExposure(v_WorldPosition);
 #endif
     float wet = clamp(KANS_STANDARD_PARAMETERS.Wetness +
                       sceneWetness * KANS_STANDARD_PARAMETERS.ReceiveSceneWetness,0,1);
@@ -225,7 +233,11 @@ void StandardSurface(vec2 uv0, vec4 vertexColor, out vec2 uv, out vec4 baseColor
         }
         uv = mix(shifted,uv,puddle);
     } else if (fill > 0) puddle = fill * STANDARD_SAMPLE(PuddleMap).r;
-    baseColor = KANS_STANDARD_PARAMETERS.BaseColor * KansStandardTint(vertexColor, KANS_STANDARD_PARAMETERS.VertexColorStrength) * STANDARD_SAMPLE(BaseColorMap);
+    vec4 tint = KansStandardTint(vertexColor, KANS_STANDARD_PARAMETERS.VertexColorStrength);
+#ifndef KANS_RAY_TRACING
+    if (kans_SpriteMode < 0.0) tint = vertexColor;
+#endif
+    baseColor = KANS_STANDARD_PARAMETERS.BaseColor * tint * STANDARD_SAMPLE(BaseColorMap);
 #ifndef KANS_RAY_TRACING
     KansAlphaClip(baseColor.a);
 #endif
@@ -243,7 +255,7 @@ KansSurfaceInput KansRasterInput()
     vec3 geometric = normalize(cross(dFdx(v_WorldPosition),dFdy(v_WorldPosition)));
     vec3 n = normalize(v_Normal);
     if (dot(geometric,n)<0) geometric = -geometric;
-    return KansSurfaceInput(v_WorldPosition,geometric,n,KansSurfaceFrame(v_UV),v_UV,v_Color,
+    return KansSurfaceInput(v_WorldPosition,geometric,n,KansSurfaceFrame(v_UV),KansSpriteUV(v_UV),v_Color,
         mat4(1),0u,u_Frame.Time,normalize(u_Frame.CameraPosition.xyz-v_WorldPosition),gl_FrontFacing);
 }
 #endif
@@ -309,6 +321,10 @@ void main()
     KansSurface surface = Surface(KansRasterInput());
     float alpha = KansOutputAlpha(surface.Opacity);
     vec3 albedo = surface.BaseColor;
+    if (kans_SpriteMode == -2.0) {
+        o_Color = vec4(albedo,alpha);
+        return;
+    }
     vec3 N = surface.Normal;
     float metallic = surface.Metallic, roughness = surface.Roughness;
     if (u_Frame.DebugView == 1)
@@ -599,6 +615,7 @@ KANS_SHADER_TEXT(Skinning_kans_MaterialMain, "Skinning/kans_MaterialMain", "kans
 KANS_SHADER_TEXT(Main, "Common/Main", "main")
 KANS_SHADER_TEXT(Depth_include_Kans3D_DepthNormals_void, "Depth/include_Kans3D_DepthNormals_void_main", R"(
 #include <Kans3D/DepthNormals.glsl>
+#include <Kans3D/SpriteCoverage.glsl>
 #ifdef KANS_SSR_SURFACE
 layout(location=1) out vec4 o_ReflectionSurface;
 #endif
@@ -608,7 +625,8 @@ void main()
     vec4 baseColor;
     vec3 N;
     float metallic, roughness;
-    StandardSurface(v_UV,v_Color,uv,baseColor,N,metallic,roughness);
+    StandardSurface(KansSpriteUV(v_UV),v_Color,uv,baseColor,N,metallic,roughness);
+    if (KansSpriteCoverage(v_WorldPosition,baseColor.a,o_Color)) return;
     o_Color = KansNormalRoughness(N, roughness);
 #ifdef KANS_SSR_SURFACE
     vec3 f0 = mix(mix(vec3(.04),baseColor.rgb,metallic),vec3(.02),puddle);
@@ -1332,7 +1350,11 @@ layout(location=2) in vec3 v_Normal;
 layout(location=3) in vec4 v_Color;
 layout(location=4) in vec4 v_Tangent;
 layout(location = 6) flat in mat4 kans_ObjectToWorld;
+#include <Kans3D/SpriteFragment.glsl>
 layout(location = 10) flat in uint kans_SurfaceInstance;
+#ifdef KANS_SPRITE_BINDING
+layout(set=1,binding=KANS_SPRITE_BINDING) uniform sampler2D kans_SpriteImage;
+#endif
 #include <Kans3D/SurfaceFrame.glsl>
 )")
 
@@ -1344,9 +1366,17 @@ void main()
     vec3 g = normalize(cross(dFdx(v_WorldPosition),dFdy(v_WorldPosition)));
     vec3 view = u_Frame.CameraPosition.xyz-v_WorldPosition;
     KansSurfaceInput i = KansSurfaceInput(v_WorldPosition,dot(g,n)<0 ? -g : g,n,
-        KansSurfaceFrame(v_UV),v_UV,v_Color,kans_ObjectToWorld,
+        KansSurfaceFrame(v_UV),KansSpriteUV(v_UV),kans_SpriteMode < 0.0 ? vec4(1) : v_Color,kans_ObjectToWorld,
         kans_SurfaceInstance,u_Frame.Time,normalize(view),gl_FrontFacing);
     KansSurface s = Surface(i);
+    if (kans_SpriteMode < 0.0) {
+        vec4 tint = v_Color;
+#ifdef KANS_SPRITE_BINDING
+        tint *= texture(kans_SpriteImage,i.UV0);
+#endif
+        s.BaseColor *= tint.rgb;
+        s.Opacity *= tint.a;
+    }
     KansAlphaClip(s.Opacity);
     if (s.Opacity < s.AlphaClip) discard;
 )")

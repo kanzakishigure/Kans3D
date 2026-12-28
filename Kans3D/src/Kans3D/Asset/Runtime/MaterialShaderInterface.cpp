@@ -53,10 +53,12 @@ float KansRainExposure(vec3 world) {
 }
 #undef KANS_DEPTH_BUFFER
 )"},
-                {"Kans3D/IrradianceVolumes.glsl",
+                {
+                    "Kans3D/IrradianceVolumes.glsl",
 #include "KansIrradianceVolumesInclude.h"
                 },
-                {"Kans3D/ReflectionProbes.glsl",
+                {
+                    "Kans3D/ReflectionProbes.glsl",
 #include "KansReflectionProbesInclude.h"
                 },
                 {"Kans3D/RayQuery.glsl", R"(#ifndef KANS_RAY_QUERY_GLSL
@@ -188,6 +190,35 @@ void KansSetMaterialIndex() { kans_MaterialIndex = uint(kans_InstanceNormal[3][3
 void KansSetMaterialIndex() {}
 #endif
 #endif
+)"},
+                {"Kans3D/SpriteVertex.glsl", R"(layout(location=11) flat out vec4 kans_SpriteRect;
+// Forward the two halves of the pick ID so the fragment stage never needs
+// the per-instance normal matrix, even in the shared depth program.
+layout(location=12) flat out vec3 kans_SpriteData;
+void KansSpriteVertex(inout vec2 uv, inout vec4 color)
+{
+    mat4 data = KANS_MATERIAL_NORMAL_MATRIX;
+    kans_SpriteData = vec3(data[3].w, data[2].w, data[3].z);
+    kans_SpriteRect = vec4(0);
+    if (kans_SpriteData.x < 0.0) {
+        color = data[0];
+        if (all(equal(data[3].xy,vec2(1))))
+            uv = mix(data[1].xy,data[1].zw,uv);
+        else {
+            uv = mix(uv,uv-1.0,lessThan(data[3].xy,vec2(0))) * data[3].xy;
+            kans_SpriteRect = data[1];
+        }
+    }
+}
+)"},
+                {"Kans3D/SpriteFragment.glsl", R"(layout(location=11) flat in vec4 kans_SpriteRect;
+layout(location=12) flat in vec3 kans_SpriteData;
+#define kans_SpriteMode kans_SpriteData.x
+vec2 KansSpriteUV(vec2 uv)
+{
+    return kans_SpriteMode < 0.0 && any(notEqual(kans_SpriteRect,vec4(0))) ?
+        mix(kans_SpriteRect.xy,kans_SpriteRect.zw,fract(uv)) : uv;
+}
 )"},
                 {"Kans3D/Surface.glsl", R"(#ifndef KANS_SURFACE_GLSL
 #define KANS_SURFACE_GLSL
@@ -616,6 +647,25 @@ float KansOutputAlpha(float alpha)
     return (u_Object.MaterialRender.x == 2.0 || u_Object.MaterialRender.x == 5.0 || u_Object.MaterialRender.x == 6.0 || u_Object.MaterialRender.x == 7.0) ? alpha : 1.0;
 }
 #endif
+)"},
+                {"Kans3D/SpriteCoverage.glsl", R"(// Run after the Surface has applied its own clipping and material alpha test.
+// Negative object flags are reserved for single-piece picking and motion draws.
+bool KansSpriteCoverage(vec3 world, float opacity, out vec4 result)
+{
+    if (u_Object.MaterialRender.w == -1.0) {
+        if (u_Object.MaterialRender.x == 2.0 && opacity <= 0.0) discard;
+        uint id = uint(kans_SpriteData.y) | (uint(kans_SpriteData.z) << 16);
+        result = unpackUnorm4x8(id);
+        return true;
+    }
+    if (u_Object.MaterialRender.w == -2.0) {
+        vec4 current = u_Frame.ViewProjectionNoJitter * vec4(world,1);
+        vec4 previous = u_Frame.PreviousViewProjectionNoJitter * vec4(world,1);
+        result = vec4((previous.xy/previous.w-current.xy/current.w)*.5,0,0);
+        return true;
+    }
+    return false;
+}
 )"},
                 {"Kans3D/DepthNormals.glsl", R"(#ifndef KANS3D_DEPTH_NORMALS_GLSL
 #define KANS3D_DEPTH_NORMALS_GLSL
@@ -1545,7 +1595,8 @@ vec3 KansAmbientIrradiance(vec3 position,vec3 normal,vec3 viewDir)
 vec3 KansAmbientIrradiance(vec3 normal) { return KansEnvironmentDiffuse(normal); }
 #endif
 )"},
-                {"Kans3D/Lighting.glsl", R"(#ifndef KANS3D_LIGHTING_GLSL
+                {"Kans3D/Lighting.glsl",
+                 R"(#ifndef KANS3D_LIGHTING_GLSL
 #define KANS3D_LIGHTING_GLSL
 #include <Kans3D/LightAccess.glsl>
 #if defined(KANS_FRAGMENT_STAGE) && !defined(KANS_PARTICLE_DIFFUSE_ONLY)
@@ -1611,7 +1662,7 @@ vec3 KansDirectPbr(vec3 albedo, float metallic, float roughness, vec3 N, vec3 V,
 }
 
 )"
-                R"(struct KansStandardLayers {
+                 R"(struct KansStandardLayers {
     float coat;
     float coatRoughness;
     vec3 coatNormal;
@@ -1790,7 +1841,7 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
     return base;
 }
 )"
-                R"(vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N, vec3 worldPos, KansStandardLayers layers)
+                 R"(vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N, vec3 worldPos, KansStandardLayers layers)
 {
     roughness = clamp(roughness, 0.04, 1.0);
     metallic = clamp(metallic, 0.0, 1.0);

@@ -63,6 +63,19 @@ namespace Kans
                 for (auto& module : code.Modules)
                 {
                     VulkanGlslCompiler cross(module.Words);
+                    // Particle geometry reserves locations 11 through 16. The shared
+                    // shadow depth program carries the same varyings as a Surface.
+                    {
+                        const auto  resources = cross.get_shader_resources();
+                        const auto& varyings  = module.Stage == ShaderProductStage::Vertex ? resources.stage_outputs :
+                                                                                             resources.stage_inputs;
+                        for (const auto& varying : varyings)
+                        {
+                            const auto slot = cross.get_decoration(varying.id, spv::DecorationLocation);
+                            if (slot == 11 || slot == 12)
+                                cross.set_decoration(varying.id, spv::DecorationLocation, slot + 6);
+                        }
+                    }
                     std::map<uint32_t, std::string> inputs;
                     std::string                     colorOutput, uvInput;
                     if (module.Stage == ShaderProductStage::Vertex)

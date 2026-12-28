@@ -131,6 +131,23 @@ namespace Kans
         UUID             EntityID = 0, InstanceRoot = 0;
         ModelStencilMode Stencil = ModelStencilMode::Disabled;
     };
+    // A quad has only one local normal. Its instance normal matrix can carry
+    // the colour, atlas region and repeat count alongside that transformed normal.
+    struct SpriteSurface
+    {
+        glm::vec4 Color, Rect;
+        glm::vec2 Repeat;
+        bool      Unlit;
+        uint32_t  Piece;
+        glm::mat4 EntityTransform {1};
+        glm::mat4 Instance(const glm::mat4& transform) const
+        {
+            return {Color,
+                    Rect,
+                    glm::vec4(glm::transpose(glm::inverse(glm::mat3(transform)))[2], 0),
+                    glm::vec4(Repeat, 0, Unlit ? -2.f : -1.f)};
+        }
+    };
     struct ViewShaderDraw
     {
         MeshKey          Mesh;
@@ -163,6 +180,11 @@ namespace Kans
         uint64_t                              HistoryIdentity   = 0;
         float                                 CullScreenSize    = 0;
         uint8_t                               Lod               = 0;
+        Ref<const SpriteSurface>              Sprite;
+        glm::mat4                             NormalMatrix() const
+        {
+            return Sprite ? Sprite->Instance(Transform) : glm::transpose(glm::inverse(Transform));
+        }
     };
     struct ViewGeometryDraw
     {
@@ -203,6 +225,9 @@ namespace Kans
         UUID           EntityID = 0, InstanceRoot = 0;
         bool           Pending = false;
         std::shared_ptr<const SpriteLayout> Layout;
+        AssetID                             Material;
+        bool                                CastShadows = true, ReceiveShadows = true;
+        std::optional<glm::mat4>            EntityTransform;
     };
     struct ViewUI
     {

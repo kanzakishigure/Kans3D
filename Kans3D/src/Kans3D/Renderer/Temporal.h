@@ -68,8 +68,10 @@ namespace Kans
         using Key = std::tuple<uint64_t, uint64_t, GeometryKey, uint32_t>;
         static Key ObjectKey(const ViewShaderDraw& draw)
         {
-            return {uint64_t(draw.EntityID), uint64_t(draw.InstanceRoot),
-                    draw.Mesh.Runtime ? GeometryKey(draw.Mesh.Runtime->Identity) : GeometryKey(draw.Mesh), draw.Section};
+            return {uint64_t(draw.EntityID),
+                    uint64_t(draw.InstanceRoot),
+                    draw.Mesh.Runtime ? GeometryKey(draw.Mesh.Runtime->Identity) : GeometryKey(draw.Mesh),
+                    draw.Sprite ? draw.Sprite->Piece : draw.Section};
         }
         struct VelocityObject
         {

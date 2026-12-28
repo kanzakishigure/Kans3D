@@ -43,6 +43,7 @@ namespace Kans::SceneFields
         {"SpotLightComponent.Cookie", AssetType::Texture},
         {"VehicleComponent.Wheels.*.MaterialFriction.*.Material", AssetType::PhysicsMaterial},
         {"SpriteAnimatorComponent.Asset", AssetType::SpriteAnimation},
+        {"SpriteRendererComponent.Material", AssetType::Material},
         {"SpriteRendererComponent.Sprite", AssetType::Sprite},
         {"SpriteRendererComponent.TextureAsset", AssetType::Texture},
         {"TextComponent.Font", AssetType::Font},

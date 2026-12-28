@@ -513,6 +513,8 @@ namespace Kans
         SpriteDrawMode DrawMode = SpriteDrawMode::Simple;
         glm::vec2      Size {1};
         bool           Repeat = false;
+        AssetID        Material;
+        bool           CastShadows = true, ReceiveShadows = true;
         AssetID   Sprite;
         AssetID   Texture; // Invalid means white; no GPU resources in scene data.
         glm::vec4 Color {1}, UVRect {0, 0, 1, 1};
@@ -524,7 +526,8 @@ namespace Kans
     };
     inline bool operator==(const SpriteRendererComponent& a, const SpriteRendererComponent& b)
     {
-        return a.Sprite == b.Sprite && a.Texture == b.Texture && a.Color == b.Color && a.UVRect == b.UVRect &&
+        return a.Material == b.Material && a.CastShadows == b.CastShadows && a.ReceiveShadows == b.ReceiveShadows &&
+               a.Sprite == b.Sprite && a.Texture == b.Texture && a.Color == b.Color && a.UVRect == b.UVRect &&
                a.TilingFactor == b.TilingFactor && a.FlipX == b.FlipX && a.FlipY == b.FlipY &&
                a.SortingOrder == b.SortingOrder && a.DrawMode == b.DrawMode && a.Size == b.Size && a.Repeat == b.Repeat;
     }

@@ -616,26 +616,34 @@ namespace Kans
 #include <Kans3D/Engine.glsl>
 #include <Kans3D/VertexInput.glsl>
 #include <Kans3D/MaterialInstance.glsl>
+#include <Kans3D/SpriteVertex.glsl>
 layout(location=0) out vec2 v_UV;
 layout(location=1) out vec3 v_WorldPosition;
 layout(location=2) out vec4 v_Color;
 invariant gl_Position;
 void main() {
     v_UV = a_UV; v_Color = a_Color;
+    KansSpriteVertex(v_UV,v_Color);
     KansSetMaterialIndex();
     v_WorldPosition = vec3(KANS_MATERIAL_TRANSFORM * vec4(a_Position,1));
     gl_Position = u_Frame.ViewProjection * vec4(v_WorldPosition,1);
 })";
-        const char*                     DepthFragment = R"(#version 450
+        const char*                     DepthFragment       = R"(#version 450
 #define KANS_STANDARD_ALPHA_ONLY
 #include <Kans3D/StandardMaterial.glsl>
 #include <Kans3D/ShadowCaster.glsl>
+#include <Kans3D/SpriteFragment.glsl>
 layout(location=0) in vec2 v_UV;
 layout(location=1) in vec3 v_WorldPosition;
 layout(location=2) in vec4 v_Color;
 void main() {
-    vec2 uv = v_UV * KANS_STANDARD_PARAMETERS.UVTiling + KANS_STANDARD_PARAMETERS.UVOffset;
-    float alpha = KANS_STANDARD_PARAMETERS.BaseColor.a * mix(1.0,v_Color.a,KANS_STANDARD_PARAMETERS.VertexColorStrength) * texture(BaseColorMap,uv).a;
+    vec2 uv = KansSpriteUV(v_UV) * KANS_STANDARD_PARAMETERS.UVTiling + KANS_STANDARD_PARAMETERS.UVOffset;
+    float tint = kans_SpriteMode < 0.0 ? v_Color.a : mix(1.0,v_Color.a,KANS_STANDARD_PARAMETERS.VertexColorStrength);
+    vec2 span = (kans_SpriteRect.zw-kans_SpriteRect.xy)*KANS_STANDARD_PARAMETERS.UVTiling;
+    float opacity = any(notEqual(kans_SpriteRect,vec4(0))) ?
+        textureGrad(BaseColorMap,uv,dFdx(v_UV)*span,dFdy(v_UV)*span).a : texture(BaseColorMap,uv).a;
+    float alpha = KANS_STANDARD_PARAMETERS.BaseColor.a * tint * opacity;
+    if (kans_SpriteMode < 0.0 && u_Object.MaterialRender.x == 2.0 && alpha <= 0.0) discard;
     KansAlphaClip(alpha);
     KansWriteShadowDepth(v_WorldPosition);
 })";
@@ -1145,9 +1153,23 @@ namespace Kans
             shadows->Cookies = fallback->Cookies;
         for (auto& indices : uniforms.PointShadowIndices)
             indices = glm::vec4(-1);
-        const auto           unbatched   = frame.BatchedShadowDraws ? std::vector<RenderWorld::DrawProxy>() :
-                                                                      frame.World.CollectDraws(0, view.HiddenHierarchy);
-        const auto&          proxies     = frame.BatchedShadowDraws ? *frame.BatchedShadowDraws : unbatched;
+        auto  unbatched = frame.BatchedShadowDraws ? std::vector<RenderWorld::DrawProxy>() :
+                                                     frame.World.CollectDraws(0, view.HiddenHierarchy);
+        auto& proxies   = frame.BatchedShadowDraws ? *frame.BatchedShadowDraws : unbatched;
+        for (const auto& draw : view.Draws)
+            if (draw.Sprite && draw.CastShadows && draw.Ready)
+            {
+                RenderWorld::DrawProxy proxy {draw.Mesh,
+                                              draw.Material,
+                                              draw.Section,
+                                              draw.Transform,
+                                              draw.LocalBounds,
+                                              draw.LocalBounds.Transformed(draw.Transform),
+                                              draw.EntityID,
+                                              draw.InstanceRoot};
+                proxy.Sprite = draw.Sprite;
+                proxies.push_back(std::move(proxy));
+            }
         const bool           gpuShadows  = frame.GpuCulling && GpuMeshCulling::Fits(*device, proxies.size());
         const auto environment = frame.GetMaterialEnvironment();
         const auto           cascades =
@@ -1613,7 +1635,9 @@ namespace Kans
             entry.Shader   = shader;
             entry.Caster   = caster;
             entry.Bindless = material.Bindless;
-            if (caster)
+            if (proxy.Sprite)
+                entry.NormalMatrix = proxy.Sprite->Instance(proxy.Transform);
+            else if (caster)
                 entry.NormalMatrix = glm::transpose(glm::inverse(proxy.Transform));
             if (mesh->Skin)
                 entry.Palette = frame.Assets()->GetSkinningPalette(proxy.SkinPose, mesh);
@@ -1629,7 +1653,8 @@ namespace Kans
             {
                 prepareCaster(i);
                 auto& entry = prepared[i];
-                if (entry.Mesh && !entry.Caster && !entry.Mesh->Skin && entry.Mesh->MorphTargets.empty() &&
+                if (!proxy.Sprite && entry.Mesh && !entry.Caster && !entry.Mesh->Skin &&
+                    entry.Mesh->MorphTargets.empty() &&
                     (opaque(entry) ? UsesCanonicalPosition(*entry.Mesh) :
                                      !proxy.Parameters && !entry.Bindings->Blocks.empty()) &&
                     !IsTransparentMaterial(entry.Bindings->Render.AlphaMode) &&
@@ -2315,8 +2340,8 @@ namespace Kans
                 pass.ConstantBias = settings.ConstantBias;
                 pass.SlopeBias    = settings.SlopeBias;
                 pass.ReuseMaterialPreparation = keepPreparation && !proxy.Parameters;
-                if (keepPreparation && proxy.EntityID && !proxy.Mesh.Stream && !proxy.SkinPose && !proxy.Parameters &&
-                    !mesh->Skin && mesh->MorphTargets.empty())
+                if (keepPreparation && !proxy.Sprite && proxy.EntityID && !proxy.Mesh.Stream && !proxy.SkinPose &&
+                    !proxy.Parameters && !mesh->Skin && mesh->MorphTargets.empty())
                 {
                     KANS_PROFILE_SCOPE("Validate prepared shadow draw");
                     if (!entry.Generation)

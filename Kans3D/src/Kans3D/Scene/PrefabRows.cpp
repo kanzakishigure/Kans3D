@@ -46,6 +46,12 @@ namespace Kans
                 row.remove(name);
             if (auto sprite = row["SpriteRendererComponent"])
             {
+                if (!sprite["Material"])
+                    sprite["Material"] = AssetID {}.ToString();
+                if (!sprite["CastShadows"])
+                    sprite["CastShadows"] = true;
+                if (!sprite["ReceiveShadows"])
+                    sprite["ReceiveShadows"] = true;
                 if (!sprite["DrawMode"])
                     sprite["DrawMode"] = "Simple";
                 if (!sprite["Size"])

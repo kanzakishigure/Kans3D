@@ -225,8 +225,7 @@ namespace Kans::SceneQueries
         const auto        assetIssue = [&](AssetID id, const std::string& entity, const std::string& field) {
             std::set<AssetID> visited;
             const auto        check = [&](const auto& self, AssetID asset, const std::string& path) -> void {
-                if (!visited.insert(asset).second || IsStandardShader(asset) || asset == SixWaySmokeShaderID() ||
-                    asset == SixWaySmokeMaterialID())
+                if (!visited.insert(asset).second || IsBuiltinAsset(asset))
                     return;
                 attributed.insert(asset);
                 const auto error   = importFailures.find(asset.GetSourceID());

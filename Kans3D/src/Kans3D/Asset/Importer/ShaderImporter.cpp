@@ -228,16 +228,19 @@ namespace Kans
             if (!source.Lighting.empty())
                 text += "#include \"" + source.Lighting + "\"\n";
             if (pass == "DepthNormals")
-                text += "#include <Kans3D/DepthNormals.glsl>\n";
+                text += "#include <Kans3D/DepthNormals.glsl>\n#include <Kans3D/SpriteCoverage.glsl>\n";
             if (pass.empty() || pass == "DepthNormals" || pass == "Outline")
                 text += "layout(location=0) out vec4 o_Color;\n";
             text += ShaderText::SurfaceMain;
             if (pass == "DepthNormals")
-                text += "    o_Color = KansNormalRoughness(s.Normal,s.Roughness);\n";
+                text += "    if (KansSpriteCoverage(i.WorldPosition,s.Opacity,o_Color)) return;\n"
+                        "    o_Color = KansNormalRoughness(s.Normal,s.Roughness);\n";
             if (pass == "Outline")
                 text += "    o_Color = vec4(0,0,0,s.Opacity);\n";
             if (pass == "ShadowCaster")
-                text += "    KansWriteShadowDepth(i.WorldPosition);\n";
+                text +=
+                    "    if (kans_SpriteMode < 0.0 && u_Object.MaterialRender.x == 2.0 && s.Opacity <= 0.0) discard;\n"
+                    "    KansWriteShadowDepth(i.WorldPosition);\n";
             if (pass.empty())
             {
                 if (!source.Lighting.empty())
@@ -476,8 +479,11 @@ namespace Kans
                                    &shader.Code});
 
             std::string resourceLocation;
-            for (const auto& [stage, name, code, generated] : modules)
+            std::string spriteBinding;
+            for (auto& [stage, name, code, generated] : modules)
             {
+                if (!spriteBinding.empty() && stage == ShaderProductStage::Fragment && !generated.empty())
+                    generated.insert(generated.find('\n') + 1, spriteBinding);
                 const auto* text = generated.empty() ? inputs.Find(name) : &generated;
                 if (!text)
                     return AssetError {AssetErrorCode::NotFound, "Cannot read Shader stage source " + name};
@@ -553,6 +559,33 @@ namespace Kans
                                        "Shader compilation failed: " + compiled.Error.substr(0, 4096)};
                 }
                 code->Modules.push_back({stage, "main", std::move(compiled.Words)});
+                // A procedural Surface need not declare a base map. Reflect the actual
+                // program (including user includes) to find a free material binding.
+                if (shader.HasSurface && renderTexture)
+                {
+                    auto inspected = InspectShaderProgram(*code);
+                    if (auto* error = std::get_if<AssetError>(&inspected))
+                        return *error;
+                    const auto resources =
+                        MaterialShaderResources(std::get<std::vector<ShaderStageReflection>>(inspected));
+                    if (std::none_of(resources.begin(), resources.end(), [](const auto& resource) {
+                            return resource.Kind == ShaderBindingKind::CombinedImageSampler &&
+                                   resource.Name == "BaseColorMap";
+                        }))
+                    {
+                        uint32_t slot = 0;
+                        while (std::any_of(resources.begin(), resources.end(), [&](const auto& resource) {
+                            return resource.Binding == slot;
+                        }))
+                            ++slot;
+                        spriteBinding = "#define KANS_SPRITE_BINDING " + std::to_string(slot) + "\n";
+                        generated.insert(generated.find('\n') + 1, spriteBinding);
+                        auto surface = compileStage(false);
+                        if (surface.Words.empty())
+                            return AssetError {AssetErrorCode::InvalidData, "Sprite surface: " + surface.Error};
+                        code->Modules.back().Words = std::move(surface.Words);
+                    }
+                }
                 if (renderTexture)
                 {
                     options.AddMacroDefinition("KANS_RENDER_TEXTURE", "1");
