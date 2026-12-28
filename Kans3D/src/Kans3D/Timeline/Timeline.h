@@ -76,6 +76,8 @@ namespace Kans
         bool Additive = false;
         double ReferenceTime = 0;
         AssetID RetargetProfile;
+        std::string                  Movement;
+        bool                         Loop = false;
         bool Partial() const { return Additive || !Mask.empty() || !Properties.empty(); }
         // ClipOut=0 uses source duration; timeline End is explicit. Trim is clamped, never loops.
     };
@@ -83,6 +85,7 @@ namespace Kans
     {
         std::string                           Binding, Slot; // Empty: "Timeline" if present, otherwise first AN4 slot.
         std::vector<TimelineAnimationSection> Clips;
+        bool                                  Sprites = false;
     };
     enum class TimelineParticleOnEnd : uint8_t
     {

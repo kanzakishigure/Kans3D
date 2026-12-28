@@ -732,6 +732,8 @@ namespace Kans
     AssetLoadStatus<Asset> AssetManager::Preload(AssetID id)
     {
         auto                        registry = GetRegistry();
+        auto                        root     = registry->Find(id, m_Target);
+        bool                        sprites  = root && root->Metadata.Type == AssetType::SpriteAnimation;
         std::vector<AssetID>        pending {id};
         std::unordered_set<AssetID> seen;
         AssetLoadStatus<Asset>      result;
@@ -750,7 +752,8 @@ namespace Kans
             auto status = RequestUntyped(current, record->Metadata.Type);
             if (status.State == AssetLoadState::Failed)
                 return status;
-            if (!status.IsReady())
+            if (!status.IsReady() ||
+                (sprites && record->Metadata.Type == AssetType::Texture && !SpriteTextureReady(current)))
                 result.State = AssetLoadState::Loading;
             auto& deps = record->Metadata.Dependencies;
             pending.insert(pending.end(), deps.begin(), deps.end());

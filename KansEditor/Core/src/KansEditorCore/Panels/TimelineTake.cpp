@@ -108,9 +108,16 @@ namespace Kans
             Data.Activations.push_back({id});
             Data.Activations.back().Ranges.reserve(128);
         }
+        if (e.HasComponent<SpriteAnimatorComponent>())
+        {
+            stream.SpriteTrack = Data.Animations.size();
+            Data.Animations.push_back({id, {}, {}, true});
+        }
         stream.First = Data.Properties.size();
         for (auto& path : source.Properties)
         {
+            if (stream.SpriteTrack != SIZE_MAX && path == "Sprite.Sprite")
+                continue;
             glm::vec4 value {};
             if (!TimelineProperty(scene, e, path, value, false))
             {
@@ -230,6 +237,28 @@ namespace Kans
                     binding.Lifetime.End =
                         std::max(binding.Lifetime.Start + 1 / Data.FrameRate, Frame / Data.FrameRate);
                 continue;
+            }
+            if (s.SpriteTrack != SIZE_MAX && e.HasComponent<SpriteAnimatorComponent>() && endFrame > Frame)
+            {
+                auto& a     = e.GetComponent<SpriteAnimatorComponent>();
+                auto& clips = Data.Animations[s.SpriteTrack].Clips;
+                if (a.Player && a.Player->Clip && a.Player->Playing && a.Asset.IsValid())
+                {
+                    const auto& movement = *a.Player->Clip;
+                    double      start    = Frame / Data.FrameRate;
+                    if (clips.empty() || clips.back().End < start || clips.back().Clip != a.Asset ||
+                        clips.back().Movement != movement.Name || clips.back().Speed != a.Speed)
+                    {
+                        auto& section    = clips.emplace_back();
+                        section.Start    = start;
+                        section.Clip     = a.Asset;
+                        section.Movement = movement.Name;
+                        section.ClipIn   = a.Player->Time();
+                        section.Speed    = a.Speed;
+                        section.Loop     = movement.Loop != SpriteLoop::Once;
+                    }
+                    clips.back().End = endFrame / Data.FrameRate;
+                }
             }
             auto pose = e.GetComponent<TransformComponent>();
             // Keep the first authored angle, even if the actor turned during countdown.

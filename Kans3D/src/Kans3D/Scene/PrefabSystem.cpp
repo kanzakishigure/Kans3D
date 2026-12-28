@@ -1739,9 +1739,12 @@ namespace Kans
             if (!node.HasComponent<SpriteRendererComponent>())
                 continue;
             const auto& c = node.GetComponent<SpriteRendererComponent>();
-            if (!c.Sprite.IsValid())
+            auto        current = node.HasComponent<SpriteAnimatorComponent>() ?
+                                      node.GetComponent<SpriteAnimatorComponent>().Current(c.Sprite) :
+                                      c.Sprite;
+            if (!current.IsValid())
                 continue;
-            auto status = m_PrefabAssets->Request<SpriteAsset>(c.Sprite);
+            auto status = m_PrefabAssets->Request<SpriteAsset>(current);
             if (status.IsReady())
             {
                 Bounds local {{-0.5f, -0.5f, 0}, {0.5f, 0.5f, 0}};

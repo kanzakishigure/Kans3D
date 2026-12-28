@@ -196,6 +196,9 @@ namespace Kans
         glm::vec4                      TimelineFade() const;
         TimelineAudioStats             GetTimelineAudioStats() const;
         AssetManager*                  GetAssetManager() const { return m_PrefabAssets; }
+        bool                           PrepareSpriteAnimator(Entity entity);
+        void                           StepSpriteAnimator(Entity entity, double seconds);
+        bool                           SpriteAnimationReady(Entity entity);
         bool                           PrepareAnimator(Entity root);
         void                           UpdateAnimations(double seconds);
         void                           UpdateModelPoses();
@@ -631,6 +634,7 @@ namespace Kans
         bool                           m_HasEnvironmentSettings = false;
         EntityMap                      m_EntityMap;
         std::vector<UUID>              m_RootOrder;
+        std::vector<entt::entity>      m_SpriteUpdates;
 
     private:
         friend class Entity;

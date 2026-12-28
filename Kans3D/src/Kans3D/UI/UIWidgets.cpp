@@ -3,6 +3,10 @@
 #include <cmath>
 #include <mutex>
 #include <set>
+#include "Kans3D/Animation/SpriteAnimation.h"
+#include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
+#include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "UIInput.h"
 #include "UIInstance.h"
@@ -394,6 +398,8 @@ namespace Kans
                 if (!w.Authored)
                     w.Authored.reset(w.Data.Properties);
                 const YAML::Node own = w.Authored;
+                if (w.Data.Type == UIWidgetType::Image && own["SpriteAnimation"])
+                    w.SpriteLibrary = AssetID::FromString(own["SpriteAnimation"].Scalar());
                 if (own["Texture"])
                     w.PictureID = AssetID::FromString(own["Texture"].Scalar());
                 if (own["CursorTexture"])
@@ -772,6 +778,27 @@ namespace Kans
     {
         UpdateInteraction(0, {}, {}, {}, true, state);
     }
+    bool UIInstance::PlaySprite(const std::string& path, const std::string& name)
+    {
+        auto w = MutableFind(path);
+        if (!w || !m_TableAssets || !w->SpriteLibrary.IsValid())
+            return false;
+        if (!w->SpritePlayer)
+        {
+            auto source = m_TableAssets->Load<SpriteAnimation>(w->SpriteLibrary);
+            if (auto error = std::get_if<AssetError>(&source))
+            {
+                if (Log::GetCoreLogger())
+                    CORE_WARN("Sprite animation: {}", error->Message);
+                return false;
+            }
+            w->SpritePlayer          = CreateRef<SpriteClock>();
+            w->SpritePlayer->Library = std::get<Ref<const SpriteAnimation>>(source);
+        }
+        return w->SpritePlayer->Play(name.empty() ? UIProperty<std::string>(w->Data, "SpriteMovement", "") : name,
+                                     true,
+                                     UIProperty<float>(w->Data, "SpriteSpeed", 1) < 0);
+    }
     void UIInstance::UpdateInteraction(float                  seconds,
                                        const std::string&     hover,
                                        const std::string&     press,
@@ -779,8 +806,10 @@ namespace Kans
                                        bool                   snap,
                                        const UIStateOverride* overrideState,
                                        bool                   retain,
-                                       UIRuntimeWidget*       target)
+                                       UIRuntimeWidget*       target,
+                                       float                  spriteScale)
     {
+        m_SpriteSignals.clear();
         m_PartTime += seconds;
         auto visit = [&](auto&& self, UIRuntimeWidget* nodes, size_t count, UIRuntimeWidget* control) -> void {
             for (size_t index = 0; index < count; ++index)
@@ -838,6 +867,58 @@ namespace Kans
                         }
                     }
 
+                }
+                if (w.SpriteLibrary.IsValid() && m_TableAssets)
+                {
+                    if (!w.SpritePlayer)
+                    {
+                        auto library = m_TableAssets->Request<SpriteAnimation>(w.SpriteLibrary);
+                        if (library.IsReady())
+                        {
+                            w.SpritePlayer          = CreateRef<SpriteClock>();
+                            w.SpritePlayer->Library = library.Asset;
+                            if (UIProperty<bool>(w.Data, "SpritePlayOnStart", true) &&
+                                w.SpritePlayer->Play(UIProperty<std::string>(w.Data, "SpriteMovement", ""),
+                                                     true,
+                                                     UIProperty<float>(w.Data, "SpriteSpeed", 1) < 0) &&
+                                UIProperty<bool>(w.Data, "SpriteRandomStart", false))
+                                w.SpritePlayer->Seek(uint64_t(UUID()) % w.SpritePlayer->Clip->Frames.size());
+                        }
+                    }
+                    if (w.SpritePlayer)
+                    {
+                        w.SpritePlayer->Step(
+                            seconds * (UIProperty<bool>(w.Data, "SpriteUnscaled", false) ? 1 : spriteScale) *
+                                UIProperty<float>(w.Data, "SpriteSpeed", 1),
+                            [&](const SpriteCue* cue) {
+                                m_SpriteSignals.push_back(
+                                    {w.Path, w.Key, cue ? cue->Name : w.SpritePlayer->Clip->Name, !cue});
+                                return true;
+                            });
+                        if (w.SpritePlayer->Display.IsValid() && w.PictureID != w.SpritePlayer->Display)
+                        {
+                            auto frame = m_TableAssets->Request<SpriteAsset>(w.SpritePlayer->Display);
+                            auto state = frame.State;
+                            if (frame.IsReady())
+                                state = m_TableAssets->Request<TextureAsset>(frame.Asset->Texture).State;
+                            if (state == AssetLoadState::Ready &&
+                                m_TableAssets->SpriteTextureReady(frame.Asset->Texture))
+                            {
+                                w.PictureID     = w.SpritePlayer->Display;
+                                w.GeometryToken = 0;
+                                ++m_RenderRevision;
+                            }
+                            else if (state == AssetLoadState::Failed &&
+                                     w.SpritePlayer->WarnedFrame != w.SpritePlayer->Frame && Log::GetCoreLogger())
+                            {
+                                CORE_WARN("Missing sprite or texture {} in {} frame {}",
+                                          w.SpritePlayer->Display.ToString(),
+                                          w.SpritePlayer->Clip->Name,
+                                          w.SpritePlayer->Frame + 1);
+                                w.SpritePlayer->WarnedFrame = w.SpritePlayer->Frame;
+                            }
+                        }
+                    }
                 }
                 if (w.Data.Type == UIWidgetType::InputField)
                 {

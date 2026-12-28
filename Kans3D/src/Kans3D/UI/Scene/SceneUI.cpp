@@ -157,6 +157,7 @@ namespace Kans
             auto loaded = assets->Request<FontAsset>(id);
             return loaded.IsReady() ? loaded.Asset : Ref<const FontAsset>();
         });
+        m_UI.SpriteTimeScale = m_TimeScale;
         m_UI.Process(input,
                      surfaces,
                      viewport,

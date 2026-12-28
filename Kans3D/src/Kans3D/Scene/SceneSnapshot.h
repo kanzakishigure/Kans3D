@@ -23,6 +23,7 @@ namespace Kans
         std::optional<UIWorldComponent>        UIWorld;
         std::optional<CameraComponent>         Camera;
         std::optional<SpriteRendererComponent> Sprite;
+        std::optional<SpriteAnimatorComponent> SpriteAnimator;
         std::optional<MeshComponent>           Model; // Mesh state; name retained for SceneHistory component labels.
         std::optional<EditableMeshComponent>   Editable;
         std::optional<PrefabInstanceComponent> Prefab;
@@ -77,6 +78,7 @@ namespace Kans
     {
         visit("TextComponent", &EntitySnapshot::Text);
         visit("CameraComponent", &EntitySnapshot::Camera);
+        visit("SpriteAnimatorComponent", &EntitySnapshot::SpriteAnimator);
         visit("SpriteRendererComponent", &EntitySnapshot::Sprite);
         visit("ActiveComponent", &EntitySnapshot::Active);
         visit("AnimatorComponent", &EntitySnapshot::Animator);

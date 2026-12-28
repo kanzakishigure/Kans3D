@@ -1,15 +1,20 @@
 #include "AssetDocuments.h"
 #include <cstring>
 #include <set>
+#include <thread>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Importer/ShaderProgramSource.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Asset/Runtime/TextureBlocks.h"
+#include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/PathResolution.h"
+#include "Kans3D/Core/FileSystem/ToolPicture.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Core/Utilities/YamlFields.h"
 #include "Kans3D/Project/ModelMaterialOperations.h"
@@ -18,13 +23,18 @@
 #include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Timeline/Import/TimelineImporter.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "../../../../Kans3D/vendor/GLFW/deps/stb_image_write.h"
 #include "AssetFields.h"
 #include "Components/MaterialAssignment.h"
 #include "ControllerEditing.h"
+#include "EditorAssetImportService.h"
 #include "EditorLink.h"
 #include "Panels/ContentBrowser/AssetFileOperations.h"
 #include "SceneOperations.h"
 #include "SourceEditing.h"
+#include "SpriteSequences.h"
 #include "TimelineEditing.h"
 #include "UI/SourceBuild.h"
 
@@ -67,6 +77,8 @@ namespace Kans
         uint64_t SourceSizeLimit(const fs::path& file)
         {
             const auto ext = file.extension();
+            if (ext == ".spriteanim")
+                return 64 * 1024 * 1024;
             if (ext == ".kui" || ext == ".kuistyle" || ext == ".kstrings")
                 return 16 * 1024 * 1024;
             return (ext == ".vfxmodule" || ext == ".vfxemitter" || ext == ".vfxsystem" || ext == ".vfxfield" ||
@@ -714,7 +726,132 @@ namespace Kans
                     }};
         }
 
+        void CaptureSpriteStrip(AssetManager& assets, const SpriteMovement& clip, const fs::path& output)
+        {
+            CheckPngOutput(output, {});
+            Require(!fs::exists(output), "Choose a new strip file");
+            std::vector<Ref<const SpriteAsset>> frames;
+            size_t                              width = 0, height = 0;
+            for (const auto& f : clip.Frames)
+            {
+                auto frame = Checked(assets.Load<SpriteAsset>(f.Sprite));
+                frames.push_back(frame);
+                width += frame->Region.Rect.z;
+                height = std::max(height, size_t(frame->Region.Rect.w));
+            }
+            Require(width && height && width <= size_t(INT_MAX) / 4 / height, "The strip exceeds the PNG encoder size");
+            std::vector<std::byte>  rgba(width * height * 4);
+            size_t                  x = 0;
+            Ref<const TextureAsset> previous;
+            TextureData             decoded;
+            for (auto& frame : frames)
+            {
+                auto        texture = Checked(assets.Load<TextureAsset>(frame->Texture));
+                const auto& source  = texture->GetData();
+                if (source.Format != TexturePixelFormat::RGBA8 && texture != previous)
+                    decoded = Checked(DecodeTextureBlocks(source, 1));
+                previous          = texture;
+                const auto& image = source.Format == TexturePixelFormat::RGBA8 ? source : decoded;
+                auto        r     = frame->Region.Rect;
+                Require(image.Format == TexturePixelFormat::RGBA8 && !image.Mips.empty() &&
+                            size_t(r.x) + r.z <= image.Width && size_t(r.y) + r.w <= image.Height &&
+                            image.Mips.front().Pixels.size() >= size_t(image.Width) * image.Height * 4,
+                        "Strip capture needs an RGBA8 sprite picture");
+                for (size_t y = 0; y < r.w; ++y)
+                {
+                    auto row = image.Origin == TextureOrigin::TopLeft ? r.y + y : image.Height - 1 - r.y - y;
+                    std::memcpy(rgba.data() + 4 * (y * width + x),
+                                image.Mips.front().Pixels.data() + 4 * (row * image.Width + r.x),
+                                4 * size_t(r.z));
+                }
+                x += r.z;
+            }
+            SavePngOutput(output, stbi_write_png_to_func, int(width), int(height), 4, rgba.data(), int(width * 4));
+        }
+        std::optional<std::string> SpriteOperation(const AssetContext& context,
+                                                   const std::string&  op,
+                                                   const J&            args,
+                                                   const std::string&  current,
+                                                   J&                  result)
+        {
+            if (op == "create" && args.contains("source"))
+            {
+                Require(context.Tools.Imports, "A project is required for sprite sources");
+                auto               folder = fs::u8path(StringField(args, "source"));
+                std::set<fs::path> files;
+                if (args.contains("value"))
+                    for (const auto& file : args.at("value"))
+                        files.insert(fs::u8path(file.get<std::string>()));
+                std::vector<EditorAssetImportService::PictureBatch> batches;
+                auto&                                               imports = *context.Tools.Imports;
+                PlanSpritePictures(imports, folder, files, nullptr, batches);
+                Require(!context.Staging || batches.empty(), "Prepare pictures as sprites before a batch edit");
+                for (auto& batch : batches)
+                {
+                    Checked(imports.StartPictures(std::move(batch)));
+                    while (!Checked(imports.Poll()))
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    auto result = Checked(imports.GetSnapshot());
+                    if (result.Error)
+                        throw std::runtime_error(result.Error->Message);
+                    if (result.SessionError)
+                        throw std::runtime_error(result.SessionError->Message);
+                    Require(result.State == EditorAssetImportState::Succeeded, "Preparing sprites was cancelled");
+                }
+                SpriteAnimation data;
+                if (files.empty())
+                    data.Folder = folder.generic_u8string();
+                for (auto& seq : SpriteSequences(context.Tools.Imports->GetKnownSources(), folder, files))
+                {
+                    result["animations"].push_back(
+                        {{"name", seq.Movement.Name}, {"count", seq.Movement.Frames.size()}, {"gaps", seq.Gaps}});
+                    data.Animations.push_back(std::move(seq.Movement));
+                }
+                Require(!data.Animations.empty(), "No imported sprites in " + folder.generic_u8string());
+                return data.Encode();
+            }
+            if (op == "create" && !args.contains("value"))
+                return SpriteAnimation().Encode();
+            if (op == "create" || op == "write")
+            {
+                const auto& value = args.at("value");
+                return SpriteAnimation::Decode(value.is_string() ? value.get<std::string>() : value.dump())->Encode();
+            }
+            auto library = SpriteAnimation::Decode(current);
+            if (op == "read" || op == "describe")
+                result["value"] = current;
+            else if (op == "simulate")
+            {
+                SpriteClock clock;
+                clock.Library = library;
+                Require(clock.Play(args.value("player", "")), "Unknown sprite animation");
+                for (const auto& sample : args.at("samples"))
+                {
+                    clock.Play(clock.Clip->Name);
+                    clock.Step(sample.at("time").get<double>());
+                    result["samples"].push_back(
+                        {{"frame", clock.Frame}, {"sprite", clock.Display.ToString()}, {"finished", clock.Finished}});
+                }
+            }
+            else if (op == "capture")
+            {
+                auto  clip   = library->Find(args.value("animation", ""));
+                auto* assets = context.Tools.Assets ? context.Tools.Assets() : nullptr;
+                Require(clip && assets, "Choose a loaded sprite animation");
+                auto output = fs::absolute(fs::u8path(args.value("out", "strip.png")));
+                CaptureSpriteStrip(*assets, *clip, output);
+                result["out"] = output.generic_u8string();
+            }
+            else
+                Require(op == "validate" || op == "save", "Use read, write, simulate or capture for sprite animations");
+            return {};
+        }
         const AssetAdapter Adapters[] = {
+            {"spriteanim",
+             ".spriteanim",
+             [](const std::string& text) { return SpriteAnimation::Decode(text)->Encode(); },
+             []() -> J { return {{"extension", ".spriteanim"}, {"value", SpriteAnimation().Encode()}}; },
+             SpriteOperation},
             ShaderAdapter<EditableSource::ShaderProgram>("shaderprog"),
             ShaderAdapter<EditableSource::VertexShader>("vert"),
             ShaderAdapter<EditableSource::FragmentShader>("frag"),

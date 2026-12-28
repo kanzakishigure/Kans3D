@@ -42,8 +42,9 @@
 #include "KansEditorCore/SurfaceShaderTemplate.h"
 #include "KansEditorCore/TimelineEditing.h"
 #include "KansEditorCore/UI/SourceBuild.h"
-#include "Panels/SpriteDocument.h"
+#include "Panels/SpriteAnimationDocument.h"
 #include "Panels/SpriteAtlasDocument.h"
+#include "Panels/SpriteDocument.h"
 #include "PrefabDocument.inl"
 #include "UI/AssetChoiceRow.h"
 #include "UI/EditorIcons.h"
@@ -59,7 +60,15 @@ namespace Kans
     {
         if (m_AssetImports && !file.empty() && !m_SpriteEditor.Focus(file))
         {
-            if (file.extension() == ".katlas")
+            if (file.extension() == ".spriteanim")
+                m_SpriteEditor.Open(std::make_unique<SpriteAnimationDocument>(
+                    *m_AssetImports,
+                    m_SceneAssetImports,
+                    m_ContentBrowserPanel,
+                    [this] { return m_Assets.get(); },
+                    file,
+                    m_AssetTools.WorkingCopy(file, false)));
+            else if (file.extension() == ".katlas")
                 m_SpriteEditor.Open(std::make_unique<SpriteAtlasDocument>(*m_AssetImports, m_SceneAssetImports, file));
             else
                 m_SpriteEditor.Open(std::make_unique<SpriteDocument>(*m_AssetImports, m_SceneAssetImports, file));
@@ -313,6 +322,10 @@ namespace Kans
         ComponentEditors::SetMotionPresetDirectories(SecondaryMotionEditing::BuiltInPresetDirectory(),
                                                      SecondaryMotionEditing::ProjectPresetDirectory(config.RootDirectory));
         BindScriptActions();
+        m_ContentBrowserPanel.CreatedAnimation = [this](const auto& file) {
+            m_SceneAssetImports.Request({file});
+            OpenSprite(file);
+        };
         m_ContentBrowserPanel.OpenSprite =
             m_PropertiesPanel.OpenSprite = [this](const auto& file) { OpenSprite(file); };
         m_ContentBrowserPanel.SetOpenFileCallback([this](const std::filesystem::path& path) {
@@ -378,7 +391,8 @@ namespace Kans
             }
             else if (path.extension() == ".kui")
                 OpenUIAsset(path);
-            else if (path.extension() == ".katlas" || m_ContentBrowserPanel.HasSprites(path))
+            else if (path.extension() == ".spriteanim" || path.extension() == ".katlas" ||
+                     m_ContentBrowserPanel.HasSprites(path))
                 OpenSprite(path);
             else
                 OpenImporter(path);
@@ -783,6 +797,9 @@ namespace Kans
             [writeSource](Folder folder, Stem stem) {
                 return writeSource(folder, stem, ".matparams", SerializeMaterialParameterCollection({stem, {}}));
             });
+        add(ICON_FA_IMAGE, "Sprite Animation", "NewAnimation", ".spriteanim", [writeText](Folder folder, Stem stem) {
+            return writeText(folder, stem, ".spriteanim", SpriteAnimation().Encode());
+        });
         add(ICON_FA_IMAGE, "Sprite Atlas", "NewAtlas", ".katlas", [writeSource](Folder folder, Stem stem) {
             return writeSource(folder, stem, ".katlas", WriteSpriteAtlas({}));
         });

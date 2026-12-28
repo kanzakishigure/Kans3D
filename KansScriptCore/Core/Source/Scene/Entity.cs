@@ -78,6 +78,7 @@ namespace Kans
             static () => new AudioSource { NativeID = ComponentIds.AudioSourceComponent },
             static () => new MusicSetPlayer { NativeID = ComponentIds.MusicSetPlayerComponent },
             static () => new TextRenderer { NativeID = ComponentIds.TextComponent },
+            static () => new SpriteAnimator { NativeID = ComponentIds.SpriteAnimatorComponent },
             static () => new SpriteRenderer { NativeID = ComponentIds.SpriteRendererComponent },
             static () => new UIScreenComponent { NativeID = ComponentIds.UIScreenComponent },
             static () => new UIWorldComponent { NativeID = ComponentIds.UIWorldComponent },

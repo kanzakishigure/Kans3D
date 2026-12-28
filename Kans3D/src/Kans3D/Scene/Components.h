@@ -1,9 +1,8 @@
 #pragma once
-#include "Kans3D/Renderer/Shading/Deformer.h"
 #include <string.h>
+#include <functional>
 #include <map>
 #include <memory>
-#include <functional>
 #include <optional>
 #include <type_traits>
 #include <glm/glm.hpp>
@@ -12,11 +11,12 @@
 #include "Kans3D/Animation/DeformationComponents.h"
 #include "Kans3D/Animation/PoseDriver.h"
 #include "Kans3D/Animation/SpringBoneComponent.h"
+#include "Kans3D/Animation/SpriteAnimation.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Audio/AudioComponents.h"
-#include "Kans3D/Physics/GeometryCacheComponent.h"
 #include "Kans3D/Physics/ClothComponent.h"
+#include "Kans3D/Physics/GeometryCacheComponent.h"
 #include "Kans3D/Physics/PhysicsComponents.h"
 #include "Kans3D/Physics/PhysicsEquality.h"
 #include "Kans3D/Physics/RagdollComponent.h"
@@ -24,6 +24,7 @@
 #include "Kans3D/Renderer/Lighting/BeamSettings.h"
 #include "Kans3D/Renderer/Lighting/FogSettings.h"
 #include "Kans3D/Renderer/Lighting/LightUnits.h"
+#include "Kans3D/Renderer/Shading/Deformer.h"
 #include "Kans3D/Timeline/Timeline.h"
 #include "Kans3D/VFX/ParticleSystemComponent.h"
 #include "Kans3D/Video/VideoPlayer.h"
@@ -650,6 +651,7 @@ namespace Kans
                                          UIScreenComponent,
                                          UIWorldComponent,
                                          SpriteRendererComponent,
+                                         SpriteAnimatorComponent,
                                          NativeScriptComponent,
                                          MeshComponent,
                                          EditableMeshComponent,

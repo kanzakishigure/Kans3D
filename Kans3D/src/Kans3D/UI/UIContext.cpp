@@ -1126,7 +1126,17 @@ namespace Kans
                         }
                 instance.m_ItemPressed = hit == m_Press && !m_Dragging;
             }
-            ui->Instance->UpdateInteraction(seconds, same(m_Hover), same(m_Press), same(m_Focus), false, nullptr);
+            ui->Instance->UpdateInteraction(
+                seconds, same(m_Hover), same(m_Press), same(m_Focus), false, nullptr, false, nullptr, SpriteTimeScale);
+            for (const auto& signal : instance.m_SpriteSignals)
+            {
+                UIEvent event {++m_NextEvent,
+                               {ui->Instance, signal.Path, signal.Key, ui->EntityID, ui->Screen},
+                               signal.Finished ? UIEventType::SpriteFinished : UIEventType::SpriteEvent};
+                event.WidgetType = UIWidgetType::Image;
+                event.Value      = signal.Name;
+                m_Events.push_back(std::move(event));
+            }
             for (auto& [target, before] : scrolling)
                 if (before != YAML::Dump(ui->Instance->Value(target.Path)))
                     Emit(target, UIEventType::Changed);

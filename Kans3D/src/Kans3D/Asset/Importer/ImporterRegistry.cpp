@@ -1,5 +1,4 @@
 #include "kspch.h"
-#include "Kans3D/Scene/AuthoredPrefab.h"
 #include "ImporterRegistry.h"
 #include <algorithm>
 #include "Kans3D/Animation/Import/ActionImporter.h"
@@ -9,6 +8,7 @@
 #include "Kans3D/Physics/Import/ClothImporter.h"
 #include "Kans3D/Physics/Import/PhysicsMaterialImporter.h"
 #include "Kans3D/Physics/Import/RagdollImporter.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
 #include "Kans3D/Text/Import/FontImporter.h"
 #include "Kans3D/Timeline/Import/TimelineImporter.h"
 #include "Kans3D/UI/Import/UIImporter.h"
@@ -24,8 +24,9 @@
 #include "RenderTextureImporter.h"
 #include "RetargetImporter.h"
 #include "ShaderImporter.h"
-#include "TextureImporter.h"
+#include "SpriteAnimationImporter.h"
 #include "SpriteAtlas.h"
+#include "TextureImporter.h"
 #include "VideoImporter.h"
 #include "VolumeProfileImporter.h"
 
@@ -147,6 +148,7 @@ namespace Kans
             importers[] = {
                 {"ModelImporter",
                  {{".obj", ".fbx", ".gltf", ".glb", ".dae", ".3ds"}, std::make_shared<ModelImporter>()}},
+                {"SpriteAnimationImporter", {{".spriteanim"}, std::make_shared<SpriteAnimationImporter>()}},
                 {"SpriteAtlasImporter", {{".katlas"}, std::make_shared<SpriteAtlasImporter>()}},
                 {"TextureImporter",
                  {{".png", ".jpg", ".jpeg", ".bmp", ".tga", ".dds", ".hdr", ".cube", ".ktex"},

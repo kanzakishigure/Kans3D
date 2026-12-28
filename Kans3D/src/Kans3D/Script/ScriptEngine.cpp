@@ -590,6 +590,16 @@ namespace Kans
     }
     static float s_PhysicsDeltaTime = 1.f / 60;
     float        ScriptEngine::GetPhysicsDeltaTime() { return s_PhysicsDeltaTime; }
+    void         ScriptEngine::SpriteEvent(uint64_t id, const SpriteClock& p, const SpriteCue* event)
+    {
+        if (s_Initialized && s_Scene && s_Api.SpriteEvent)
+            s_Api.SpriteEvent(id,
+                              p.Clip->Name.c_str(),
+                              int32_t(p.Frame),
+                              event ? event->Name.c_str() : nullptr,
+                              event && event->Number ? *event->Number : NAN,
+                              event ? event->Text.c_str() : nullptr);
+    }
     void         ScriptEngine::OnUpdate(TimeStep ts)
     {
         KANS_PROFILE_SCOPE("Script update");

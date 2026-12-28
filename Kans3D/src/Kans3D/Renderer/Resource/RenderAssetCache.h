@@ -204,7 +204,14 @@ namespace Kans
     public:
         explicit RenderAssetCache(AssetManager& assets, std::shared_ptr<RenderHardware::Device> device = {}) :
             m_Device(std::move(device)), m_Assets(assets)
-        {}
+        {
+            if (m_Device)
+            {
+                m_SpriteDemand =
+                    std::make_shared<AssetManager::TextureDemand>([this](AssetID id) { return bool(GetTexture(id)); });
+                assets.SpriteTextures = m_SpriteDemand;
+            }
+        }
         std::shared_ptr<RenderHardware::Device>         GetDevice();
         RenderHardware::Handle<RenderHardware::Texture> GetTextureResource(AssetID id, bool projectedDemand = false);
         // Observe the published stream image without queuing demand or submitting work.
@@ -393,7 +400,8 @@ namespace Kans
                  RenderHardware::Handle<RenderHardware::Sampler>>
                                                                                      m_BiasedSamplers;
         std::array<Ref<Texture2D>, 3>                                      m_FallbackTextures;
-        AssetManager&                                                      m_Assets;
+        AssetManager&                                                                m_Assets;
+        std::shared_ptr<AssetManager::TextureDemand>                                 m_SpriteDemand;
         std::shared_ptr<const int> m_MaterialPreparationOwner = std::make_shared<const int>(0);
         uint64_t                   m_MaterialSamplerRevision  = 0;
         std::shared_ptr<ShadowResources>                                             m_ShadowFallback;

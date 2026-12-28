@@ -1300,6 +1300,7 @@ namespace Kans
                     {"ShapeKeysComponent", "Set named morph weights on a mesh and bind expressions."},
                     {"SpotLightComponent", "Emit light inside a cone."},
                     {"SpringBoneComponent", "Simulate secondary bone motion."},
+                    {"SpriteAnimatorComponent", "Play named sprite animations."},
                     {"SpriteRendererComponent", "Draw a textured quad."},
                     {"SurfaceAnchorComponent", "Follow a triangle on a mesh."},
                     {"TextComponent", "Draw styled text in world space."},

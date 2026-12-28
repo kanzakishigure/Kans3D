@@ -74,7 +74,7 @@ namespace Kans.Interop
                 Version = NativeApi.ApiVersion, Size = (uint)sizeof(ManagedApi), Shutdown = &Shutdown, LoadAssembly = &LoadAssembly,
                 ReloadAssembly = &ReloadAssembly, ClassCount = &ClassCount, ClassName = &ClassName,
                 ClassExists = &ClassExists, Create = &Create, Destroy = &Destroy, Update = &Update,
-                SetPlaying = &SetPlaying, AllocatedBytes = &AllocatedBytes, LastUnloadCollected = &LastUnloadCollected, FixedUpdate = &FixedUpdate, PhysicsEvent = &PhysicsEvent, ControllerHit = &ControllerHit, JointBreak = &JointBreak, Sync = &HierarchyChanged, Fields = &Fields, SceneEvent = &SceneEvent, CollectionCount = &CollectionCount, ProjectCommand = &ProjectCommand,
+                SetPlaying = &SetPlaying, AllocatedBytes = &AllocatedBytes, LastUnloadCollected = &LastUnloadCollected, FixedUpdate = &FixedUpdate, PhysicsEvent = &PhysicsEvent, ControllerHit = &ControllerHit, JointBreak = &JointBreak, Sync = &HierarchyChanged, Fields = &Fields, SceneEvent = &SceneEvent, CollectionCount = &CollectionCount, SpriteEvent = &SpriteAnimator.Dispatch, ProjectCommand = &ProjectCommand,
                 CinematicField = &CinematicField, LoadAssemblyBytes = &LoadAssemblyBytes
             };
             if (!RuntimeFeature.IsDynamicCodeSupported) s_Registry = ScriptRegistry.Pending;
@@ -142,6 +142,7 @@ namespace Kans.Interop
             UI.SetPlaying(false);
             TimelineEvents.Reset();
             AnimationEvents.Reset();
+            SpriteAnimator.ResetHandlers();
             Audio.ResetDeviceEvents();
             MusicSetPlayer.ResetEvents();
             s_Instances.Clear();

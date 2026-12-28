@@ -215,23 +215,11 @@ namespace Kans
                                           }});
                 };
                 add("boolean",
-                    {"Interactable",
-                     "BlockPointer",
-                     "IsOn",
-                     "WholeNumbers",
-                     "Horizontal",
-                     "Vertical",
-                     "Inertia",
-                     "Multiline",
-                     "IgnoreLayout",
-                     "ControlWidth",
-                     "ControlHeight",
-                     "ForceExpandWidth",
-                     "ForceExpandHeight",
-                     "FitWidth",
-                     "FitHeight",
-                     "ClipChildren",
-                     "RepeatEdges",
+                    {"Interactable",      "BlockPointer",      "IsOn",           "WholeNumbers",
+                     "Horizontal",        "Vertical",          "Inertia",        "Multiline",
+                     "IgnoreLayout",      "ControlWidth",      "ControlHeight",  "ForceExpandWidth",
+                     "ForceExpandHeight", "FitWidth",          "FitHeight",      "ClipChildren",
+                     "RepeatEdges",       "SpriteRandomStart", "SpriteUnscaled", "SpritePlayOnStart",
                      "PreserveAspect"},
                     [](const UIWidget&, const std::string&, const YAML::Node& v) { (void)v.as<bool>(); });
                 add("number",
@@ -312,6 +300,7 @@ namespace Kans
                     });
                 add("number",
                     {"Opacity",
+                     "SpriteSpeed",
                      "Size",
                      "LineSpacing",
                      "LetterSpacing",
@@ -320,11 +309,13 @@ namespace Kans
                      "MinimumSize"},
                     [](const UIWidget&, const std::string& p, const YAML::Node& v) {
                         auto f = v.as<float>();
-                        if (!std::isfinite(f) || (p != "LetterSpacing" && f < 0) || (p == "Opacity" && f > 1))
+                        if (!std::isfinite(f) || (p != "LetterSpacing" && p != "SpriteSpeed" && f < 0) ||
+                            (p == "Opacity" && f > 1))
                             throw std::runtime_error("Invalid numeric property: " + p);
                     });
                 add("string",
                     {"Tooltip",
+                     "SpriteMovement",
                      "TooltipKey",
                      "TabTitle",
                      "TabKey",
@@ -351,6 +342,7 @@ namespace Kans
                 add("asset",
                     {"Texture",
                      "GamepadTexture",
+                     "SpriteAnimation",
                      "CursorTexture",
                      "Font",
                      "UI",
@@ -600,6 +592,7 @@ namespace Kans
         static const std::map<std::string, AssetType> fields {{"Font", AssetType::Font},
                                                               {"Texture", AssetType::Texture},
                                                               {"GamepadTexture", AssetType::Texture},
+                                                              {"SpriteAnimation", AssetType::SpriteAnimation},
                                                               {"CursorTexture", AssetType::Texture},
                                                               {"Material", AssetType::Material},
                                                               {"Style", AssetType::UIStyle},

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <ctime>
 #include <fstream>
+#include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Asset/Importer/ImporterRegistry.h"
 #include "Kans3D/Asset/Importer/TextureImporter.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -16,7 +17,9 @@
 #include "KansEditorCore/Audio/AudioSpatialEditing.h"
 #include "KansEditorCore/EditorResources.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 #include "Panels/PanelFocus.h"
+#include "SpritePicturePlan.h"
 #include "UI/EditorIcons.h"
 #include "UI/EditorMenus.h"
 #include "UI/PropertyGrid.h"
@@ -710,6 +713,8 @@ namespace Kans
         DrawExtensionDialog();
         DrawMoveDialog();
         DrawPictureDialog();
+        if (DrawAnimationDialog && DrawAnimationDialog())
+            DrawAnimationDialog = {};
         DrawNewAssetChoice();
     }
 
@@ -1948,6 +1953,81 @@ namespace Kans
             const bool      single  = targets.size() == 1;
             std::error_code error;
             const bool      folder = single && fs::is_directory(targets.front(), error);
+            if (m_Service && CreatedAnimation && !targets.empty() && ImGui::MenuItem("Create Sprite Animation..."))
+            {
+                try
+                {
+                    auto               directory = folder ? targets.front() : targets.front().parent_path();
+                    auto               root      = m_Service->LogicalSourcePath(directory).GetPath();
+                    std::set<fs::path> files;
+                    if (!folder)
+                        for (auto& path : targets)
+                            files.insert(m_Service->LogicalSourcePath(path).GetPath());
+                    SpritePicturePlan plan;
+                    plan.Scan(*m_Service, root, files);
+                    DrawAnimationDialog = [this,
+                                           directory,
+                                           root,
+                                           folder,
+                                           files,
+                                           plan  = std::move(plan),
+                                           first = true,
+                                           name  = std::string("Animation")]() mutable {
+                        const char* title = "Create Sprite Animation";
+                        if (first)
+                        {
+                            first = false;
+                            ImGui::OpenPopup(title);
+                        }
+                        if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+                            return false;
+                        ImGui::InputText("File", &name);
+                        bool  ready     = plan.Draw(*m_Service, [&] { plan.Scan(*m_Service, root, files); });
+                        auto& sequences = plan.Sequences;
+                        if (ready && sequences.empty())
+                            ImGui::TextUnformatted("No pictures found.");
+                        ImGui::BeginChild("Preview", {350, 220});
+                        for (auto& seq : sequences)
+                        {
+                            ImGui::Text("%s   %zu frames", seq.Movement.Name.c_str(), seq.Movement.Frames.size());
+                            for (auto& gap : seq.Gaps)
+                                ImGui::TextDisabled("Missing %s", gap.c_str());
+                        }
+                        ImGui::EndChild();
+                        bool done = false;
+                        ImGui::BeginDisabled(!ready || sequences.empty() || name.empty() ||
+                                             name.find_first_of("/\\:") != std::string::npos ||
+                                             m_Service->IsReadOnly(directory));
+                        if (ImGui::Button("Create"))
+                        {
+                            auto            file = directory / fs::u8path(name + ".spriteanim");
+                            SpriteAnimation data;
+                            if (folder)
+                                data.Folder = root.empty() ? "." : root.generic_u8string();
+                            for (auto& seq : sequences)
+                                data.Animations.push_back(seq.Movement);
+                            if (auto failure = WriteEditorSource(file, data.Encode(), false))
+                                m_ReportError(failure->Message);
+                            else
+                            {
+                                CreatedAnimation(file);
+                                done = true;
+                            }
+                        }
+                        ImGui::EndDisabled();
+                        ImGui::SameLine();
+                        done |= ImGui::Button("Cancel");
+                        if (done)
+                            ImGui::CloseCurrentPopup();
+                        ImGui::EndPopup();
+                        return done;
+                    };
+                }
+                catch (const std::exception& e)
+                {
+                    m_ReportError(e.what());
+                }
+            }
             if (single && !folder && OpenSprite)
             {
                 auto  importer = Importers().Resolve(targets.front());

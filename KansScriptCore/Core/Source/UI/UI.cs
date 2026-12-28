@@ -10,7 +10,7 @@ namespace Kans
         KeyboardMouse,
         Gamepad
     }
-    public enum UIEventType { PointerEnter, PointerExit, PointerDown, PointerUp, Clicked, DragBegin, Drag, DragEnd, Scroll, Focused, Blurred, Changed, Submitted, Cancelled, LinkClicked, BindItem, Scrolled }
+    public enum UIEventType { PointerEnter, PointerExit, PointerDown, PointerUp, Clicked, DragBegin, Drag, DragEnd, Scroll, Focused, Blurred, Changed, Submitted, Cancelled, LinkClicked, BindItem, Scrolled, SpriteEvent, SpriteFinished }
     public sealed class UIEvent
     {
         public UIWidget Widget { get; }

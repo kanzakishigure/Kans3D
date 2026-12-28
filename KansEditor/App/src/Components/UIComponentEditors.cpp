@@ -104,6 +104,27 @@ namespace Kans::ComponentEditors
             entity.SetComponent<UIWorldComponent>(c);
     }
 
+    void DrawSpriteAnimator(Entity entity, ComponentUI& ui)
+    {
+        auto c = entity.GetComponent<SpriteAnimatorComponent>();
+        if (PropertyGrid::BeginGroup("Sprite Animator"))
+        {
+            bool changed = ui.AssetPicker("Asset", AssetType::SpriteAnimation, c.Asset);
+            changed |= PropertyGrid::InputText("Animation", c.Start);
+            if (PropertyGrid::Row("Speed"))
+                changed |= ImGui::DragFloat("##speed", &c.Speed, .01f);
+            changed |= PropertyGrid::Checkbox("Random frame", c.RandomStart);
+            changed |= PropertyGrid::Checkbox("Unscaled time", c.Unscaled);
+            changed |= PropertyGrid::Checkbox("Play on start", c.PlayOnStart);
+            changed |= PropertyGrid::Checkbox("Manual", c.Manual);
+            PropertyGrid::EndGroup();
+            if (changed)
+            {
+                c.Player.reset();
+                entity.SetComponent<SpriteAnimatorComponent>(c);
+            }
+        }
+    }
     void DrawSprite(Entity entity, ComponentUI& ui)
     {
         static const SpriteRendererComponent defaults;

@@ -583,7 +583,9 @@ namespace Kans
                 if (track.Binding == id)
                     Check(target.HasComponent<GeometryCacheComponent>(), id + " needs a GeometryCacheComponent");
             for (const auto& track : data.Animations)
-                if (track.Binding == id && !binding->Skeleton.IsValid())
+                if (track.Binding == id && track.Sprites)
+                    Check(target.HasComponent<SpriteAnimatorComponent>(), id + " needs a Sprite Animator");
+                else if (track.Binding == id && !binding->Skeleton.IsValid())
                     Check(target.HasComponent<AnimatorComponent>() || target.HasComponent<ModelPoseComponent>() ||
                               target.HasComponent<IKComponent>() || target.HasComponent<ShapeKeysComponent>() ||
                               target.HasComponent<PrefabInstanceComponent>() || target.HasComponent<MeshComponent>(),

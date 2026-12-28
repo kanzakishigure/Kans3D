@@ -80,6 +80,7 @@ namespace Kans
                                                                 "AreaLightComponent",
                                                                 "FogVolumeComponent",
                                                                 "ScriptComponent",
+                                                                "SpriteAnimatorComponent",
                                                                 "SpriteRendererComponent",
                                                                 "PluginComponents"};
         return keys;
@@ -2885,6 +2886,18 @@ namespace Kans
             {
                 node["ScriptComponent"] = EncodeScripts(entity.GetComponent<ScriptComponent>());
             }
+            if (entity.HasComponent<SpriteAnimatorComponent>())
+            {
+                const auto& a = entity.GetComponent<SpriteAnimatorComponent>();
+                value.reset(node["SpriteAnimatorComponent"]);
+                value["Asset"]       = IdentityText(a.Asset);
+                value["Start"]       = a.Start;
+                value["Speed"]       = a.Speed;
+                value["RandomStart"] = a.RandomStart;
+                value["Unscaled"]    = a.Unscaled;
+                value["Manual"]      = a.Manual;
+                value["PlayOnStart"] = a.PlayOnStart;
+            }
             if (entity.HasComponent<SpriteRendererComponent>())
             {
                 const auto& sprite = entity.GetComponent<SpriteRendererComponent>();
@@ -4055,6 +4068,19 @@ namespace Kans
                 if (node["ScriptComponent"])
                 {
                     entity.AddComponent<ScriptComponent>(DecodeScripts(node["ScriptComponent"]));
+                }
+                if (node["SpriteAnimatorComponent"])
+                {
+                    value.reset(node["SpriteAnimatorComponent"]);
+                    Keys(value, {"Asset", "Start", "Speed", "RandomStart", "Unscaled", "Manual", "PlayOnStart"});
+                    auto& a       = entity.AddComponent<SpriteAnimatorComponent>();
+                    a.Asset       = Identity(value["Asset"]);
+                    a.Start       = value["Start"].as<std::string>();
+                    a.Speed       = Number(value["Speed"]);
+                    a.RandomStart = value["RandomStart"].as<bool>();
+                    a.Unscaled    = value["Unscaled"].as<bool>();
+                    a.Manual      = value["Manual"].as<bool>();
+                    a.PlayOnStart = value["PlayOnStart"].as<bool>();
                 }
                 if (node["SpriteRendererComponent"])
                 {

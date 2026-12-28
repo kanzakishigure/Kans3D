@@ -43,7 +43,9 @@ namespace Kans
         Cancelled,
         LinkClicked,
         BindItem,
-        Scrolled
+        Scrolled,
+        SpriteEvent,
+        SpriteFinished
     };
     struct UIEvent
     {
@@ -65,6 +67,7 @@ namespace Kans
     class UIContext
     {
     public:
+        float SpriteTimeScale = 1;
         // projectionView uses the engine's OpenGL depth convention, before RHI conversion.
         void Process(const UIInputState&,
                      const std::vector<ViewUI>&,

@@ -12,8 +12,9 @@ namespace Kans
         {
             return kind == "Asset" || kind == "Timeline draft" || kind == "Material" || kind == "Effect" ||
                    kind == "Emitter" || kind == "Effect module" || kind == "UI" || kind == "UI style" ||
-                   kind == "Sprites" || kind == "Sprite atlas" || kind == "String table" || kind == "Animator" ||
-                   kind == "Ragdoll" || kind == "Audio event" || kind == "Parameter collection";
+                   kind == "Sprite animation" || kind == "Sprites" || kind == "Sprite atlas" ||
+                   kind == "String table" || kind == "Animator" || kind == "Ragdoll" || kind == "Audio event" ||
+                   kind == "Parameter collection";
         }
 
         std::string RecoveryBaseline(const std::filesystem::path& file)
@@ -171,6 +172,15 @@ namespace Kans
                 panel.m_SourceFile.Disk.clear();
             }
             panel.m_Status.clear();
+        }
+        else if (kind == "Sprite animation")
+        {
+            SpriteAnimation::Decode(text);
+            OpenSprite(file);
+            auto* doc = dynamic_cast<SpriteAnimationDocument*>(m_SpriteEditor.Find(file));
+            if (!doc)
+                throw std::runtime_error("Cannot open the sprite animation.");
+            doc->Recover(text);
         }
         else if (kind == "Sprite atlas")
         {

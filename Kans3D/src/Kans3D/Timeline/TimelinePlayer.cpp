@@ -246,6 +246,7 @@ namespace Kans
             TransformComponent                                                            Transform;
             bool Moved = false, Activated = false, Posed = false, Spaced = false, Expanded = false;
             bool Geometry = false;
+            bool SpriteAnimationActive = false;
             std::optional<ActiveComponent>                                                Active;
             std::optional<CameraComponent>                                                Camera;
             std::optional<LightEmission>                                                  Point, Directional;
@@ -301,8 +302,19 @@ namespace Kans
         std::map<UUID, Animator>                          Bases;
         std::set<UUID>                                    EvaluatedAnimators;
         std::set<std::pair<UUID, std::string>>            Slots;
-        void                                              ReleaseSlots(Scene& scene)
+        void                                              ReleaseSprites(Scene& scene)
         {
+            for (auto& [id, state] : Entities)
+                if (state.SpriteAnimationActive)
+                {
+                    if (auto e = scene.GetEntityByUUID(id); e && e.HasComponent<SpriteAnimatorComponent>())
+                        e.GetComponent<SpriteAnimatorComponent>().TimelineSprite = {};
+                    state.SpriteAnimationActive = false;
+                }
+        }
+        void ReleaseSlots(Scene& scene)
+        {
+            ReleaseSprites(scene);
             for (const auto& [id, slot] : Slots)
                 if (auto e = scene.GetEntityByUUID(id); e && e.HasComponent<AnimatorComponent>())
                     if (auto& player = e.GetComponent<AnimatorComponent>().Player)
@@ -615,6 +627,8 @@ namespace Kans
                     return it != m_State->Properties.end() && it->first.first == id &&
                            it->first.second.rfind(prefix, 0) == 0;
                 };
+                if (s.SpriteAnimationActive && e.HasComponent<SpriteAnimatorComponent>())
+                    e.GetComponent<SpriteAnimatorComponent>().TimelineSprite = {};
                 if (s.Geometry && e.HasComponent<GeometryCacheComponent>())
                 {
                     e.GetComponent<GeometryCacheComponent>().Runtime.reset();
@@ -1743,6 +1757,39 @@ namespace Kans
             for (const auto& tr : data.Animations)
                 if (auto e = entity(tr.Binding))
                 {
+                    if (tr.Sprites)
+                    {
+                        if (!e.HasComponent<SpriteAnimatorComponent>())
+                        {
+                            Fail("missing sprite animator ", tr.Binding, &tr);
+                            continue;
+                        }
+                        auto& animator              = e.GetComponent<SpriteAnimatorComponent>();
+                        auto& state                 = m_State->Entities.at(e.GetUUID());
+                        state.SpriteAnimationActive = true;
+                        animator.TimelineSprite     = {};
+                        for (const auto& section : tr.Clips)
+                        {
+                            if (!TimelineRange {section.Start, section.End}.Contains(t, data.Length))
+                                continue;
+                            SpriteClock clock;
+                            clock.Library = animator.Asset == section.Clip && animator.Player ?
+                                                animator.Player->Library :
+                                                Load<SpriteAnimation>(m_Scene, section.Clip);
+                            if (!clock.Play(section.Movement))
+                            {
+                                Fail("missing sprite animation ", section.Movement, &section);
+                                continue;
+                            }
+                            auto mode = section.Loop ? SpriteLoop::Loop : SpriteLoop::Once;
+                            clock.Step(section.ClipIn, {}, mode);
+                            clock.Step((t - section.Start) * section.Speed, {}, mode);
+                            animator.TimelineMovement = clock.Clip->Name;
+                            animator.TimelineFrame    = clock.Frame;
+                            animator.TimelineSprite   = clock.Display;
+                        }
+                        continue;
+                    }
                     m_State->Entities.at(e.GetUUID()).Posed = true;
                     EvaluateAnimation(tr, e.GetUUID(), t);
                     auto markJoints = [&](const auto& joints) {
@@ -2099,7 +2146,9 @@ namespace Kans
         {
             double        Time;
             TimelineEvent Event;
-            UUID          Target;
+            UUID                       Target;
+            std::optional<SpriteClock> Sprite;
+            const SpriteCue*           Cue = nullptr;
         };
         // Warps are validated monotone. Find the first input that reaches a marker,
         // including a marker on a plateau. Straight sections need no inversion.
@@ -2127,6 +2176,51 @@ namespace Kans
             double      first  = begin < 0 ? -1 : TimelineMap(data.Warp, begin);
             double      last   = std::clamp(TimelineMap(data.Warp, end), 0., data.Length);
             size_t      offset = pending.size();
+            if (ScriptEngine::GetSceneContext() == &m_Scene)
+                for (const auto& track : data.Animations)
+                    if (track.Sprites)
+                    {
+                        UUID target = 0;
+                        if (auto component = player.Component())
+                            if (auto it = component->Bindings.find(track.Binding); it != component->Bindings.end())
+                                target = it->second;
+                        if (auto it = player.m_Spawned.find(track.Binding); it != player.m_Spawned.end())
+                            target = it->second;
+                        for (const auto& section : track.Clips)
+                        {
+                            if (first >= section.End || last < section.Start)
+                                continue;
+                            SpriteClock clock;
+                            auto        actor = m_Scene.GetEntityByUUID(target);
+                            if (!actor || !actor.HasComponent<SpriteAnimatorComponent>() ||
+                                !m_Scene.IsEntityActive(actor))
+                                continue;
+                            const auto& animator = actor.GetComponent<SpriteAnimatorComponent>();
+                            clock.Library        = animator.Asset == section.Clip && animator.Player ?
+                                                       animator.Player->Library :
+                                                       Load<SpriteAnimation>(m_Scene, section.Clip);
+                            if (!clock.Play(section.Movement))
+                                continue;
+                            auto   mode  = section.Loop ? SpriteLoop::Loop : SpriteLoop::Once;
+                            double start = std::max(first, section.Start);
+                            clock.Step(section.ClipIn, {}, mode);
+                            clock.Step((start - section.Start) * section.Speed, {}, mode);
+                            clock.Entered = first >= section.Start && !entering;
+                            auto notify   = [&](const SpriteCue* cue) {
+                                double time = start + (section.Speed ? clock.StepTime / std::abs(section.Speed) : 0);
+                                pending.push_back({time, {}, target, clock, cue});
+                                return true;
+                            };
+                            double duration = (std::min(last, section.End) - start) * section.Speed;
+                            if (duration != 0)
+                                clock.Step(duration, notify, mode);
+                            else if (!clock.Entered)
+                                for (const auto& cue : clock.Clip->Frames[clock.Frame].Events)
+                                    if (!notify(&cue))
+                                        break;
+                        }
+                    }
+
             for (size_t i = 0; i < data.Events.size(); ++i)
             {
                 const auto& event = data.Events[i];
@@ -2182,10 +2276,20 @@ namespace Kans
         // Callbacks may stop the player and destroy the entire child tree.
         for (const auto& crossing : pending)
         {
+            if (crossing.Sprite)
+            {
+                if (ScriptEngine::GetSceneContext() == &m_Scene && !m_Scene.PendingDestroy(crossing.Target))
+                    ScriptTimeline::QueueSprite(m_Owner, crossing.Target, *crossing.Sprite, crossing.Cue);
+                continue;
+            }
             auto sinks = m_Events;
             for (const auto& [id, sink] : sinks)
                 if (m_Events.count(id) && sink)
+                {
                     sink(crossing.Event);
+                    if (!m_Playing)
+                        return;
+                }
             if (!m_Playing)
                 return;
             if (ScriptEngine::GetSceneContext() == &m_Scene)
@@ -2235,6 +2339,7 @@ namespace Kans
                 player.RestoreCameras();
                 if (player.m_State)
                 {
+                    player.m_State->ReleaseSprites(player.m_Scene);
                     player.m_State->ReleaseSimulation(player.m_Scene);
                     player.m_State->ReleaseParticles(player.m_Scene);
                     player.m_State->Particles.clear();

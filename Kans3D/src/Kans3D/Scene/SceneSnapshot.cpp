@@ -39,6 +39,7 @@ namespace Kans
                    // A free aspect ratio follows the viewport; resizing it is not an edit.
                    (!a.FixedAspectRatio || x.GetAspectRatio() == y.GetAspectRatio());
         }
+        bool Same(const SpriteAnimatorComponent& a, const SpriteAnimatorComponent& b) { return a == b; }
         bool Same(const SpriteRendererComponent& a, const SpriteRendererComponent& b) { return a == b; }
         bool Same(const ProductModelComponent& a, const ProductModelComponent& b)
         {
@@ -225,14 +226,15 @@ namespace Kans
                    Same(a.PrefabParent,b.PrefabParent) && Same(a.Prefab,b.Prefab);
         return a.PluginComponents == b.PluginComponents && a.ID == b.ID && a.Tag == b.Tag &&
                Same(a.Transform, b.Transform) && Same(a.Relationship, b.Relationship) && Same(a.Camera, b.Camera) &&
-               Same(a.Sprite, b.Sprite) && Same(a.Text, b.Text) && Same(a.UIScreen, b.UIScreen) &&
-               Same(a.UIWorld, b.UIWorld) && Same(a.Model, b.Model) && Same(a.Editable, b.Editable) &&
-               Same(a.Prefab, b.Prefab) && Same(a.PrefabParent, b.PrefabParent) && Same(a.Animator, b.Animator) &&
-               Same(a.IK, b.IK) && Same(a.PoseDrivers, b.PoseDrivers) &&
-               Same(a.SurfaceAnchor, b.SurfaceAnchor) && Same(a.MultiParentConstraint, b.MultiParentConstraint) && Same(a.AimConstraint, b.AimConstraint) &&
-               Same(a.Timeline, b.Timeline) && Same(a.Video, b.Video) && Same(a.Active, b.Active) &&
-               Same(a.ShapeKeys, b.ShapeKeys) && Same(a.MaterialDrivers, b.MaterialDrivers) &&
-               Same(a.DirLight, b.DirLight) && Same(a.ReflectionProbe, b.ReflectionProbe) && Same(a.Volume, b.Volume) &&
+               Same(a.SpriteAnimator, b.SpriteAnimator) && Same(a.Sprite, b.Sprite) && Same(a.Text, b.Text) &&
+               Same(a.UIScreen, b.UIScreen) && Same(a.UIWorld, b.UIWorld) && Same(a.Model, b.Model) &&
+               Same(a.Editable, b.Editable) && Same(a.Prefab, b.Prefab) && Same(a.PrefabParent, b.PrefabParent) &&
+               Same(a.Animator, b.Animator) && Same(a.IK, b.IK) && Same(a.PoseDrivers, b.PoseDrivers) &&
+               Same(a.SurfaceAnchor, b.SurfaceAnchor) && Same(a.MultiParentConstraint, b.MultiParentConstraint) &&
+               Same(a.AimConstraint, b.AimConstraint) && Same(a.Timeline, b.Timeline) && Same(a.Video, b.Video) &&
+               Same(a.Active, b.Active) && Same(a.ShapeKeys, b.ShapeKeys) &&
+               Same(a.MaterialDrivers, b.MaterialDrivers) && Same(a.DirLight, b.DirLight) &&
+               Same(a.ReflectionProbe, b.ReflectionProbe) && Same(a.Volume, b.Volume) &&
                Same(a.IrradianceVolume, b.IrradianceVolume) && Same(a.AreaLight, b.AreaLight) &&
                Same(a.FogVolume, b.FogVolume) && Same(a.SpotLight, b.SpotLight) && Same(a.PointLight, b.PointLight) &&
                Same(a.Script, b.Script) && Same(a.AudioSource, b.AudioSource) &&
@@ -265,6 +267,12 @@ namespace Kans
         Kans::Capture(entity, item.UIScreen);
         Kans::Capture(entity, item.UIWorld);
         Kans::Capture(entity, item.Sprite);
+        Kans::Capture(entity, item.SpriteAnimator);
+        if (item.SpriteAnimator)
+        {
+            item.SpriteAnimator->Player.reset();
+            item.SpriteAnimator->TimelineSprite = {};
+        }
         Kans::Capture(entity, item.Model);
         Kans::Capture(entity, item.Editable);
         Kans::Capture(entity, item.Animator);
@@ -428,6 +436,7 @@ namespace Kans
             Kans::Restore(entity, item.UIScreen);
             Kans::Restore(entity, item.UIWorld);
             Kans::Restore(entity, item.Sprite);
+            Kans::Restore(entity, item.SpriteAnimator);
             Kans::Restore(entity, item.Model);
             Kans::Restore(entity, item.Editable);
             Kans::Restore(entity, item.Prefab);

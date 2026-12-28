@@ -374,6 +374,8 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
                         return RemoveNative<ScriptComponent>(e);
                     case Scripting::ComponentType::TextComponent:
                         return RemoveNative<TextComponent>(e);
+                    case Scripting::ComponentType::SpriteAnimatorComponent:
+                        return RemoveNative<SpriteAnimatorComponent>(e);
                     case Scripting::ComponentType::SpriteRendererComponent:
                         return RemoveNative<SpriteRendererComponent>(e);
                     case Scripting::ComponentType::UIScreenComponent:

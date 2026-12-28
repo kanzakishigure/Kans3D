@@ -146,6 +146,14 @@ namespace Kans
         void                   IndexPaths(ScriptPaths paths);
         std::vector<AssetID>   FindPaths(AssetType type, const std::string& path, bool prefix) const;
         AssetLoadStatus<Asset> Preload(AssetID id);
+        // Optional main-thread texture demand from the active rendering device.
+        using TextureDemand = std::function<bool(AssetID)>;
+        std::weak_ptr<TextureDemand> SpriteTextures;
+        bool                         SpriteTextureReady(AssetID id) const
+        {
+            auto demand = SpriteTextures.lock();
+            return !demand || (*demand)(id);
+        }
         AssetID                FromHandle(uint64_t source, uint64_t local) const;
         void    IndexModels(const std::unordered_map<SourceAssetID, AssetPath>& sources);
         AssetID ResolveModelPath(const std::string& name);

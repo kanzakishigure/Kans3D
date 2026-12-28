@@ -2907,7 +2907,18 @@ namespace Kans
             color(tint, fallback, reset);
             asset("Texture", AssetType::Texture);
             if (w.Type == UIWidgetType::Image)
+            {
                 asset("GamepadTexture", AssetType::Texture, "Gamepad picture");
+                asset("SpriteAnimation", AssetType::SpriteAnimation, "Sprite animation");
+                if (!UIProperty<std::string>(w, "SpriteAnimation", "").empty())
+                {
+                    text("SpriteMovement", "", nullptr, "Animation");
+                    number("SpriteSpeed", 1, .01f, 0, 0, "%.2f", "Speed");
+                    flag("SpriteRandomStart", false, "Random start");
+                    flag("SpriteUnscaled", false, "Unscaled time");
+                    flag("SpritePlayOnStart", true, "Play on start");
+                }
+            }
             styledRow("Material", "Material", nullptr, YAML::Node(""));
             bool pictured = !UIProperty<std::string>(w, "Texture", "").empty();
             if (const auto states = std::as_const(props)["States"])

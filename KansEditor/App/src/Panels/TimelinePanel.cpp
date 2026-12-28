@@ -4593,7 +4593,7 @@ namespace Kans
                     label = "    Transform";
                     break;
                 case RowKind::Animation:
-                    label = "    Animation";
+                    label = m_Data.Animations[row.Track].Sprites ? "    Sprite Animation" : "    Animation";
                     break;
                 case RowKind::Space:
                     label = "    Space switches";
@@ -5056,6 +5056,11 @@ namespace Kans
         }
         if (ImGui::MenuItem(ICON_FA_ARROWS_MOVE "  Transform track"))
             m_Data.Transforms.push_back({binding, false}), Changed();
+        if (ImGui::MenuItem(ICON_FA_IMAGE "  Sprite Animation"))
+        {
+            m_Data.Animations.push_back({binding, {}, {}, true});
+            Changed();
+        }
         if (ImGui::MenuItem(ICON_FA_PERSON_RUNNING "  Animation track"))
             m_Data.Animations.push_back({binding}), Changed();
         if (std::none_of(m_Data.Spaces.begin(), m_Data.Spaces.end(), [&](auto& t) { return t.Binding == binding; }) &&
@@ -6282,10 +6287,12 @@ namespace Kans
                     if (ImGui::BeginMenu(ICON_FA_PLUS "  Add clip here"))
                     {
                         for (const auto& choice : m_Choices)
-                            if (choice.Type == AssetType::AnimationClip && MenuChoice(choice))
+                            if (choice.Type == (m_Data.Animations[row.Track].Sprites ? AssetType::SpriteAnimation :
+                                                                                       AssetType::AnimationClip) &&
+                                MenuChoice(choice))
                             {
                                 double length = 1;
-                                if (m_Assets)
+                                if (m_Assets && choice.Type == AssetType::AnimationClip)
                                     if (auto status = m_Assets->Request<AnimationClipAsset>(choice.ID);
                                         status.IsReady())
                                         length = std::max(status.Asset->GetData().Duration, 1e-3);
@@ -6297,7 +6304,9 @@ namespace Kans
                                 m_Data.Animations[row.Track].Clips.push_back(clip);
                                 Changed();
                             }
-                        AssetFileRows(AssetType::AnimationClip, [](const std::string&) { return true; });
+                        AssetFileRows(m_Data.Animations[row.Track].Sprites ? AssetType::SpriteAnimation :
+                                                                             AssetType::AnimationClip,
+                                      [](const std::string&) { return true; });
                         ImGui::EndMenu();
                     }
                     break;
@@ -7307,6 +7316,26 @@ namespace Kans
                         if (PropertyGrid::Float(name, v, .01f, 0, 100, "%.3f s"))
                             value = v, changed = true;
                     };
+                    if (m_Data.Animations[s.Track].Sprites)
+                    {
+                        if (PropertyGrid::BeginGroup("Sprite Animation"))
+                        {
+                            changed |= AssetCombo("Asset", AssetType::SpriteAnimation, clip.Clip);
+                            changed |= PropertyGrid::InputText("Animation", clip.Movement);
+                            time("Start", clip.Start);
+                            time("End", clip.End);
+                            seconds("Offset", clip.ClipIn);
+                            float speed = float(clip.Speed);
+                            if (PropertyGrid::Float("Speed", speed, .01f, .01f, 100, "%.2fx"))
+                            {
+                                clip.Speed = speed;
+                                changed    = true;
+                            }
+                            changed |= PropertyGrid::Checkbox("Loop", clip.Loop);
+                            PropertyGrid::EndGroup();
+                        }
+                        break;
+                    }
                     if (PropertyGrid::BeginGroup("Timing##clip"))
                     {
                         changed |= AssetCombo("Clip", AssetType::AnimationClip, clip.Clip);

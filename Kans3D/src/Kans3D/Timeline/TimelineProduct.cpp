@@ -524,13 +524,14 @@ namespace Kans
         }
         for (const auto& t : d.Animations)
         {
-            if (!known(t) || !text(t.Slot) || !slots.insert(t.Binding + "\n" + t.Slot).second)
+            if (!known(t) || !text(t.Slot) ||
+                !slots.insert(t.Binding + (t.Sprites ? "\nsprite" : "\nslot:" + t.Slot)).second)
                 return error("unknown or duplicate animation binding/slot");
             for (const auto& c : t.Clips)
-                if (!c.Clip.IsValid() || !range(c.Start, c.End) || !std::isfinite(c.Speed) || c.Speed <= 0 ||
-                    !std::isfinite(c.ClipIn) || c.ClipIn < 0 || !std::isfinite(c.ClipOut) || c.ClipOut < 0 ||
-                    (c.ClipOut != 0 && c.ClipOut <= c.ClipIn) || !std::isfinite(c.BlendIn) || c.BlendIn < 0 ||
-                    !std::isfinite(c.BlendOut) || c.BlendOut < 0)
+                if (!c.Clip.IsValid() || !range(c.Start, c.End) || !std::isfinite(c.Speed) ||
+                    (!t.Sprites && c.Speed <= 0) || !std::isfinite(c.ClipIn) || c.ClipIn < 0 ||
+                    !std::isfinite(c.ClipOut) || c.ClipOut < 0 || (c.ClipOut != 0 && c.ClipOut <= c.ClipIn) ||
+                    !std::isfinite(c.BlendIn) || c.BlendIn < 0 || !std::isfinite(c.BlendOut) || c.BlendOut < 0)
                     return error("invalid animation clip/trim/speed/blend");
         }
         for (const auto& t : d.Audio)
@@ -909,11 +910,18 @@ namespace Kans
             YAML::Node v;
             v["Binding"] = t.Binding;
             v["Slot"]    = t.Slot;
+            if (t.Sprites)
+                v["Sprites"] = true;
             v["Clips"]   = YAML::Node(YAML::NodeType::Sequence);
             for (const auto& c : t.Clips)
             {
                 YAML::Node a;
                 a["Clip"]     = c.Clip.ToString();
+                if (t.Sprites)
+                {
+                    a["Movement"] = c.Movement;
+                    a["Loop"]     = c.Loop;
+                }
                 if (c.RetargetProfile.IsValid())
                     a["Profile"] = c.RetargetProfile.ToString();
                 a["Start"]    = c.Start;
@@ -1225,6 +1233,7 @@ namespace Kans
                 TimelineAnimationTrack t;
                 t.Binding = v["Binding"].as<std::string>();
                 t.Slot    = Get(v, "Slot", std::string());
+                t.Sprites = Get(v, "Sprites", false);
                 Sequence(v["Clips"]);
                 if (v["Clips"])
                     for (const auto& c : v["Clips"])
@@ -1238,6 +1247,11 @@ namespace Kans
                                            Get(c, "BlendIn", 0.0),
                                            Get(c, "BlendOut", 0.0)});
                         auto& section         = t.Clips.back();
+                        if (t.Sprites)
+                        {
+                            section.Movement = Get(c, "Movement", std::string());
+                            section.Loop     = Get(c, "Loop", false);
+                        }
                         if (c["Profile"])
                             section.RetargetProfile = ID(c["Profile"]);
                         section.Weight        = Get(c, "Weight", 1.f);

@@ -77,7 +77,8 @@ namespace Kans
         for (const auto& t : d.Animations)
             for (const auto& clip : t.Clips)
             {
-                inputs.ProductsWithDependencies.emplace(clip.Clip, AssetType::AnimationClip);
+                inputs.ProductsWithDependencies.emplace(
+                    clip.Clip, t.Sprites ? AssetType::SpriteAnimation : AssetType::AnimationClip);
                 if (clip.RetargetProfile.IsValid())
                     inputs.ProductsWithDependencies.emplace(clip.RetargetProfile, AssetType::RetargetProfile);
             }

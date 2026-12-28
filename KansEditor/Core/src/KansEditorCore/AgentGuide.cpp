@@ -42,6 +42,11 @@ namespace Kans
              "Import external files with assets_import.",
              "describe",
              {{"kind", "material"}}},
+            {"sprite_animation",
+             "Create a .spriteanim from pictures or imported sprites. Read value, write its YAML with the revision and save. Use "
+             "simulate with player and samples, or capture with animation and out for a strip.",
+             "create",
+             {{"kind", "spriteanim"}, {"path", "Hero.spriteanim"}, {"source", "Art/Hero"}}},
             {"timeline",
              "Create a timeline asset, bind entities to the player and use simulate to sample it without sound.",
              "describe",

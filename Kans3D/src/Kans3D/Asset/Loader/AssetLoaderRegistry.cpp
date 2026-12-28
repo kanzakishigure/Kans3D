@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "AssetLoaderRegistry.h"
 #include "Kans3D/Animation/Retarget.h"
+#include "Kans3D/Animation/SpriteAnimation.h"
 #include "Kans3D/Asset/Runtime/AudioClipData.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
@@ -104,6 +105,22 @@ namespace Kans
         registry.m_Decoders.emplace(MeshAsset::GetStaticType(), Decode<MeshAsset>);
         registry.m_Decoders.emplace(MaterialDataAsset::GetStaticType(), Decode<MaterialDataAsset>);
         registry.m_Decoders.emplace(ModelAsset::GetStaticType(), Decode<ModelAsset>);
+        registry.m_Decoders.emplace(
+            AssetType::SpriteAnimation, [](const AssetLoadContext& context) -> std::variant<Ref<Asset>, AssetError> {
+                try
+                {
+                    if (!context.Data || !context.Size)
+                        return AssetError {AssetErrorCode::InvalidData, "Empty sprite animation"};
+                    auto library =
+                        SpriteAnimation::Decode(std::string(reinterpret_cast<const char*>(context.Data), context.Size));
+                    library->assetID = context.ID;
+                    return std::static_pointer_cast<Asset>(library);
+                }
+                catch (const std::exception& e)
+                {
+                    return AssetError {AssetErrorCode::InvalidData, e.what()};
+                }
+            });
         registry.m_Decoders.emplace(SpriteAsset::GetStaticType(), Decode<SpriteAsset>);
         registry.m_Decoders.emplace(TextureAsset::GetStaticType(), Decode<TextureAsset>);
         registry.m_Decoders.emplace(ShaderDataAsset::GetStaticType(), Decode<ShaderDataAsset>);

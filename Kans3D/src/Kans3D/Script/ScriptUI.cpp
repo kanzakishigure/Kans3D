@@ -119,6 +119,7 @@ namespace Kans::ScriptUI
                             out.Data.ValueKind = 3;
                             Store(out.Data.Payload, UIVec2(e.Value));
                             break;
+                        case UIWidgetType::Image:
                         case UIWidgetType::Text:
                         case UIWidgetType::InputField:
                             out.Data.ValueKind = 4;
@@ -233,6 +234,8 @@ namespace Kans::ScriptUI
                         return Add<TimelinePlayerComponent>(e);
                     case Scripting::ComponentType::TextComponent:
                         return Add<TextComponent>(e);
+                    case Scripting::ComponentType::SpriteAnimatorComponent:
+                        return Add<SpriteAnimatorComponent>(e);
                     case Scripting::ComponentType::SpriteRendererComponent:
                         return Add<SpriteRendererComponent>(e);
                     case Scripting::ComponentType::UIScreenComponent:
@@ -702,6 +705,8 @@ namespace Kans::ScriptUI
                 if (!w)
                     return -1; // The virtual canvas root exposes lookup and children only.
                 auto t = Target(*a, i, *w);
+                if (write && p == "PlaySprite")
+                    return i->PlaySprite(path, text ? text : "") ? 1 : -1;
                 if (write && p == "Remove")
                 {
                     if (!i->Remove(path))

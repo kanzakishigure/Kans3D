@@ -593,6 +593,13 @@ namespace Kans
                     ImGui::PushID(&row);
                     if (ImGui::Selectable(row.Name.c_str(), m_Selection.count(row.Local) != 0))
                         Select(row.Local, ImGui::GetIO().KeyCtrl);
+                    if (ImGui::BeginDragDropSource())
+                    {
+                        auto key = AssetID(Source(), row.Local).ToString();
+                        ImGui::SetDragDropPayload("sprite_asset", key.data(), key.size());
+                        ImGui::TextUnformatted(row.Name.c_str());
+                        ImGui::EndDragDropSource();
+                    }
                     ImGui::PopID();
                 }
         }

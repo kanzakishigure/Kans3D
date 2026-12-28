@@ -181,6 +181,8 @@ namespace Kans
         drivers.IconRank = 9;
         drivers.Draw     = DrawMaterialParameterDrivers;
 
+        auto& frames    = registry.Register<SpriteAnimatorComponent>("Sprite Animator", ICON_FA_IMAGE, "Rendering");
+        frames.Draw     = DrawSpriteAnimator;
         auto& sprite    = registry.Register<SpriteRendererComponent>("Sprite Renderer", ICON_FA_IMAGE, "Rendering");
         sprite.IconRank = 6;
         sprite.Add      = [](Entity e) { e.AddComponent<SpriteRendererComponent>(); };

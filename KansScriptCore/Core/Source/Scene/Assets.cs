@@ -51,6 +51,7 @@ public static class Assets
             nameof(StringTableAsset) => 37,
             nameof(PrefabAsset) => 38,
             nameof(SpriteAsset) => 39,
+            nameof(SpriteAnimationAsset) => 40,
             _ => 0
         };
     }

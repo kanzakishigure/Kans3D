@@ -817,6 +817,43 @@ namespace Kans
         return {};
     }
 
+    bool Scene::PrepareSpriteAnimator(Entity entity)
+    {
+        auto& a = entity.GetComponent<SpriteAnimatorComponent>();
+        if (a.Player)
+            return true;
+        if (!GetAssetManager() || !a.Asset.IsValid())
+            return false;
+        auto library = GetAssetManager()->Request<SpriteAnimation>(a.Asset);
+        if (!library.IsReady())
+            return false;
+        a.Player          = CreateRef<SpriteClock>();
+        a.Player->Library = library.Asset;
+        if (a.PlayOnStart && a.Player->Play(a.Start, true, a.Speed < 0) && a.RandomStart && !a.Manual)
+            a.Player->Seek(uint64_t(UUID()) % a.Player->Clip->Frames.size());
+        return true;
+    }
+    bool Scene::SpriteAnimationReady(Entity entity)
+    {
+        const auto& a = entity.GetComponent<SpriteAnimatorComponent>();
+        return GetAssetManager() && a.Asset.IsValid() && GetAssetManager()->Preload(a.Asset).IsReady();
+    }
+    void Scene::StepSpriteAnimator(Entity entity, double seconds)
+    {
+        const auto& a = entity.GetComponent<SpriteAnimatorComponent>();
+        auto        p = a.Player;
+        if (!p || !p->Playing || PendingDestroy(entity.GetUUID()))
+            return;
+        auto* raw    = p.get();
+        auto  handle = entt::entity(entity);
+        p->Step(seconds * a.Speed, [this, handle, raw](const SpriteCue* cue) {
+            if (ScriptEngine::GetSceneContext() == this)
+                ScriptEngine::SpriteEvent(Entity(handle, this).GetUUID(), *raw, cue);
+            return m_Registry.valid(handle) && !PendingDestroy(Entity(handle, this).GetUUID()) &&
+                   m_Registry.all_of<SpriteAnimatorComponent>(handle) &&
+                   m_Registry.get<SpriteAnimatorComponent>(handle).Player.get() == raw;
+        });
+    }
     void Scene::OnUpdate(TimeStep ts)
     {
         KANS_PROFILE_SCOPE("Scene update");
@@ -846,6 +883,20 @@ namespace Kans
         m_IKHasSpringPose           = false;
         UpdateAnimations(animationDelta, false);
         UpdateMusicSets();
+        if (m_PhysicsWorld && (!m_PhysicsPaused || m_PhysicsSingleStep))
+        {
+            auto animators = m_Registry.view<SpriteAnimatorComponent>();
+            m_SpriteUpdates.assign(animators.begin(), animators.end());
+            for (auto handle : m_SpriteUpdates)
+            {
+                if (!m_Registry.valid(handle) || !m_Registry.all_of<SpriteAnimatorComponent>(handle))
+                    continue;
+                Entity entity(handle, this);
+                auto&  a = entity.GetComponent<SpriteAnimatorComponent>();
+                if (IsEntityActive(entity) && !a.Manual && !a.TimelineSprite.IsValid() && PrepareSpriteAnimator(entity))
+                    StepSpriteAnimator(entity, a.Unscaled ? realSeconds : animationDelta);
+            }
+        }
         UpdateTimelines(animationDelta);
         UpdateAnimations(animationDelta, true);
         if (m_PhysicsWorld)
@@ -1471,6 +1522,13 @@ namespace Kans
         CopyComponent<UIScreenComponent>(source, copy);
         CopyComponent<UIWorldComponent>(source, copy);
         CopyComponent<SpriteRendererComponent>(source, copy);
+        CopyComponent<SpriteAnimatorComponent>(source, copy);
+        if (copy.HasComponent<SpriteAnimatorComponent>())
+        {
+            auto& animator = copy.GetComponent<SpriteAnimatorComponent>();
+            animator.Player.reset();
+            animator.TimelineSprite = {};
+        }
         CopyComponent<MeshComponent>(source, copy);
         CopyComponent<EditableMeshComponent>(source, copy);
         CopyComponent<AnimatorComponent>(source, copy);
@@ -1804,6 +1862,12 @@ namespace Kans
     void Scene::OnRuntimeStop()
     {
         m_Persistent.clear();
+        for (auto h : m_Registry.view<SpriteAnimatorComponent>())
+        {
+            auto& a = m_Registry.get<SpriteAnimatorComponent>(h);
+            a.Player.reset();
+            a.TimelineSprite = {};
+        }
         RuntimePath.clear();
         m_VideoPlayers.clear();
         ResetTransformConstraints();
@@ -2018,6 +2082,9 @@ namespace Kans
     {}
     template<>
     void Scene::OnComponentAdd<NativeScriptComponent>(Entity entity, NativeScriptComponent& component)
+    {}
+    template<>
+    void Scene::OnComponentAdd<SpriteAnimatorComponent>(Entity, SpriteAnimatorComponent&)
     {}
     template<>
     void Scene::OnComponentAdd<SpriteRendererComponent>(Entity entity, SpriteRendererComponent& component)

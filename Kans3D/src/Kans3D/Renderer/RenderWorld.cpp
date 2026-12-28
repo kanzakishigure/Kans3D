@@ -1311,7 +1311,8 @@ namespace Kans
                 continue;
             auto&       draw      = output.emplace_back(*record.Sprite);
             const auto& component = sprites.get(it->second.Handle);
-            const auto& id        = component.Sprite;
+            const auto* animator  = m_Scene->m_Registry.try_get<SpriteAnimatorComponent>(it->second.Handle);
+            const auto  id        = animator ? animator->Current(component.Sprite) : component.Sprite;
             auto&      displayed = record.DisplayedSprite;
             if (!id.IsValid())
             {
@@ -1320,6 +1321,23 @@ namespace Kans
             }
             else if (assets)
             {
+                auto failed = [&] {
+                    if (!animator ||
+                        (!animator->TimelineSprite.IsValid() && !(animator->Player && animator->Player->Clip)))
+                    {
+                        displayed.reset();
+                        return;
+                    }
+                    if (animator->WarnedSprite != id && Log::GetCoreLogger())
+                    {
+                        bool timeline = animator->TimelineSprite.IsValid();
+                        CORE_WARN("Missing sprite or texture {} in {} frame {}",
+                                  id.ToString(),
+                                  timeline ? animator->TimelineMovement : animator->Player->Clip->Name,
+                                  1 + (timeline ? animator->TimelineFrame : animator->Player->Frame));
+                        animator->WarnedSprite = id;
+                    }
+                };
                 auto sprite = assets->Request<SpriteAsset>(id);
                 if (sprite.IsReady())
                 {
@@ -1335,12 +1353,12 @@ namespace Kans
                     else if (texture.State == AssetLoadState::Loading)
                         draw.Pending = true;
                     else
-                        displayed.reset();
+                        failed();
                 }
                 else if (sprite.State == AssetLoadState::Loading)
                     draw.Pending = true;
                 else
-                    displayed.reset();
+                    failed();
                 if (displayed)
                 {
                     auto size = displayed->Size();

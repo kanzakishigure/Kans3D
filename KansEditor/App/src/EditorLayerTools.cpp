@@ -19,6 +19,7 @@
 #include "KansEditorCore/SceneOperations.h"
 #include "KansEditorCore/SceneQueries.h"
 #include "KansEditorCore/SourceEditing.h"
+#include "Panels/SpriteAnimationDocument.h"
 #include "Panels/StringTableDocument.h"
 #include "Panels/UIStyleDocument.h"
 #include "UI/EditorIcons.h"
@@ -253,6 +254,9 @@ namespace Kans
 
     AssetDocument* EditorLayer::SourcePanel(const std::filesystem::path& file, bool editing, const std::string& refresh)
     {
+        if (file.extension() == ".spriteanim")
+            if (auto* doc = dynamic_cast<SpriteAnimationDocument*>(m_SpriteEditor.Find(file)))
+                return doc->ToolDocument(!refresh.empty() && refresh != "open");
         if (file.extension() == ".prefab")
             if (auto* doc = m_Prefabs.Find(file); doc && doc->IsDirty())
                 throw std::invalid_argument("Save the changes to " + file.filename().u8string() + " first");

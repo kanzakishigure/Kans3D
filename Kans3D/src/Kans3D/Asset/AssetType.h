@@ -52,6 +52,7 @@ namespace Kans
         StringTable                 = 37,
         Prefab                      = 38,
         Sprite                      = 39,
+        SpriteAnimation             = 40,
         Count
     };
 
@@ -96,7 +97,8 @@ namespace Kans
                                                 "UIStyle",
                                                 "StringTable",
                                                 "Prefab",
-                                                "Sprite"};
+                                                "Sprite",
+                                                "SpriteAnimation"};
         static_assert(std::size(names) == size_t(AssetType::Count));
         const auto                   index   = static_cast<size_t>(type);
         return index < std::size(names) ? names[index] : "Unknown";

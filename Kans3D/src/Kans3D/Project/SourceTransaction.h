@@ -34,13 +34,14 @@ namespace Kans
         ShaderProgram,
         VertexShader,
         FragmentShader,
-        ComputeShader
+        ComputeShader,
+        SpriteAnimation
     };
     inline constexpr const char* SourceExtensions[] = {
         ".material",   ".matparams", ".animcontroller",   ".timeline", ".vfxsystem",     ".vfxemitter", ".vfxmodule",
         ".audioevent", ".audiobus",  ".audioattenuation", ".musicset", ".physmat",       ".ragdoll",    ".cloth",
         ".expression", ".action",    ".retarget",         ".volume",   ".rendertexture", ".kui",        ".kuistyle",
-        ".kstrings",   ".vfxfield",  ".shaderprog",       ".vert",     ".frag",          ".comp"};
+        ".kstrings",   ".vfxfield",  ".shaderprog",       ".vert",     ".frag",          ".comp",       ".spriteanim"};
 
     struct SourceChange
     {

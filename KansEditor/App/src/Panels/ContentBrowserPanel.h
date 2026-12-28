@@ -72,6 +72,8 @@ namespace Kans
         }
         Ref<Texture2D> SpriteThumbnail(AssetID id, uint32_t size);
         PathCallback   OpenSprite;
+        PathCallback          CreatedAnimation;
+        std::function<bool()> DrawAnimationDialog;
         bool           HasSprites(const std::filesystem::path& path) const
         {
             for (const auto& entry : m_SpriteFiles)
@@ -144,6 +146,7 @@ namespace Kans
             SelectAfterChange(files);
         }
         const std::filesystem::path& GetCurrentFolder() const { return m_Current; }
+        void                         UpdateThumbnails() { m_Thumbnails.Update(); }
         bool ThumbnailsPending() const { return m_Thumbnails.Pending(); }
         void OpenSource(const std::filesystem::path& path) { m_OpenFile(path); }
         // The selected files and folders (absolute paths).

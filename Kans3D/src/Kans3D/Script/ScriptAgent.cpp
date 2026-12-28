@@ -145,6 +145,8 @@ namespace Kans
                         return entity.HasComponent<CameraComponent>();
                     case Scripting::ComponentType::TextComponent:
                         return entity.HasComponent<TextComponent>();
+                    case Scripting::ComponentType::SpriteAnimatorComponent:
+                        return entity.HasComponent<SpriteAnimatorComponent>();
                     case Scripting::ComponentType::SpriteRendererComponent:
                         return entity.HasComponent<SpriteRendererComponent>();
                     case Scripting::ComponentType::UIScreenComponent:

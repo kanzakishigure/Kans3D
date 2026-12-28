@@ -491,6 +491,99 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
                     return false;
             }
         }
+        case uint32_t(Scripting::ComponentType::SpriteAnimatorComponent): {
+            using Native = SpriteAnimatorComponent;
+            if (!e.HasComponent<Native>())
+                return false;
+            auto& a = e.GetComponent<Native>();
+            switch (field)
+            {
+                case 1:
+                    if (TransferRenderValue(a.Asset, data, write))
+                        a.Player.reset();
+                    return true;
+                case 2:
+                    TransferRenderValue(a.Speed, data, write);
+                    return true;
+                case 3:
+                    TransferRenderValue(a.Manual, data, write);
+                    return true;
+                case 4:
+                    *static_cast<bool*>(data) = scene.SpriteAnimationReady(e);
+                    return true;
+            }
+            if (!a.Player && field >= 5 && field <= 8 && scene.GetAssetManager() && a.Asset.IsValid())
+            {
+                auto loaded = scene.GetAssetManager()->Load<SpriteAnimation>(a.Asset);
+                if (auto error = std::get_if<AssetError>(&loaded))
+                {
+                    if (Log::GetCoreLogger())
+                        CORE_WARN("Sprite animation {}: {}", a.Asset.ToString(), error->Message);
+                    return false;
+                }
+            }
+            if (!a.Player && (field == 7 || field == 8) && !a.Asset.IsValid())
+                return true;
+            if (!scene.PrepareSpriteAnimator(e))
+                return false;
+            auto p = a.Player;
+            switch (field)
+            {
+                case 5:
+                case 6:
+                    return p->Play(*static_cast<const char**>(data), field == 5, a.Speed < 0);
+                case 7:
+                    p->Playing = false;
+                    ++p->Revision;
+                    p->Clip     = nullptr;
+                    p->Display  = {};
+                    p->Finished = false;
+                    return true;
+                case 8:
+                    p->Playing = false;
+                    ++p->Revision;
+                    return true;
+                case 9:
+                    scene.StepSpriteAnimator(e, *static_cast<double*>(data));
+                    return true;
+                case 10:
+                    if (write)
+                    {
+                        auto frame = *static_cast<uint32_t*>(data);
+                        if (!p->Clip || frame >= p->Clip->Frames.size())
+                            return false;
+                        p->Seek(frame);
+                    }
+                    else
+                        *static_cast<int*>(data) = p->Clip ? int(p->Frame) : -1;
+                    return true;
+                case 11:
+                    *static_cast<double*>(data) = p->Time();
+                    return true;
+                case 12:
+                    *static_cast<bool*>(data) = p->Finished;
+                    return true;
+                case 13:
+                    *static_cast<const char**>(data) = p->Clip ? p->Clip->Name.c_str() : "";
+                    return true;
+                case 14:
+                    *static_cast<int*>(data) = int(p->Library->Animations.size());
+                    return true;
+                case 15:
+                case 16: {
+                    if (size_t(index) >= p->Library->Animations.size())
+                        return false;
+                    const auto& clip = p->Library->Animations[index];
+                    if (field == 15)
+                        *static_cast<const char**>(data) = clip.Name.c_str();
+                    else
+                        *static_cast<double*>(data) = clip.Length();
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        }
         case uint32_t(Scripting::ComponentType::SpriteRendererComponent): {
             using Native = SpriteRendererComponent;
             if (!e.HasComponent<Native>())

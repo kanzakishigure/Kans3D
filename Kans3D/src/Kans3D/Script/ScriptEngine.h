@@ -80,6 +80,7 @@ namespace Kans
         static uint64_t                 GetFixedTransitionCount();
         static void                     OnCreateEntity(Entity entity);
         static void                     OnDestroyEntity(Entity entity);
+        static void                     SpriteEvent(uint64_t id, const struct SpriteClock&, const struct SpriteCue*);
         static void                     OnUpdate(TimeStep ts);
         static void                     OnFixedUpdate(Scene&, float);
         static void                     OnControllerHit(Scene&, UUID, const ControllerColliderHit&);

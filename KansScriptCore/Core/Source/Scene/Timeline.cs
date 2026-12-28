@@ -90,6 +90,12 @@ namespace Kans
             TimelineEventData data = default;
             for (int index = 0; InternalCalls.Api.ReadTimelineEvent(index, &data, 0, null, 0) > 0; ++index)
             {
+                if (data.Reserved < 0) continue;
+                if (data.Reserved == 1)
+                {
+                    InternalCalls.Api.ReadTimelineEvent(index, &data, 3, null, 0);
+                    continue;
+                }
                 var name = Read(index, 0, ref data); var payload = Read(index, 1, ref data); var method = Read(index, 2, ref data);
                 foreach (var node in s_Subscriptions.Snapshot())
                 {

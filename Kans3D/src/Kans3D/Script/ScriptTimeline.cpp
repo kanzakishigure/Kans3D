@@ -11,7 +11,10 @@ namespace Kans::ScriptTimeline
         {
             uint64_t      Player = 0, Target = 0;
             TimelineEvent Value;
-            bool          Finished = false;
+            bool                       Finished = false;
+            std::optional<SpriteClock> Sprite;
+            const SpriteCue*           Cue       = nullptr;
+            bool                       Cancelled = false;
         };
         std::vector<Event> Pending, Frame;
         int32_t KANS_SCRIPT_CALL
@@ -29,11 +32,21 @@ namespace Kans::ScriptTimeline
                     case 0:
                         return p->Play();
                     case 1:
-                        p->Pause();
-                        return 1;
                     case 2:
-                        p->Stop();
+                        // A sprite callback may stop its parent while managed code drains a mixed crossing list.
+                        // Leave the established marker-only delivery policy unchanged.
+                        if (std::any_of(Frame.begin(), Frame.end(), [id](const Event& event) {
+                                return event.Player == id && event.Sprite.has_value();
+                            }))
+                            for (auto& event : Frame)
+                                if (event.Player == id)
+                                    event.Cancelled = true;
+                        if (op == 2)
+                            p->Stop();
+                        else
+                            p->Pause();
                         return 1;
+
                     case 3:
                         return time && p->Seek(*time);
                     case 4:
@@ -60,10 +73,19 @@ namespace Kans::ScriptTimeline
             {
                 if (index < 0 || size_t(index) >= Frame.size())
                     return 0;
-                if (!data || field < 0 || field > 2)
+                if (!data || field < 0 || field > 3)
                     return -1;
-                const auto& e    = Frame[index];
-                *data            = {e.Player, e.Target, e.Value.Time, e.Finished ? 1 : 0, 0};
+                const auto& e = Frame[index];
+                *data = {e.Player, e.Target, e.Value.Time, e.Finished ? 1 : 0, e.Cancelled ? -1 : e.Sprite ? 1 : 0};
+                // Managed Drain requests field 3 exactly once at this sprite crossing in the sorted stream.
+                if (field == 3)
+                {
+                    auto scene = ScriptEngine::GetSceneContext();
+                    if (e.Sprite && !e.Cancelled && scene && !scene->PendingDestroy(e.Target) &&
+                        !scene->PendingDestroy(e.Player) && scene->GetEntityByUUID(e.Target))
+                        ScriptEngine::SpriteEvent(e.Target, *e.Sprite, e.Cue);
+                    return 1;
+                }
                 const auto& text = field == 0 ? e.Value.Name : field == 1 ? e.Value.Payload : e.Value.Method;
                 if (buffer && capacity > int32_t(text.size()))
                     std::memcpy(buffer, text.c_str(), text.size() + 1);
@@ -83,6 +105,10 @@ namespace Kans::ScriptTimeline
     void Queue(UUID player, UUID target, const TimelineEvent& e, bool finished)
     {
         Pending.push_back({player, target, e, finished});
+    }
+    void QueueSprite(UUID owner, UUID target, const SpriteClock& clock, const SpriteCue* cue)
+    {
+        Pending.push_back({owner, target, {}, false, clock, cue});
     }
     void BeginFrame()
     {

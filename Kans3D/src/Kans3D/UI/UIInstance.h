@@ -126,6 +126,8 @@ namespace Kans
         glm::vec2             Preferred {0}, LayoutPosition {0}, LayoutSize {0};
         glm::vec4             Tint {1};
         AssetID                               PictureID;
+        AssetID                               SpriteLibrary;
+        std::shared_ptr<struct SpriteClock>   SpritePlayer;
         uint32_t                              DrawnCaret = 0, DrawnAnchor = 0;
         bool                                  DrawnBlink = false;
         AssetID               VisualTexture, GamepadTexture, CursorTexture;
@@ -163,6 +165,7 @@ namespace Kans
                                     const std::string& hovered = {},
                                     const std::string& pressed = {},
                                     const std::string& focused = {});
+        bool                   PlaySprite(const std::string& path, const std::string& name);
         bool PlayAnimation(const std::string& name, const std::string& placement = {});
         bool StopAnimation(const std::string& name, const std::string& placement = {});
         bool IsAnimationPlaying(const std::string& name, const std::string& placement = {}) const;
@@ -264,6 +267,12 @@ namespace Kans
         void Sample(Playback&, bool release = false);
         void ReleaseHeld(const UIRuntimeWidget&, const std::string&);
         void          ResolveLabels(bool rebuild, UIRuntimeWidget* target = nullptr, bool subtree = true);
+        struct SpriteSignal
+        {
+            std::string Path, Key, Name;
+            bool        Finished;
+        };
+        std::vector<SpriteSignal>                      m_SpriteSignals;
         AssetManager* m_TableAssets = nullptr;
         std::optional<std::string> m_PreviewLocale;
         std::string m_LastLocale;
@@ -288,8 +297,9 @@ namespace Kans
                                                                  const std::string&,
                                                                  bool snap,
                                                                  const UIStateOverride*,
-                                                                 bool             retain = false,
-                                                                 UIRuntimeWidget* target = nullptr);
+                                                                 bool             retain      = false,
+                                                                 UIRuntimeWidget* target      = nullptr,
+                                                                 float            spriteScale = 1);
         void               Invalidate(const std::string& path, bool geometry = true);
         void               Measure(UIRuntimeWidget&, glm::vec2 available, FontSystem*, const FontResolver&);
         void               Arrange(UIRuntimeWidget&);

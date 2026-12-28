@@ -41,6 +41,7 @@ namespace Kans
             size_t                                Binding = 0, Transform = SIZE_MAX, Active = SIZE_MAX, First = 0;
             TransformComponent                    Previous;
             AssetID                               PreviousSprite;
+            size_t                                SpriteTrack = SIZE_MAX;
             bool                                  Enabled = false, Ended = false, PendingJump = false;
             std::vector<std::optional<glm::vec4>> Values;
         };
