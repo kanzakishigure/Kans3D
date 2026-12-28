@@ -1068,8 +1068,10 @@ void main() {
                                        blur.Shape,
                                        blur.Clip,
                                        {vertical ? 0.f : 1.f, vertical ? 1.f : 0.f, 0, 0}};
-                               auto buffer = c.Device.CreateBuffer(
-                                   {sizeof(data), RH::BufferUsage::Uniform, RH::MemoryUsage::Upload});
+                               auto storage = m_Renderer.AcquireFrameUniforms();
+                               c.Commands.Retain(storage);
+                               auto buffer = storage->AcquireBuffer(
+                                   c.Device, {sizeof(data), RH::BufferUsage::Uniform, RH::MemoryUsage::Upload});
                                buffer->Write(0, &data, sizeof(data));
                                c.Commands.BindGroup(c.Device.CreateBindGroup(
                                    {m_BlurLayout,
@@ -1143,8 +1145,10 @@ void main() {
         auto found = m_Geometry.find(ui.Instance.get());
         if (found == m_Geometry.end() || !found->second.Vertices)
             return;
-        auto& g      = found->second;
-        auto  device = m_Renderer.GetDevice();
+        auto& g       = found->second;
+        auto  device  = m_Renderer.GetDevice();
+        auto  storage = m_Renderer.AcquireFrameUniforms();
+        commands.Retain(storage);
         if (!m_Layout)
             m_Layout = device->CreateBindGroupLayout(
                 {0, {{0, RH::BindingType::UniformBuffer}, {1, RH::BindingType::CombinedTextureSampler}}});
@@ -1183,7 +1187,8 @@ void main() {
                 glm::mat4 MVP;
                 glm::vec4 Clip, Flags;
             } data {projection * ui.Transform, b.Clip, {ui.Screen ? 1.f : 0.f, m_Time, 0, 0}};
-            auto buffer = device->CreateBuffer({sizeof(data), RH::BufferUsage::Uniform, RH::MemoryUsage::Upload});
+            auto buffer = storage->AcquireBuffer(
+                *device, {sizeof(data), RH::BufferUsage::Uniform, RH::MemoryUsage::Upload});
             buffer->Write(0, &data, sizeof(data));
             commands.BindGroup(device->CreateBindGroup(
                 {p.GroupLayouts.front(), {{0, buffer, 0, sizeof(data), {}, {}}, {1, {}, 0, 0, b.Texture, b.Sampler}}}));

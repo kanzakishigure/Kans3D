@@ -5,6 +5,7 @@
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/Renderer/2D/PictureSamplers.h"
 #include "Kans3D/Renderer/RenderStatistics.h"
+#include "Kans3D/Renderer/Shading/FrameUniforms.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "CanvasPipeline.h"
@@ -73,6 +74,8 @@ void main() {
         Handle<RenderHardware::Texture>                   White;
         Handle<RenderHardware::Buffer>                    Indices;
         std::vector<QuadVertex>                           Vertices;
+        std::vector<std::shared_ptr<FrameUniforms>>       Uploads;
+        std::shared_ptr<FrameUniforms>                    Storage;
         Ref<Texture2D>                                    Texture;
         glm::mat4                                         ViewProjection {1};
         SpriteBatch::Statistics                           Stats;
@@ -203,6 +206,7 @@ void main() {
         m_Data->Submission = {};
         m_Data->Recording  = nullptr;
         m_Data->Target     = {};
+        m_Data->Storage.reset();
         m_Data->TargetDevice.reset();
     }
     void SpriteBatch::BeginScene(const OrthographicCamera& camera, ImmediatePassState state)
@@ -217,7 +221,13 @@ void main() {
         m_Data->ViewProjection =
             DeviceProjection(camera.GetProjectionMatrix() * view, m_Data->GPU->GetCoordinateConventions());
     }
-    void SpriteBatch::EndScene() { Flush(); }
+    void SpriteBatch::EndScene()
+    {
+        Flush();
+        if (m_Data->Storage)
+            m_Data->Storage->End();
+        m_Data->Storage.reset();
+    }
     void SpriteBatch::Shutdown()
     {
         ClearTarget();
@@ -267,10 +277,13 @@ void main() {
             image    = m_Data->Texture->GetResource();
             sampling = m_Data->Texture->GetSampling();
         }
-        auto vertices = device.CreateBuffer(
-            {m_Data->Vertices.size() * sizeof(QuadVertex), BufferUsage::Vertex, MemoryUsage::Upload});
+        if (!m_Data->Storage)
+            m_Data->Storage = FrameUniforms::Acquire(m_Data->Uploads);
+        auto vertices = m_Data->Storage->AcquireBuffer(
+            device, {m_Data->Vertices.size() * sizeof(QuadVertex), BufferUsage::Vertex, MemoryUsage::Upload});
         vertices->Write(0, m_Data->Vertices.data(), m_Data->Vertices.size() * sizeof(QuadVertex));
-        auto frame = device.CreateBuffer({sizeof(glm::mat4), BufferUsage::Uniform, MemoryUsage::Upload});
+        auto frame =
+            m_Data->Storage->AcquireBuffer(device, {sizeof(glm::mat4), BufferUsage::Uniform, MemoryUsage::Upload});
         frame->Write(0, &m_Data->ViewProjection, sizeof(glm::mat4));
         PipelineDesc desc;
         desc.Program         = m_Data->Program;
@@ -284,6 +297,7 @@ void main() {
         ConfigureSpritePipeline(desc, m_Data->State);
         auto  owned    = m_Data->Recording ? Handle<CommandList> {} : device.CreateCommandList();
         auto* commands = m_Data->Recording ? m_Data->Recording : owned.get();
+        commands->Retain(m_Data->Storage);
         commands->BeginRendering(m_Data->Target);
         commands->SetViewport({0, 0, float(m_Data->Width), float(m_Data->Height)});
         auto& pipeline = m_Data->Pipelines[Detail::PipelineKey(desc)];
@@ -304,6 +318,7 @@ void main() {
             if (m_Data->BatchSubmission)
             {
                 auto record = [gpu = m_Data->GPU,
+                               storage = m_Data->Storage,
                                pipeline,
                                group,
                                vertices,
@@ -311,6 +326,7 @@ void main() {
                                count   = uint32_t(m_Data->Vertices.size() / 4) * 6](const RenderingDesc& target,
                                                                                   glm::uvec2           size) {
                     auto list = gpu->CreateCommandList();
+                    list->Retain(storage);
                     list->BeginRendering(target);
                     list->SetViewport({0, 0, float(size.x), float(size.y)});
                     list->SetScissor({0, 0, size.x, size.y});

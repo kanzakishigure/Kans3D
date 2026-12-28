@@ -388,12 +388,13 @@ namespace Kans
             return result;
         }
         template<class T>
-        Handle<RenderHardware::Buffer> Upload(Device& device, const T& value, bool writable = false)
+        Handle<RenderHardware::Buffer> Upload(RenderFrame& frame, const T& value, bool writable = false)
         {
+            if (!frame.UniformStorage)
+                frame.UniformStorage = frame.Services.AcquireFrameUniforms();
+            const auto usage = writable ? BufferUsage::Uniform | BufferUsage::Storage : BufferUsage::Uniform;
             auto buffer =
-                device.CreateBuffer({sizeof(value),
-                                     writable ? BufferUsage::Uniform | BufferUsage::Storage : BufferUsage::Uniform,
-                                     MemoryUsage::Upload});
+                frame.UniformStorage->AcquireBuffer(*frame.GetDevice(), {sizeof(value), usage, MemoryUsage::Upload});
             buffer->Write(0, &value, sizeof(value));
             return buffer;
         }
@@ -401,7 +402,7 @@ namespace Kans
         BindGroupEntry LightingUniform(RenderFrame& frame, uint32_t slot, const T& value, bool reuseArena)
         {
             if (!reuseArena)
-                return {slot, Upload(*frame.GetDevice(), value)};
+                return {slot, Upload(frame, value)};
             const auto range = frame.AllocateUniforms(sizeof(value));
             range.Buffer->Write(range.Offset, &value, sizeof(value));
             return {slot, range.Buffer, range.Offset, sizeof(value)};
@@ -521,7 +522,7 @@ namespace Kans
                                                          CreateShadowFallback(*device);
             if (beam)
                 return device->CreateBindGroup({BeamLightingLayout(*device),
-                                                {{0, Upload(*device, ef)},
+                                                {{0, Upload(frame, ef)},
                                                  {15, {}, 0, 0, shadows->Spots, shadows->Compare},
                                                  {16, {}, 0, 0, shadows->Cookies, shadows->CookieSampler}}});
             auto          env = frame.GetMaterialEnvironment();
@@ -773,7 +774,7 @@ namespace Kans
         p.PreviousView      = state->PreviousView;
         p.Grid              = {glm::vec3(size), settings.VolumetricFogDistance};
         auto packed              = FogMedium::Pack(p, settings, frame.View, frame.View.Time);
-        auto        volumeBuffer = Upload(*device, packed);
+        auto        volumeBuffer = Upload(frame, packed);
         LightScales scales;
         // Sign encodes shadow sampling without growing the per-light uniform block.
         auto scaleFor = [](const auto& light) {
@@ -816,8 +817,9 @@ namespace Kans
                       changes.Global ? -1.f : float(changes.Lights.size()),
                       settings.HistoryWeight > 0 ? float(frame.Output.GetFrameNumber() % 1024) : 1024.f};
         auto storageBuffer = [&](const auto& values) {
-            const auto bytes  = values.size() * sizeof(values.front());
-            auto       buffer = device->CreateBuffer({bytes, BufferUsage::Storage, MemoryUsage::Upload});
+            const auto bytes = values.size() * sizeof(values.front());
+            auto buffer =
+                frame.UniformStorage->AcquireBuffer(*device, {bytes, BufferUsage::Storage, MemoryUsage::Upload});
             buffer->Write(0, values.data(), bytes);
             return buffer;
         };
@@ -825,8 +827,8 @@ namespace Kans
             changes.Lights.emplace_back(); // Empty storage bindings still need a buffer.
         auto changedLights = storageBuffer(changes.Lights);
         auto changeLists   = changes.Indices.empty() ? changedLights : storageBuffer(changes.Indices);
-        auto uniform       = Upload(*device, p);
-        auto lightBuffer   = Upload(*device, scales);
+        auto uniform       = Upload(frame, p);
+        auto lightBuffer   = Upload(frame, scales);
         auto engine      = LightingGroup(frame, *state, p, lighting, false, false, true);
         if (HasSpotBeams(frame))
         {
@@ -854,6 +856,7 @@ namespace Kans
                               GraphPassKind::Compute,
                               std::move(uses),
                               [state,
+                               storage = frame.UniformStorage,
                                uniform,
                                volumeBuffer,
                                lightBuffer,
@@ -863,6 +866,7 @@ namespace Kans
                                stage,
                                images,
                                size](auto& c) {
+                                  c.Commands.Retain(storage);
                                   BindGroupDesc group;
                                   group.Layout  = state->ComputeLayouts[stage];
                                   group.Entries = {{0, uniform}};
@@ -930,7 +934,7 @@ namespace Kans
             beamParameters.PreviousDepth.y   = jitter.x;
             beamParameters.PreviousDepth.z   = jitter.y;
             beamParameters.PreviousDepth.w   = frame.FogGrid.Injected != uint32_t(-1) ? 1 : 0;
-            state->BeamParameters            = Upload(*device, beamParameters);
+            state->BeamParameters            = Upload(frame, beamParameters);
         }
         std::vector<GraphUse> lightingUses {
             {media, GraphAccess::SampledRead},
@@ -969,7 +973,7 @@ namespace Kans
                                   ToneMappingPass::EffectiveExposure(frame.View.GetPostProcessSettings().Exposure),
                                   float(frame.View.GetPostProcessSettings().ToneMapping)},
                                  {settings.StartDistance, 0, 0, 0}};
-        state->SampleUniforms = Upload(*device, sample, bool(frame.View.GPUExposure));
+        state->SampleUniforms = Upload(frame, sample, bool(frame.View.GPUExposure));
         state->SampleGroup    = device->CreateBindGroup(
             {state->SampleLayout, {{0, state->SampleUniforms}, {1, {}, 0, 0, state->Integrated, state->Linear}}});
         state->World              = &frame.World;
@@ -1082,7 +1086,7 @@ namespace Kans
                                    state->PreviousProjection,
                                    {glm::vec2(size), glm::vec2(full)},
                                    {valid ? 1 : 0, .85f, fog->Settings.VolumetricFogDistance, 0}};
-        auto beamBuffer = Upload(*device, packed), resolveBuffer = Upload(*device, resolve);
+        auto beamBuffer = Upload(frame, packed), resolveBuffer = Upload(frame, resolve);
         const auto        current  = graph.CreateTexture("Beam current scattering depth", desc);
         const unsigned    parity   = unsigned(frame.Output.GetFrameNumber() & 1);
         const auto        filtered = graph.ImportTexture("Beam temporal scattering depth", state->History[parity]);
@@ -1379,7 +1383,7 @@ void main() {
                 glm::vec4 Extents;
             };
             const auto parameters =
-                Upload(*frame.GetDevice(),
+                Upload(frame,
                        Parameters {glm::inverse(frame.SceneProjection()), {glm::vec2(full), glm::vec2(halfExtent)}});
             std::vector<GraphUse> uses {
                 {depth, GraphAccess::SampledRead},
@@ -1399,6 +1403,7 @@ void main() {
                 uses.push_back({graph.ImportTexture("Fog integrated scattering transmittance", frame.Fog->Integrated),
                                 GraphAccess::SampledRead});
             auto pass = graph.AddPass(name, std::move(uses), [=, &frame](auto& c) {
+                c.Commands.Retain(frame.UniformStorage);
                 const auto targetTexture = c.Texture(target);
                 const auto flags         = uint32_t(stage) | (multisampleDepth ? 4u : 0u) | (temporal ? 8u : 0u);
                 static std::map<std::pair<const Device*, uint32_t>, std::weak_ptr<Shader>> programs;
@@ -1484,7 +1489,7 @@ void main() {
              ToneMappingPass::EffectiveExposure(post.Exposure),
              float(post.ToneMapping)},
             {settings.StartDistance, 0, 0, 0}};
-        state->SampleUniforms = Upload(*frame.GetDevice(), sample, bool(frame.View.GPUExposure));
+        state->SampleUniforms = Upload(frame, sample, bool(frame.View.GPUExposure));
         state->SampleGroup    = frame.GetDevice()->CreateBindGroup(
             {state->SampleLayout,
              {{0, state->SampleUniforms}, {1, {}, 0, 0, frame.Fog->Integrated, frame.Fog->Linear}}});

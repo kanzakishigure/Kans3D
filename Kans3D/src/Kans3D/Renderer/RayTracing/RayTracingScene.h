@@ -182,6 +182,7 @@ namespace Kans
         void                                    Prepare(RenderGraph&, RenderWorld&, const RenderView&, uint64_t serial);
         void                                    Debug(RenderGraph&, const RenderView&, ViewTarget&, GraphBuffer);
         bool                                    m_Consumed = false;
+        bool                                    m_BlasPending = false;
         using Selection = std::tuple<uint64_t, uint64_t, MeshKey, std::array<float, 16>, uint8_t>;
         std::vector<Selection> m_Selection;
         std::unordered_set<UUID> m_HiddenHierarchy;

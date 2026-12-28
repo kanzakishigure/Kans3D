@@ -350,9 +350,8 @@ namespace Kans
     {
         const bool reference = view.DebugMode == SceneViewMode::PathTraced;
         auto& scene = reference ? world.ReferenceScene : world.RayTracing;
-        // A preparation which never reached its TLAS build may contain unbuilt BLAS handles.
-        // Drop that scene before looking up any rigid, deformed or compacted geometry again.
-        if (scene && (scene->m_Device != device || (scene->m_Preparation && !scene->m_Serial)))
+        // An interrupted BLAS update can leave unbuilt handles in the geometry cache.
+        if (scene && (scene->m_Device != device || scene->m_BlasPending))
             scene.reset();
         const auto caps = device->GetRayTracingCapabilities();
         if (!shadows && (view.DebugMode != SceneViewMode::RayTracedInstances || !caps.RayQuery ||
@@ -399,6 +398,7 @@ namespace Kans
             if (serial != scene->m_Serial)
                 scene->m_ViewIndex = 0;
             scene->m_Serial = 0;
+            scene->m_BlasPending = true;
             scene->Prepare(graph, world, view, serial);
         }
         // The instance table represents the TLAS and its matching custom indices as one graph resource.
@@ -983,6 +983,9 @@ namespace Kans
                         if (auto found = swaps.find(instance.BottomLevel.get()); found != swaps.end())
                             instance.BottomLevel = found->second;
             });
+        // Keep changes to cached geometry even when the last ray consumer disappears.
+        // An unchanged scene can safely skip the TLAS build and reuse its frame slots.
+        const bool changes = !builds.empty() || !compactions.empty() || !updates.empty();
         if (!updates.empty() || !inputs.empty())
         {
             inputs.emplace_back(geometry, GraphAccess::StorageReadWrite);
@@ -1002,7 +1005,10 @@ namespace Kans
                               context.Commands.Retain(lease);
                           context.Commands.BuildTopLevel(m_Top, m_Instances);
                           m_Serial = serial;
-                      });
+                          m_BlasPending = false;
+                      },
+                      changes);
+        m_BlasPending = changes;
         m_Stats.PreparationMilliseconds = RenderClockMilliseconds() - start;
     }
 

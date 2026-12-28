@@ -256,7 +256,12 @@ void main(){
             upload = storage->Allocate(*device, sizeof(data));
         }
         else
-            upload.Buffer = device->CreateBuffer({sizeof(data), RH::BufferUsage::Uniform, RH::MemoryUsage::Upload});
+        {
+            auto lease = m_Renderer.AcquireFrameUniforms();
+            commands.Retain(lease);
+            upload.Buffer = lease->AcquireBuffer(
+                *device, {sizeof(data), RH::BufferUsage::Uniform, RH::MemoryUsage::Upload});
+        }
         auto buffer = upload.Buffer;
         buffer->Write(upload.Offset, &data, sizeof(data));
         commands.BindVertexBuffers({{0, g.Vertices, 0}});
