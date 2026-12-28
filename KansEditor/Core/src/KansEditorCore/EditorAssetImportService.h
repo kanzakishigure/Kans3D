@@ -69,6 +69,7 @@ namespace Kans
         // True once when a started build finishes (successfully or not).
         [[nodiscard]] std::variant<bool, AssetError>                      Poll();
         [[nodiscard]] std::variant<std::monostate, AssetError>            Cancel();
+        [[nodiscard]] std::variant<std::monostate, AssetError>            CancelAndWait();
         [[nodiscard]] std::variant<std::monostate, AssetError>            Shutdown();
         [[nodiscard]] std::variant<EditorAssetImportSnapshot, AssetError> GetSnapshot() const;
 

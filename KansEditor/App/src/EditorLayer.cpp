@@ -348,6 +348,16 @@ namespace Kans
 
     void EditorLayer::OnDetach()
     {
+#ifdef _WIN32
+        if (m_Export.Task)
+        {
+            // Stop queued editor callbacks and join the worker while its editor state is intact.
+            if (auto stopped = m_AssetImports->CancelAndWait(); std::holds_alternative<AssetError>(stopped))
+                CORE_ERROR("Export cancellation: {}", std::get<AssetError>(stopped).Message);
+            m_Export.Poll(m_Progress, m_ProjectFile);
+        }
+        m_Export = {};
+#endif
         if (m_Autosave)
         {
             try
@@ -363,16 +373,6 @@ namespace Kans
         SwitchSceneTab({});
         m_Tools.reset();
         m_TestStep = {};
-#ifdef _WIN32
-        if (m_Export.Task)
-        {
-            m_Export.Cancel();
-            if (auto stopped = m_AssetImports->Shutdown(); std::holds_alternative<AssetError>(stopped))
-                CORE_ERROR("Export shutdown: {}", std::get<AssetError>(stopped).Message);
-            m_Export.Poll(m_Progress, m_ProjectFile);
-        }
-        m_Export = {};
-#endif
         m_Scripts.Close();
         CancelSceneOpen();
         Application::Get().SetCloseRequestHandler({});

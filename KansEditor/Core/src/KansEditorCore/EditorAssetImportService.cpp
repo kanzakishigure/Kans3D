@@ -1432,19 +1432,26 @@ namespace Kans
         return std::monostate {};
     }
 
+    std::variant<std::monostate, AssetError> EditorAssetImportService::CancelAndWait()
+    {
+        auto cancelled = Cancel();
+        if (std::holds_alternative<AssetError>(cancelled))
+            return cancelled;
+        if (m_Future.valid())
+        {
+            m_Future.wait();
+            (void)Poll();
+        }
+        return std::monostate {};
+    }
+
     std::variant<std::monostate, AssetError> EditorAssetImportService::Shutdown()
     {
         if (std::this_thread::get_id() != m_Owner)
             return AssetError {AssetErrorCode::InvalidArgument, "Import shutdown requires its owner thread"};
         if (m_Closed)
             return std::monostate {};
-        if (m_Job)
-            m_Job->Stop();
-        if (m_Future.valid())
-        {
-            m_Future.wait();
-            (void)Poll();
-        }
+        (void)CancelAndWait();
         m_Closed = true;
         return std::monostate {};
     }
