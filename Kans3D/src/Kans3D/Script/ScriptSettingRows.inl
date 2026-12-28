@@ -1345,6 +1345,8 @@ case uint32_t(Scripting::ComponentType::SpringBoneComponent): {
                 return Setting<Native>(e, list[index].OutTangent, data, write);
             case 708:
                 return Setting<Native>(e, list[index].Interpolation, data, write);
+            case 709:
+                return Setting<Native>(e, list[index].Sprite, data, write);
             default:
                 return false;
         }
@@ -1574,6 +1576,8 @@ case uint32_t(Scripting::ComponentType::VehicleComponent): {
                 return Setting<Native>(e, list[index].OutTangent, data, write);
             case 908:
                 return Setting<Native>(e, list[index].Interpolation, data, write);
+            case 909:
+                return Setting<Native>(e, list[index].Sprite, data, write);
             default:
                 return false;
         }

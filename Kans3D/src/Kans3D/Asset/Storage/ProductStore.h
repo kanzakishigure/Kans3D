@@ -112,6 +112,7 @@ namespace Kans
         std::optional<ProductBuildRecord> FindBuild(SourceAssetID source, const std::string& target) const;
         // Sources with builds that read `source` or use one of its Products.
         // Empty target considers every target (deletion planning).
+        std::map<SourceAssetID, std::vector<SourceAssetID>> DependentsBySource(const std::string& target) const;
         std::vector<SourceAssetID>     FindDependents(SourceAssetID source, const std::string& target = {}) const;
         const std::filesystem::path&   GetRoot() const { return m_Root; }
         const std::vector<AssetError>& GetWarnings() const { return m_Warnings; }

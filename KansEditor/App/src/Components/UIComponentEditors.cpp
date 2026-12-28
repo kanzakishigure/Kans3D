@@ -114,7 +114,23 @@ namespace Kans::ComponentEditors
             changed |= ui.AssetPicker("Sprite", AssetType::Sprite, c.Sprite);
             if (c.Sprite.IsValid())
             {
-                if (PropertyGrid::Row("Size") && ImGui::Button("Reset size"))
+                int mode = int(c.DrawMode);
+                if (PropertyGrid::Row("Draw mode") && ImGui::Combo("##mode", &mode, "Simple\0Sliced\0Tiled\0"))
+                {
+                    c.DrawMode = SpriteDrawMode(mode);
+                    changed    = true;
+                }
+                if (c.DrawMode == SpriteDrawMode::Sliced && PropertyGrid::Row("Repeat"))
+                    changed |= ImGui::Checkbox("##repeat", &c.Repeat);
+                if (c.DrawMode != SpriteDrawMode::Simple)
+                {
+                    if (PropertyGrid::Row("Size") && ImGui::DragFloat2("##size", &c.Size.x, .01f))
+                    {
+                        c.Size  = glm::max(c.Size, glm::vec2(0));
+                        changed = true;
+                    }
+                }
+                else if (PropertyGrid::Row("Size") && ImGui::Button("Reset size"))
                     entity.PatchComponent<TransformComponent>(
                         [](auto& transform) { transform.Scale.x = transform.Scale.y = 1; });
             }

@@ -887,6 +887,7 @@ public readonly struct VehicleTorqueKeyView
     public Vector4 InTangent { get => RenderAccess.Read<Vector4>(owner, 906, default, slot); set => RenderAccess.Write(owner, 906, value, slot); }
     public Vector4 OutTangent { get => RenderAccess.Read<Vector4>(owner, 907, default, slot); set => RenderAccess.Write(owner, 907, value, slot); }
     public TimelineInterpolation Interpolation { get => RenderAccess.Read<TimelineInterpolation>(owner, 908, default, slot); set => RenderAccess.Write(owner, 908, value, slot); }
+    public SpriteAsset Sprite { get => RenderAccess.Read<SpriteAsset>(owner, 909, default, slot); set => RenderAccess.Write(owner, 909, value, slot); }
 }
 
 public readonly struct SpringBoneChainView
@@ -959,6 +960,7 @@ public readonly struct SpringBoneCurveKeyView
     public Vector4 InTangent { get => RenderAccess.Read<Vector4>(owner, 706, default, slot); set => RenderAccess.Write(owner, 706, value, slot); }
     public Vector4 OutTangent { get => RenderAccess.Read<Vector4>(owner, 707, default, slot); set => RenderAccess.Write(owner, 707, value, slot); }
     public TimelineInterpolation Interpolation { get => RenderAccess.Read<TimelineInterpolation>(owner, 708, default, slot); set => RenderAccess.Write(owner, 708, value, slot); }
+    public SpriteAsset Sprite { get => RenderAccess.Read<SpriteAsset>(owner, 709, default, slot); set => RenderAccess.Write(owner, 709, value, slot); }
 }
 
 public readonly struct ClothColliderGroupView

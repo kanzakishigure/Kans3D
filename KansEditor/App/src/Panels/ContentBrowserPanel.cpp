@@ -1948,6 +1948,13 @@ namespace Kans
             const bool      single  = targets.size() == 1;
             std::error_code error;
             const bool      folder = single && fs::is_directory(targets.front(), error);
+            if (single && !folder && OpenSprite)
+            {
+                auto  importer = Importers().Resolve(targets.front());
+                auto* resolved = std::get_if<RegisteredImporter>(&importer);
+                if (resolved && resolved->Name == "TextureImporter" && ImGui::MenuItem("Sprite Editor"))
+                    OpenSprite(targets.front());
+            }
             if (m_Service && (folder || !single) && ImGui::MenuItem("Picture import settings..."))
             {
                 m_OpenPictures        = true;
@@ -2184,6 +2191,8 @@ namespace Kans
         auto        at   = ImGui::GetCursorScreenPos();
         float       side = ImGui::GetTextLineHeight() * 2;
         ImGui::Selectable("##sprite", false, 0, {0, side});
+        if (OpenSprite && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0))
+            OpenSprite(m_SpriteFiles.at(id));
         if (ImGui::BeginDragDropSource())
         {
             ImGui::SetDragDropPayload("sprite_asset", key.data(), key.size());

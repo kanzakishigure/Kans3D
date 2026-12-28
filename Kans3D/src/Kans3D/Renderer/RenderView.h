@@ -189,6 +189,7 @@ namespace Kans
         float               DistanceSquared;
         bool                Text = false, AlwaysOnTop = false, UI = false;
     };
+    struct SpriteLayout;
     struct ViewSprite
     {
         glm::mat4      Transform;
@@ -201,6 +202,7 @@ namespace Kans
         AssetID        TextureAsset;
         UUID           EntityID = 0, InstanceRoot = 0;
         bool           Pending = false;
+        std::shared_ptr<const SpriteLayout> Layout;
     };
     struct ViewUI
     {

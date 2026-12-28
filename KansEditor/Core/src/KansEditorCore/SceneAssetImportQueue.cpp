@@ -223,8 +223,11 @@ namespace Kans
                     old->second = revision;
                 }
                 m_Sources.emplace(source.sourceAssetID, source);
-                if (importers && source.Exists && !m_Published.count(source.sourceAssetID) &&
-                    EditorAssetImportService::CanImport(*importers, source) && !paths.Path(source, {}).empty())
+                // A sprite keeps its picture ID, so the scene has no direct reference to its atlas.
+                if (source.Exists && !m_Published.count(source.sourceAssetID) &&
+                    (source.Path.GetPath().extension() == ".katlas" ||
+                     (importers && EditorAssetImportService::CanImport(*importers, source) &&
+                      !paths.Path(source, {}).empty())))
                     m_Included.insert(source.sourceAssetID);
                 if (source.Exists && !m_Published.count(source.sourceAssetID) &&
                     (m_Referenced.count(source.sourceAssetID) || m_Included.count(source.sourceAssetID) ||

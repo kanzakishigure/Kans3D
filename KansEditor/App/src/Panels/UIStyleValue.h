@@ -40,7 +40,7 @@ namespace Kans
                     result = "";
                 for (const auto& choice : Choices)
                 {
-                    if (choice.Type != type)
+                    if (choice.Type != type && !(type == AssetType::Texture && choice.Type == AssetType::Sprite))
                         continue;
                     if (type == AssetType::Material && choice.Imported)
                     {
@@ -82,7 +82,7 @@ namespace Kans
             if (PropertyGrid::Color4Value(value, set))
                 result = UIEncode(value);
         }
-        else if (key == "PreserveAspect")
+        else if (key == "PreserveAspect" || key == "RepeatEdges")
         {
             bool value = v && v.as<bool>();
             if (ImGui::Checkbox("##value", &value))

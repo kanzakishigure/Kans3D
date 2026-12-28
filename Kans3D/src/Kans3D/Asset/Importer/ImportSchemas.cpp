@@ -365,16 +365,16 @@ namespace Kans
             "Sprites",
             "Create sprites from the picture.",
             {{"none", "None", ""}, {"one", "One", "Whole picture."}, {"several", "Several", "Cut the picture."}}));
-        s.push_back(Setting(
-            "sprite_cut",
-            T::Enum,
-            "cell",
-            "Cut by",
-            "Sprites",
-            "How to divide the picture.",
-            {{"cell", "Cell size", "Set the width and height in pixels."},
-             {"count", "Grid", "Set the number of columns and rows."},
-             {"automatic", "Gaps", "Separate sprites at transparent gaps."}}));
+        s.push_back(Setting("sprite_cut",
+                            T::Enum,
+                            "cell",
+                            "Cut by",
+                            "Sprites",
+                            "How to divide the picture.",
+                            {{"cell", "Cell size", "Set the width and height in pixels."},
+                             {"count", "Grid", "Set the number of columns and rows."},
+                             {"automatic", "Gaps", "Separate sprites at transparent gaps."},
+                             {"manual", "Sprite Editor", "Use the frames drawn in the Sprite Editor."}}));
         s.push_back(Setting("sprite_edit.<id>",
                             T::String,
                             "",

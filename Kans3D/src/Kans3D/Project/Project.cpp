@@ -1,10 +1,12 @@
 #include "kspch.h"
 #include "Project.h"
 #include <fstream>
+#include <future>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/AssetScanner.h"
 #include "Kans3D/Asset/Importer/SpriteImport.h"
 #include "Kans3D/Asset/Product/TextureProduct.h"
+#include "Kans3D/Asset/Importer/ImportWorkers.h"
 #include "Kans3D/Asset/SourceAssetDatabaseSerializer.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
@@ -99,6 +101,13 @@ namespace Kans
         };
         using Discovery = std::variant<Prepared, AssetError>;
         std::map<SourceAssetID, Discovery> Pending;
+        struct Picture
+        {
+            SourcePublications                         Publications;
+            DigestUpdates                              Updates;
+            std::variant<AssetBuildResult, AssetError> Result;
+        };
+        std::map<SourceAssetID, Picture> ReadyPictures;
 
         std::optional<ImportInputs> CachedModel(Project& project, AssetBuildInputs inputs) const
         {
@@ -145,9 +154,9 @@ namespace Kans
             return found;
         }
 
-        Discovery Discover(Project& project, SourceAssetID id) const
+        Discovery Discover(Project& project, SourceAssetID id, const SourceAssetMetadata* edited = nullptr) const
         {
-            auto metadata = project.m_SourceAssetDatabase.FindByID(id);
+            auto metadata = edited ? *edited : project.m_SourceAssetDatabase.FindByID(id);
             if (auto failure = project.m_ScanFailures.find(metadata.Path.ToString());
                 failure != project.m_ScanFailures.end())
                 return failure->second;
@@ -386,7 +395,14 @@ namespace Kans
             for (const auto& warning : project->m_ProductStore->GetWarnings())
                 project->m_AssetWarnings.push_back(warning);
 
-            auto scanned = project->ScanAssets();
+            // Windowed projects keep dispatching input while the scanner creates sidecars.
+            // Plugin startup below must stay on the owner thread.
+            auto scan = [&] { return project->ScanAssets(); };
+            auto task = std::async(options.ProcessEvents ? std::launch::async : std::launch::deferred, scan);
+            if (options.ProcessEvents)
+                while (task.wait_for(std::chrono::milliseconds(16)) == std::future_status::timeout)
+                    options.ProcessEvents();
+            auto scanned = task.get();
             if (auto* error = std::get_if<AssetError>(&scanned))
                 return std::move(*error);
             auto modules = CompiledRuntimePluginModules();
@@ -509,7 +525,8 @@ namespace Kans
                 m_AssetWarnings.push_back(std::move(*error));
         }
         for (const auto& source : candidate.GetAllSources())
-            if (!source.Exists && source.Path.ToString().rfind("Plugins/", 0) == 0)
+            if (!source.Exists &&
+                (source.Path.ToString().rfind("Plugins/", 0) == 0 || source.Path.GetPath().extension() == ".katlas"))
             {
                 auto removed = m_ProductStore->RemoveSource(source.sourceAssetID);
                 if (const auto* error = std::get_if<AssetError>(&removed))
@@ -711,6 +728,19 @@ namespace Kans
                     row.Removed = true;
                     rows.push_back(std::move(row));
                 }
+            if (!rows.empty())
+            {
+                metadata.LocalIDs.emplace("texture:root", 1);
+                std::unordered_set<uint64_t> reserved;
+                for (const auto& entry : metadata.LocalIDs)
+                    reserved.insert(entry.second);
+                for (const auto& row : rows)
+                {
+                    auto [it, added] = metadata.LocalIDs.emplace("sprite:" + std::to_string(row.Local), row.Local);
+                    if (it->second != row.Local || (added && !reserved.insert(row.Local).second))
+                        return AssetError {AssetErrorCode::DuplicateID, "Frame ID already in use: " + row.Name};
+                }
+            }
             metadata.SpriteRecords = WriteSpriteRecords(rows);
         }
         metadata.Import      = configuration;
@@ -754,6 +784,8 @@ namespace Kans
         std::vector<std::vector<SourceAssetID>> additional;
         if (options.RebuildDependents)
         {
+            if (sources.size() > 1)
+                session.Dependents = m_ProductStore->DependentsBySource(options.Target);
             for (auto source : sources)
             {
                 // Assign shared dependents to the first root that reaches them.
@@ -762,7 +794,8 @@ namespace Kans
                 for (size_t index = 0; index < pending.size(); ++index)
                 {
                     auto& dependents = session.Dependents[pending[index]];
-                    dependents       = m_ProductStore->FindDependents(pending[index], options.Target);
+                    if (sources.size() == 1)
+                        dependents = m_ProductStore->FindDependents(pending[index], options.Target);
                     for (auto dependent : dependents)
                         if (session.Tracked.insert(dependent).second)
                             pending.push_back(dependent);
@@ -770,39 +803,110 @@ namespace Kans
             }
         }
 
-        session.Prepare(*this);
+        if (!pictures)
+            session.Prepare(*this);
         std::vector<BuildOutcome> results;
         results.reserve(sources.size());
         SourcePublications publications;
         if (pictures)
             session.Pictures = &publications;
-        for (auto source : sources)
-        {
-            session.Order.clear();
-            if (pictures && !(options.CancelRequested && options.CancelRequested()))
+        // Pictures have no product inputs. Build a bounded group against the same snapshot,
+        // then commit settings and publish in selection order, including on cancellation.
+        std::map<SourceAssetID, SourceAssetMetadata> edits;
+        auto                                         preparePictures = [&](size_t first) {
+            struct Job
             {
-                auto  metadata = m_SourceAssetDatabase.FindByID(source);
-                auto  importer = importers.Resolve(metadata.Path.GetPath());
+                AssetBuildInputs*      Inputs;
+                BuildSession::Picture* Output;
+            };
+            std::vector<Job> jobs;
+            for (size_t i = first; i < sources.size() && i - first < ImportWorkerCount; ++i)
+            {
+                const auto id       = sources[i];
+                auto       metadata = m_SourceAssetDatabase.FindByID(id);
+                auto       importer = importers.Resolve(metadata.Path.GetPath());
                 auto* resolved = std::get_if<RegisteredImporter>(&importer);
                 if (!resolved || resolved->Name != "TextureImporter" || !metadata.Exists || IsReadOnly(metadata.Path))
                 {
-                    results.emplace_back(AssetError {AssetErrorCode::InvalidArgument,
-                                                     "Expected an editable picture: " + metadata.Path.ToString()});
+                    session.Pending.emplace(id,
+                                            AssetError {AssetErrorCode::InvalidArgument,
+                                                        "Expected an editable picture: " + metadata.Path.ToString()});
                     continue;
                 }
-                // Prepare discovered the graph using the old settings. Re-read this
-                // root after saving, including when its old configuration was invalid.
-                session.Pending.erase(source);
                 auto settings = *pictures;
                 for (const auto& [key, value] : metadata.Import.Settings)
                     if (key.rfind("sprite_edit.", 0) == 0)
                         settings.Settings[key] = value;
                 metadata.Import = std::move(settings);
-                auto saved      = SaveSidecar(metadata);
-                if (auto* error = std::get_if<AssetError>(&saved))
+                edits.emplace(id, metadata);
+                try
                 {
-                    results.emplace_back(*error);
-                    continue;
+                    auto [entry, added] = session.Pending.emplace(id, session.Discover(*this, id, &metadata));
+                    auto* prepared = std::get_if<BuildSession::Prepared>(&entry->second);
+                    if (!added || !prepared || prepared->Inputs.Importer.Name != "TextureImporter")
+                        continue;
+                    auto& inputs            = prepared->Inputs;
+                    inputs.PreviousLocalIDs = metadata.LocalIDs;
+                    if (const auto stored = m_ProductStore->FindSource(id))
+                        inputs.PreviousLocalIDs.insert(stored->LocalIDs.begin(), stored->LocalIDs.end());
+                    jobs.push_back({&inputs, &session.ReadyPictures[id]});
+                }
+                catch (const std::exception& error)
+                {
+                    session.Pending.insert_or_assign(id, AssetError {AssetErrorCode::IoError, error.what()});
+                }
+            }
+            auto       workerOptions = options;
+            std::mutex progress;
+            if (options.Progress)
+                workerOptions.Progress = [&](PublicationPhase phase) {
+                    std::lock_guard lock(progress);
+                    return options.Progress(phase);
+                };
+            auto build = [&](size_t index) {
+                auto [inputs, output] = jobs[index];
+                try
+                {
+                    output->Result = AssetBuildService::Build(*inputs,
+                                                              workerOptions,
+                                                              *m_ProductStore,
+                                                              m_Digests,
+                                                              m_Config.CacheDirectory / "ImportWork",
+                                                              &output->Updates,
+                                                              &output->Publications);
+                }
+                catch (const std::exception& error)
+                {
+                    output->Result = AssetError {AssetErrorCode::IoError, error.what()};
+                }
+            };
+            RunImportJobs(jobs.size(), &build, [](void* data, size_t i) { (*static_cast<decltype(build)*>(data))(i); });
+        };
+        for (size_t index = 0; index < sources.size(); ++index)
+        {
+            const auto source = sources[index];
+            session.Order.clear();
+            if (pictures && !(options.CancelRequested && options.CancelRequested()))
+            {
+                if (index % ImportWorkerCount == 0)
+                    preparePictures(index);
+                auto edit = edits.extract(source);
+                if (!edit.empty())
+                {
+                    auto& metadata = edit.mapped();
+                    auto  ready    = session.ReadyPictures.find(source);
+                    if (ready != session.ReadyPictures.end())
+                        if (auto* built = std::get_if<AssetBuildResult>(&ready->second.Result))
+                        {
+                            metadata.LocalIDs      = built->LocalIDs;
+                            metadata.SpriteRecords = built->SpriteRecords;
+                            metadata.MetaVersion   = 3;
+                        }
+                    auto saved = SaveSidecar(metadata);
+                    if (auto* error = std::get_if<AssetError>(&saved))
+                        session.Pending.insert_or_assign(source, *error);
+                    else if (auto* prepared = std::get_if<BuildSession::Prepared>(&session.Pending.at(source)))
+                        prepared->Inputs.Source = std::move(metadata);
                 }
             }
             auto built = BuildSource(source, session);
@@ -1117,7 +1221,10 @@ namespace Kans
                 continue;
             }
             const auto primary = std::get<AssetID>(resolved);
-            inputs.ProductsBySource.emplace(input.lexically_normal(), primary);
+            if (inputs.Importer.Name == "SpriteAtlasImporter")
+                inputs.AddAtlasPicture(m_SourceAssetDatabase.FindByID(primary.GetSourceID()), input, primary);
+            else
+                inputs.ProductsBySource.emplace(input.lexically_normal(), primary);
             if (std::find(inputs.ProductInputs.begin(), inputs.ProductInputs.end(), primary) ==
                 inputs.ProductInputs.end())
                 inputs.ProductInputs.push_back(primary);
@@ -1145,7 +1252,10 @@ namespace Kans
             const auto registry = m_ProductStore->Snapshot();
             const auto record   = registry->Find(product, session.Options.Target);
             // Exposed UI asset overrides request a closure before their target property type is known.
-            if (!record || (type != AssetType::None && record->Metadata.Type != type))
+            const bool spritePicture =
+                record && type == AssetType::Texture && record->Metadata.Type == AssetType::Sprite &&
+                (inputs.Importer.Name == "UIImporter" || inputs.Importer.Name == "UIStyleImporter");
+            if (!record || (type != AssetType::None && record->Metadata.Type != type && !spritePicture))
                 return AssetError {AssetErrorCode::InvalidData,
                                    metadata.Path.ToString() + ": " + label + product.ToString() +
                                        " is unpublished or has the wrong Product type"};
@@ -1209,13 +1319,21 @@ namespace Kans
                 bindings.TextureSettings.emplace(
                     file.lexically_relative(inputs.SourceFile.parent_path()).generic_u8string(), settings);
         }
-        auto built = AssetBuildService::Build(inputs,
-                                              options,
-                                              *m_ProductStore,
-                                              options.TrackInput ? ExportCache::For(*this).Digests : m_Digests,
-                                              m_Config.CacheDirectory / "ImportWork",
-                                              &session.UpdatedFiles,
-                                              session.Pictures);
+        auto picture = session.ReadyPictures.extract(id);
+        if (!picture.empty())
+        {
+            session.Pictures->merge(picture.mapped().Publications);
+            session.UpdatedFiles.merge(picture.mapped().Updates);
+        }
+        auto built = !picture.empty() ?
+                         std::move(picture.mapped().Result) :
+                         AssetBuildService::Build(inputs,
+                                                  options,
+                                                  *m_ProductStore,
+                                                  options.TrackInput ? ExportCache::For(*this).Digests : m_Digests,
+                                                  m_Config.CacheDirectory / "ImportWork",
+                                                  &session.UpdatedFiles,
+                                                  session.Pictures);
         if (auto* error = std::get_if<AssetError>(&built))
             return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
         auto& result = std::get<AssetBuildResult>(built);

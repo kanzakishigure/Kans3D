@@ -231,6 +231,7 @@ namespace Kans
                      "FitWidth",
                      "FitHeight",
                      "ClipChildren",
+                     "RepeatEdges",
                      "PreserveAspect"},
                     [](const UIWidget&, const std::string&, const YAML::Node& v) { (void)v.as<bool>(); });
                 add("number",
@@ -521,6 +522,7 @@ namespace Kans
                            "Texture",
                            "Material",
                            "DrawMode",
+                           "RepeatEdges",
                            "PreserveAspect",
                            "Borders",
                            "UVRect",

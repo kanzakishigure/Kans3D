@@ -186,6 +186,12 @@ namespace Kans::Player
                 inputs.PreviousLocalIDs = inputs.Source.LocalIDs;
                 inputs.PreviousLocalIDs.insert(source.LocalIDs.begin(), source.LocalIDs.end());
                 inputs.ProductInputs = build.ProductInputs;
+                if (inputs.Importer.Name == "SpriteAtlasImporter")
+                    for (auto product : inputs.ProductInputs)
+                    {
+                        const auto& picture = lookup(product.GetSourceID());
+                        inputs.AddAtlasPicture(picture.first, picture.second, product);
+                    }
                 auto scannedPath     = [&](SourceAssetID input) {
                     const auto found = files.find(input);
                     return found == files.end() ? fs::path {} : found->second.second;

@@ -94,6 +94,7 @@ namespace Kans
         std::map<std::filesystem::path, SourceAssetID> SourceInputs;
         // Path-referenced sources -> their published primary Product.
         std::map<std::filesystem::path, AssetID> ProductsBySource;
+        void AddAtlasPicture(const SourceAssetMetadata& picture, const std::filesystem::path& path, AssetID primary);
         // Every Product of another source the import uses (published for the target).
         std::vector<AssetID> ProductInputs;
         // Preserve discovery hints so an incremental build can still configure texture sources.

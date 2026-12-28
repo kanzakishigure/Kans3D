@@ -1325,7 +1325,8 @@ namespace Kans
         ImGui::SetNextWindowSize(FirstSize(main->WorkSize), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowPos(main->GetCenter(), ImGuiCond_FirstUseEver, {0.5f, 0.5f});
         if (!OffscreenSession::Current)
-            ImGui::SetNextWindowSizeConstraints(MinimumSize(), {FLT_MAX, FLT_MAX});
+            ImGui::SetNextWindowSizeConstraints(m_Config.Kind == "Sprite" ? ImVec2(300.f, 420.f) : MinimumSize(),
+                                                {FLT_MAX, FLT_MAX});
         const ImGuiIO& io = ImGui::GetIO();
         if (m_Focus)
         {
@@ -1713,7 +1714,8 @@ namespace Kans
             if (i > 0)
                 ImGui::SameLine(0.0f, Px(action == Action::FindInContentBrowser ? 12.0f : 2.0f));
             ImGui::BeginDisabled(!enabled);
-            if (Widgets::TextButton(ActionIcon(action), ActionName(action), tips[i]))
+            const bool compact = m_Config.Kind == "Sprite" && window->Size.x < 52 * ImGui::GetFontSize();
+            if (Widgets::TextButton(ActionIcon(action), compact ? "" : ActionName(action), tips[i]))
                 run = action;
             ImGui::EndDisabled();
             buttons.push_back({action, {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()}, enabled});

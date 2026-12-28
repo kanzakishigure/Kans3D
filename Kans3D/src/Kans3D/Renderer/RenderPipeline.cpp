@@ -577,13 +577,7 @@ namespace Kans
                 for (size_t i = immediate.Index; i < end; ++i)
                 {
                     const auto& sprite = view.Sprites.at(i);
-                    sprites.DrawSprite(sprite.Transform,
-                                       sprite.Texture,
-                                       sprite.Color,
-                                       sprite.TilingFactor,
-                                       sprite.UVRect,
-                                       sprite.FlipX,
-                                       sprite.FlipY);
+                    sprites.DrawSprite(sprite);
                 }
                 sprites.EndScene();
                 renderer.SpriteStats.DrawCalls += sprites.GetStats().DrawCalls;
@@ -1426,7 +1420,7 @@ namespace Kans
                     for (size_t i = immediate.Index; i < end; ++i)
                     {
                         const auto& s = frame.View.Sprites[i];
-                        sprites.DrawSprite(s.Transform, s.Texture, s.Color, s.TilingFactor, s.UVRect, s.FlipX, s.FlipY);
+                        sprites.DrawSprite(s);
                     }
                     sprites.EndScene();
                     frame.SpriteStats.DrawCalls += sprites.GetStats().DrawCalls;

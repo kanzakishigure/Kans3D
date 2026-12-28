@@ -3,7 +3,7 @@
 #include <bc7decomp.h>
 #include <bc7enc.h>
 #include <rgbcx.h>
-#include "Kans3D/Core/ParallelFor.h"
+#include "Kans3D/Asset/Importer/ImportWorkers.h"
 #include "Kans3D/RHI/RHI.h"
 
 namespace Kans
@@ -188,18 +188,11 @@ namespace Kans
                 format, texture.Origin, width, height, columns, blockBytes, pixels.data(), encoded.data(), parameters};
             if (size_t(columns) * rows >= 1024)
             {
-                static ParallelFor workers(12);
-                static std::mutex  dispatch;
-                std::unique_lock   lock(dispatch, std::try_to_lock);
-                if (lock)
-                {
-                    workers.Run(rows, &job, &EncodeLevel::Row);
-                    pixels = std::move(encoded);
-                    continue;
-                }
+                RunImportJobs(rows, &job, &EncodeLevel::Row);
             }
-            for (size_t row = 0; row < rows; ++row)
-                EncodeLevel::Row(&job, row);
+            else
+                for (size_t row = 0; row < rows; ++row)
+                    EncodeLevel::Row(&job, row);
             pixels = std::move(encoded);
         }
         texture.Format    = format;

@@ -456,12 +456,21 @@ namespace Kans
                     }
                     Plan.Registry = Game.GetRuntimeAssetRegistry();
                 };
+                // Build atlas mappings before following sprite edges. Only reached pages enter the package.
+                for (const auto& [file, source] : Sources)
+                    if (file.extension() == ".katlas")
+                        Build.emplace(source, "Sprite atlas " + file.filename().u8string());
                 buildReached();
                 for (const auto& [source, reason] : Whole)
                     if (Built.count(source))
                         if (const auto build = Game.GetProductStore().FindBuild(source, options.Target))
                             for (const auto& product : build->Products)
-                                Include(product.Metadata.assetID, reason);
+                                if (product.Metadata.Type == AssetType::Sprite &&
+                                    product.Location.RelativeFile.GetPath().extension() == ".kframe" &&
+                                    product.Metadata.Dependencies.size() == 2)
+                                    Include(product.Metadata.Dependencies.back(), reason);
+                                else
+                                    Include(product.Metadata.assetID, reason);
                 while (!Pending.empty())
                 {
                     if (options.CancelRequested && options.CancelRequested())

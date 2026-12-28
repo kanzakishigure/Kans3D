@@ -12,7 +12,7 @@ namespace Kans::SceneFields
             typesByPath.emplace(field.Path, std::string("asset:") + AssetTypeName(field.Type));
         return typesByPath;
     }
-    inline const auto Types = WithAssets({
+    inline const auto                                            Types = WithAssets({
         {"ActiveComponent", "boolean"},
         {"AimConstraintComponent.Active", "boolean"},
         {"AimConstraintComponent.AimAxis", "number"},
@@ -768,6 +768,9 @@ namespace Kans::SceneFields
         {"SpringBoneComponent.TeleportRotation", "number"},
         {"SpringBoneComponent.WindScale", "number"},
         {"SpriteRendererComponent.Color", "colour"},
+        {"SpriteRendererComponent.DrawMode", "text"},
+        {"SpriteRendererComponent.Size", "vector"},
+        {"SpriteRendererComponent.Repeat", "boolean"},
         {"SpriteRendererComponent.FlipX", "boolean"},
         {"SpriteRendererComponent.FlipY", "boolean"},
         {"SpriteRendererComponent.SortingOrder", "integer"},
@@ -944,6 +947,7 @@ namespace Kans::SceneFields
         {"WindZoneComponent.Shape", {"Infinite", "Sphere", "Box"}},
         {"AimConstraintComponent.AimAxis", {"+X", "+Y", "+Z", "-X", "-Y", "-Z"}},
         {"AimConstraintComponent.UpAxis", {"+X", "+Y", "+Z", "-X", "-Y", "-Z"}},
+        {"SpriteRendererComponent.DrawMode", {"Simple", "Sliced", "Tiled"}},
         {"TransformComponent.Mobility", {"Movable", "Static"}},
         {"PrefabInstanceComponent.SceneryMobility", {"Movable", "Static"}},
         {"Environment.AmbientOcclusion.Method", {"ScreenSpace", "RayTraced"}},

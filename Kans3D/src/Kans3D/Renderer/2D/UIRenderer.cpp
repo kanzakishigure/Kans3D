@@ -1,4 +1,6 @@
 #include "kspch.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
+#include "SpriteLayout.h"
 #include "Kans3D/Renderer/2D/UIRenderer.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
@@ -224,6 +226,10 @@ void main() {
             {
                 // The lookup also renews streaming demand and schedules render textures.
                 reuse = &cached;
+                if (cached.AssetRevision != changes)
+                    for (auto id : cached.Pictures)
+                        if (!cached.Textures.count(id) || !cached.Textures.at(id))
+                            stale.insert(id);
                 for (const auto& [id, resource] : cached.Textures)
                     if (assets->GetTextureResource(id) != resource)
                         stale.insert(id);
@@ -250,6 +256,24 @@ void main() {
         g.Transform       = ui.Transform;
         g.Viewport        = viewport;
         g.PriorBlurs      = m_Stats.Blurs;
+        const auto registry      = assets ? assets->GetAssetManager().GetRegistry() : nullptr;
+        auto       resolveSprite = [&](AssetID& id) -> Ref<const SpriteAsset> {
+            if (!registry || !id.IsValid())
+                return {};
+            auto& manager = assets->GetAssetManager();
+            auto  record  = registry->Find(id, manager.GetTarget());
+            if (!record || record->Metadata.Type != AssetType::Sprite)
+                return {};
+            if (preview)
+                preview->Dependencies.insert(id);
+            // Keep the frame in its widget range, separate from the underlying GPU texture.
+            if (!preview)
+                g.Pictures.push_back(id);
+            auto frame = manager.Request<SpriteAsset>(id);
+            complete &= frame.State != AssetLoadState::Loading;
+            id = frame.IsReady() ? frame.Asset->Texture : AssetID {};
+            return frame.Asset;
+        };
         auto picture      = [&](AssetID id) {
             auto image = assets->GetTexture(id);
             if (!preview)
@@ -476,7 +500,8 @@ void main() {
                     if (stale.empty() || std::none_of(begin, end, [&](AssetID id) { return stale.count(id); }))
                     {
                         for (auto at = begin; at != end; ++at)
-                            g.Textures.try_emplace(*at, reuse->Textures.at(*at));
+                            if (auto image = reuse->Textures.find(*at); image != reuse->Textures.end())
+                                g.Textures.try_emplace(*at, image->second);
                         g.Pictures.insert(g.Pictures.end(), begin, end);
                         g.Ranges.emplace(w.GeometryToken,
                                          WidgetRange {first, range.Count, pictures, range.TextureCount});
@@ -573,20 +598,24 @@ void main() {
             {
                 // Resolve both through the normal cache so switching device needs no upload.
                 Ref<Texture2D> pad;
-                if (assets && w.GamepadTexture.IsValid())
+                auto           padID     = w.GamepadTexture;
+                auto           padSprite = resolveSprite(padID);
+                auto           sprite    = resolveSprite(id);
+                if (assets && padID.IsValid())
                 {
                     if (preview)
-                        preview->Dependencies.insert(w.GamepadTexture);
-                    pad = picture(w.GamepadTexture);
+                        preview->Dependencies.insert(padID);
+                    pad = picture(padID);
                     if (!pad && ui.Instance->GamepadPrompts())
-                        complete &= assets->GetAssetManager().Request<TextureAsset>(w.GamepadTexture).State !=
-                                    AssetLoadState::Loading;
+                        complete &=
+                            assets->GetAssetManager().Request<TextureAsset>(padID).State != AssetLoadState::Loading;
                 }
                 auto image = assets && id.IsValid() ? picture(id) : Ref<Texture2D>();
                 if (pad && ui.Instance->GamepadPrompts())
                 {
                     image = pad;
-                    id    = w.GamepadTexture;
+                    id     = padID;
+                    sprite = padSprite;
                 }
                 const bool trackTexture = preview && id.IsValid();
                 const bool ready =
@@ -603,7 +632,9 @@ void main() {
                 if (image)
                     sampler = m_Samplers.Get(*m_Renderer.GetDevice(), image->GetSampling());
                 glm::vec2  texSize = image ? glm::vec2(image->GetWidth(), image->GetHeight()) : glm::vec2(1);
-                auto       uv      = UIVec4(p["UVRect"], {0, 0, 1, 1});
+                auto       uv      = sprite ? sprite->UV() : UIVec4(p["UVRect"], {0, 0, 1, 1});
+                if (sprite)
+                    texSize = glm::vec2(sprite->Picture);
                 auto       color   = w.Pose && w.Pose->Color ? *w.Pose->Color :
                                      panel && draw && !p["BackgroundColor"] && w.Styled && !w.VisualMaterial.IsValid() ?
                                                                glm::vec4(1) :
@@ -613,6 +644,8 @@ void main() {
                     (w.List || w.Data.Type == UIWidgetType::Dropdown || w.Data.Type == UIWidgetType::Tabs))
                     color = glm::vec4(.1f, .12f, .16f, 1) * w.Tint;
                 auto       mode    = UIProperty<std::string>(w.Data, "DrawMode", "Simple");
+                if (sprite && !p["DrawMode"] && sprite->Region.Border != glm::vec4(0))
+                    mode = "Sliced";
                 std::swap(uv.y, uv.w); // Image UVRect is min/max in the engine bottom-left texture convention.
                 glm::vec2 origin(0), endPoint = w.Size,
                                      source = texSize * glm::abs(glm::vec2(uv.z - uv.x, uv.w - uv.y));
@@ -648,9 +681,38 @@ void main() {
                         endPoint[axis] = origin[axis] + fraction * (endPoint[axis] - origin[axis]);
                 }
                 setShape(shape, origin, endPoint - origin);
-                if (mode == "Sliced")
+                if (mode == "Sliced" && UIProperty<bool>(w.Data, "RepeatEdges", false))
                 {
-                    auto  b  = glm::max(UIVec4(p["Borders"]), glm::vec4(0));
+                    auto border = sprite ? sprite->Region.Border : UIVec4(p["Borders"]);
+                    if (sprite)
+                        std::swap(border.y, border.w);
+                    const auto  size   = endPoint - origin;
+                    const float pixels = ui.Instance->PixelScale();
+                    SliceSprite({size, source * pixels, border * pixels, true},
+                                uv,
+                                false,
+                                false,
+                                [&](glm::vec4 bounds, glm::vec4 region, glm::vec2 repeat) {
+                                    auto box = glm::vec4(origin, origin) + (bounds + .5f) * glm::vec4(size, size);
+                                    quad(w,
+                                         box,
+                                         {0, 0, repeat.x, repeat.y},
+                                         color,
+                                         texture,
+                                         sampler,
+                                         region,
+                                         {0, 0, 0, 1},
+                                         {},
+                                         {},
+                                         {},
+                                         {bounds.x == -.5f, bounds.y == -.5f, bounds.z == .5f, bounds.w == .5f});
+                                });
+                }
+                else if (mode == "Sliced")
+                {
+                    auto b = glm::max(sprite ? sprite->Region.Border : UIVec4(p["Borders"]), glm::vec4(0));
+                    if (sprite)
+                        std::swap(b.y, b.w);
                     float sx = b.x + b.z > source.x ? source.x / std::max(.001f, b.x + b.z) : 1,
                           sy = b.y + b.w > source.y ? source.y / std::max(.001f, b.y + b.w) : 1;
                     b *= glm::vec4(sx, sy, sx, sy);
@@ -659,6 +721,10 @@ void main() {
                           fy     = std::min(1.f, (endPoint.y - origin.y) / std::max(.001f, border.y + border.w));
                     float x[]    = {origin.x, origin.x + border.x * fx, endPoint.x - border.z * fx, endPoint.x},
                           y[]    = {origin.y, origin.y + border.y * fy, endPoint.y - border.w * fy, endPoint.y};
+                    if (border.x + border.z >= endPoint.x - origin.x)
+                        x[2] = x[1];
+                    if (border.y + border.w >= endPoint.y - origin.y)
+                        y[2] = y[1];
                     float u[]    = {uv.x,
                                     uv.x + (uv.z - uv.x) * b.x / std::max(.001f, source.x),
                                     uv.z - (uv.z - uv.x) * b.z / std::max(.001f, source.x),
@@ -761,6 +827,7 @@ void main() {
                         AssetID          id;
                         if (icons && icons[icon.Name])
                             id = AssetID::FromString(icons[icon.Name].Scalar());
+                        auto iconSprite = resolveSprite(id);
                         auto image = assets && id.IsValid() ? picture(id) : Ref<Texture2D>();
                         if (id.IsValid() && assets)
                         {
@@ -773,13 +840,36 @@ void main() {
                                     preview->StreamedTextures[id] = assets->GetStreamedTextureResource(id);
                             }
                         }
-                        quad(w,
-                             icon.Box,
-                             {0, 1, 1, 0},
-                             image ? glm::vec4(1) : glm::vec4(1, 0, 1, 1),
-                             image ? image->GetResource() : m_White,
-                             image ? m_Samplers.Get(*m_Renderer.GetDevice(), image->GetSampling()) : m_WhiteSampler,
-                             {0, 1, 1, 0});
+                        auto iconUV = iconSprite ? iconSprite->UV() : glm::vec4(0, 0, 1, 1);
+                        std::swap(iconUV.y, iconUV.w);
+                        auto drawIcon = [&](glm::vec4 box, glm::vec4 region) {
+                            quad(w,
+                                 box,
+                                 region,
+                                 image ? glm::vec4(1) : glm::vec4(1, 0, 1, 1),
+                                 image ? image->GetResource() : m_White,
+                                 image ? m_Samplers.Get(*m_Renderer.GetDevice(), image->GetSampling()) : m_WhiteSampler,
+                                 iconUV);
+                        };
+                        if (iconSprite && iconSprite->Region.Border != glm::vec4(0))
+                        {
+                            const auto& r      = iconSprite->Region;
+                            const auto  size   = glm::vec2(icon.Box.z, icon.Box.w) - glm::vec2(icon.Box);
+                            auto        border = r.Border;
+                            std::swap(border.y, border.w);
+                            const float pixels = ui.Instance->PixelScale();
+                            SliceSprite({size, glm::vec2(r.Rect.z, r.Rect.w) * pixels, border * pixels, false},
+                                        iconUV,
+                                        false,
+                                        false,
+                                        [&](glm::vec4 b, glm::vec4 region, glm::vec2) {
+                                            drawIcon(glm::vec4(glm::vec2(icon.Box), glm::vec2(icon.Box)) +
+                                                         (b + .5f) * glm::vec4(size, size),
+                                                     region);
+                                        });
+                        }
+                        else
+                            drawIcon(icon.Box, iconUV);
                     }
                     if (index == w.Text.Glyphs.size())
                         break;

@@ -62,6 +62,8 @@ namespace Kans
                     result.Sprites.Cut = SpriteCut::Count;
                 else if (value == "automatic")
                     result.Sprites.Cut = SpriteCut::Automatic;
+                else if (value == "manual")
+                    result.Sprites.Cut = SpriteCut::Manual;
                 else
                     return AssetError {AssetErrorCode::InvalidArgument, "Invalid sprite cut: " + value};
             }

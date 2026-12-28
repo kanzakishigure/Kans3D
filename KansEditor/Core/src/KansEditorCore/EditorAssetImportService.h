@@ -126,7 +126,9 @@ namespace Kans
         [[nodiscard]] std::variant<SourceAssetDeletionPlan, AssetError> PlanSourceAssetDeletion(SourceAssetID source);
         [[nodiscard]] std::variant<std::monostate, AssetError>          DeleteSourceAsset(SourceAssetID source);
         [[nodiscard]] std::variant<std::monostate, AssetError>
-        SetSourceImportConfiguration(SourceAssetID source, const SourceImportConfiguration& configuration);
+                                                               SetSourceImportConfiguration(SourceAssetID                    source,
+                                                                                            const SourceImportConfiguration& configuration,
+                                                                                            const std::string*               records = nullptr);
         bool CanRestorePicture(SourceAssetID source, bool redo) const;
         [[nodiscard]] std::variant<std::monostate, AssetError> RestorePicture(SourceAssetID source, bool redo);
         // Owner thread, idle only; uses EditorAssetTarget. Mutations persist without
@@ -207,7 +209,9 @@ namespace Kans
             std::vector<PictureEdit> Undo, Redo;
         };
         std::map<SourceAssetID, PictureHistory> m_PictureHistory;
-        void RememberPictureEdit(SourceAssetMetadata& previous, const SourceImportConfiguration& configuration);
+        void                                                         RememberPictureEdit(SourceAssetMetadata&             previous,
+                                                                                         const SourceImportConfiguration& configuration,
+                                                                                         const std::string*               records = nullptr);
         std::map<SourceAssetID, std::string>                         m_ToolFailures;
         std::vector<SourceAssetMetadata>                             m_JobSources;
         ProjectConfig                                                m_Config;

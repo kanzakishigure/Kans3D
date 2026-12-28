@@ -66,6 +66,7 @@
 #include "UI/EditorMenus.h"
 #include "UI/MajorTabs.h"
 #include "UI/EditorIcons.h"
+#include "Panels/SpriteEditorLayout.h"
 #include "UI/PanelManager.h"
 #include "UI/PlayWindow.h"
 #include "KansEditorCore/ViewportInput.h"
@@ -557,6 +558,7 @@ namespace Kans
         // The selected particle entity's system document while "Edit asset in viewport" is on and
         // its system editor is open; null otherwise.
         VfxSystemEditing::SystemDocument* ViewportVfxDocument();
+        void                              OpenSprite(const std::filesystem::path& file);
         void OpenImporter(const std::filesystem::path& file);
         void OpenMaterial(const std::filesystem::path& file);
         // A UI asset in the UI Designer (a major tab or its window; focused when it is open); false when it cannot be
@@ -726,6 +728,7 @@ namespace Kans
             void Revert() override { Load(); }
             AutosaveSource CaptureAutosave() override;
         };
+        AssetEditorWindow m_SpriteEditor {SpriteEditorConfig()};
         AssetEditorWindow m_Prefabs {{"Prefab", "Prefab", ICON_FA_CUBES, {}}};
         PrefabDocument* CurrentPrefab() const;
         void SyncSceneTab();

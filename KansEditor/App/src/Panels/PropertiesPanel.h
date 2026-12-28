@@ -170,6 +170,7 @@ namespace Kans
         }
         bool AssetCombo(const char* label, AssetType type, AssetID& id,
                         const std::function<bool(const std::filesystem::path&)>& accept = {});
+        std::function<void(const std::filesystem::path&)> OpenSprite;
         std::function<void(AssetID&)> EditVolumeProfile;
         void VolumeProfileEditor(AssetID& id) override { if (EditVolumeProfile) EditVolumeProfile(id); }
         void OpenVfxSystem(AssetID system) override

@@ -25,6 +25,7 @@
 #include "RetargetImporter.h"
 #include "ShaderImporter.h"
 #include "TextureImporter.h"
+#include "SpriteAtlas.h"
 #include "VideoImporter.h"
 #include "VolumeProfileImporter.h"
 
@@ -146,6 +147,7 @@ namespace Kans
             importers[] = {
                 {"ModelImporter",
                  {{".obj", ".fbx", ".gltf", ".glb", ".dae", ".3ds"}, std::make_shared<ModelImporter>()}},
+                {"SpriteAtlasImporter", {{".katlas"}, std::make_shared<SpriteAtlasImporter>()}},
                 {"TextureImporter",
                  {{".png", ".jpg", ".jpeg", ".bmp", ".tga", ".dds", ".hdr", ".cube", ".ktex"},
                   std::make_shared<TextureImporter>()}},

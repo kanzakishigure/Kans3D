@@ -110,6 +110,19 @@ namespace Kans
 
         const glm::vec4 NewPanelFill {.1f, .1f, .12f, .85f};
 
+        void SetPicture(UIWidget& widget, const std::string& value)
+        {
+            auto& props = widget.Properties;
+            // The default panel colour would hide its first picture.
+            if (widget.Type == UIWidgetType::Panel && !value.empty() && !props["Texture"].IsDefined())
+                if (const auto tint = UIVec4(props["BackgroundColor"]); tint == NewPanelFill || tint.a == 0)
+                    props["BackgroundColor"] = UIEncode(glm::vec4(1));
+            if (value.empty())
+                props.remove("Texture");
+            else
+                props["Texture"] = value;
+        }
+
         // The colour of a new widget.
         glm::vec4 DefaultFill(UIWidgetType type)
         {
@@ -2199,6 +2212,22 @@ namespace Kans
         const bool      hovered = ImGui::IsItemHovered();
         const glm::vec2 mouse {(io.MousePos.x - origin.x) / zoom, (io.MousePos.y - origin.y) / zoom};
         m_Hovered            = hovered && m_Drag == Drag::None ? Pick(mouse) : 0;
+        if (ImGui::BeginDragDropTarget())
+        {
+            if (auto* widget = Find(Pick(mouse)); widget && widget->Type != UIWidgetType::Text &&
+                                                  widget->Type != UIWidgetType::UIInstance &&
+                                                  widget->Type != UIWidgetType::BackgroundBlur)
+            {
+                if (const auto* payload = ImGui::AcceptDragDropPayload("sprite_asset"))
+                {
+                    Select(widget->ID);
+                    SetPicture(*widget,
+                               std::string(static_cast<const char*>(payload->Data), size_t(payload->DataSize)));
+                    Changed();
+                }
+            }
+            ImGui::EndDragDropTarget();
+        }
         const auto* selected = RuntimeOf(m_Selected);
         const float handle   = EditorTheme::Px(4.0f);
         ImVec2      corner {};
@@ -2436,9 +2465,19 @@ namespace Kans
             if (Picker::None("(none)", value.empty()))
                 value.clear(), changed = true;
             for (const auto& choice : m_Choices)
-                if (choice.Type == type && Picker::Matches(choice.Name) && AssetChoiceRow(choice, choice.ID == id))
+                if ((choice.Type == type || (type == AssetType::Texture && choice.Type == AssetType::Sprite)) &&
+                    Picker::Matches(choice.Name) && AssetChoiceRow(choice, choice.ID == id))
                     value = choice.ID.ToString(), changed = true;
             ImGui::EndCombo();
+        }
+        if (type == AssetType::Texture && ImGui::BeginDragDropTarget())
+        {
+            if (auto* payload = ImGui::AcceptDragDropPayload("sprite_asset"))
+            {
+                value.assign(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
+                changed = true;
+            }
+            ImGui::EndDragDropTarget();
         }
         if (SelectionCount() == 1 && type == AssetType::UIStyle && std::string_view(label) == "Style" &&
             ImGui::BeginPopupContextItem("##styleMenu"))
@@ -2681,11 +2720,13 @@ namespace Kans
             if (PropertyGrid::Int(label ? label : name, value, lower, upper, &fallback))
                 props[name] = value, changed = true;
         };
-        const auto flag = [&](const char* name, bool fallback) {
-            if (styledRow(name, name, nullptr, YAML::Node(fallback)))
+        const auto flag = [&](const char* name, bool fallback, const char* label = nullptr) {
+            if (!label)
+                label = name;
+            if (styledRow(name, label, nullptr, YAML::Node(fallback)))
                 return;
             bool value = UIProperty<bool>(w, name, fallback);
-            if (PropertyGrid::Checkbox(name, value, &fallback))
+            if (PropertyGrid::Checkbox(label, value, &fallback))
                 props[name] = value, changed = true;
         };
         const auto text =
@@ -2785,12 +2826,9 @@ namespace Kans
                         }
                     }
                 }
-                // The colour of a panel tints its picture: the dark one of a new panel would hide it.
-                if (w.Type == UIWidgetType::Panel && std::string(name) == "Texture" && !value.empty() &&
-                    !props["Texture"].IsDefined())
-                    if (const auto tint = UIVec4(props["BackgroundColor"]); tint == NewPanelFill || tint.a == 0)
-                        props["BackgroundColor"] = UIEncode(glm::vec4(1));
-                if (value.empty())
+                if (std::string_view(name) == "Texture")
+                    SetPicture(w, value);
+                else if (value.empty())
                     props.remove(name);
                 else
                     props[name] = value;
@@ -2852,9 +2890,9 @@ namespace Kans
                 }
                 if (m_PreviewAssets)
                 {
-                    auto picture = m_PreviewAssets->GetAssetManager().Request<TextureAsset>(cursorID);
-                    if (picture.State == AssetLoadState::Failed ||
-                        (picture.IsReady() && !ValidCursor(picture.Asset->GetData(), hotspot)))
+                    UICursors cursors;
+                    auto      picture = cursors.Picture(m_PreviewAssets->GetAssetManager(), cursorID);
+                    if (picture && (!*picture || !ValidCursor((*picture)->GetData(), hotspot)))
                     {
                         ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Warning);
                         ImGui::TextWrapped(ICON_FA_TRIANGLE_EXCLAMATION
@@ -2878,6 +2916,8 @@ namespace Kans
             if (!pictured && !style && !projectStyle)
                 return;
             choice("DrawMode", {"Simple", "Sliced", "Tiled"});
+            if (style || projectStyle || is("DrawMode", "Sliced", "Simple"))
+                flag("RepeatEdges", false, "Repeat edges");
             if (style || projectStyle || is("DrawMode", "Sliced", "Simple"))
                 numbers("Borders", 4, glm::vec4(0), 0.5f, 0, 16384, "%.0f",
                         "Left, top, right and bottom edge in pixels of the picture; they keep their size");

@@ -107,6 +107,7 @@ namespace Kans
         m_MajorTabs.UseScenePanels(m_Prefabs);
         BindAssetEditor(m_MaterialEditor.Window(), browser, console);
         BindAssetEditor(m_UIDesigner.Window(), browser, console);
+        BindAssetEditor(m_SpriteEditor, browser, console);
         BindAssetEditor(m_UIDesigner.Styles(), browser, console);
         BindAssetEditor(m_UIDesigner.Tables(), browser, console);
         BindAssetEditor(m_VfxModules.Window(), browser, console);
@@ -283,7 +284,20 @@ namespace Kans
         return false;
     }
 
-    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window(), &m_UIDesigner.Styles(), &m_UIDesigner.Tables(), &m_VfxModules.Window(), &m_VfxSystems.Window(), &m_Ragdolls.Window(), &m_AudioEvents.Window(), &m_Controllers.Window(), &m_Prefabs}; }
+    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors()
+    {
+        return {&m_MaterialEditor.Window(),
+                &m_UIDesigner.Window(),
+                &m_SpriteEditor,
+                &m_UIDesigner.Styles(),
+                &m_UIDesigner.Tables(),
+                &m_VfxModules.Window(),
+                &m_VfxSystems.Window(),
+                &m_Ragdolls.Window(),
+                &m_AudioEvents.Window(),
+                &m_Controllers.Window(),
+                &m_Prefabs};
+    }
 
     void EditorLayer::BindAssetEditor(AssetEditorWindow& editor, const PanelSpec& browser, const PanelSpec& console)
     {

@@ -297,6 +297,16 @@ namespace Kans
         return matches();
     }
 
+    void AssetBuildInputs::AddAtlasPicture(const SourceAssetMetadata& picture, const fs::path& path, AssetID primary)
+    {
+        ProductsBySource.emplace(path.lexically_normal(), primary);
+        const auto id                          = primary.GetSourceID().ToString();
+        Source.Import.Settings["frames." + id] = picture.SpriteRecords;
+        auto units                             = picture.Import.Settings.find("sprite_pixels_per_unit");
+        if (units != picture.Import.Settings.end())
+            Source.Import.Settings["units." + id] = units->second;
+    }
+
     static std::string SpriteDigest(const std::string& records)
     {
         const auto* data = reinterpret_cast<const std::byte*>(records.data());
@@ -322,7 +332,15 @@ namespace Kans
         if (!environment.empty())
             key.Toolchain += ";engine=" + environment;
         key.Target          = options.Target;
-        key.Settings        = inputs.Source.Import.Settings;
+        if (inputs.Importer.Name == "SpriteAtlasImporter")
+        {
+            std::string members;
+            for (const auto& [name, value] : inputs.Source.Import.Settings)
+                members += std::to_string(name.size()) + ":" + name + std::to_string(value.size()) + ":" + value;
+            key.Settings["$atlas"] = SpriteDigest(members);
+        }
+        else
+            key.Settings = inputs.Source.Import.Settings;
         if (!inputs.Source.SpriteRecords.empty())
             key.Settings["$sprites"] = SpriteDigest(inputs.Source.SpriteRecords);
         key.LocalIDs        = inputs.PreviousLocalIDs;

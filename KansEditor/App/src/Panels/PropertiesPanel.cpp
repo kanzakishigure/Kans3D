@@ -823,6 +823,13 @@ namespace Kans
         std::string preview = id.IsValid() ? "(missing) " + id.ToString() : "(none)";
         if (type == AssetType::Sprite)
         {
+            if (id.IsValid() && OpenSprite)
+            {
+                if (ImGui::SmallButton("Edit"))
+                    OpenSprite(SourceOf(id));
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(-FLT_MIN);
+            }
             if (auto missing = MissingSprites.find(id); missing != MissingSprites.end())
                 preview = "(missing) " + missing->second;
             if (id.IsValid() && m_Thumbnail)

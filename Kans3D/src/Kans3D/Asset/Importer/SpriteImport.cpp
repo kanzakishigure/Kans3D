@@ -10,6 +10,27 @@
 namespace Kans
 {
     using Box = glm::uvec4;
+    bool SpritePixelVisible(const TextureData& picture, size_t i)
+    {
+        const auto&    pixels = picture.Mips.front().Pixels;
+        const uint32_t width = picture.Width, height = picture.Height;
+        if (picture.AlphaMode == TextureAlphaMode::Opaque)
+            return true;
+        if (picture.Origin == TextureOrigin::BottomLeft)
+            i = (height - 1 - i / width) * width + i % width;
+        if (picture.Format == TexturePixelFormat::RGBA8)
+            return pixels[i * 4 + 3] != std::byte {};
+        if (picture.Format == TexturePixelFormat::RGBA32Float)
+        {
+            float alpha;
+            std::memcpy(&alpha, pixels.data() + i * 16 + 12, 4);
+            return alpha > 0;
+        }
+        if (picture.Format == TexturePixelFormat::RGBA16Float)
+            return pixels[i * 8 + 6] != std::byte {} || (pixels[i * 8 + 7] & std::byte {127}) != std::byte {};
+        return true;
+    }
+
     std::vector<Box> CutSprites(const TextureData& picture, const SpriteSettings& settings)
     {
         const uint32_t width = picture.Width, height = picture.Height;
@@ -18,24 +39,9 @@ namespace Kans
         if (settings.Mode == SpriteMode::One)
             return {{0, 0, width, height}};
         std::vector<Box> boxes;
-        const auto&      pixels  = picture.Mips.front().Pixels;
-        auto             visible = [&](size_t i) {
-            if (picture.AlphaMode == TextureAlphaMode::Opaque)
-                return true;
-            if (picture.Origin == TextureOrigin::BottomLeft)
-                i = (height - 1 - i / width) * width + i % width;
-            if (picture.Format == TexturePixelFormat::RGBA8)
-                return pixels[i * 4 + 3] != std::byte {};
-            if (picture.Format == TexturePixelFormat::RGBA32Float)
-            {
-                float alpha;
-                std::memcpy(&alpha, pixels.data() + i * 16 + 12, 4);
-                return alpha > 0;
-            }
-            if (picture.Format == TexturePixelFormat::RGBA16Float)
-                return pixels[i * 8 + 6] != std::byte {} || (pixels[i * 8 + 7] & std::byte {127}) != std::byte {};
-            return true;
-        };
+        if (settings.Cut == SpriteCut::Manual)
+            return {};
+        auto visible = [&](size_t i) { return SpritePixelVisible(picture, i); };
         if (settings.Cut == SpriteCut::Automatic)
         {
             std::vector<bool>   visited(size_t(width) * height);
@@ -148,35 +154,19 @@ namespace Kans
         }
         std::string SpriteKey(uint64_t id) { return "sprite:" + std::to_string(id); }
     } // namespace
-    std::variant<std::monostate, AssetError> ImportSprites(const ImportContext&  context,
-                                                           const TextureData&    picture,
-                                                           const SpriteSettings& settings,
-                                                           ImportResult&         result)
+    std::optional<AssetError>
+    MatchSpriteFrames(std::vector<SpriteRegion>& records, const std::vector<Box>& boxes, LocalIDMap& ids)
     {
-        if (settings.Mode != SpriteMode::None && picture.Kind != TextureKind::Texture2D)
-            return AssetError {AssetErrorCode::InvalidArgument, "Choose a 2D picture for sprites"};
-        if (settings.Mode == SpriteMode::Several && IsBlockCompressed(picture.Format))
-        {
-            auto decoded = DecodeTextureBlocks(picture, 1);
-            if (auto* error = std::get_if<AssetError>(&decoded))
-                return *error;
-            return ImportSprites(context, std::get<TextureData>(decoded), settings, result);
-        }
-        auto parsed = ReadSpriteRecords(context.SpriteRecords);
-        if (auto* error = std::get_if<AssetError>(&parsed))
-            return *error;
-        auto&                                     records = std::get<std::vector<SpriteRegion>>(parsed);
-        auto                                      boxes   = CutSprites(picture, settings);
         std::map<std::array<uint32_t, 4>, size_t> places;
         std::set<std::string>                     names;
         uint64_t                                  last = 0;
-        for (auto& entry : result.LocalIDs)
+        for (auto& entry : ids)
             last = std::max(last, entry.second);
         for (size_t i = 0; i < records.size(); ++i)
         {
             auto& r  = records[i];
-            auto  it = result.LocalIDs.find(SpriteKey(r.Local));
-            if (it == result.LocalIDs.end() || it->second != r.Local)
+            auto  it = ids.find(SpriteKey(r.Local));
+            if (it == ids.end() || it->second != r.Local)
                 return AssetError {AssetErrorCode::InvalidData, "Unknown sprite identity: " + r.Name};
             names.insert(r.Name);
             if (!r.Removed)
@@ -251,9 +241,63 @@ namespace Kans
                 {
                     r.Name = "sprite_" + std::to_string(number++);
                 } while (!names.insert(r.Name).second);
-                result.LocalIDs.emplace(SpriteKey(last), last);
+                ids.emplace(SpriteKey(last), last);
             }
         }
+        return {};
+    }
+    std::variant<std::monostate, AssetError> ImportSprites(const ImportContext&  context,
+                                                           const TextureData&    picture,
+                                                           const SpriteSettings& settings,
+                                                           ImportResult&         result)
+    {
+        if (settings.Mode != SpriteMode::None && picture.Kind != TextureKind::Texture2D)
+            return AssetError {AssetErrorCode::InvalidArgument, "Choose a 2D picture for sprites"};
+        if (settings.Mode == SpriteMode::Several && IsBlockCompressed(picture.Format))
+        {
+            auto decoded = DecodeTextureBlocks(picture, 1);
+            if (auto* error = std::get_if<AssetError>(&decoded))
+                return *error;
+            return ImportSprites(context, std::get<TextureData>(decoded), settings, result);
+        }
+        auto parsed = ReadSpriteRecords(context.SpriteRecords);
+        if (auto* error = std::get_if<AssetError>(&parsed))
+            return *error;
+        auto&      records = std::get<std::vector<SpriteRegion>>(parsed);
+        const bool manual  = settings.Mode == SpriteMode::Several && settings.Cut == SpriteCut::Manual;
+        if (manual)
+        {
+            std::map<uint64_t, size_t> indices;
+            std::set<uint64_t>         allocated;
+            for (const auto& entry : result.LocalIDs)
+                allocated.insert(entry.second);
+            for (auto& row : records)
+            {
+                indices.emplace(row.Local, size_t(&row - records.data()));
+            }
+            for (const auto& [key, value] : context.Settings)
+            {
+                if (key.rfind("sprite_edit.", 0) || value.empty())
+                    continue;
+                auto  parsedEdit = ReadSpriteRecords(value);
+                auto* edits      = std::get_if<std::vector<SpriteRegion>>(&parsedEdit);
+                if (!edits || edits->size() != 1 || key != "sprite_edit." + std::to_string(edits->front().Local))
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid frame: " + key};
+                auto& edit  = edits->front();
+                auto  found = indices.find(edit.Local);
+                if (found != indices.end())
+                    records[found->second] = edit;
+                else
+                {
+                    if (!allocated.insert(edit.Local).second)
+                        return AssetError {AssetErrorCode::DuplicateID, "Frame ID already in use: " + edit.Name};
+                    result.LocalIDs.emplace(SpriteKey(edit.Local), edit.Local);
+                    records.push_back(edit);
+                }
+            }
+        }
+        else if (auto error = MatchSpriteFrames(records, CutSprites(picture, settings), result.LocalIDs))
+            return *error;
         std::set<std::string> active;
         for (auto& region : records)
         {
@@ -261,7 +305,7 @@ namespace Kans
                 continue;
             region.Cut = {};
             auto found = context.Settings.find("sprite_edit." + std::to_string(region.Local));
-            if (found != context.Settings.end() && !found->second.empty())
+            if (!manual && found != context.Settings.end() && !found->second.empty())
             {
                 auto  edits = ReadSpriteRecords(found->second);
                 auto* rows  = std::get_if<std::vector<SpriteRegion>>(&edits);
@@ -314,22 +358,39 @@ namespace Kans
         in.imbue(std::locale::classic());
         auto        asset = CreateRef<SpriteAsset>();
         std::string tag;
-        uint64_t    texture;
-        auto&       size = asset->Picture;
-        if (!(in >> tag >> texture >> size.x >> size.y >> asset->PixelsPerUnit) || tag != "KSPR1" || !texture ||
-            asset->PixelsPerUnit <= 0)
+        auto&       size    = asset->Picture;
+        auto        logical = context.ID;
+        in >> tag;
+        if (tag == "KSPR2")
+        {
+            std::string page, original;
+            in >> page >> original;
+            asset->Texture = AssetID::FromString(page);
+            logical        = AssetID::FromString(original);
+            if (!logical.IsValid() ||
+                (logical != context.ID && context.ID.GetSourceID() != asset->Texture.GetSourceID()))
+                return bad;
+        }
+        else if (tag == "KSPR1")
+        {
+            uint64_t texture = 0;
+            in >> texture;
+            asset->Texture = AssetID(context.ID.GetSourceID(), texture);
+        }
+        else
+            return bad;
+        if (!(in >> size.x >> size.y >> asset->PixelsPerUnit) || !asset->Texture.IsValid() || asset->PixelsPerUnit <= 0)
             return bad;
         auto  parsed  = ReadSpriteRecords(std::string(std::istreambuf_iterator<char>(in), {}));
         auto* records = std::get_if<std::vector<SpriteRegion>>(&parsed);
         if (!records || records->size() != 1)
             return bad;
         auto& r = records->front();
-        if (r.Removed || r.Local != context.ID.GetLocalID() || uint64_t(r.Rect.x) + r.Rect.z > size.x ||
+        if (r.Removed || r.Local != logical.GetLocalID() || uint64_t(r.Rect.x) + r.Rect.z > size.x ||
             uint64_t(r.Rect.y) + r.Rect.w > size.y)
             return bad;
         asset->Region  = std::move(r);
         asset->assetID = context.ID;
-        asset->Texture = AssetID(context.ID.GetSourceID(), texture);
         return asset;
     }
 } // namespace Kans

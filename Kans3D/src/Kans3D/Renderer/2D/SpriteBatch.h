@@ -87,6 +87,7 @@ namespace Kans
                             const glm::vec4&      tintcolor    = glm::vec4(1.0f),
                             float                 tilingFactor = 1.0f);
 
+        void DrawSprite(const ViewSprite& sprite);
         void DrawSprite(const glm::mat4&,
                         const Ref<Texture2D>&,
                         const glm::vec4&,
@@ -106,7 +107,9 @@ namespace Kans
                     const Ref<Texture2D>& texture,
                     const glm::vec4&      color,
                     const glm::vec2*      uv,
-                    float                 tiling);
+                    float                 tiling,
+                    glm::vec4             bounds = {-.5f, -.5f, .5f, .5f},
+                    glm::vec4             tile   = {});
         struct Impl;
         std::unique_ptr<Impl> m_Data;
     };

@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/UI/UICursor.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Renderer/RenderView.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -145,13 +146,10 @@ namespace Kans
         auto assets = GetRenderWorld().GetAssetManager();
         for (const auto& surface : surfaces)
             surface.Instance->SetTableAssets(assets);
-        m_UI.CursorPicture = [assets](AssetID id) -> std::optional<Ref<const TextureAsset>> {
-            if (!assets)
+        m_UI.CursorPicture = [this, assets](AssetID id) -> std::optional<Ref<const TextureAsset>> {
+            if (!assets || !m_UI.Cursors)
                 return {};
-            auto result = assets->Request<TextureAsset>(id);
-            if (result.State == AssetLoadState::Loading)
-                return {};
-            return result.Asset;
+            return m_UI.Cursors->Picture(*assets, id);
         };
         m_UI.SetFonts(nullptr, [assets](AssetID id) -> Ref<const FontAsset> {
             if (!assets)

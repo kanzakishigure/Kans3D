@@ -20,7 +20,18 @@ void EditSettings(Entity e, Edit edit)
 template<class Native, class T>
 bool Setting(Entity e, T& member, void* data, bool write, bool reset = false)
 {
-    if constexpr (std::is_same_v<T, std::string>)
+    if constexpr (std::is_same_v<T, std::optional<AssetID>>)
+    {
+        auto value = member.value_or(AssetID {});
+        if (TransferRenderValue(value, data, write))
+            EditSettings<Native>(e, [&](auto&) {
+                if (value.IsValid())
+                    member = value;
+                else
+                    member.reset();
+            });
+    }
+    else if constexpr (std::is_same_v<T, std::string>)
     {
         auto& text = *static_cast<ScriptText*>(data);
         if (!write)

@@ -7,6 +7,7 @@
 #include <utility>
 #include "Kans3D/Asset/Importer/MaterialSource.h"
 #include "Kans3D/Asset/Storage/AssetProvider.h"
+#include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -17,6 +18,7 @@
 #include "Kans3D/Project/ScriptPaths.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Scene/AuthoredPrefab.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
 #include "Kans3D/UI/StringTable.h"
@@ -24,12 +26,6 @@
 #include "Components/ComponentEditors.h"
 #include "Components/ReflectionProbeBake.h"
 #include "EditorLayer.h"
-#include "Kans3D/Asset/Storage/ProductFiles.h"
-#include "Kans3D/Scene/AuthoredPrefab.h"
-#include "KansEditorCore/EntityNames.h"
-#include "KansEditorCore/SceneOperations.h"
-#include "KansEditorCore/TimelineEditing.h"
-#include "PrefabDocument.inl"
 #include "KansEditorCore/Animation/ActionMarkerEditing.h"
 #include "KansEditorCore/AssetChoiceNames.h"
 #include "KansEditorCore/Audio/AudioAttenuationEditing.h"
@@ -39,19 +35,37 @@
 #include "KansEditorCore/Components/MaterialAssignment.h"
 #include "KansEditorCore/Components/ParticleSystemEditing.h"
 #include "KansEditorCore/EntityCreation.h"
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
+#include "KansEditorCore/SceneOperations.h"
 #include "KansEditorCore/SurfaceShaderTemplate.h"
+#include "KansEditorCore/TimelineEditing.h"
 #include "KansEditorCore/UI/SourceBuild.h"
+#include "Panels/SpriteDocument.h"
+#include "Panels/SpriteAtlasDocument.h"
+#include "PrefabDocument.inl"
 #include "UI/AssetChoiceRow.h"
 #include "UI/EditorIcons.h"
 #include "UI/Picker.h"
 #include "UI/PropertyGrid.h"
+
 #include "AutosaveSources.inl"
 #include "AutosaveRecovery.inl"
 
 namespace Kans
 {
+    void EditorLayer::OpenSprite(const std::filesystem::path& file)
+    {
+        if (m_AssetImports && !file.empty() && !m_SpriteEditor.Focus(file))
+        {
+            if (file.extension() == ".katlas")
+                m_SpriteEditor.Open(std::make_unique<SpriteAtlasDocument>(*m_AssetImports, m_SceneAssetImports, file));
+            else
+                m_SpriteEditor.Open(std::make_unique<SpriteDocument>(*m_AssetImports, m_SceneAssetImports, file));
+        }
+    }
+
     template<typename Panel>
     void EditorLayer::OpenPanelDocument(Panel& panel, const std::string& id, const std::filesystem::path& file)
     {
@@ -204,6 +218,8 @@ namespace Kans
         ProjectOpenOptions pluginOptions;
         pluginOptions.Editor        = true;
         pluginOptions.EditorModules = CompiledEditorPluginModules();
+        if (!OffscreenSession::Current)
+            pluginOptions.ProcessEvents = [] { Application::Get().GetWindow().ProcessEvents(); };
         auto opened                 = Project::Open(config, pluginOptions);
         if (const auto* error = std::get_if<AssetError>(&opened))
         {
@@ -254,6 +270,14 @@ namespace Kans
         }
         m_AssetImports = std::get<Scope<EditorAssetImportService>>(std::move(controller));
         m_ProductImportPanel.Bind(m_AssetImports.get());
+        m_AssetImports->HasPictureDraft = [this, panel = m_AssetImports->HasPictureDraft](SourceAssetID id) {
+            if (panel && panel(id))
+                return true;
+            for (auto* tab : m_SpriteEditor.FileDocuments<AssetEditorDocument>())
+                if (auto* doc = dynamic_cast<SpriteDocument*>(tab); doc && doc->Source() == id && doc->IsDirty())
+                    return true;
+            return false;
+        };
         m_MaterialEditor.Bind(m_AssetImports.get());
         m_PropertiesPanel.SetImportService(m_AssetImports.get());
         m_TimelinePanel.Bind(m_AssetImports.get());
@@ -289,6 +313,8 @@ namespace Kans
         ComponentEditors::SetMotionPresetDirectories(SecondaryMotionEditing::BuiltInPresetDirectory(),
                                                      SecondaryMotionEditing::ProjectPresetDirectory(config.RootDirectory));
         BindScriptActions();
+        m_ContentBrowserPanel.OpenSprite =
+            m_PropertiesPanel.OpenSprite = [this](const auto& file) { OpenSprite(file); };
         m_ContentBrowserPanel.SetOpenFileCallback([this](const std::filesystem::path& path) {
             if (path.extension() == ".cs") return OpenScript(path);
             if (path.extension() == ".kans")
@@ -352,6 +378,8 @@ namespace Kans
             }
             else if (path.extension() == ".kui")
                 OpenUIAsset(path);
+            else if (path.extension() == ".katlas" || m_ContentBrowserPanel.HasSprites(path))
+                OpenSprite(path);
             else
                 OpenImporter(path);
         });
@@ -520,6 +548,9 @@ namespace Kans
         for (const auto& choice : choices)
             if (!choice.Imported)
                 pickers.Missing.emplace(choice.ID, choice.SourcePath);
+        for (auto* tab : m_SpriteEditor.FileDocuments<AssetEditorDocument>())
+            if (auto* doc = dynamic_cast<SpriteDocument*>(tab))
+                doc->Refresh();
         m_ContentBrowserPanel.SetProductNames(choices);
         m_MaterialEditor.SetAssetChoices(choices);
         m_RenderTexturePanel.SetAssetChoices(choices);
@@ -752,6 +783,9 @@ namespace Kans
             [writeSource](Folder folder, Stem stem) {
                 return writeSource(folder, stem, ".matparams", SerializeMaterialParameterCollection({stem, {}}));
             });
+        add(ICON_FA_IMAGE, "Sprite Atlas", "NewAtlas", ".katlas", [writeSource](Folder folder, Stem stem) {
+            return writeSource(folder, stem, ".katlas", WriteSpriteAtlas({}));
+        });
         add(ICON_FA_LIST, "String Table", "NewStringTable", ".kstrings", [writeSource](Folder folder, Stem stem) {
             return writeSource(folder, stem, ".kstrings", SerializeStringTable({"en", {"en"}, {}}));
         });
@@ -1644,9 +1678,58 @@ namespace Kans
             if (!change.Added.empty() || !change.Removed.empty())
             {
                 std::set<std::filesystem::path> known;
+                std::vector<std::filesystem::path> atlases;
                 for (const auto& source : m_AssetImports->GetKnownSources())
                     if (source.Exists)
-                        known.insert(CanonicalFile(m_AssetImports->ResolveSourcePath(source.Path)));
+                    {
+                        auto path = CanonicalFile(m_AssetImports->ResolveSourcePath(source.Path));
+                        known.insert(path);
+                        if (path.extension() == ".katlas")
+                            atlases.push_back(path);
+                    }
+                // Changes to folder membership have no product edge for the build graph to follow yet.
+                if (!atlases.empty())
+                {
+                    auto importers = m_AssetImports->CreateImporters();
+                    if (auto* error = std::get_if<AssetError>(&importers))
+                        Record(*error);
+                    else
+                    {
+                        std::set<std::filesystem::path> affected;
+                        const auto&                     root    = m_AssetImports->GetConfig().AssetDirectory;
+                        auto                            collect = [&](const std::filesystem::path& file) {
+                            auto  type = std::get<ImporterRegistry>(importers).Resolve(file);
+                            auto* resolved = std::get_if<RegisteredImporter>(&type);
+                            if (resolved && resolved->Name == "TextureImporter")
+                                for (auto path = CanonicalFile(file); !path.empty() && path != path.root_path();
+                                     path = path.parent_path())
+                                    affected.insert(path);
+                        };
+                        for (auto& file : change.Added)
+                            collect(file);
+                        for (auto& file : change.Removed)
+                            collect(file);
+                        for (auto& atlas : atlases)
+                        {
+                            if (affected.empty())
+                                break;
+                            if (std::find(change.Removed.begin(), change.Removed.end(), atlas) != change.Removed.end())
+                                continue;
+                            auto parsed = ReadSpriteAtlas(atlas);
+                            if (auto* error = std::get_if<AssetError>(&parsed))
+                            {
+                                Record(*error);
+                                continue;
+                            }
+                            for (auto& name : std::get<SpriteAtlasSettings>(parsed).Sources)
+                                if (affected.count(CanonicalFile(root / std::filesystem::u8path(name))))
+                                {
+                                    m_SceneAssetImports.Request({atlas});
+                                    break;
+                                }
+                        }
+                    }
+                }
                 // What the editor wrote itself is registered already.
                 const auto isKnown = [&](const auto& file) { return known.count(CanonicalFile(file)) != 0; };
                 m_RegisterSources |= std::any_of(change.Added.begin(), change.Added.end(), [&](const auto& file) {

@@ -1,5 +1,4 @@
 #include "kspch.h"
-#include "CanvasPipeline.h"
 #include "Kans3D/Renderer/2D/SpriteBatch.h"
 #include <iostream>
 #include "Kans3D/RHI/Backend.h"
@@ -8,6 +7,8 @@
 #include "Kans3D/Renderer/RenderStatistics.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "CanvasPipeline.h"
+#include "SpriteLayout.h"
 
 namespace Kans
 {
@@ -21,19 +22,22 @@ namespace Kans
             glm::vec4 Color;
             glm::vec2 UV;
             float     Tiling;
+            glm::vec4 Tile;
         };
         const char* Vertex   = R"(#version 450
 layout(location = 0) in vec3 Position;
 layout(location = 1) in vec4 Color;
 layout(location = 2) in vec2 UV;
 layout(location = 3) in float Tiling;
+layout(location = 4) in vec4 Tile;
+layout(location = 3) flat out vec4 V_Tile;
 layout(set = 0, binding = 0, std140) uniform Frame { mat4 ViewProjection; };
 layout(location = 0) out vec4 V_Color;
 layout(location = 1) out vec2 V_UV;
 layout(location = 2) out float V_Tiling;
 void main() {
     gl_Position = ViewProjection * vec4(Position,1);
-    V_Color = Color; V_UV = UV; V_Tiling = Tiling;
+    V_Color = Color; V_UV = UV; V_Tiling = Tiling; V_Tile = Tile;
 })";
         const char* Fragment = R"(#version 450
 layout(location = 0) in vec4 V_Color;
@@ -41,7 +45,16 @@ layout(location = 1) in vec2 V_UV;
 layout(location = 2) in float V_Tiling;
 layout(set = 0, binding = 1) uniform sampler2D Image;
 layout(location = 0) out vec4 Color;
-void main() { Color = V_Color * texture(Image,V_UV * V_Tiling); }
+layout(location = 3) flat in vec4 V_Tile;
+void main() {
+    if (any(notEqual(V_Tile, vec4(0.0)))) {
+        vec2 size = V_Tile.zw - V_Tile.xy;
+        vec2 at = V_Tile.xy + fract(V_UV) * size;
+        Color = V_Color * textureGrad(Image, at, dFdx(V_UV) * size, dFdy(V_UV) * size);
+    } else {
+        Color = V_Color * texture(Image,V_UV * V_Tiling);
+    }
+}
 )";
         glm::mat4   Transform(glm::vec3 position, glm::vec2 size, float rotation = 0)
         {
@@ -78,18 +91,35 @@ void main() { Color = V_Color * texture(Image,V_UV * V_Tiling); }
                              const Ref<Texture2D>& texture,
                              const glm::vec4&      color,
                              const glm::vec2*      uv,
-                             float                 tiling)
+                             float                 tiling,
+                             glm::vec4             bounds,
+                             glm::vec4             tile)
     {
         // Consecutive quads with the same texture share one draw. Flushing on a
         // texture change preserves blend order without descriptor arrays/indexing.
         if (m_Data->Vertices.size() == MaxQuads * 4 || m_Data->Texture != texture)
             SpriteBatch::Flush();
         m_Data->Texture                 = texture;
-        constexpr glm::vec4 positions[] = {{-.5f, -.5f, 0, 1}, {.5f, -.5f, 0, 1}, {.5f, .5f, 0, 1}, {-.5f, .5f, 0, 1}};
+        const glm::vec4 positions[]     = {{bounds.x, bounds.y, 0, 1},
+                                           {bounds.z, bounds.y, 0, 1},
+                                           {bounds.z, bounds.w, 0, 1},
+                                           {bounds.x, bounds.w, 0, 1}};
         for (uint32_t i = 0; i < 4; ++i)
-            m_Data->Vertices.push_back({glm::vec3(transform * positions[i]), color, uv[i], tiling});
+            m_Data->Vertices.push_back({glm::vec3(transform * positions[i]), color, uv[i], tiling, tile});
         ++m_Data->Stats.QuadCount;
     }
+    void SpriteBatch::DrawSprite(const ViewSprite& s)
+    {
+        if (!s.Layout)
+            return DrawSprite(s.Transform, s.Texture, s.Color, s.TilingFactor, s.UVRect, s.FlipX, s.FlipY);
+        SliceSprite(*s.Layout, s.UVRect, s.FlipX, s.FlipY, [&](glm::vec4 b, glm::vec4 rect, glm::vec2 repeat) {
+            const bool      tiled    = repeat != glm::vec2(1);
+            const auto      uv       = tiled ? glm::vec4(0, 0, repeat) : rect;
+            const glm::vec2 points[] = {{uv.x, uv.y}, {uv.z, uv.y}, {uv.z, uv.w}, {uv.x, uv.w}};
+            Append(s.Transform, s.Texture, s.Color, points, 1.f, b, tiled ? rect : glm::vec4(0));
+        });
+    }
+
     void SpriteBatch::DrawSprite(const glm::mat4&      t,
                                  const Ref<Texture2D>& image,
                                  const glm::vec4&      c,
@@ -203,7 +233,8 @@ void main() { Color = V_Color * texture(Image,V_UV * V_Tiling); }
         desc.Attributes                = {{0, 0, offsetof(QuadVertex, Position), VertexFormat::Float3},
                                           {1, 0, offsetof(QuadVertex, Color), VertexFormat::Float4},
                                           {2, 0, offsetof(QuadVertex, UV), VertexFormat::Float2},
-                                          {3, 0, offsetof(QuadVertex, Tiling), VertexFormat::Float}};
+                                          {3, 0, offsetof(QuadVertex, Tiling), VertexFormat::Float},
+                                          {4, 0, offsetof(QuadVertex, Tile), VertexFormat::Float4}};
         desc.Rasterizer.Cull           = CullMode::None;
         desc.DepthStencil.DepthTest    = desc.HasDepthStencil;
         desc.DepthStencil.DepthWrite   = desc.HasDepthStencil && state.DepthWrite;

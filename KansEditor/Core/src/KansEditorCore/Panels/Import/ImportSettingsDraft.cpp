@@ -26,7 +26,7 @@ namespace Kans
                 return cut == "cell";
             if (setting.Key == "sprite_columns" || setting.Key == "sprite_rows")
                 return cut == "count";
-            return setting.Key == "sprite_cut" || cut != "automatic";
+            return setting.Key == "sprite_cut" || (cut != "automatic" && cut != "manual");
         }
         return (setting.Key != "pc2.first" && setting.Key != "pc2.last") || !GetBool("pc2.all");
     }

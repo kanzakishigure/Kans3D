@@ -1,4 +1,5 @@
 #include "SceneOperations.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
@@ -402,6 +403,9 @@ namespace Kans
                     row[component][key] = value;
             };
             fill("SpriteRendererComponent", "Sprite", AssetID {}.ToString());
+            fill("SpriteRendererComponent", "DrawMode", "Simple");
+            fill("SpriteRendererComponent", "Size", std::vector<float> {1, 1});
+            fill("SpriteRendererComponent", "Repeat", false);
             fill("TransformComponent", "Mobility", "Movable");
             fill("AnimatorComponent", "RetargetProfile", AssetID {}.ToString());
             fill("AnimatorComponent", "ClockSource", "Game");
@@ -2733,7 +2737,14 @@ namespace Kans
                         Parameters.emplace(id, std::move(params));
                     }
                     else if (type == AssetType::Texture)
-                        UIProduct<TextureAsset>(Assets, id);
+                    {
+                        Require(Assets != nullptr, "Cannot check picture " + id.ToString());
+                        auto record = Assets->GetRegistry()->Find(id, Assets->GetTarget());
+                        if (record && record->Metadata.Type == AssetType::Sprite)
+                            UIProduct<SpriteAsset>(Assets, id);
+                        else
+                            UIProduct<TextureAsset>(Assets, id);
+                    }
                     else if (type == AssetType::Font)
                         UIProduct<FontAsset>(Assets, id);
                     else if (type == AssetType::StringTable)

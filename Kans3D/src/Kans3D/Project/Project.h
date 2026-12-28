@@ -11,6 +11,7 @@
 #include "Kans3D/Renderer/TextureStreamingSettings.h"
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -52,6 +53,8 @@ namespace Kans
         std::vector<PluginModuleRegistration> EditorModules;
         // 留空时使用 CacheDirectory/SourceAssetDatabase.cache.yaml，否则须为绝对路径。
         std::filesystem::path SourceAssetCachePath;
+        // Called on the opening thread while the source scan runs.
+        std::function<void()> ProcessEvents;
     };
 
     struct AssetBuildGraphResult

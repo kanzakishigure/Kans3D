@@ -67,6 +67,7 @@ namespace Kans
         m_TimelinePanel.InstallSettingsHandler();
         m_MaterialEditor.Window().InstallSettingsHandler();
         m_UIDesigner.Window().InstallSettingsHandler();
+        m_SpriteEditor.InstallSettingsHandler();
         m_UIDesigner.Styles().InstallSettingsHandler();
         m_UIDesigner.Tables().InstallSettingsHandler();
         m_VfxModules.Window().InstallSettingsHandler();
@@ -352,6 +353,7 @@ namespace Kans
         m_TimelinePanel.UninstallSettingsHandler();
         m_MaterialEditor.Window().UninstallSettingsHandler();
         m_UIDesigner.Window().UninstallSettingsHandler();
+        m_SpriteEditor.UninstallSettingsHandler();
         m_UIDesigner.Styles().UninstallSettingsHandler();
         m_UIDesigner.Tables().UninstallSettingsHandler();
         m_VfxModules.Window().UninstallSettingsHandler();

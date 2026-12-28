@@ -3,6 +3,8 @@
 #include "Kans3D/Asset/Product/ModelProduct.h"
 #include "Kans3D/Asset/Product/ShaderProduct.h"
 #include "Kans3D/Asset/Product/TextureProduct.h"
+#include "Kans3D/Asset/Loader/Loader.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Product/UIProduct.h"
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
@@ -232,7 +234,9 @@ namespace Kans
                             {
                                 const auto& bytes = c.ProductBytes.at(id);
                                 if (std::holds_alternative<AssetError>(
-                                        DecodeTextureProduct(bytes.data(), bytes.size())))
+                                        DecodeTextureProduct(bytes.data(), bytes.size())) &&
+                                    std::holds_alternative<AssetError>(Loader<SpriteAsset>().Load(
+                                        {id, AssetType::Sprite, bytes.data(), bytes.size()})))
                                     throw std::runtime_error(node.Name + "." + exposed.Name + " requires Texture " +
                                                              id.ToString());
                             }

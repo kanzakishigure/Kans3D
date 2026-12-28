@@ -71,6 +71,14 @@ namespace Kans
             }
         }
         Ref<Texture2D> SpriteThumbnail(AssetID id, uint32_t size);
+        PathCallback   OpenSprite;
+        bool           HasSprites(const std::filesystem::path& path) const
+        {
+            for (const auto& entry : m_SpriteFiles)
+                if (entry.second == path)
+                    return true;
+            return false;
+        }
         void SetOpenFileCallback(PathCallback callback) { m_OpenFile = std::move(callback); }
         // An entry of the Add menu. The new item first appears in the folder with its name open for editing; with the name
         // confirmed, Create writes the file and opens its editor. Escape leaves nothing behind.

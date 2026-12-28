@@ -122,6 +122,14 @@ namespace Kans
         if (const auto stored = project.GetProductStore().FindSource(source.sourceAssetID))
             inputs.PreviousLocalIDs.insert(stored->LocalIDs.begin(), stored->LocalIDs.end());
         inputs.ProductInputs = build.ProductInputs;
+        if (inputs.Importer.Name == "SpriteAtlasImporter")
+            for (auto product : inputs.ProductInputs)
+            {
+                const auto picture = project.GetSourceAssetDatabase().FindByID(product.GetSourceID());
+                if (!picture.Exists)
+                    return true;
+                inputs.AddAtlasPicture(picture, project.ResolveSourcePath(picture.Path), product);
+            }
         FileDigestCache digests;
         AssetBuildOptions options;
         options.Target = EditorAssetTarget;
@@ -1456,7 +1464,7 @@ namespace Kans
         auto registry = m_Project->GetPluginHost().CreateImporters();
         if (auto* error = std::get_if<AssetError>(&registry))
             return *error;
-        return std::get<ImporterRegistry>(registry).GetSettingsSchemaForSource(metadata.Path.ToString(),
+        return std::get<ImporterRegistry>(registry).GetSettingsSchemaForSource(metadata.Path.GetPath(),
                                                                                metadata.Import.Importer);
     }
 
@@ -1639,22 +1647,25 @@ namespace Kans
 
     std::variant<std::monostate, AssetError>
     EditorAssetImportService::SetSourceImportConfiguration(SourceAssetID                    source,
-                                                           const SourceImportConfiguration& configuration)
+                                                           const SourceImportConfiguration& configuration,
+                                                           const std::string*               records)
     {
         if (auto error = CheckIdle())
             return *error;
         auto previous = m_Project->GetSourceAssetDatabase().FindByID(source);
-        auto saved    = m_Project->SetSourceImportConfiguration(source, configuration);
+        auto saved    = m_Project->SetSourceImportConfiguration(source, configuration, records);
         if (std::holds_alternative<std::monostate>(saved) &&
             (!previous.SpriteRecords.empty() || configuration.Settings.count("sprites")))
-            RememberPictureEdit(previous, configuration);
+            RememberPictureEdit(previous, configuration, records);
         return saved;
     }
 
     void EditorAssetImportService::RememberPictureEdit(SourceAssetMetadata&             previous,
-                                                       const SourceImportConfiguration& configuration)
+                                                       const SourceImportConfiguration& configuration,
+                                                       const std::string*               records)
     {
-        if (configuration.Settings != previous.Import.Settings || configuration.Importer != previous.Import.Importer)
+        if ((records && *records != previous.SpriteRecords) || configuration.Settings != previous.Import.Settings ||
+            configuration.Importer != previous.Import.Importer)
         {
             auto& history = m_PictureHistory[previous.sourceAssetID];
             history.Undo.push_back({std::move(previous.Import), std::move(previous.SpriteRecords)});

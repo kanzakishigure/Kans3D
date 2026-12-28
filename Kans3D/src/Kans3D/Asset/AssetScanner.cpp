@@ -2,6 +2,7 @@
 #include "Importer/ImporterRegistry.h"
 #include "Importer/TextureImportSettings.h"
 #include "SourceAssetMetaSerializer.h"
+#include "Importer/ImportWorkers.h"
 
 #include <algorithm>
 #include <cctype>
@@ -193,25 +194,41 @@ namespace Kans
         }
         std::sort(files.begin(), files.end());
 
-        std::vector<SourceAssetMetadata>          records;
+        files.erase(std::remove_if(files.begin(),
+                                   files.end(),
+                                   [&](const auto& file) {
+                                       return std::find(excluded.begin(), excluded.end(), file.path()) !=
+                                              excluded.end();
+                                   }),
+                    files.end());
+        // Sidecars are independent. Register in path order so a duplicate identity
+        // still reports every conflicting source in the same order on each scan.
+        std::vector<std::variant<SourceAssetMetadata, AssetError>> records(files.size());
+        auto                                                       read = [&](size_t i) {
+            try
+            {
+                records[i] = ReadSource(files[i], assetRoot, readOnly);
+            }
+            catch (const std::exception& e)
+            {
+                records[i] = Error(AssetErrorCode::IoError, files[i].path(), e.what());
+            }
+        };
+        RunImportJobs(files.size(), &read, [](void* data, size_t i) { (*static_cast<decltype(read)*>(data))(i); });
         std::unordered_map<SourceAssetID, size_t> occurrences;
-        for (const auto& file : files)
-        {
-            if (std::find(excluded.begin(), excluded.end(), file.path()) != excluded.end())
-                continue;
-            auto loaded = ReadSource(file, assetRoot, readOnly);
-            if (const auto* error = std::get_if<AssetError>(&loaded))
+        for (size_t i = 0; i < records.size(); ++i)
+            if (const auto* error = std::get_if<AssetError>(&records[i]))
             {
                 result.Errors.push_back(*error);
-                result.Skipped.emplace_back(file.path().lexically_relative(assetRoot));
-                continue;
+                result.Skipped.emplace_back(files[i].path().lexically_relative(assetRoot));
             }
-            auto metadata = std::get<SourceAssetMetadata>(loaded);
-            ++occurrences[metadata.sourceAssetID];
-            records.push_back(std::move(metadata));
-        }
-        for (const auto& metadata : records)
+            else
+                ++occurrences[std::get<SourceAssetMetadata>(records[i]).sourceAssetID];
+        for (const auto& record : records)
         {
+            if (std::holds_alternative<AssetError>(record))
+                continue;
+            const auto& metadata = std::get<SourceAssetMetadata>(record);
             const auto path = assetRoot / metadata.Path.GetPath();
             if (occurrences.at(metadata.sourceAssetID) > 1)
             {

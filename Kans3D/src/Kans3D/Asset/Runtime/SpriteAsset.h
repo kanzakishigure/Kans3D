@@ -28,7 +28,12 @@ namespace Kans
         glm::vec2        Size() const { return glm::vec2(Region.Rect.z, Region.Rect.w) / PixelsPerUnit; }
         glm::mat4        Transform(const glm::mat4& world, bool flipX, bool flipY) const
         {
-            return glm::scale(glm::translate(world, glm::vec3(Center(flipX, flipY), 0)), glm::vec3(Size(), 1));
+            return Transform(world, flipX, flipY, Size());
+        }
+        glm::mat4 Transform(const glm::mat4& world, bool flipX, bool flipY, glm::vec2 size) const
+        {
+            auto center = size * (glm::vec2(.5f) - Region.Pivot) * glm::vec2(flipX ? -1 : 1, flipY ? -1 : 1);
+            return glm::scale(glm::translate(world, glm::vec3(center, 0)), glm::vec3(size, 1));
         }
         glm::vec4 UV() const
         {

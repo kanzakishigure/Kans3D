@@ -44,6 +44,15 @@ namespace Kans
             auto row = SceneSerializer::SerializeRow(entity);
             for (const char* name : {"Parent", "Entity", "PrefabInstanceComponent", "PrefabParent"})
                 row.remove(name);
+            if (auto sprite = row["SpriteRendererComponent"])
+            {
+                if (!sprite["DrawMode"])
+                    sprite["DrawMode"] = "Simple";
+                if (!sprite["Size"])
+                    sprite["Size"] = YAML::Load("[1, 1]");
+                if (!sprite["Repeat"])
+                    sprite["Repeat"] = false;
+            }
             if (auto script = row["ScriptComponent"])
             {
                 YAML::Node slots(YAML::NodeType::Map);

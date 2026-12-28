@@ -2899,6 +2899,12 @@ namespace Kans
                 value["FlipX"]        = sprite.FlipX;
                 value["FlipY"]        = sprite.FlipY;
                 value["SortingOrder"] = sprite.SortingOrder;
+                if (sprite.DrawMode != SpriteDrawMode::Simple)
+                    value["DrawMode"] = sprite.DrawMode == SpriteDrawMode::Sliced ? "Sliced" : "Tiled";
+                if (sprite.Size != glm::vec2(1))
+                    value["Size"] = Vector(sprite.Size, 2);
+                if (sprite.Repeat)
+                    value["Repeat"] = true;
             }
             for (const auto& entry : ComponentRegistry::Runtime().Entries())
                 if (entry.Serialize && entry.Has(entity))
@@ -4058,7 +4064,10 @@ namespace Kans
                           "UVRect",
                           "FlipX",
                           "FlipY",
-                          "SortingOrder"});
+                          "SortingOrder",
+                          "DrawMode",
+                          "Size",
+                          "Repeat"});
                     auto& sprite        = entity.AddComponent<SpriteRendererComponent>();
                     sprite.Color        = Vec4(value["Color"]);
                     sprite.TilingFactor = Number(value["TilingFactor"]);
@@ -4073,6 +4082,12 @@ namespace Kans
                     sprite.FlipX        = value["FlipX"].as<bool>(false);
                     sprite.FlipY        = value["FlipY"].as<bool>(false);
                     sprite.SortingOrder = value["SortingOrder"].as<int>(0);
+                    const auto mode     = value["DrawMode"].as<std::string>("Simple");
+                    sprite.DrawMode     = mode == "Sliced" ? SpriteDrawMode::Sliced :
+                                          mode == "Tiled"  ? SpriteDrawMode::Tiled :
+                                                             SpriteDrawMode::Simple;
+                    sprite.Size         = glm::abs(UIVec2(value["Size"], sprite.Size));
+                    sprite.Repeat       = value["Repeat"].as<bool>(false);
                 }
             }
             context.clear();

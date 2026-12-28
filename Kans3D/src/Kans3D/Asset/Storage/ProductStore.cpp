@@ -267,9 +267,35 @@ namespace Kans
         BuildRegistry(const std::map<SourceAssetID, SourceProducts>& sources)
         {
             std::vector<ProductRecord> records;
+            // Atlas frames are private staging products. Redirect the original sprite in the
+            // runtime snapshot only, retaining its source product for rebuilds and atlas removal.
+            std::map<std::pair<AssetID, std::string>, ProductRecord> frames;
             for (const auto& [source, state] : sources)
                 for (const auto& [target, build] : state.Targets)
-                    records.insert(records.end(), build.Products.begin(), build.Products.end());
+                    for (const auto& product : build.Products)
+                    {
+                        if (product.Metadata.Type != AssetType::Sprite || product.Metadata.Dependencies.size() != 2 ||
+                            product.Location.RelativeFile.GetPath().extension() != ".kframe")
+                        {
+                            records.push_back(product);
+                            continue;
+                        }
+                        const auto id    = product.Metadata.Dependencies.back();
+                        auto [it, added] = frames.emplace(std::make_pair(id, target), product);
+                        if (!added)
+                            return AssetError {AssetErrorCode::DuplicateID,
+                                               "Sprite " + id.ToString() + " belongs to two atlases: " +
+                                                   it->second.Metadata.assetID.GetSourceID().ToString() + " and " +
+                                                   source.ToString()};
+                    }
+            if (!frames.empty())
+                for (auto& record : records)
+                    if (record.Metadata.Type == AssetType::Sprite)
+                        if (auto it = frames.find({record.Metadata.assetID, record.Target}); it != frames.end())
+                        {
+                            record.Location              = it->second.Location;
+                            record.Metadata.Dependencies = {it->second.Metadata.Dependencies.front()};
+                        }
             auto registry = AssetRegistry::FromProducts(records);
             if (auto* error = std::get_if<AssetError>(&registry))
                 return std::move(*error);
@@ -425,6 +451,29 @@ namespace Kans
             return std::nullopt;
         const auto build = found->second.Targets.find(target);
         return build == found->second.Targets.end() ? std::nullopt : std::optional<ProductBuildRecord>(build->second);
+    }
+
+    std::map<SourceAssetID, std::vector<SourceAssetID>>
+    ProductStore::DependentsBySource(const std::string& target) const
+    {
+        const auto                                          catalog = Current();
+        std::map<SourceAssetID, std::vector<SourceAssetID>> result;
+        for (const auto& [id, state] : catalog->Sources)
+        {
+            auto found = state.Targets.find(target);
+            if (found == state.Targets.end())
+                continue;
+            const auto add = [&](SourceAssetID source) {
+                auto& users = result[source];
+                if (users.empty() || users.back() != id)
+                    users.push_back(id);
+            };
+            for (auto source : found->second.SourceInputs)
+                add(source);
+            for (auto input : found->second.ProductInputs)
+                add(input.GetSourceID());
+        }
+        return result;
     }
 
     std::vector<SourceAssetID> ProductStore::FindDependents(SourceAssetID      source,

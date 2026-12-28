@@ -9,6 +9,7 @@
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/VFX/VfxWorld.h"
+#include "2D/SpriteLayout.h"
 #include "OcclusionMap.h"
 #include "Resource/RenderAssetCache.h"
 
@@ -885,7 +886,10 @@ namespace Kans
                 }
                 if (next.Point || next.Spot || next.Area || next.Directional)
                     m_Lights.insert(handle);
-                m_Records.emplace(handle, std::move(next));
+                const auto& inserted = m_Records.emplace(handle, std::move(next)).first->second;
+                // Rehash preserves record addresses. Refresh replacements even when the group index stayed put.
+                if (inserted.Sprite && inserted.SpriteIndex == oldSpriteIndex)
+                    m_SpriteOrder[inserted.SpriteIndex] = {handle, &inserted};
             }
         }
         // Only retain meshes with external inputs. No scene-wide scan on clean frames.
@@ -932,7 +936,7 @@ namespace Kans
             m_SpriteOrder.erase(index);
         }
         for (auto [index, handle] : m_SpriteReplacements)
-            m_SpriteOrder[index] = handle;
+            m_SpriteOrder[index] = {handle, &m_Records.at(handle)};
         if (m_Validate)
             Validate();
     }
@@ -1295,15 +1299,19 @@ namespace Kans
                                      const std::unordered_set<UUID>& hidden,
                                      RenderAssetCache*               cache) const
     {
+        if (m_SpriteOrder.empty())
+            return;
         auto* assets = GetAssetManager();
+        const auto& sprites = m_Scene->m_Registry.storage<SpriteRendererComponent>();
+        output.reserve(output.size() + m_SpriteOrder.size());
         for (auto it = m_SpriteOrder.rbegin(); it != m_SpriteOrder.rend(); ++it)
         {
-            auto found = m_Records.find(it->second);
-            if (found == m_Records.end() || !found->second.Sprite || hidden.count(found->second.Sort.EntityID))
+            const auto& record = *it->second.Proxy;
+            if (!hidden.empty() && hidden.count(record.Sort.EntityID))
                 continue;
-            auto&      record    = found->second;
-            auto       draw      = *record.Sprite;
-            const auto id        = m_Scene->m_Registry.get<SpriteRendererComponent>(it->second).Sprite;
+            auto&       draw      = output.emplace_back(*record.Sprite);
+            const auto& component = sprites.get(it->second.Handle);
+            const auto& id        = component.Sprite;
             auto&      displayed = record.DisplayedSprite;
             if (!id.IsValid())
             {
@@ -1335,7 +1343,16 @@ namespace Kans
                     displayed.reset();
                 if (displayed)
                 {
-                    draw.Transform    = displayed->Transform(draw.Transform, draw.FlipX, draw.FlipY);
+                    auto size = displayed->Size();
+                    if (component.DrawMode != SpriteDrawMode::Simple)
+                    {
+                        const bool tiled  = component.DrawMode == SpriteDrawMode::Tiled;
+                        const auto border = tiled ? glm::vec4(0) : displayed->Region.Border / displayed->PixelsPerUnit;
+                        draw.Layout       = std::make_shared<SpriteLayout>(
+                            SpriteLayout {component.Size, size, border, tiled || component.Repeat});
+                        size = component.Size;
+                    }
+                    draw.Transform    = displayed->Transform(draw.Transform, draw.FlipX, draw.FlipY, size);
                     draw.TextureAsset = displayed->Texture;
                     draw.UVRect       = displayed->UV();
                     draw.TilingFactor = 1;
@@ -1345,7 +1362,6 @@ namespace Kans
             }
             else
                 draw.Color.a = 0;
-            output.push_back(draw);
         }
     }
 
@@ -1450,12 +1466,13 @@ namespace Kans
         {
             if (!m_Scene->IsEntityActive(Entity {handle, m_Scene}))
                 continue;
-            if (actualSprite == m_SpriteOrder.rend() || actualSprite->second != handle)
+            if (actualSprite == m_SpriteOrder.rend() || actualSprite->second.Handle != handle ||
+                actualSprite->second.Proxy != &m_Records.at(handle))
                 stale(m_Scene->m_Registry.get<IDComponent>(handle).ID);
             ++actualSprite;
         }
         if (actualSprite != m_SpriteOrder.rend())
-            stale(m_Records.at(actualSprite->second).Sort.EntityID);
+            stale(m_Records.at(actualSprite->second.Handle).Sort.EntityID);
         if (count != m_Records.size())
             for (const auto& [handle, record] : m_Records)
                 if (!m_Scene->m_Registry.valid(handle) ||

@@ -178,7 +178,12 @@ namespace Kans
         uint64_t                                 m_ChangeCount = 0;
         std::unordered_map<entt::entity, Record> m_Records;
         std::map<MeshSubmissionKey, entt::entity> m_Order;
-        std::map<size_t, entt::entity>           m_SpriteOrder;
+        struct SpriteEntry
+        {
+            entt::entity  Handle;
+            const Record* Proxy;
+        };
+        std::map<size_t, SpriteEntry>                                 m_SpriteOrder;
         std::vector<size_t>                                           m_SpritePositions;
         std::vector<std::pair<size_t, entt::entity>>                  m_SpriteReplacements;
         std::unordered_set<entt::entity>         m_Lights;

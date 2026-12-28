@@ -1,4 +1,5 @@
 #include "ProductImportPanel.h"
+#include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include <imgui.h>
 #include <algorithm>
 #include <chrono>
@@ -321,6 +322,20 @@ namespace Kans
                 m_Error = error->Message;
                 return false;
             }
+        }
+        auto disk =
+            SourceAssetMetaSerializer::Load(SelectedFile() += ".kmeta", m_Service->LogicalSourcePath(SelectedFile()));
+        if (auto* error = std::get_if<AssetError>(&disk))
+        {
+            m_Error = error->Message;
+            return false;
+        }
+        const auto& current = std::get<SourceAssetMetadata>(disk);
+        if (current.sourceAssetID != m_Selected || current.Import.Importer != m_SavedImporter ||
+            current.Import.Settings != m_Draft.Saved())
+        {
+            m_Error = "Import settings changed. Revert to reload.";
+            return false;
         }
         Record(m_Service->SetSourceImportConfiguration(m_Selected, configuration));
         if (!m_Error.empty())

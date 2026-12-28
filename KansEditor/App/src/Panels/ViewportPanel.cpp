@@ -5,6 +5,8 @@
 #include <glm/gtc/packing.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Animation/AnimatorComponent.h"
+#include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Core/Input/Input.h"
 #include "Kans3D/Core/Math/Math.h"
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -268,6 +270,51 @@ namespace Kans
         BeginHandles();
         DrawPhysicsOverlay();
         DrawAudioOverlay();
+        if (!m_Playing && !editing && selected && !UsesSceneCamera() && m_Scene->GetAssetManager() &&
+            !m_Client->HiddenInEditor().count(selected.GetUUID()) && selected.HasComponent<SpriteRendererComponent>())
+        {
+            const auto& sprite = selected.GetComponent<SpriteRendererComponent>();
+            if (sprite.DrawMode != SpriteDrawMode::Simple && sprite.Sprite.IsValid())
+            {
+                auto status = m_Scene->GetAssetManager()->Request<SpriteAsset>(sprite.Sprite);
+                if (status.IsReady())
+                {
+                    const auto world = m_Scene->GetWorldTransform(selected);
+                    auto       pivot = status.Asset->Region.Pivot;
+                    if (sprite.FlipX)
+                        pivot.x = 1 - pivot.x;
+                    if (sprite.FlipY)
+                        pivot.y = 1 - pivot.y;
+                    auto                size = sprite.Size;
+                    Gizmo::HandleResult result;
+                    for (int axis = 0; axis < 2; ++axis)
+                    {
+                        const auto  distance = pivot[axis] > .5f ? -pivot[axis] : 1 - pivot[axis];
+                        const float length   = glm::length(glm::vec3(world[axis])) * std::abs(distance);
+                        if (length == 0)
+                            continue;
+                        Gizmo::LinearHandle h;
+                        h.Direction = glm::vec3(world[axis]) * (distance / length);
+                        h.Origin    = glm::vec3(world[3]) +
+                                   glm::vec3(world[1 - axis]) * ((.5f - pivot[1 - axis]) * size[1 - axis]);
+                        h.Min       = 0;
+                        float value = length * size[axis];
+                        auto  drag  = m_Handles.Linear(
+                            Gizmo::MakeHandleId(uint64_t(selected.GetUUID()), 0x53505200ull + axis), h, value);
+                        if (drag.Changed)
+                            size[axis] = value / length;
+                        result |= drag;
+                    }
+                    if (result.Started)
+                        m_Handles.Stash(sprite.Size);
+                    if (result.Cancelled)
+                        if (const auto* start = m_Handles.Stashed<glm::vec2>())
+                            size = *start;
+                    if (result.Changed)
+                        selected.PatchComponent<SpriteRendererComponent>([&](auto& c) { c.Size = size; });
+                }
+            }
+        }
         // A particle entity's VFX handles edit (or show) its system asset, outside play.
         if (!m_Playing && !editing)
             VfxHandles(selected);
@@ -1281,11 +1328,16 @@ namespace Kans
         const auto&    stats = m_Client->GetLastResult().Stats;
         const auto&    streaming = m_Client->GetLastResult().FrameStats.TextureStreaming;
         const ImGuiIO& io    = ImGui::GetIO();
-        const float    height    = (stats.AutoExposureEV ? 116.f : 96.f) + (streaming.BudgetBytes ? 40.f : 0.f);
+        const float    height    = (stats.AutoExposureEV ? 116.f : 96.f) +
+                             (m_Client->GetLastResult().SpriteStats.QuadCount ? 20.f : 0.f) +
+                             (streaming.BudgetBytes ? 40.f : 0.f);
         OverlayGroup({m_Min.x + EditorTheme::Px(10.0f), m_Max.y - EditorTheme::Px(height)}, [&] {
             ImGui::Text("%.0f FPS  %.2f ms", io.Framerate, io.Framerate > 0.0f ? 1000.0f / io.Framerate : 0.0f);
             ImGui::Text("%u x %u", m_Size.x, m_Size.y);
+            const auto& sprites = m_Client->GetLastResult().SpriteStats;
             ImGui::Text("%u draw calls", stats.DrawCalls);
+            if (sprites.QuadCount)
+                ImGui::Text("%u sprite batches", sprites.DrawCalls);
             ImGui::Text("%llu triangles", static_cast<unsigned long long>(stats.Triangles));
             if (stats.AutoExposureEV)
                 ImGui::Text("Auto EV100 %.2f", *stats.AutoExposureEV);

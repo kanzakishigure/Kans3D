@@ -501,8 +501,17 @@ namespace Kans
         CameraComponent(const CameraComponent&) = default;
     };
 
+    enum class SpriteDrawMode
+    {
+        Simple,
+        Sliced,
+        Tiled
+    };
     struct SpriteRendererComponent
     {
+        SpriteDrawMode DrawMode = SpriteDrawMode::Simple;
+        glm::vec2      Size {1};
+        bool           Repeat = false;
         AssetID   Sprite;
         AssetID   Texture; // Invalid means white; no GPU resources in scene data.
         glm::vec4 Color {1}, UVRect {0, 0, 1, 1};
@@ -516,7 +525,7 @@ namespace Kans
     {
         return a.Sprite == b.Sprite && a.Texture == b.Texture && a.Color == b.Color && a.UVRect == b.UVRect &&
                a.TilingFactor == b.TilingFactor && a.FlipX == b.FlipX && a.FlipY == b.FlipY &&
-               a.SortingOrder == b.SortingOrder;
+               a.SortingOrder == b.SortingOrder && a.DrawMode == b.DrawMode && a.Size == b.Size && a.Repeat == b.Repeat;
     }
 
     // can't be serialize

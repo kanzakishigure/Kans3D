@@ -28,7 +28,8 @@ namespace Kans
     {
         Cell,
         Count,
-        Automatic
+        Automatic,
+        Manual
     };
     struct SpriteSettings
     {

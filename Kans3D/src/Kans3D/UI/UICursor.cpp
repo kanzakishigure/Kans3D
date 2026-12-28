@@ -1,9 +1,69 @@
 #include "kspch.h"
 #include "UICursor.h"
+#include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
+#include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include <GLFW/glfw3.h>
 
 namespace Kans
 {
+    std::optional<Ref<const TextureAsset>> UICursors::Picture(AssetManager& assets, AssetID id)
+    {
+        auto                   registry = assets.GetRegistry();
+        auto                   record   = registry->Find(id, assets.GetTarget());
+        Ref<const SpriteAsset> frame;
+        if (record && record->Metadata.Type == AssetType::Sprite)
+        {
+            auto sprite = assets.Request<SpriteAsset>(id);
+            if (!sprite.IsReady())
+                return {};
+            frame = sprite.Asset;
+            id    = frame->Texture;
+        }
+        auto texture = assets.Request<TextureAsset>(id);
+        if (texture.State == AssetLoadState::Loading)
+            return {};
+        if (!frame || !texture.IsReady())
+            return texture.Asset;
+        if (frame == m_Frame.lock() && texture.Asset == m_Sheet.lock())
+            return m_Crop;
+        const auto  b    = frame->Region.Rect;
+        const auto* data = &texture.Asset->GetData();
+        TextureData decoded;
+        if (IsBlockCompressed(data->Format))
+        {
+            auto result = DecodeTextureBlocks(*data, 1);
+            if (auto* error = std::get_if<AssetError>(&result))
+            {
+                if (Log::GetCoreLogger())
+                    CORE_WARN("Cursor {}: {}", id.ToString(), error->Message);
+                return {};
+            }
+            decoded = std::get<TextureData>(std::move(result));
+            data    = &decoded;
+        }
+        if (data->Format != TexturePixelFormat::RGBA8 || b.z > 128 || b.w > 128 || uint64_t(b.x) + b.z > data->Width ||
+            uint64_t(b.y) + b.w > data->Height || data->Mips.empty())
+            return Ref<const TextureAsset>();
+        TextureData crop;
+        crop.Width     = b.z;
+        crop.Height    = b.w;
+        crop.AlphaMode = data->AlphaMode;
+        auto& rows     = crop.Mips.emplace_back().Pixels;
+        rows.resize(size_t(b.z) * b.w * 4);
+        for (uint32_t y = 0; y < b.w; ++y)
+        {
+            const auto line = data->Origin == TextureOrigin::TopLeft ? b.y + y : data->Height - 1 - b.y - y;
+            std::memcpy(rows.data() + y * b.z * 4,
+                        data->Mips.front().Pixels.data() + (size_t(line) * data->Width + b.x) * 4,
+                        b.z * 4);
+        }
+        m_Frame = frame;
+        m_Sheet = texture.Asset;
+        m_Crop  = CreateRef<TextureAsset>(std::move(crop));
+        return m_Crop;
+    }
+
     bool ValidCursor(const TextureData& data, glm::vec2 hotspot)
     {
         return !data.RenderTexture && data.Kind == TextureKind::Texture2D && data.Format == TexturePixelFormat::RGBA8 &&

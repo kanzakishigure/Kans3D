@@ -1730,7 +1730,11 @@ namespace Kans
             if (status.IsReady())
             {
                 Bounds local {{-0.5f, -0.5f, 0}, {0.5f, 0.5f, 0}};
-                result.Expand(local.Transformed(status.Asset->Transform(GetWorldTransform(node), c.FlipX, c.FlipY)));
+                result.Expand(local.Transformed(
+                    status.Asset->Transform(GetWorldTransform(node),
+                                            c.FlipX,
+                                            c.FlipY,
+                                            c.DrawMode == SpriteDrawMode::Simple ? status.Asset->Size() : c.Size)));
             }
         }
         return result;
