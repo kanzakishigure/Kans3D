@@ -7,8 +7,6 @@
 #include <vector>
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
 #include "DockCollapse.h"
-#include "DockDropOverlay.h"
-#include "FloatingWindows.h"
 #include "IniSection.h"
 
 struct ImGuiWindow;
@@ -183,13 +181,6 @@ namespace Kans
         // `hiddenLayout` (a dock space kept alive with ImGuiDockNodeFlags_KeepAliveOnly while another major tab shows):
         // the panels docked in it are not submitted, so they do no work and keep their place; the others still draw.
         void Draw(ImGuiID hiddenLayout = 0, const std::vector<std::string>& hiddenPanels = {});
-        // The docking drop zones while a panel or tab is dragged; call after every window of the frame.
-        void                   DrawDockDropOverlay() { m_DockDrop.Update(); }
-        void                   ApplyPendingDockDrop() { m_DockDrop.ApplyPending(); }
-        const DockDropOverlay& DockDrop() const { return m_DockDrop; }
-        // The titlebars of the floating windows; call after every panel and asset editor, before the drop overlay.
-        void                   DrawFloatingTitlebars() { m_Floating.Update(); }
-        const FloatingWindows& Floating() const { return m_Floating; }
         // Panels hidden beside another (their grey lines) and panels collapsed to their tab bar.
         const DockCollapse& Collapse() const { return m_Collapse; }
         // Asset editors own their window/close lifecycle, but share the same recovery boundary.
@@ -321,8 +312,6 @@ namespace Kans
         };
         std::vector<PendingRestore>            m_PendingRestores;
         IniSection                             m_SidebarSettings;
-        DockDropOverlay                        m_DockDrop;
         DockCollapse                           m_Collapse;
-        FloatingWindows                        m_Floating;
     };
 } // namespace Kans

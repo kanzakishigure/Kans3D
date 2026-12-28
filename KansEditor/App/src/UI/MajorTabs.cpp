@@ -568,9 +568,6 @@ namespace Kans
         AssetEditorWindow* editor = ActiveEditor();
         m_ScenePanels             = &scene;
         m_SceneDock               = sceneDockSpace;
-        // The scene owns the drop overlay for every window, even when its dock space isn't drawn.
-        if (!SceneActive())
-            scene.ApplyPendingDockDrop();
         if (SceneDetached())
         {
             if (SceneActive())

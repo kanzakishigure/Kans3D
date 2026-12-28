@@ -64,6 +64,7 @@
 #include "Panels/ViewportPanel.h"
 #include "UI/ConsolePanel.h"
 #include "UI/EditorMenus.h"
+#include "UI/EditorWindows.h"
 #include "UI/MajorTabs.h"
 #include "UI/EditorIcons.h"
 #include "Panels/SpriteEditorLayout.h"
@@ -753,6 +754,7 @@ namespace Kans
         Entity m_CameraEntity;
         Entity m_SecondCameraEntity;
 
+        EditorWindows       m_Windows;
         PanelManager        m_Panels;
         HierarchyPanel      m_HierarchyPanel;
         PropertiesPanel     m_PropertiesPanel {m_HierarchyPanel};

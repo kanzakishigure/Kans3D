@@ -99,9 +99,15 @@ namespace Kans
         ImGui::GetStyle().WindowMinSize.y = ImGui::GetFrameHeight();
     }
 
-    void DockCollapse::Update()
+    bool DockCollapse::Handles(ImGuiDockNode* node) const
     {
-        ApplyMinimumHeight();
+        const auto* root = ImGui::DockNodeGetRootNode(node);
+        return root->WindowClass.ClassId == m_Class && root->ID != m_HiddenLayout;
+    }
+
+    void DockCollapse::Update(ImGuiID hiddenLayout)
+    {
+        m_HiddenLayout = hiddenLayout;
         // Nodes gone from the layout (rebuilt, merged) are forgotten.
         for (auto it = m_Hidden.begin(); it != m_Hidden.end();)
         {
@@ -153,8 +159,8 @@ namespace Kans
             return;
         ImGuiDockNode* split = nullptr;
         ForEachNode([&](ImGuiDockNode* node) {
-            if (ImGui::DockNodeGetRootNode(node)->WindowClass.ClassId != m_Class)
-                return; // Another layout's.
+            if (!Handles(node))
+                return;
             if (!split && node->IsSplitNode() && node->SplitAxis == ImGuiAxis_X && node->HostWindow &&
                 node->ChildNodes[0]->IsVisible && node->ChildNodes[1]->IsVisible && SplitterID(node) == g.ActiveId)
                 split = node;
@@ -187,7 +193,7 @@ namespace Kans
         ImGuiDockNode* node   = ImGui::DockBuilderGetNode(m_Drag->Node);
         ImGuiDockNode* parent = node ? node->ParentNode : nullptr;
         if (!g.IO.MouseDown[ImGuiMouseButton_Left] || !parent || !parent->IsVisible || parent->SplitAxis != ImGuiAxis_X ||
-            parent->ChildNodes[m_Drag->Side] != node)
+            parent->ChildNodes[m_Drag->Side] != node || !Handles(parent))
         {
             m_Drag.reset();
             return;
@@ -211,7 +217,8 @@ namespace Kans
             ImGuiDockNode* node   = ImGui::DockBuilderGetNode(id);
             ImGuiDockNode* parent = node ? node->ParentNode : nullptr;
             // Once ImGui has emptied the node (its windows are no longer submitted), along its parent's edge.
-            if (!parent || node->IsVisible || !parent->IsVisible || !parent->HostWindow || parent->SplitAxis != ImGuiAxis_X)
+            if (!parent || node->IsVisible || !parent->IsVisible || !parent->HostWindow || parent->SplitAxis != ImGuiAxis_X ||
+                !Handles(parent))
                 continue;
             Line line;
             line.Node = id;
@@ -257,8 +264,8 @@ namespace Kans
     {
         ImGuiContext& g      = *GImGui;
         ForEachNode([&](ImGuiDockNode* node) {
-            if (ImGui::DockNodeGetRootNode(node)->WindowClass.ClassId != m_Class)
-                return; // Another layout's.
+            if (!Handles(node))
+                return;
             if (!node->IsLeafNode() || !node->IsVisible || !node->HostWindow || node->IsHiddenTabBar() || node->IsNoTabBar())
                 return;
             const float tabBar = FloatingWindows::TabBarHeight(node);

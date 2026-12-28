@@ -9,6 +9,7 @@
 #include "Kans3D/ImGui/ImGuiRecovery.h"
 #include "KansEditorCore/EditorPreferences.h"
 #include "EditorIcons.h"
+#include "FloatingWindows.h"
 #include "Widgets.h"
 
 namespace Kans
@@ -244,8 +245,6 @@ namespace Kans
     {
         const bool firstLayout = !m_DockSpace;
         m_DockSpace = dockspace;
-        m_Floating.ApplyPending();
-        DockCollapse::ApplyMinimumHeight();
         if (!ImGui::DockBuilderGetNode(dockspace) || m_ResetLayout)
         {
             m_ResetLayout = false;
@@ -339,7 +338,6 @@ namespace Kans
                 ImGui::DockBuilderFinish(target);
             }
         }
-        m_DockDrop.ApplyPending();
         DockPending();
         RestorePending();
     }
@@ -408,10 +406,8 @@ namespace Kans
 
     void PanelManager::Draw(ImGuiID hiddenLayout, const std::vector<std::string>& hiddenPanels)
     {
-        // Before any docked window begins: panels dragged past their minimum hide, the others may show
-        // only their tab bar (not while the layout is hidden: its grey lines would show over the other tab).
-        if (!hiddenLayout)
-            m_Collapse.Update();
+        // Floating panels still have splitters when another tab covers their layout.
+        m_Collapse.Update(hiddenLayout);
         // Tabs follow registration order (the first registered panel of an area is the leftmost tab); right after
         // the default layout is built, the first registered panel of each area is the selected tab.
         const bool selectDefaults = std::exchange(m_SelectDefaultTabs, false);

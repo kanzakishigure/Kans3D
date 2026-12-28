@@ -59,7 +59,7 @@ namespace Kans
         static void ApplyMinimumHeight();
         // Call after ImGui::DockSpace and before any docked window begins: hides a panel dragged past its
         // minimum, follows a drag of a line, draws the lines and collapses panels shrunk to their tab bar.
-        void Update();
+        void Update(ImGuiID hiddenLayout = 0);
 
         // Whether the window sits in a hidden node and must not be submitted this frame.
         bool IsWindowHidden(const char* name) const;
@@ -83,6 +83,7 @@ namespace Kans
             float   Grab = 0.0f;
         };
 
+        bool           Handles(ImGuiDockNode* node) const;
         void           HideFromSplitter();
         void           FollowDrag();
         void           DrawLines();
@@ -93,6 +94,7 @@ namespace Kans
 
         std::set<ImGuiID>   m_Hidden;
         ImGuiID             m_Class = 0;
+        ImGuiID             m_HiddenLayout = 0;
         std::vector<Line>   m_Lines;
         std::optional<Drag> m_Drag;
         IniSection          m_Settings;

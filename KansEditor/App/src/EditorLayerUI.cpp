@@ -358,6 +358,7 @@ namespace Kans
 
     void EditorLayer::OnImGuiRender()
     {
+        m_Windows.BeginFrame();
         FileDropTargets::Targets.clear();
         if (const char* backend = ImGui::GetIO().BackendPlatformName;
             backend && std::string_view(backend).find("imgui_impl_glfw") == 0)
@@ -497,9 +498,7 @@ namespace Kans
         if (!OffscreenSession::Current)
             m_ProgressPopup.Draw(m_Progress, std::nullopt);
         // The floating windows' titlebars over their tabs, then the drop zones over every window.
-        m_Panels.DrawFloatingTitlebars();
-        // After every window: the drop zones go over all of them, and the dragged panel is drawn.
-        m_Panels.DrawDockDropOverlay();
+        m_Windows.DrawOverlays();
         // Keep input disabled even when the script asks for a cursor in the image.
         if (OffscreenSession::Current && ImGui::GetIO().MouseDrawCursor)
         {
