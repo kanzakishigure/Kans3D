@@ -1,6 +1,7 @@
 #pragma once
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -10,21 +11,25 @@
 
 namespace Kans
 {
-    // The main window's major tabs, as Unreal's: in the title band after the menus, Scene (the level with every
-    // main-window panel; always there, never closed) and a tab per document an asset editor opened in the main window
-    // (AssetEditorWindow's main host). The menus, the content under the band and the editing shortcuts follow the active
-    // tab. While an asset tab shows, the scene's dock space is kept alive (its panels keep their places) and its docked
-    // panels are not drawn.
-    //
-    // An asset tab moves between the strip and its editor's own window (AssetEditorWindow::Move), as in Unreal: dragged
-    // off the strip it goes to the window (opening at the cursor), a window's tab dropped on the strip joins it there,
-    // and each tab's context menu moves it. Tabs reorder by dragging along the strip; Scene stays first.
+    class EditorAssetImportService;
+
+    // Each host owns an ordered strip. The main host also owns the detached hosts and drives
+    // all changes at the frame boundary, before any editor submits its panel layout.
     class MajorTabs
     {
     public:
         // The editors whose main-window documents get a tab; they must outlive this. From then on Update starts their
         // frames (AssetEditorWindow::BeginFrame).
-        void AddEditor(AssetEditorWindow& editor);
+        void                 AddEditor(AssetEditorWindow& editor);
+        void                 InstallSettingsHandler();
+        void                 SetSources(const EditorAssetImportService* sources) { m_Sources = sources; }
+        void                 Restore(const std::function<void(AssetEditorWindow&, const std::filesystem::path&)>& open);
+        std::string          Session() const;
+        void                 KeepSession(std::string session) { m_ExitSession = std::move(session); }
+        void                 UninstallSettingsHandler() { m_Settings.Detach(); }
+        AssetEditorDocument* SceneDocument() const;
+        bool                 SceneDetached() const;
+        bool                 SceneVisible() const { return SceneActive() || SceneDetached(); }
         void UseScenePanels(AssetEditorWindow& editor) { m_SceneEditor = &editor; }
         void ShowEditor(const std::string& kind);
         // Scene panels never drawn while an asset tab is active, docked in the scene's layout or floating (the
@@ -46,8 +51,8 @@ namespace Kans
         void Update(bool playing);
 
         // Tab 0 is Scene; the asset tabs follow in the order they opened.
-        size_t               TabCount() const { return 1 + m_Entries.size(); }
-        size_t               ActiveTab() const { return m_Active ? *m_Active + 1 : 0; }
+        size_t               TabCount() const { return First() + m_Entries.size(); }
+        size_t               ActiveTab() const { return m_Active ? *m_Active + First() : 0; }
         bool                 SceneActive() const { return !m_Active || ActiveEditor() == m_SceneEditor; }
         AssetEditorWindow*   EditorOf(size_t tab) const;
         AssetEditorDocument* DocumentOf(size_t tab) const;
@@ -92,12 +97,46 @@ namespace Kans
         ImRect TabMenuItem(const std::string& label) const { return BandTabMenuItem(m_MenuItems, label); }
 
     private:
+        friend class AssetEditorWindow;
+        const EditorAssetImportService* m_Sources = nullptr;
+        struct SavedTab
+        {
+            unsigned    Window;
+            bool        Active;
+            std::string Kind;
+            std::string File;
+        };
+        std::map<std::string, unsigned>         m_Last;
+        std::vector<SavedTab>                   m_Restore;
+        std::optional<std::string>              m_ExitSession;
+        unsigned                                m_ID = 0, m_NextID = 0;
+        std::optional<unsigned>                 m_Restoring;
+        MajorTabs&                              Host(unsigned id);
+        PanelManager*                           m_ScenePanels   = nullptr;
+        ImGuiID                                 m_SceneDock     = 0;
+        bool                                    m_LevelSelected = true;
+        MajorTabs*                              m_Root = nullptr; // A detached strip belongs to the main strip.
+        std::vector<std::unique_ptr<MajorTabs>> m_Windows;
+        std::string                             m_WindowName;
+        ImGuiViewport*                          m_Viewport = nullptr;
+        Titlebar                                m_Titlebar;
+        bool   m_Appearing = true, m_Focus = false, m_Focused = false, m_Moving = false, m_Background = false;
+        ImVec2 m_Grab {};
+        ImRect m_Band;
+        std::optional<ImVec2> m_OpenAt;
+        void                  DrawWindow(AssetEditorWindow& editor);
+        void                  DrawTitleRow(AssetEditorWindow& editor, bool owned, bool native, bool maximized);
+        void                  PlaceOnMonitor();
+        void                  UpdateStrip();
+        size_t                First() const { return m_WindowName.empty() ? 1 : 0; }
+        void                  Drop(size_t tab, ImVec2 at);
+        void                  CloseWindow();
         struct Entry
         {
             AssetEditorWindow*   Editor   = nullptr;
             AssetEditorDocument* Document = nullptr;
         };
-        static std::optional<size_t> IndexIn(const AssetEditorWindow& editor, const AssetEditorDocument* document);
+        std::optional<size_t> IndexIn(const AssetEditorWindow& editor, const AssetEditorDocument* document) const;
         // Entries for the documents opened since, none for those closed; the active one stays, or its left neighbour.
         void Sync();
         // Tells each editor whether its tab is the active one, and which of its documents it shows.
@@ -127,5 +166,6 @@ namespace Kans
         // The tab whose context menu is open: its document, or null for Scene.
         const AssetEditorDocument* m_MenuDocument = nullptr;
         BandTabMenuItems           m_MenuItems;
+        IniSection                 m_Settings;
     };
 } // namespace Kans

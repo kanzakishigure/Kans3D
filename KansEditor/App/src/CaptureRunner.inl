@@ -156,7 +156,7 @@ namespace Kans
             {
                 if (asset->Active() || asset->MainActive())
                     inspect(asset->Panels());
-                if (visible && asset->Active())
+                if (visible && asset->HostWindow())
                     consider(
                         asset->GetConfig().Title, asset->GetConfig().Kind, {nullptr, nullptr, asset->HostWindow()});
             }
@@ -277,7 +277,8 @@ namespace Kans
                     if (attempt == 15)
                         throw std::runtime_error("asset editor layout unavailable");
                 }
-                window = asset->HostWindow();
+                if (target == AssetEditorHost::NewWindow)
+                    window = asset->HostWindow();
             }
             else if (!id.empty())
             {

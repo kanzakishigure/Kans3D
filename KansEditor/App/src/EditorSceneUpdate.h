@@ -29,7 +29,7 @@ namespace Kans
         {
             // GPU particles queue a dispatch per tick until the viewport renders. Drop
             // hidden time without resetting the pose, constraints or particle instances.
-            if (!m_PreviewStep || !tabs.SceneActive())
+            if (!m_PreviewStep || !tabs.SceneVisible())
                 return;
             const float seconds = m_PreviewStep->GetSeconds();
             video.Update(seconds);

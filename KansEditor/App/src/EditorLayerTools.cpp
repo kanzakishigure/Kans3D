@@ -1299,6 +1299,15 @@ namespace Kans
                         if (auto* doc = m_MajorTabs.DocumentOf(i))
                             result["documents"].push_back(
                                 {{"asset", doc->GetFile().generic_u8string()}, {"dirty", doc->IsDirty()}});
+                    // Keep main strip indices stable and include the detached documents too.
+                    for (auto* editor : AssetEditors())
+                        for (size_t i = 0; i < editor->DocumentCount(); ++i)
+                        {
+                            auto& doc = editor->GetDocument(i);
+                            if (!doc.IsStartPage())
+                                result["documents"].push_back(
+                                    {{"asset", doc.GetFile().generic_u8string()}, {"dirty", doc.IsDirty()}});
+                        }
                 }
                 else if (op == "open_asset")
                 {

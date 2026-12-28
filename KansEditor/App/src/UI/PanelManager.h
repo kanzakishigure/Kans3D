@@ -185,6 +185,7 @@ namespace Kans
         void Draw(ImGuiID hiddenLayout = 0, const std::vector<std::string>& hiddenPanels = {});
         // The docking drop zones while a panel or tab is dragged; call after every window of the frame.
         void                   DrawDockDropOverlay() { m_DockDrop.Update(); }
+        void                   ApplyPendingDockDrop() { m_DockDrop.ApplyPending(); }
         const DockDropOverlay& DockDrop() const { return m_DockDrop; }
         // The titlebars of the floating windows; call after every panel and asset editor, before the drop overlay.
         void                   DrawFloatingTitlebars() { m_Floating.Update(); }
@@ -197,6 +198,7 @@ namespace Kans
         // The panels the Window menu lists, in its order: not those a main-menu command opens
         // (Edit > Configuration), so no panel appears in two menus.
         std::vector<std::string> WindowMenuPanels() const;
+        bool OwnsPanel(const ImGuiWindow* root) const;
         ImGuiWindow* VisiblePanel(const std::string& name) const;
 
         // Saves which panels are open in imgui.ini. Install before the first

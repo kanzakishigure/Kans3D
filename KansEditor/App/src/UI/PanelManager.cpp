@@ -1139,6 +1139,17 @@ namespace Kans
         return listed;
     }
 
+    bool PanelManager::OwnsPanel(const ImGuiWindow* root) const
+    {
+        if (root == DrawerWindow() || root == SidebarWindow())
+            return true;
+        for (const auto& panel : m_Panels)
+            if (auto* window = ImGui::FindWindowByName(WindowName(panel).c_str());
+                window && window->WasActive && window->RootWindow == root)
+                return true;
+        return false;
+    }
+
     ImGuiWindow* PanelManager::VisiblePanel(const std::string& name) const
     {
         for (const auto& panel : m_Panels)

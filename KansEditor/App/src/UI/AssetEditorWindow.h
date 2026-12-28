@@ -18,6 +18,7 @@
 
 namespace Kans
 {
+    class MajorTabs;
     // One asset open in an asset editor window: a document tab with its own state (edits, undo, view).
     class AssetEditorDocument
     {
@@ -27,6 +28,8 @@ namespace Kans
 
     private:
         friend class AssetEditorWindow;
+        friend class MajorTabs;
+        MajorTabs* m_Window  = nullptr;
         uint64_t m_LastUse = 0;
 
     public:
@@ -68,16 +71,13 @@ namespace Kans
         // reorders, off the row (DockTabDetachThreshold) it leaves it.
         const void* Key     = nullptr;
         bool        Movable = false;
-    };
-    enum class BandTabsFit
-    {
-        Clip,             // Tabs that do not fit are left out.
-        ShrinkThenScroll, // Tabs shrink to a narrowest width, then the row scrolls; the active tab is always shown.
+        bool        Dirty   = false;
     };
     struct BandTabsState
     {
         std::vector<std::pair<ImRect, ImRect>> Rects; // Each drawn tab and its close button (visible parts).
         float                                  Scroll = 0.0f;
+        const void*                            Selected = nullptr;
         ImRect                                 Area;  // The row the tabs are drawn in (left to right, top to bottom).
         // The tab held by the left button since it was pressed on it, and whether it is off the row now.
         const void* Held     = nullptr;
@@ -130,25 +130,21 @@ namespace Kans
     ImRect         BandTabMenuItem(const BandTabMenuItems& items, const std::string& label);
 
     // Draws `tabs` between `left` and `right` from `top` to `bottom` of the current window's band; each drawn tab is a
-    // client region of `titlebar`. A press on a tab activates it; its close button (and, with `middleClickCloses`, a
-    // middle click on the tab) closes it; a right click asks for its context menu. With `canDrag`, a movable tab is
+    // client region of `titlebar`. A press on a tab activates it; its close button or a
+    // middle click on the tab closes it; a right click asks for its context menu. With `canDrag`, a movable tab is
     // dragged (a drag in progress ends without effect once it is false: an unsaved prompt opened).
-    BandTabsResult DrawBandTabs(const std::vector<BandTab>& tabs, size_t active, float top, float bottom, float left,
-                                float right, Titlebar& titlebar, BandTabsState& state, BandTabsFit fit,
-                                bool middleClickCloses = false, bool canDrag = false);
+    BandTabsResult DrawBandTabs(const std::vector<BandTab>& tabs,
+                                size_t                      active,
+                                float                       top,
+                                float                       bottom,
+                                float                       left,
+                                float                       right,
+                                Titlebar&                   titlebar,
+                                BandTabsState&              state,
+                                bool                        canDrag);
 
-    // An asset editor window, as Unreal's: an OS window of its own with the Kans3D titlebar (the native frame on
-    // Windows), which never docks into the main window and takes none of its panels. Its title row holds the Kans3D
-    // icon, the window's menus (File, Edit, Asset, Window), a tab per open document and the window buttons; below it
-    // the active document's toolbar, the window's own dock layout of inner panels (they dock, collapse and go to a
-    // sidebar as the main window's panels, but only inside this window), and a status bar with the main window's
-    // drawers. The inner layout belongs to the window, not to a document, and is saved in imgui.ini.
-    // A kind of asset editor gives the inner panels and fills them per document (AssetEditorDocument).
-    //
-    // The kind's documents live in one of two hosts: this OS window, or the main window, where each is a major tab
-    // (MajorTabs) showing the same toolbar, menus, inner layout and status bar under the main window's band. The inner
-    // layout is the kind's, one for both hosts: it is drawn in one host at a time (LayoutHost), the other host showing
-    // its toolbar and a note with a button that brings the panels to it.
+    // Documents and panel layout for one editor kind. MajorTabs owns the windows and strip order.
+    // A kind draws its layout in only one visible host per frame.
     class AssetEditorWindow
     {
     public:
@@ -287,7 +283,7 @@ namespace Kans
         // The window or one of its panels has the keyboard: Ctrl+S, Ctrl+Z and Ctrl+Y act on the active document,
         // Ctrl+Space toggles the Content Browser drawer here.
         // Resolved when asked, from the window that has the keyboard now.
-        bool HasFocus() const { return KeyboardHere(); }
+        bool HasFocus() const;
         void HandleShortcuts();
 
         // At the frame boundary, before either host draws: the documents closed during the last frame are freed (a
@@ -307,26 +303,11 @@ namespace Kans
                   std::optional<ImVec2> openAt = std::nullopt);
         // The moves asked for since the last frame boundary (BeginFrame applies them too).
         void ApplyMoves();
-        // A tab of this window released off its row in the last frame, and where (the main window's major tabs take
-        // it when it is over their strip; nothing happens elsewhere).
-        struct TabDrop
-        {
-            const AssetEditorDocument* Document = nullptr;
-            ImVec2                     At {};
-            const ImGuiWindow*         Over = nullptr; // BandTabsHoveredWindow on the release.
-        };
-        std::optional<TabDrop> TakeTabDrop() { return std::exchange(m_TabDrop, std::nullopt); }
-        // The document whose tab is dragged off this window's row now (its ghost follows the mouse).
         const AssetEditorDocument* DetachedTab() const;
-        // Where a tab dropped at `point` joins this window's row (none when the window or its row is not there, or another
-        // window covers it).
-        std::optional<size_t> WindowTabDropIndex(ImVec2 point) const;
-        // This frame, a main-window tab of this kind is dragged off its strip: the window's row is a drop target.
-        void SetIncomingTab(bool incoming) { m_Incoming = incoming; }
-        // A tab of this window is held by the mouse (for tests).
-        bool HoldsTab() const { return m_Tabs.Held != nullptr; }
+        bool                       HoldsTab() const;
+        void                       MoveTo(const AssetEditorDocument* document, MajorTabs& window, size_t index);
+        MajorTabs*                 WindowOf(const AssetEditorDocument* document) const;
 
-        // ---- The main window's host (MajorTabs) ----
         size_t               MainDocumentCount() const { return m_MainDocuments.size(); }
         AssetEditorDocument& GetMainDocument(size_t index) const { return *m_MainDocuments[index]; }
         AssetEditorDocument* MainActive() const;
@@ -355,10 +336,9 @@ namespace Kans
 
         // Whether the viewport is the OS window of an asset editor window.
         static bool OwnsViewport(const ImGuiViewport* viewport);
-        const std::string& WindowName() const { return m_WindowName; }
-        ImGuiViewport*     GetViewport() const { return m_Viewport; }
+        const std::string& WindowName() const;
+        ImGuiViewport*     GetViewport() const;
         ImGuiWindow*       HostWindow() const;
-        const Titlebar&    GetTitlebar() const { return m_Titlebar; }
         PanelManager&      Panels() { return m_Panels; }
         const Config&      GetConfig() const { return m_Config; }
         ImGuiID            DockSpace() const { return m_DockSpace; }
@@ -376,12 +356,12 @@ namespace Kans
         const std::vector<std::string>& MainMenuNames() const { return m_MainMenus; }
         ImRect                     TabRect(size_t index) const;
         ImRect                     TabCloseRect(size_t index) const;
-        ImRect                     MenuBarRect() const { return m_Band; }
+        ImRect                          MenuBarRect() const;
         // The unsaved-changes prompt's Save, Don't Save and Cancel buttons while it is open (empty otherwise).
         ImRect PromptButton(UnsavedChanges::Choice choice) const { return m_PromptButtons[int(choice)]; }
         bool   IsPromptOpen() const { return m_PromptOpen; }
         // The window's tab context menu item with `label` while it is open (empty otherwise).
-        ImRect TabMenuItem(const std::string& label) const { return BandTabMenuItem(m_MenuItems, label); }
+        ImRect TabMenuItem(const std::string& label) const;
         // The hosts the inner layout was drawn in during frame `LayoutFrame` (the last frame that drew it).
         const std::vector<AssetEditorHost>& LayoutDrawnIn() const { return m_LayoutDrawnIn; }
         int                                 LayoutFrame() const { return m_LayoutFrame; }
@@ -392,9 +372,7 @@ namespace Kans
         size_t&              ActiveSlot(AssetEditorHost host) { return host == AssetEditorHost::MainWindow ? m_MainActive : m_Active; }
         AssetEditorDocument* ActiveIn(AssetEditorHost host) const;
         size_t               TotalDocuments() const { return m_Documents.size() + m_MainDocuments.size(); }
-        void                 DrawTitleRow(bool owned, bool native, bool maximized);
         void                 DrawMenus(AssetEditorHost host);
-        void                 DrawTabs(float left, float right);
         void                 DrawToolbar(AssetEditorHost host);
         // The inner layout's area in a host that does not show it: a note and a button bringing the panels here.
         void                 DrawLayoutElsewhere(AssetEditorHost host);
@@ -415,8 +393,16 @@ namespace Kans
         void ContinueClosingAll();
         // The inner layout's dock space and status bar, in the host drawing them.
         void DrawLayout(AssetEditorHost host);
-        void DrawTabMenu();
-        void PlaceOnMonitor();
+        MajorTabs& Window() const;
+        MajorTabs& NewHost();
+        MajorTabs& OpenHost();
+        void       Join(AssetEditorDocument& document, MajorTabs& window, std::optional<size_t> index = {});
+        MajorTabs* m_Root = nullptr;
+        std::unique_ptr<MajorTabs> m_Standalone;
+        MajorTabs*                 m_ClosingWindow = nullptr;
+        MajorTabs*                 m_Drawing       = nullptr;
+        MajorTabs*                 m_LayoutWindow  = nullptr;
+        bool                       m_WindowShown   = false;
 
         void Touch(AssetEditorDocument* document);
         void RefreshStartFiles();
@@ -442,7 +428,7 @@ namespace Kans
         std::string                                       m_WindowName;
         ImGuiID                                           m_DockSpace = 0, m_Class = 0;
         PanelManager                                      m_Panels;
-        DocumentList                                      m_Documents;     // This window's tabs.
+        DocumentList                                      m_Documents;     // The kind's detached documents.
         DocumentList                                      m_MainDocuments; // The main window's major tabs.
         size_t                                            m_Active = 0, m_MainActive = 0;
         EditorPreferencesStore*                           m_Preferences = nullptr;
@@ -454,14 +440,7 @@ namespace Kans
         std::vector<std::string>                          m_MainMenus;
         ImGuiWindow*                                      m_MainHost = nullptr; // The main window's host window.
         std::function<void(const std::filesystem::path&)> m_Find;
-        ImGuiViewport*                                    m_Viewport = nullptr;
-        Titlebar                                          m_Titlebar;
-        bool   m_Appearing = false, m_Focus = false, m_Focused = false, m_Moving = false, m_SelectTab = false;
-        bool   m_Background = false; // Opened behind the window the user is in (OpenInBackground): takes no focus.
-        ImVec2 m_Grab {};
-        ImRect m_Band;
         std::vector<Button>                     m_Buttons;
-        BandTabsState                           m_Tabs; // Each tab and its close button.
         UnsavedChanges                          m_Unsaved;
         bool                                    m_PromptRequested = false, m_PromptOpen = false;
         ImRect                                  m_PromptButtons[3];
@@ -481,13 +460,9 @@ namespace Kans
             AssetEditorHost            To       = AssetEditorHost::NewWindow;
             std::optional<size_t>      Index;
             std::optional<ImVec2>      OpenAt;
+            MajorTabs*                 Target = nullptr;
         };
         std::vector<PendingMove>                m_Moves;
-        std::optional<ImVec2>                   m_OpenAt; // The window opens there (a tab dropped while it was closed).
-        std::optional<TabDrop>                  m_TabDrop;
-        bool                                    m_Incoming = false;
-        const AssetEditorDocument*              m_MenuDocument = nullptr; // The tab whose context menu is open.
-        BandTabMenuItems                        m_MenuItems;
         std::vector<AssetEditorHost>            m_LayoutDrawnIn;
         int                                     m_KeysFrame = -1; // The frame a document moved into this window.
         // Ends a drag of the document's tab (it left this window, or closed).

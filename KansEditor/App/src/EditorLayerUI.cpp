@@ -103,6 +103,11 @@ namespace Kans
         m_Panels.Register(console, [this] { m_Console.Draw(); });
         // The asset editors' status bars have the same drawers. Their documents open in their own windows or as major
         // tabs of the main window (Editor Preferences > General > Asset editor open location).
+        m_Prefabs.SetPreferences(&m_Preferences);
+        m_Prefabs.SetFindInContentBrowser([this](const auto& file) {
+            m_ContentBrowserPanel.Reveal(file);
+            m_Panels.ShowDrawer(PanelID::ContentBrowser);
+        });
         m_MajorTabs.AddEditor(m_Prefabs);
         m_MajorTabs.UseScenePanels(m_Prefabs);
         BindAssetEditor(m_MaterialEditor.Window(), browser, console);
@@ -334,6 +339,23 @@ namespace Kans
             CORE_WARN("Drop files on a folder, the Content Browser, Hierarchy or Viewport.");
     }
 
+    void EditorLayer::PrefabDocument::DrawToolbarExtras()
+    {
+        if (!Active())
+            return;
+        if (!Context.expired())
+        {
+            if (ToolButton("##ShowScene", ICON_FA_GLOBE, "Show scene", ShowScene))
+                ShowScene = !ShowScene;
+            ImGui::SameLine();
+        }
+        if (ToolButton("##PreviewLight", ICON_FA_SUN, "Preview light", State->PreviewLight))
+        {
+            State->PreviewLight = !State->PreviewLight;
+            Owner.ApplyPreviewLight();
+        }
+    }
+
     void EditorLayer::OnImGuiRender()
     {
         FileDropTargets::Targets.clear();
@@ -356,7 +378,7 @@ namespace Kans
                               LevelHistory().IsModified(), m_ScenePath.empty() ? std::string("Not saved yet") : m_ScenePath.u8string()});
         m_MajorTabs.Update(m_Play.IsActive());
         SyncSceneTab();
-        if (!PlayingHere() && m_MajorTabs.SceneActive())
+        if (!PlayingHere() && m_MajorTabs.SceneVisible())
             m_ActiveScene->PreviewVideoPlayers(m_TimelinePanel.VideoClockOwner(), m_TimelinePanel.Playhead(),
                                                m_VideoPreview.ActivePlayer());
         m_SceneUpdate.Preview(m_MajorTabs, *m_ActiveScene, m_VideoPreview, m_ViewportPanel.GetCamera().GetPosition());
@@ -422,6 +444,7 @@ namespace Kans
             DrawPlayWindow();
         DrawProjectBrowser();
         m_Prefabs.Draw();
+        m_SpriteEditor.Draw();
         m_MaterialEditor.Draw();
         m_UIDesigner.Draw();
         m_VfxModules.Draw();
@@ -575,7 +598,7 @@ namespace Kans
             m_GameFlags = ImGuiConfigFlags_NoMouseCursorChange & ~io.ConfigFlags;
             io.ConfigFlags |= m_GameFlags;
         }
-        overlay.BlockEvents(!m_GameInput.Owned && m_MajorTabs.SceneActive() &&
+        overlay.BlockEvents(!m_GameInput.Owned && m_MajorTabs.SceneVisible() &&
                             (m_ViewportPanel.IsFocused() || m_ViewportPanel.IsHovered()));
     }
 
@@ -1595,19 +1618,9 @@ namespace Kans
         const float toolsLeft = x;
         if (m_MajorTabs.SceneActive())
             x = Widgets::Pill({x, y}, [&] {
-                if (m_EditingPrefab)
+                if (auto* doc = CurrentPrefab(); doc && !m_MajorTabs.SceneDetached())
                 {
-                    if (auto* doc = CurrentPrefab(); doc && !doc->Context.expired())
-                    {
-                        if (ToolButton("##ShowScene", ICON_FA_GLOBE, "Show scene", doc->ShowScene))
-                            doc->ShowScene = !doc->ShowScene;
-                        ImGui::SameLine();
-                    }
-                    if (ToolButton("##PreviewLight", ICON_FA_SUN, "Preview light", m_EditingPrefab->PreviewLight))
-                    {
-                        m_EditingPrefab->PreviewLight = !m_EditingPrefab->PreviewLight;
-                        ApplyPreviewLight();
-                    }
+                    doc->DrawToolbarExtras();
                     ImGui::SameLine();
                 }
                 if (ToolButton("##SaveScene", ICON_FA_FLOPPY_DISK, m_EditingPrefab ? "Save prefab (Ctrl+S)" : "Save scene (Ctrl+S)", false, !PlayingHere()))

@@ -89,7 +89,7 @@ namespace Kans
         doc->File = file;
         if (!doc->Load())
             return false;
-        m_Prefabs.Open(std::move(doc), AssetEditorHost::MainWindow);
+        m_Prefabs.Open(std::move(doc));
         return true;
     }
 
@@ -109,8 +109,7 @@ namespace Kans
 
     EditorLayer::PrefabDocument* EditorLayer::CurrentPrefab() const
     {
-        return m_MajorTabs.ActiveEditor() == &m_Prefabs ? static_cast<PrefabDocument*>(m_MajorTabs.ActiveDocument()) :
-                                                          nullptr;
+        return static_cast<PrefabDocument*>(m_MajorTabs.SceneDocument());
     }
 
     void EditorLayer::PrefabDocument::SubmitContext()

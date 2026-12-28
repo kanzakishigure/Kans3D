@@ -712,6 +712,7 @@ namespace Kans
             UUID Instance = 0;
             bool ShowScene = false;
             void SubmitContext();
+            void DrawToolbarExtras() override;
             const std::filesystem::path& GetFile() const override { return File; }
             void SetFile(const std::filesystem::path& file) override { File = file; }
             bool Active() const { return State == Owner.m_EditingPrefab; }

@@ -63,6 +63,7 @@ namespace Kans
             const auto& edge = EditorTheme::Colors().TextOff;
             PlatformWindowFrames::SetWindowEdgeColor(edge.x, edge.y, edge.z);
         }
+        m_MajorTabs.InstallSettingsHandler();
         m_ContentBrowserPanel.InstallSettingsHandler();
         m_TimelinePanel.InstallSettingsHandler();
         m_MaterialEditor.Window().InstallSettingsHandler();
@@ -127,7 +128,16 @@ namespace Kans
         };
         request.ConfirmScene  = [this, what](std::function<void()> then) { ConfirmDiscard(what, std::move(then), true); };
         request.Close         = close ? std::move(close) : [] { Application::Get().Close(); };
-        return MainWindowCommands::RequestClose(request);
+        // The close sequence removes tabs while asking about changes. Keep the original strip only on success.
+        auto session = m_MajorTabs.Session();
+        request.Close = [this, session, finish = std::move(request.Close)] {
+            m_MajorTabs.KeepSession(session);
+            finish();
+        };
+        if (!MainWindowCommands::RequestClose(request))
+            return false;
+        m_MajorTabs.KeepSession(std::move(session));
+        return true;
     }
 
     void EditorLayer::BuildStartup()
@@ -308,9 +318,19 @@ namespace Kans
         std::filesystem::create_directories(m_LayoutFile.parent_path(), ec);
         auto& io       = ImGui::GetIO();
         io.IniFilename = OffscreenSession::Current ? nullptr : layout.c_str();
+        m_MajorTabs.SetSources(m_AssetImports.get());
         // Explicit, now that every settings handler is installed and the content browser is bound.
         if (std::filesystem::exists(m_LayoutFile, ec))
             ImGui::LoadIniSettingsFromDisk(layout.c_str());
+        if (!OffscreenSession::Current)
+            m_MajorTabs.Restore([this](AssetEditorWindow& editor, const std::filesystem::path& file) {
+                if (&editor == &m_SpriteEditor)
+                    OpenSprite(file);
+                else if (&editor == &m_Prefabs)
+                    OpenPrefab(file);
+                else
+                    m_ContentBrowserPanel.OpenSource(file);
+            });
     }
 
     void EditorLayer::OnDetach()
@@ -349,6 +369,7 @@ namespace Kans
         if (m_ThumbnailWrite.valid())
             m_ThumbnailWrite.wait();
         m_Panels.UninstallSettingsHandler();
+        m_MajorTabs.UninstallSettingsHandler();
         m_ContentBrowserPanel.UninstallSettingsHandler();
         m_TimelinePanel.UninstallSettingsHandler();
         m_MaterialEditor.Window().UninstallSettingsHandler();
@@ -483,6 +504,7 @@ namespace Kans
 
         m_ActiveScene.reset();
         m_AssetTools = {};
+        m_MajorTabs.SetSources(nullptr);
         m_AssetImports.reset();
         m_Console.Detach();
     }

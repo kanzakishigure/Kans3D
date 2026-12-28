@@ -76,11 +76,18 @@ namespace Kans
         };
         if (kind == "Prefab")
         {
+            if (auto* existing = static_cast<PrefabDocument*>(m_Prefabs.Find(file)))
+            {
+                if (!existing->Load(&text))
+                    throw std::runtime_error(m_SceneFileError);
+                m_Prefabs.Focus(file);
+                return;
+            }
             auto doc = std::make_unique<PrefabDocument>(*this);
             doc->File = file;
             if (!doc->Load(&text))
                 throw std::runtime_error(m_SceneFileError);
-            m_Prefabs.Open(std::move(doc), AssetEditorHost::MainWindow);
+            m_Prefabs.Open(std::move(doc));
             return;
         }
         if (kind == "Scene")
@@ -572,6 +579,9 @@ namespace Kans
     void EditorLayer::ApplyRecovery(std::vector<AutosaveCopy> rows, bool recover)
     {
         const bool startup = m_StartupRecovery;
+        // Both the recovered level and the startup scene replace the level's state.
+        if (startup && !SwitchSceneTab({}))
+            return;
         auto report = [this](const std::string& message) { Record(AssetError {AssetErrorCode::IoError, message}); };
         try
         {
@@ -612,6 +622,7 @@ namespace Kans
         if (startup)
         {
             m_StartupRecovery = false;
+            SyncSceneTab();
             try
             {
                 m_Autosave->FinishRecovery();
