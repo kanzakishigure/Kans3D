@@ -26,6 +26,6 @@ namespace Kans
         // Without a primary camera the editor view shows. Play in its own window leaves the docked
         // viewport on the editor camera; a timeline preview looks through its camera in edit mode.
         const bool playingHere = state.Playing && !state.EditorCameraInPlay && !state.GameInOwnWindow;
-        return (playingHere || state.PreviewSceneCamera) && state.SceneHasCamera;
+        return (playingHere || state.PreviewSceneCamera || (!state.Playing && state.GameView)) && state.SceneHasCamera;
     }
 } // namespace Kans

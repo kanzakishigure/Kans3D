@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include "Kans3D/Renderer/Picture.h"
 #include "Components.h"
 #include "EnvironmentSettings.h"
 
@@ -106,6 +107,7 @@ namespace Kans
 
     struct SceneSnapshot
     {
+        std::optional<PictureSettings>     PictureOverride;
         PostProcessSettings                PostProcess;
         std::vector<AssetID>               MaterialParameterCollections;
         std::string                        Name;

@@ -140,13 +140,15 @@ namespace Kans
         step.BeforeVersion = m_Version;
         step.AfterVersion  = m_NextVersion++;
         bool local = state.Entities.size() == current.Entities.size() && state.RootOrder == current.RootOrder &&
-                     state.Environment == current.Environment && state.PostProcess == current.PostProcess &&
-                     state.Name == current.Name &&
+                     state.PictureOverride == current.PictureOverride && state.Environment == current.Environment &&
+                     state.PostProcess == current.PostProcess && state.Name == current.Name &&
                      state.MaterialParameterCollections == current.MaterialParameterCollections;
         auto field = [&](const std::string& path) {
             if (step.Fields.size() < 16)
                 step.Fields.push_back(path.substr(0, 128));
         };
+        if (state.PictureOverride != current.PictureOverride)
+            field("Picture");
         if (state.Environment != current.Environment)
             field("Environment");
         if (!(state.PostProcess == current.PostProcess))

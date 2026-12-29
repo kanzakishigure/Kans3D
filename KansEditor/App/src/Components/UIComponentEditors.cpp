@@ -1,5 +1,6 @@
 #include <imgui.h>
 #include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -153,6 +154,57 @@ namespace Kans::ComponentEditors
                 }
             }
             changed |= ui.AssetPicker("Sprite", AssetType::Sprite, c.Sprite);
+            changed |= PropertyGrid::Checkbox("Custom depth", c.RenderCustomDepth);
+            int stencil = c.CustomStencil;
+            if (c.RenderCustomDepth && PropertyGrid::Int("Custom stencil", stencil, 0, 255))
+            {
+                c.CustomStencil = uint8_t(std::clamp(stencil, 0, 255));
+                changed         = true;
+            }
+            const char* snaps[] = {"Project", "On", "Off"};
+            int         snap    = c.PixelSnap ? (*c.PixelSnap ? 1 : 2) : 0;
+            if (PropertyGrid::Combo("Snap to pixels", snaps, 3, snap))
+            {
+                c.PixelSnap = snap ? std::optional<bool>(snap == 1) : std::nullopt;
+                changed     = true;
+            }
+            if (auto* scene = ui.GetScene();
+                scene && c.PixelSnap.value_or(scene->GetPicture().SnapSprites) && c.Sprite.IsValid() && ui.GetAssets())
+            {
+                auto sprite = ui.GetAssets()->Request<SpriteAsset>(c.Sprite);
+                auto camera = scene->GetCameraEntity();
+                if (camera && sprite.IsReady())
+                {
+                    const auto& settings = camera.GetComponent<CameraComponent>();
+                    auto        picture  = LayoutPicture(scene->GetPicture(), scene->GetViewportSize());
+                    CameraPass  pass {camera.GetUUID(), {}, settings, scene->GetWorldTransform(camera)};
+                    const auto  rect       = pass.Pixels(picture.Size);
+                    const auto  eye        = pass.CameraFor({rect.z, rect.w});
+                    const auto  model      = eye.viewMatrix * scene->GetWorldTransform(entity);
+                    const auto  projection = eye.camera.GetProjectionMatrix();
+                    auto        axes       = model;
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        axes[i].x *= projection[0][0] * rect.z * .5f;
+                        axes[i].y *= projection[1][1] * rect.w * .5f;
+                        axes[i].z = 0;
+                    }
+                    const float fit = glm::length(glm::vec2(axes[1]));
+                    if (!UniformSpritePixels(axes))
+                        ImGui::TextDisabled("Use equal projected scale on both axes for exact pixels.");
+                    else if (projection[2][3] == 0.f)
+                    {
+                        if (std::abs(fit - sprite.Asset->PixelsPerUnit) > .01f)
+                            ImGui::TextDisabled("For exact pixels, use %.2f pixels per unit.", fit);
+                    }
+                    else if (std::abs(model[0].z) + std::abs(model[1].z) > .0001f)
+                        ImGui::TextDisabled("Face the camera for exact pixels.");
+                    else if (sprite.Asset->PixelsPerUnit > 0 &&
+                             std::abs(fit + model[3].z * sprite.Asset->PixelsPerUnit) > .01f)
+                        ImGui::TextDisabled("For exact pixels, place at %.2f units.",
+                                            fit / sprite.Asset->PixelsPerUnit);
+                }
+            }
             if (c.Sprite.IsValid())
             {
                 int mode = int(c.DrawMode);

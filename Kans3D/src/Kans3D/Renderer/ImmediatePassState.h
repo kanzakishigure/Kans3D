@@ -11,5 +11,6 @@ namespace Kans
         bool                      DepthWrite   = true;
         RenderHardware::CompareOp DepthCompare = RenderHardware::CompareOp::LessEqual;
         uint8_t                   WriteMask    = 15;
+        bool                      Erase        = false;
     };
 } // namespace Kans

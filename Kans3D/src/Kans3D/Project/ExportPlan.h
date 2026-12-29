@@ -39,6 +39,7 @@ namespace Kans
         std::vector<ExportEntry>            Entries;
         std::vector<std::string>            Errors, Warnings;
         Ref<const AssetRegistry>            Registry;
+        PictureSettings                     Picture;
         std::set<AntiAliasing>              InstanceCameraModes;
         std::map<std::filesystem::path, SceneRequirements> Instances;
         std::map<std::string, std::string>  ScriptDigests;

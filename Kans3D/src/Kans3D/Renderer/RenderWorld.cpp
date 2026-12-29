@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
+#include "Kans3D/UI/PictureCanvas.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/ClothSolver.h"
@@ -199,6 +200,18 @@ namespace Kans
     RenderWorld::Record RenderWorld::ExtractEntity(Entity entity) const
     {
         Record record;
+        const auto layers = entity.GetComponent<TransformComponent>().RenderLayers;
+        if (layers && (layers & ~ReportedLayers))
+        {
+            const auto missing = layers & ~KansFileSystem::RenderLayers().Known() & ~ReportedLayers;
+            if (missing && Log::GetCoreLogger())
+            {
+                for (unsigned bit = 0; bit < 32; ++bit)
+                    if (missing & (1u << bit))
+                        CORE_WARN("Unknown render layer {} on object {}, drawing it", bit, uint64_t(entity.GetUUID()));
+                ReportedLayers |= missing;
+            }
+        }
         if (!m_Scene->IsEntityActive(entity))
             return record;
         const auto id   = entity.GetUUID();
@@ -769,10 +782,12 @@ namespace Kans
                 m_UIRecords.erase(key);
                 return {};
             }
-            // A different camera can still own input on this surface.
-            if (hidden.count(entity.GetUUID()))
+            // A camera mask affects only that view. A surface hidden for the
+            // scene as a whole must suspend its input and opening animation.
+            const bool excluded = hidden.count(entity.GetUUID()) != 0;
+            if (excluded && camera.SourceEntity)
                 return {};
-            const bool inactive = !m_Scene->IsEntityActive(entity); // Shared across all cameras.
+            const bool inactive = excluded || !m_Scene->IsEntityActive(entity);
             if (inactive || !visible)
             {
                 auto found = m_UIRecords.find(key);
@@ -800,7 +815,9 @@ namespace Kans
             auto&  c = e.GetComponent<UIScreenComponent>();
             auto   instance = surface(e, false, c.UI, c.Visible);
             if (instance)
-                instance->SetSafeInsets(c.UseSafeArea ? m_Scene->GetUIViewport().SafeInsets : glm::vec4(0));
+                instance->SetSafeInsets(c.UseSafeArea ?
+                                            PictureCanvas(m_Scene->GetUIViewport(), m_Scene->GetPicture()).SafeInsets :
+                                            glm::vec4(0));
             int    rank     = m_Scene->UI().Rank(e.GetUUID());
             // SyncScreens has already returned input to the screen below the departing dialog.
             if (instance && instance->Closing() && c.Mode != UIScreenMode::Overlay)
@@ -1402,6 +1419,9 @@ namespace Kans
                 continue;
             auto& draw      = output.emplace_back(*record.Sprite);
             draw.LayerOwner = record.Sort.EntityID;
+            draw.PixelSnap         = component.PixelSnap;
+            draw.RenderCustomDepth = component.RenderCustomDepth;
+            draw.CustomStencil     = component.CustomStencil;
             const auto* animator  = m_Scene->m_Registry.try_get<SpriteAnimatorComponent>(it->second.Handle);
             const auto  id        = animator ? animator->Current(component.Sprite) : component.Sprite;
             draw.Material         = component.Material;

@@ -17,6 +17,7 @@ namespace Kans
             uint32_t                                       Stride, Users;
             std::shared_ptr<FrameUniforms>                 Lease;
         };
+        std::weak_ptr<CameraWork> Batch;
         uint64_t Serial = 0, Shared = 0, Dispatches = 0;
         // Keyed by vertices, pose, pose version and whether normals/tangents are written.
         std::map<std::tuple<const RenderHardware::Buffer*,
@@ -75,12 +76,14 @@ namespace Kans
                 if (!cache)
                     cache = std::make_shared<DeformationCache>();
                 const auto serial = m_Device.GetFrameSerials().first;
-                if (cache->Serial != serial)
+                const auto batch  = m_Assets->CameraBatch.lock();
+                if ((batch && cache->Batch.lock() != batch) || (!batch && cache->Serial != serial))
                 {
-                    cache->Serial = serial;
+                    cache->Batch = batch;
                     cache->Results.clear();
                     cache->Shared = cache->Dispatches = 0;
                 }
+                cache->Serial           = serial;
                 const auto     version  = pose ? pose->Version : 0;
                 const unsigned consumer = m_Stats ? 1 : 2;
                 // Positions sit at offset 0 in both layouts, so a positions request may reuse an attribute

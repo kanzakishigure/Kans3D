@@ -610,6 +610,7 @@ layout(set=0, binding=11) uniform sampler2D kans_PostColor;
 layout(set=0, binding=12) uniform sampler2D kans_PostDepth;
 layout(set=0, binding=13) uniform sampler2D kans_CustomDepth;
 layout(set=0, binding=14) uniform usampler2D kans_CustomStencil;
+layout(set=0, binding=15) uniform sampler2D kans_RenderLayers;
 vec2 KansViewportSize() { return vec2(textureSize(kans_PostColor, 0)); }
 vec2 KansTexelSize() { return 1.0 / KansViewportSize(); }
 vec2 KansPostUV() { return gl_FragCoord.xy * KansTexelSize(); }
@@ -638,6 +639,11 @@ vec3 KansSceneNormal(vec2 uv)
     if (dot(n,n) < 1e-20) n = vec3(0,0,1);
     if (dot(n,-p) < 0.0) n = -n;
     return normalize(transpose(mat3(u_Frame.View)) * normalize(n));
+}
+vec3 KansWorldNormal(vec2 uv) { return KansSceneNormal(uv); }
+uint KansRenderLayers(vec2 uv)
+{
+    return packUnorm4x8(texture(kans_RenderLayers,uv));
 }
 float KansCustomDepth(vec2 uv) { return texture(kans_CustomDepth, uv).r; }
 uint KansCustomStencil(ivec2 pixel)
@@ -2469,7 +2475,7 @@ vec4 KansToneMap(vec3 color)
                         binding.Binding != uint32_t(EngineBinding::MaterialParameters))
                     {
                         if (stage.Stage != ShaderProductStage::Fragment || binding.Binding < 11 ||
-                            binding.Binding > 14 || binding.Kind != ShaderBindingKind::CombinedImageSampler ||
+                            binding.Binding > 15 || binding.Kind != ShaderBindingKind::CombinedImageSampler ||
                             binding.Count != 1 || binding.Dimension != ShaderImageDimension::Texture2D)
                             return Contract("invalid post-process engine binding");
                     }

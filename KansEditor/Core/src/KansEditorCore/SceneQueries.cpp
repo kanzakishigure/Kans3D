@@ -511,6 +511,11 @@ namespace Kans::SceneQueries
         }
         view.Scene.sceneCamera.camera = projection;
         view.GameCameras                    = !arguments.contains("camera") && !arguments.contains("view");
+        if (!arguments.contains("view"))
+        {
+            view.Picture          = scene.GetPicture();
+            view.ConstrainPicture = camera.GetComponent<CameraComponent>().FixedAspectRatio;
+        }
         view.Scene.sceneCamera.SourceEntity = camera.GetUUID();
         const auto& cameraSettings          = camera.GetComponent<CameraComponent>();
         if (!view.GameCameras && !arguments.contains("view") && cameraSettings.Clear != CameraClear::Sky)
@@ -637,15 +642,20 @@ namespace Kans::SceneQueries
                     timelines.push_back({{"entity", EntityID(entity)}, {"seconds", timeline->Time()}});
         }
         const auto file     = fs::absolute(fs::u8path(arguments["out"].get<std::string>())).lexically_normal();
-        auto       stats    = WritePng(*device, target->GetColors().at(0), size, file, arguments);
+        auto*      capture  = arguments.value("picture", false) ? target->PictureTarget() : nullptr;
+        auto       stats    = WritePng(*device,
+                                       (capture ? capture->GetColors() : target->GetColors()).at(0),
+                                       capture ? capture->GetSize() : size,
+                                       file,
+                                       arguments);
         const auto position = view.Scene.sceneCamera.Position;
         Json       answer   = {{"path", file.generic_u8string()},
                                {"time", arguments.value("snapshotTime", time)},
                                {"camera", EntityID(camera)},
                                {"frames", target->GetFrameNumber()},
                                {"camera_position", {position.x, position.y, position.z}},
-                               {"width", size.x},
-                               {"height", size.y},
+                               {"width", capture ? capture->GetSize().x : size.x},
+                               {"height", capture ? capture->GetSize().y : size.y},
                                {"timelines", std::move(timelines)},
                                {"video_frames", std::move(videos)},
                                {"video_upload_ms", upload}};

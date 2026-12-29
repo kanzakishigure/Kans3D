@@ -1,0 +1,7 @@
+magic: KansMaterial
+version: 4
+name: OrderedPalette
+shader: "31c84aed5f903203:0000000000000001"
+render: {alpha_mode: opaque, alpha_cutoff: 0.5, double_sided: false}
+parameters: {}
+textures: {}

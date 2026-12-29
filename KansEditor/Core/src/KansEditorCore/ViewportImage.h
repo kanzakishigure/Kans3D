@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Renderer/Picture.h"
 #include <glm/glm.hpp>
 
 namespace Kans
@@ -17,6 +18,7 @@ namespace Kans
         }
     };
     // `aspect` is width / height; 0 (or less) follows the panel.
+    inline float GameImageAspect(PictureMode mode, float aspect) { return mode == PictureMode::Window ? aspect : 0.f; }
     ViewportImageRect FitViewportImage(glm::vec2 panelPosition, glm::vec2 panelSize, float aspect);
 
     // What the docked viewport looks through.
@@ -25,6 +27,7 @@ namespace Kans
         bool Playing            = false;
         bool EditorCameraInPlay = false; // The toolbar's "Editor camera while playing".
         bool GameInOwnWindow    = false; // Play runs in a New Editor Window.
+        bool GameView           = false;
         bool PreviewSceneCamera = false; // A timeline preview looks through its camera.
         bool SceneHasCamera     = false;
     };

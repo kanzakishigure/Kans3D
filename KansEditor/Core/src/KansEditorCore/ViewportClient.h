@@ -91,6 +91,7 @@ namespace Kans
         bool UseProjectSpotShadows = true;
         bool               LayerColours          = false;
         uint32_t           VisibleRenderLayers   = UINT32_MAX;
+        bool               ShowPixels            = false;
         UUID               SoloCamera            = 0;
         void              SetViewMode(SceneViewMode mode) { m_ViewMode = mode; }
         // The editor view's grid look; its plane follows the camera (see RenderEditor).

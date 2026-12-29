@@ -873,6 +873,12 @@ namespace Kans
                     uniforms.Stretch = {r.SpeedScale, r.LengthScale, r.MaxLength, 1};
                     uniforms.CameraVelocity = glm::vec4(velocity * r.CameraScale, 0);
                 }
+                if (r.Kind == Vfx::RendererKind::Sprite && context.View.Picture.SnapParticles)
+                {
+                    const auto pixels         = half ? halfExtent : context.View.Viewport;
+                    uniforms.CameraVelocity.w = float(pixels.x);
+                    uniforms.SmokeShadow.w    = float(pixels.y);
+                }
                 uniforms.PivotGrid = {r.Pivot.x, r.Pivot.y, float(r.Columns), float(r.Rows)};
                 uniforms.Facing =
                     glm::vec4(r.FacingVector, float(bindings->Render.AlphaMode == MaterialAlphaMode::Premultiplied));

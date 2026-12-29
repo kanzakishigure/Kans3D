@@ -131,7 +131,9 @@ namespace Kans::CLI
                       {"out",
                        Field("string", "Output PNG path relative to the current working directory, or absolute.")},
                       {"camera", entity},
-                      {"strictRayMaterials", Field("boolean", "Fail if a shader lacks a supported ray tracing surface.")},
+                      {"picture", Field("boolean", "Capture the game picture before enlargement and window UI.")},
+                      {"strictRayMaterials",
+                       Field("boolean", "Fail if a shader lacks a supported ray tracing surface.")},
                       {"measure", Field("boolean", "Return brightness, clipping, saturation and hues.")},
                       {"reference", Field("string", "Reference PNG for pixel difference.")},
                       {"view", Field("object", "Free camera with position and target triples.")},
@@ -145,7 +147,9 @@ namespace Kans::CLI
                 {Tool::Operation,
                  "scene_operation",
                  "Call a session operation. Start with search or describe. Use @open as scene for inspection, "
-                 "validation or rendering unsaved changes. In editor mode use selection, select, focus, camera, set_camera, viewport, set_viewport, panels, show_panel, focus_panel, open_asset, play_state or capture.",
+                 "validation or rendering unsaved changes. In editor mode use selection, select, focus, camera, "
+                 "set_camera, viewport, set_viewport, panels, show_panel, focus_panel, open_asset, play_state or "
+                 "capture.",
                  Schema({{"name", Field("string", "Operation name")}, {"args", Field("object", "Operation arguments")}},
                         {"name"})}};
             auto expose = [&](Tool id, const char* name, const char* description, const char* operation) {

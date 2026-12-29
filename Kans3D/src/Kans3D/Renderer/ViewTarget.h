@@ -90,7 +90,8 @@ namespace Kans
             return ++m_FrameNumber;
         }
         DynamicResolutionController&  GetDynamicResolution() { return m_DynamicResolution; }
-        FrameProfiler&                GetFrameProfiler() { return m_Profiler; }
+        ViewTarget*                   PictureTarget() const { return m_Picture.get(); }
+        FrameProfiler& GetFrameProfiler() { return m_PresentationProfiler ? *m_PresentationProfiler : m_Profiler; }
         std::shared_ptr<GraphCapture> GetGraphCapture(); // Lazy; only allocated on request.
         const std::shared_ptr<RenderHardware::Device>&                      GetDevice() const { return m_Device; }
         glm::uvec2                                                          GetSize() const { return m_Size; }
@@ -145,7 +146,10 @@ namespace Kans
         TransientTexturePool                                         m_Pool;
         RenderGraph::CompileCache                                    m_GraphCompileCache;
         uint64_t                                                     m_FrameNumber = 0;
+        std::shared_ptr<ViewTarget>                                  m_Picture, m_PixelSprites, m_MaterialPixels;
         FrameProfiler                                                m_Profiler;
+        // Camera and picture targets are owned by the presentation target.
+        FrameProfiler*                                               m_PresentationProfiler = nullptr;
         DynamicResolutionController                                  m_DynamicResolution;
         std::shared_ptr<GraphCapture>                                m_Capture;
         RenderFeatureSet                                             m_DefaultFeatures;

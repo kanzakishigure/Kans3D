@@ -3,6 +3,7 @@
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/RHI/DeviceLost.h"
 #include "Kans3D/Renderer/GameView.h"
+#include "Kans3D/Renderer/PictureCamera.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
 #include "KansEditorCore/Renderer/EditorRenderFeatures.h"
@@ -32,11 +33,11 @@ namespace Kans
 
     ViewportClient::~ViewportClient()
     {
-        m_Last     = {};
+        RenderHardware::WaitForShutdown(*m_Renderer->GetDevice());
+        m_Last = {};
         EndSceneRenderPreparation();
         m_Readback = {};
         m_Target.reset();
-        RenderHardware::WaitForShutdown(*m_Renderer->GetDevice());
     }
 
     void ViewportClient::SetScene(Ref<Scene> scene, std::string visibilityKey, bool resumeTab)
@@ -149,6 +150,8 @@ namespace Kans
                                                                                              ViewGrid::Plane::YZ;
                 view.Grids              = {{plane, glm::vec3(0.0f)}};
             }
+            if (ShowPixels)
+                view.Picture = m_Scene->GetPicture();
             Render(std::move(view), true);
         });
     }
@@ -241,6 +244,9 @@ namespace Kans
             view.ExtractWorldUI    = !backdrop; // A backdrop leaves the scene's own UI out.
             view.Scene             = runtime->Scene;
             view.GameCameras       = true;
+            if (!backdrop)
+                view.Picture = runtime->Picture;
+            view.ConstrainPicture = runtime->ConstrainPicture;
             if (!backdrop && SoloCamera)
                 if (auto selected = m_Scene->GetEntityByUUID(SoloCamera);
                     selected && selected.HasComponent<CameraComponent>())
@@ -407,23 +413,41 @@ namespace Kans
             view.RenderLayers = VisibleRenderLayers;
         if (m_LastWasEditor && !m_Scene->GetPhysicsWorld())
             view.HiddenEntities = m_Visibility.Hidden();
-        view.Viewport                     = m_Size;
-        // Preserve the requested projection and the pose that produced the displayed image.
-        view.Scene.sceneCamera        = m_Last.View.Scene.sceneCamera;
-        view.Scene.sceneCamera.camera = Camera(viewProjection * glm::inverse(view.Scene.sceneCamera.viewMatrix));
-        auto& world                       = m_Scene->GetRenderWorld();
+        if ((!m_LastWasEditor || ShowPixels) && !m_CameraPicture)
+            view.Picture = m_Scene->GetPicture();
+        const auto layout = LayoutPicture(view.Picture, m_Size);
+        const auto center = glm::vec2(pixel) + .5f;
+        if (!layout.Contains(center))
+            return {};
+        auto& world = m_Scene->GetRenderWorld();
+        auto  pick  = [&](const PictureLayout& area, glm::vec2 shift) {
+            view.Viewport    = area.Size;
+            const auto point = area.ToPicture(center - glm::vec2(shift.x, -shift.y));
+            const auto local = glm::uvec2(glm::clamp(point, glm::vec2(0), glm::vec2(area.Size) - 1.f));
+            return m_Renderer->PickSceneSurface(world, view, local, materialDrop);
+        };
         if (m_LastWasEditor || SoloCamera)
-            return m_Renderer->PickSceneSurface(world, view, pixel, materialDrop);
+        {
+            view.Scene.sceneCamera = m_Last.View.Scene.sceneCamera;
+            if (view.Picture.Mode == PictureMode::Window)
+                view.Scene.sceneCamera.camera =
+                    Camera(viewProjection * glm::inverse(view.Scene.sceneCamera.viewMatrix));
+            return pick(layout, m_Last.PictureShift);
+        }
         const auto passes = world.Cameras();
         for (auto it = passes.rbegin(); it != passes.rend(); ++it)
         {
-            const auto rect  = it->Pixels(m_Size);
-            const auto local = pixel - glm::uvec2(rect);
-            if (it->Settings.Output.IsValid() || local.x >= rect.z || local.y >= rect.w)
+            const auto rect = it->Pixels(layout.Size);
+            if (it->Settings.Output.IsValid() || !rect.z || !rect.w)
                 continue;
-            view.Viewport          = {rect.z, rect.w};
-            view.Scene.sceneCamera = it->CameraFor(view.Viewport);
-            auto hit               = m_Renderer->PickSceneSurface(world, view, local, materialDrop);
+            const auto area = CameraLayout(layout, rect);
+            if (!area.Contains(center))
+                continue;
+            view.Scene.sceneCamera = it->CameraFor(area.Size);
+            const auto shift       = view.Picture.Mode != PictureMode::Window && view.Picture.SnapCamera ?
+                                         SnapPictureCamera(view.Scene.sceneCamera, area) :
+                                         glm::vec2(0);
+            auto       hit         = pick(area, shift);
             if (hit.EntityID || it->Settings.Clear == CameraClear::Colour || it->Settings.Clear == CameraClear::Sky)
                 return hit;
         }

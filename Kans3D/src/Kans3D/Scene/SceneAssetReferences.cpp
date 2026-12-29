@@ -258,12 +258,9 @@ namespace Kans
                 }
             if (const YAML::Node scripts = node["ScriptComponent"]; scripts && scripts.IsMap())
             {
-                YAML::Node entries = scripts["Entries"];
+                YAML::Node entries = scripts["ClassName"] ? YAML::Node(YAML::NodeType::Sequence) : scripts["Entries"];
                 if (scripts["ClassName"])
-                {
-                    entries.reset(YAML::Node(YAML::NodeType::Sequence));
                     entries.push_back(scripts);
-                }
                 if (entries && entries.IsSequence())
                     for (size_t index = 0; index < entries.size(); ++index)
                     {

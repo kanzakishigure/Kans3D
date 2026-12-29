@@ -1,8 +1,5 @@
 #include "kspch.h"
-#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "SceneSerializer.h"
-#include "LightFields.h"
-#include "FogFields.h"
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -14,14 +11,18 @@
 #include "Kans3D/Animation/DeformationProduct.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
+#include "Kans3D/Renderer/PictureYaml.h"
 #include "Kans3D/UI/UIAsset.h"
-#include "ComponentRegistry.h"
-#include "SceneSnapshot.h"
-#include "SceneAssetReferences.h"
 #include "AuthoredPrefab.h"
+#include "ComponentRegistry.h"
 #include "Entity.h"
+#include "FogFields.h"
+#include "LightFields.h"
+#include "SceneAssetReferences.h"
+#include "SceneSnapshot.h"
 namespace Kans
 {
     const std::initializer_list<const char*>& SceneSerializer::EntityKeys()
@@ -2930,6 +2931,12 @@ namespace Kans
                 const auto& sprite = entity.GetComponent<SpriteRendererComponent>();
 
                 value.reset(node["SpriteRendererComponent"]);
+                if (sprite.RenderCustomDepth)
+                    value["RenderCustomDepth"] = true;
+                if (sprite.CustomStencil)
+                    value["CustomStencil"] = unsigned(sprite.CustomStencil);
+                if (sprite.PixelSnap)
+                    value["PixelSnap"] = *sprite.PixelSnap;
                 if (sprite.Material.IsValid())
                     value["Material"] = IdentityText(sprite.Material);
                 const auto& facing = sprite.Facing;
@@ -2992,6 +2999,8 @@ namespace Kans
         YAML::Node root;
         root["Version"]     = 1;
         root["Scene"]       = name;
+        if (scene.PictureOverride)
+            root["Picture"] = EncodePicture(*scene.PictureOverride);
         root["PostProcess"] = EncodePostProcess(scene.GetPostProcessSettings(), settingsOnly);
         for (const auto& id : scene.GetMaterialParameterCollections())
             root["MaterialParameterCollections"].push_back(id.ToString());
@@ -3249,7 +3258,14 @@ namespace Kans
         try
         {
             ValidateSceneGraph(root);
-            Keys(root, {"Version", "Scene", "Entities", "Environment", "PostProcess", "MaterialParameterCollections"});
+            Keys(root,
+                 {"Version",
+                  "Scene",
+                  "Entities",
+                  "Environment",
+                  "PostProcess",
+                  "MaterialParameterCollections",
+                  "Picture"});
             Require(UInt(root["Version"]) == 1, "Unsupported Scene version");
             auto entities = root["Entities"];
             Require(entities.IsSequence() && entities.size() <= 65536, "Invalid Scene entities");
@@ -4164,8 +4180,12 @@ namespace Kans
                                  "CastShadows", "Billboard",    "BothSides",      "ShadowOnly",   "ShadowFacesLight",
                                  "FixedNormal", "Normal",       "ReceiveShadows", "Sprite",       "UVRect",
                                  "FlipX",       "FlipY",        "SortingOrder",   "DrawMode",     "Size",
-                                 "Repeat"});
+                                 "Repeat",      "PixelSnap",    "RenderCustomDepth", "CustomStencil"});
                     auto& sprite        = entity.AddComponent<SpriteRendererComponent>();
+                    sprite.RenderCustomDepth = value["RenderCustomDepth"].as<bool>(false);
+                    sprite.CustomStencil     = value["CustomStencil"].as<uint8_t>(0);
+                    if (value["PixelSnap"])
+                        sprite.PixelSnap = value["PixelSnap"].as<bool>();
                     if (value["Material"])
                         sprite.Material = Identity(value["Material"]);
                     auto&      facing    = sprite.Facing;
@@ -4235,6 +4255,8 @@ namespace Kans
                 Require(candidate->SetMaterialParameterCollections(std::move(ids)),
                         "Invalid material parameter collection list");
             }
+            if (const YAML::Node picture = root["Picture"])
+                candidate->PictureOverride = DecodePicture(picture);
             if (root["PostProcess"])
                 candidate->SetPostProcessSettings(DecodePostProcess(root["PostProcess"]));
             else

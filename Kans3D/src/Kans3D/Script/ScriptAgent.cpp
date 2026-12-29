@@ -9,6 +9,7 @@
 #include "Kans3D/Project/PlayerSettings.h"
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/PictureCamera.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/AuthoredPrefab.h"
 #include "Kans3D/Scene/Components.h"

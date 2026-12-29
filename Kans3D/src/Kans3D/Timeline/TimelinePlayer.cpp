@@ -219,6 +219,7 @@ namespace Kans
 
     struct TimelineBoundState
     {
+        std::optional<std::optional<PictureSettings>> Picture;
         struct ParticleState
         {
             UUID                       Entity {0};
@@ -512,6 +513,12 @@ namespace Kans
             build(build, *this);
         }
         m_State = std::make_unique<TimelineBoundState>();
+        for (const auto& track : m_Source->GetData().Properties)
+            if (track.Path.rfind("Camera.Picture", 0) == 0)
+            {
+                m_State->Picture.emplace(m_Scene.PictureOverride);
+                break;
+            }
         for (const auto& b : m_Source->GetData().Bindings)
             if (b.Kind == TimelineBindingKind::Possessable)
             {
@@ -611,6 +618,8 @@ namespace Kans
                 if (key.second.rfind("Material.", 0) != 0)
                     TimelineProperty(m_Scene, e, std::string(key.second), value, true);
             }
+        if (m_State->Picture)
+            m_Scene.PictureOverride = *m_State->Picture;
         for (const auto& [binding, state] : m_State->Particles)
             if (auto instance = m_Scene.GetVfxWorld().Find(state.Entity);
                 instance && instance == state.Instance && instance->Asset() == state.Source)

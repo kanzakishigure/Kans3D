@@ -122,7 +122,8 @@ namespace Kans::ComponentEditors
             if (PropertyGrid::BeginGroup("Basics"))
             {
                 PropertyGrid::Checkbox("Primary", c.Primary);
-                bool draw = c.Draw.value_or(c.Primary || c.Output.IsValid());
+                bool draw = c.Draw.value_or((ui.GetScene() && ui.GetScene()->GetCameraEntity() == entity) ||
+                                            c.Output.IsValid());
                 if (PropertyGrid::Checkbox("Draw", draw))
                     c.Draw = draw;
                 LayerPicker("Show layers", c.RenderLayers);
@@ -139,7 +140,13 @@ namespace Kans::ComponentEditors
                 if (PropertyGrid::Row("Post effects",
                                       "Effects run once on the whole picture and skip cameras with this option off."))
                     ImGui::Checkbox("##PostEffects", &c.PostEffects);
-                ui.AssetPicker("Output", AssetType::Texture, c.Output);
+                ui.FilteredAssetPicker("Output", AssetType::Texture, c.Output, [](const std::filesystem::path& path) {
+                    auto ext = path.extension().string();
+                    std::transform(
+                        ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return std::tolower(ch); });
+                    return ext == ".rendertexture";
+                });
+                ImGui::TextDisabled("Only a Render Texture can receive a camera picture.");
                 if (c.Output.IsValid())
                     PropertyGrid::Checkbox("Full quality", c.FullQuality);
                 static const bool fixedDefault = false;

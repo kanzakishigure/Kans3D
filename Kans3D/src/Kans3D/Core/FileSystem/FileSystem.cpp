@@ -47,6 +47,11 @@ namespace Kans
         MeshLodSettings s_ProjectMeshLod;
         TextureStreamingSettings s_ProjectTextureStreaming;
     }
+    PictureSettings& KansFileSystem::Picture()
+    {
+        static PictureSettings settings;
+        return settings;
+    }
     RenderLayerSettings& KansFileSystem::RenderLayers()
     {
         static RenderLayerSettings settings;
@@ -70,6 +75,7 @@ namespace Kans
         SetProjectPhysicsSettings(config.Physics);
         SetProjectMeshLodSettings(config.MeshLod);
         RenderLayers() = config.RenderLayers;
+        Picture()      = config.Picture;
         SetProjectTextureStreamingSettings(config.TextureStreaming);
         s_ProjectRoot = std::filesystem::absolute(config.RootDirectory).lexically_normal();
         s_AssetFolder = (s_ProjectRoot / config.AssetDirectory).lexically_normal();

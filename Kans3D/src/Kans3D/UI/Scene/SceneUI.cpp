@@ -1,4 +1,6 @@
 #include "kspch.h"
+#include "Kans3D/UI/PictureCanvas.h"
+#include "Kans3D/Renderer/PictureCamera.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/UI/UICursor.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
@@ -134,7 +136,10 @@ namespace Kans
         m_UI.BlockGame = m_UI.Modal();
         FlushScreens();
         GetRenderWorld().Synchronize();
-        auto         runtime = MakeRuntimeView(*this, glm::uvec2(viewport.Pixels()));
+        const auto   settings = GetPicture();
+        const auto   layout   = LayoutPicture(settings, glm::uvec2(viewport.Pixels()));
+        const auto   canvas   = PictureCanvas(viewport, settings);
+        auto         runtime  = MakeRuntimeView(*this, layout.Size);
         RenderCamera camera {};
         camera.viewMatrix = glm::mat4(1);
         if (runtime)
@@ -143,7 +148,7 @@ namespace Kans
         auto  surfaces = world.CollectUIs(camera);
         surfaces.erase(std::remove_if(surfaces.begin(), surfaces.end(), [](const auto& ui) { return !ui.Screen; }),
                        surfaces.end());
-        const auto size = glm::uvec2(viewport.Pixels());
+        const auto size = layout.Size;
         if (runtime)
         {
             const auto               passes = world.Cameras();
@@ -152,18 +157,22 @@ namespace Kans
             for (auto it = passes.rbegin(); it != passes.rend(); ++it, --rank)
             {
                 const auto rect  = it->Pixels(size);
-                const auto local = input.Pointer - glm::vec2(rect);
+                const auto local = layout.ToPicture(viewport.Map(input.Pointer)) - glm::vec2(rect);
                 if (it->Settings.Output.IsValid() || local.x < 0 || local.y < 0 || local.x >= rect.z ||
                     local.y >= rect.w)
                     continue;
                 RenderView visible;
                 auto&      eye = visible.Scene.sceneCamera;
                 eye            = it->CameraFor({rect.z, rect.w});
+                PresentedCamera(eye, settings, CameraLayout(layout, rect));
                 glm::mat4 placement(1);
-                placement[0][0] = float(rect.z) / size.x;
-                placement[1][1] = float(rect.w) / size.y;
-                placement[3][0] = (2.f * rect.x + rect.z) / size.x - 1.f;
-                placement[3][1] = 1.f - (2.f * rect.y + rect.w) / size.y;
+                const auto offset = canvas.Map(viewport.Origin + layout.ToWindow(glm::vec2(rect)) / viewport.Scale);
+                const auto extent = glm::vec2(rect.z, rect.w) * layout.Scale() * canvas.Scale / viewport.Scale;
+                const auto pixels = canvas.Pixels();
+                placement[0][0]   = extent.x / pixels.x;
+                placement[1][1]   = extent.y / pixels.y;
+                placement[3][0]   = (2.f * offset.x + extent.x) / pixels.x - 1.f;
+                placement[3][1]   = 1.f - (2.f * offset.y + extent.y) / pixels.y;
                 for (auto& ui : world.CollectUIs(eye, world.ResolveVisibility(visible)))
                     if (!ui.Screen && seen.insert(ui.EntityID).second)
                     {
@@ -192,7 +201,7 @@ namespace Kans
         m_UI.SpriteTimeScale = m_TimeScale;
         m_UI.Process(input,
                      surfaces,
-                     viewport,
+                     canvas,
                      runtime ? camera.camera.GetProjectionMatrix() * camera.viewMatrix : glm::mat4(1),
                      seconds);
     }

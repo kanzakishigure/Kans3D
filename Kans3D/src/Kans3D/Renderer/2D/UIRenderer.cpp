@@ -30,6 +30,20 @@ layout(set=0,binding=0,std140) uniform Blur {
 layout(set=0,binding=1) uniform sampler2D original;
 layout(set=0,binding=2) uniform sampler2D source;
 layout(location=0) out vec4 color;
+// The detached picture HUD contains premultiplied UI only. Supply the game
+// behind it while taking horizontal taps, without moving the HUD itself.
+vec4 backdrop(vec4 hud, vec4 game) {
+    game.rgb = mix(game.rgb/12.92,pow((game.rgb+.055)/1.055,vec3(2.4)),greaterThan(game.rgb,vec3(.04045)));
+    return hud + (1.-hud.a)*game;
+}
+vec4 tap(ivec2 p) {
+    vec4 hud = texelFetch(source,p,0);
+    return u.direction.z > 0. ? backdrop(hud,texelFetch(original,p,0)) : hud;
+}
+vec4 filteredTap(vec2 uv) {
+    vec4 hud = textureLod(source,uv,0.);
+    return u.direction.z > 0. ? backdrop(hud,textureLod(original,uv,0.)) : hud;
+}
 float arc(vec2 p, float r) {
     vec2 q = vec2(r) - p;
     return length(max(q,vec2(0))) + min(max(q.x,q.y),0.) - r;
@@ -51,20 +65,20 @@ void main() {
     ivec2 pos = ivec2(point);
     int r = int(min(32., u.shape.w));
     float sigma = max(.5,u.shape.w/3.);
-    vec4 sum = texelFetch(source,pos,0);
+    vec4 sum = tap(pos);
     float total = 1.;
     for (int i=1; i<=r; ++i) {
         float distancePixels = float(i) * (u.shape.w / float(r));
         float weight = exp(-distancePixels*distancePixels/(2.*sigma*sigma));
         if (u.shape.w <= 32.) {
             ivec2 offset = i * ivec2(u.direction.xy);
-            sum += weight * (texelFetch(source,min(pos+offset,last),0) +
-                             texelFetch(source,max(pos-offset,ivec2(0)),0));
+            sum += weight * (tap(min(pos+offset,last)) +
+                             tap(max(pos-offset,ivec2(0))));
         } else {
             vec2 offset = distancePixels * u.direction.xy;
             vec2 extent = vec2(last) + 1.;
-            sum += weight * (textureLod(source,min(point+offset,extent-.5)/extent,0.) +
-                             textureLod(source,max(point-offset,vec2(.5))/extent,0.));
+            sum += weight * (filteredTap(min(point+offset,extent-.5)/extent) +
+                             filteredTap(max(point-offset,vec2(.5))/extent));
         }
         total += 2.*weight;
     }
@@ -154,12 +168,17 @@ void main() {
                 complete = false;
             if (!ui.Instance->Data())
                 continue;
-            ui.Instance->Update(
-                ui.Screen ? glm::vec2(viewport) : ui.Instance->Data()->ReferenceResolution, &fonts, fontsByID);
+            ui.Instance->Update(ui.Screen ? glm::vec2(ui.CanvasSize.x ? ui.CanvasSize : viewport) :
+                                            ui.Instance->Data()->ReferenceResolution,
+                                &fonts,
+                                fontsByID);
             if (preview)
             {
                 ui.Instance->ApplyStaticVisualState(preview->Override);
-                ui.Instance->Update(ui.Screen ? glm::vec2(viewport) : ui.Instance->Data()->ReferenceResolution, &fonts, fontsByID);
+                ui.Instance->Update(ui.Screen ? glm::vec2(ui.CanvasSize.x ? ui.CanvasSize : viewport) :
+                                                ui.Instance->Data()->ReferenceResolution,
+                                    &fonts,
+                                    fontsByID);
             }
             Walk(*ui.Instance, [&](const auto& w) {
                 if (preview && assets)
@@ -187,8 +206,10 @@ void main() {
                 continue;
             if (hasGlyphs)
             {
-                ui.Instance->Update(
-                    ui.Screen ? glm::vec2(viewport) : ui.Instance->Data()->ReferenceResolution, &fonts, fontsByID);
+                ui.Instance->Update(ui.Screen ? glm::vec2(ui.CanvasSize.x ? ui.CanvasSize : viewport) :
+                                                ui.Instance->Data()->ReferenceResolution,
+                                    &fonts,
+                                    fontsByID);
                 Walk(*ui.Instance, [&](const auto& w) {
                     if (w.Visible)
                         for (auto& q : w.Text.Glyphs)
@@ -568,12 +589,14 @@ void main() {
                 {
                     if (m_Stats.Blurs < 4)
                     {
-                        g.Blurs.push_back({g.Batches.size(),
-                                           glm::inverse(ui.Transform * w.Transform),
-                                           {lo * scale, hi * scale},
-                                           shape.Radii(w.Size, pixels),
-                                           {w.Size, w.Opacity, radius},
-                                           w.Clip * glm::vec4(scale, scale)});
+                        g.Blurs.push_back(
+                            {g.Batches.size(),
+                             glm::inverse(ui.Transform * w.Transform),
+                             {glm::vec2(ui.Transform[3]) + lo * scale, glm::vec2(ui.Transform[3]) + hi * scale},
+                             shape.Radii(w.Size, pixels),
+                             {w.Size, w.Opacity, radius},
+                             w.Clip * glm::vec4(scale, scale) +
+                                 glm::vec4(glm::vec2(ui.Transform[3]), glm::vec2(ui.Transform[3]))});
                         ++m_Stats.Blurs;
                     }
                     else if (!std::exchange(m_LimitWarned, true) && Log::GetCoreLogger())
@@ -1035,6 +1058,11 @@ void main() {
                     std::vector<GraphUse> resources {
                         {snapshot, GraphAccess::SampledRead},
                         {output, vertical ? GraphAccess::ColorReadWrite : GraphAccess::ColorWrite}};
+                    const auto game = !vertical && views[i].BlurBackground ?
+                                          graph.ImportTexture("Picture behind HUD", views[i].BlurBackground) :
+                                          snapshot;
+                    if (game != snapshot)
+                        resources.push_back({game, GraphAccess::SampledRead});
                     if (vertical)
                         resources.push_back({scratch, GraphAccess::SampledRead});
                     append(vertical ? "UI blur composite" : "UI blur horizontal",
@@ -1073,16 +1101,15 @@ void main() {
                                        blur.Radii,
                                        blur.Shape,
                                        blur.Clip,
-                                       {vertical ? 0.f : 1.f, vertical ? 1.f : 0.f, 0, 0}};
+                                       {vertical ? 0.f : 1.f, vertical ? 1.f : 0.f, game != snapshot ? 1.f : 0.f, 0}};
                                auto storage = m_Renderer.AcquireFrameUniforms();
                                c.Commands.Retain(storage);
-                               auto buffer = storage->AcquireBuffer(
-                                   c.Device, {sizeof(data), RH::BufferUsage::Uniform, RH::MemoryUsage::Upload});
-                               buffer->Write(0, &data, sizeof(data));
+                               auto range = storage->Allocate(c.Device, sizeof(data));
+                               range.Buffer->Write(range.Offset, &data, sizeof(data));
                                c.Commands.BindGroup(c.Device.CreateBindGroup(
                                    {m_BlurLayout,
-                                    {{0, buffer, 0, sizeof(data)},
-                                     {1, {}, 0, 0, c.Texture(snapshot), m_WhiteSampler},
+                                    {{0, range.Buffer, range.Offset, sizeof(data)},
+                                     {1, {}, 0, 0, c.Texture(game), m_WhiteSampler},
                                      {2, {}, 0, 0, c.Texture(vertical ? scratch : snapshot), m_WhiteSampler}}}));
                                c.Commands.Draw(3);
                                c.Commands.EndRendering();
@@ -1193,17 +1220,18 @@ void main() {
                 glm::mat4 MVP;
                 glm::vec4 Clip, Flags;
             } data {projection * ui.Transform, b.Clip, {ui.Screen ? 1.f : 0.f, m_Time, 0, 0}};
-            auto buffer = storage->AcquireBuffer(
-                *device, {sizeof(data), RH::BufferUsage::Uniform, RH::MemoryUsage::Upload});
-            buffer->Write(0, &data, sizeof(data));
+            auto range = storage->Allocate(*device, sizeof(data));
+            range.Buffer->Write(range.Offset, &data, sizeof(data));
             commands.BindGroup(device->CreateBindGroup(
-                {p.GroupLayouts.front(), {{0, buffer, 0, sizeof(data), {}, {}}, {1, {}, 0, 0, b.Texture, b.Sampler}}}));
+                {p.GroupLayouts.front(),
+                 {{0, range.Buffer, range.Offset, sizeof(data), {}, {}}, {1, {}, 0, 0, b.Texture, b.Sampler}}}));
             glm::vec2 min(0), max(viewport);
             if (ui.Screen)
             {
                 const glm::vec2 scale(ui.Transform[0][0], ui.Transform[1][1]);
-                min = glm::clamp(glm::floor(glm::vec2(b.Clip) * scale), min, max);
-                max = glm::clamp(glm::ceil(glm::vec2(b.Clip.z, b.Clip.w) * scale), min, max);
+                min = glm::clamp(glm::floor(glm::vec2(ui.Transform[3]) + glm::vec2(b.Clip) * scale), min, max);
+                max =
+                    glm::clamp(glm::ceil(glm::vec2(ui.Transform[3]) + glm::vec2(b.Clip.z, b.Clip.w) * scale), min, max);
             }
             commands.SetScissor({int32_t(min.x), int32_t(min.y), uint32_t(max.x - min.x), uint32_t(max.y - min.y)});
             commands.Draw(b.Count, 1, b.First);

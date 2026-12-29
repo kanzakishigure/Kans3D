@@ -5,6 +5,7 @@
 #include <limits>
 #include <string_view>
 #include "Kans3D/Physics/PhysicsSerialization.h"
+#include "Kans3D/Renderer/PictureYaml.h"
 #include "ProjectYaml.h"
 
 namespace Kans
@@ -252,6 +253,8 @@ namespace Kans
                 if (auto halfRate = rendering["HalfRateSpotShadows"])
                     project.MeshLod.HalfRateSpotShadows = halfRate.as<bool>();
             }
+            if (const YAML::Node picture = node["Picture"])
+                project.Picture = DecodePicture(picture);
             if (const YAML::Node layers = node["RenderLayers"])
             {
                 uint32_t seen  = 0;
@@ -346,6 +349,8 @@ namespace Kans
                 << YAML::Key << "ClusterThreshold" << YAML::Value << project.MeshLod.ClusterThreshold
                 << YAML::Key << "MaxShadowedSpotLights" << YAML::Value << std::clamp(project.MeshLod.MaxShadowedSpotLights, 0, 32)
                 << YAML::Key << "HalfRateSpotShadows" << YAML::Value << project.MeshLod.HalfRateSpotShadows << YAML::EndMap;
+        if (project.Picture != PictureSettings {})
+            out << YAML::Key << "Picture" << YAML::Value << EncodePicture(project.Picture);
         if (project.RenderLayers.Known() != 1)
         {
             out << YAML::Key << "RenderLayers" << YAML::Value << YAML::BeginSeq;
@@ -492,6 +497,7 @@ namespace Kans
         config.Physics        = project.Physics;
         config.MeshLod                  = project.MeshLod;
         config.RenderLayers             = project.RenderLayers;
+        config.Picture                  = project.Picture;
         config.TextureStreaming         = project.TextureStreaming;
         config.Name           = project.Name;
         config.RootDirectory  = fs::absolute(root).lexically_normal();

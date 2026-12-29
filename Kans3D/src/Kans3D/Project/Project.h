@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Renderer/Picture.h"
 #include "Kans3D/Renderer/RenderLayers.h"
 
 #include "Kans3D/Asset/AssetError.h"
@@ -40,6 +41,7 @@ namespace Kans
         uint32_t                    OcclusionStaleFrames     = DefaultOcclusionStaleFrames;
         PhysicsSettings       Physics;
         MeshLodSettings             MeshLod;
+        PictureSettings                    Picture;
         RenderLayerSettings                RenderLayers;
         TextureStreamingSettings    TextureStreaming;
         std::string           Name;

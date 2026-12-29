@@ -181,7 +181,7 @@ namespace Kans
         float aspect = 0.0f;
         if (UsesSceneCamera())
             if (auto& camera = m_Scene->GetCameraEntity().GetComponent<CameraComponent>(); camera.FixedAspectRatio)
-                aspect = camera.SceneCamera.GetAspectRatio();
+                aspect = GameImageAspect(m_Scene->GetPicture().Mode, camera.SceneCamera.GetAspectRatio());
         m_Image = FitViewportImage({m_Min.x, m_Min.y}, {size.x, size.y}, aspect);
         Resize({m_Image.Size.x, m_Image.Size.y});
         // Outline the selection with its descendants' meshes; the renderer resolves
@@ -240,6 +240,12 @@ namespace Kans
         if (!CaptureControls::HideOverlays && m_ShowTake && !m_TakeTime.empty())
             OverlayGroup({m_Max.x - EditorTheme::Px(124), m_Max.y - EditorTheme::Px(42)},
                          [&] { ImGui::TextColored({1, .24f, .24f, 1}, ICON_FA_CIRCLE "  %s", m_TakeTime.c_str()); });
+        if (UsesSceneCamera() && m_Client && m_Scene && !CaptureControls::HideOverlays && !m_Client->SoloCamera)
+        {
+            const auto layout = LayoutPicture(m_Scene->GetPicture(), m_Client->GetSize());
+            OverlayGroup({m_Min.x + EditorTheme::Px(8), m_Max.y - EditorTheme::Px(36)},
+                         [&] { ImGui::Text("%u x %u   %.3g x", layout.Size.x, layout.Size.y, layout.Scale().x); });
+        }
         if (m_GameInput && UsesSceneCamera())
         {
             m_GameWindow = ImGui::GetCurrentWindow();
@@ -436,6 +442,7 @@ namespace Kans
         state.Playing            = m_Playing;
         state.EditorCameraInPlay = m_UseEditorCameraInPlay;
         state.GameInOwnWindow    = m_GameInOwnWindow;
+        state.GameView           = m_GameView;
         state.PreviewSceneCamera = m_PreviewSceneCamera;
         state.SceneHasCamera     = m_Scene && m_Scene->GetCameraEntity();
         return Kans::ShowsSceneCamera(state);
@@ -799,6 +806,14 @@ namespace Kans
 
     bool ViewportPanel::ToScreen(const glm::vec3& point, ImVec2& screen) const
     {
+        if (m_Client && m_Client->ShowPixels && !UsesSceneCamera())
+        {
+            const auto projected = GizmoView().ToScreen(point);
+            if (!projected)
+                return false;
+            screen = {projected->x, projected->y};
+            return true;
+        }
         const glm::vec4 clip = ViewProjection() * glm::vec4(point, 1.0f);
         if (clip.w <= 1e-4f)
             return false;
@@ -1373,7 +1388,18 @@ namespace Kans
 
     Gizmo::View ViewportPanel::GizmoView() const
     {
-        return Gizmo::View::From(m_Camera, {m_Min.x, m_Min.y}, {m_Max.x - m_Min.x, m_Max.y - m_Min.y});
+        auto view = Gizmo::View::From(m_Camera, {m_Min.x, m_Min.y}, {m_Max.x - m_Min.x, m_Max.y - m_Min.y});
+        if (m_Client && m_Client->ShowPixels && m_Scene && !UsesSceneCamera() &&
+            m_Scene->GetPicture().Mode != PictureMode::Window)
+        {
+            const auto  layout = LayoutPicture(m_Scene->GetPicture(), m_Size);
+            const auto& eye    = m_Client->GetLastResult().View.Scene.sceneCamera;
+            view.ViewMatrix    = eye.viewMatrix;
+            view.Projection    = eye.camera.GetProjectionMatrix();
+            view.Min += glm::vec2(layout.Offset) + m_Client->GetLastResult().PictureShift;
+            view.Size = glm::vec2(layout.Extent);
+        }
+        return view;
     }
 
     void ViewportPanel::BeginHandles()
@@ -1950,6 +1976,8 @@ namespace Kans
         }
         if (m_Client && m_Scene && menu == EditorMenus::ViewportMenu::Camera && ImGui::BeginMenu("Game view"))
         {
+            if (!m_GameView)
+                ImGui::MenuItem("Show pixels", nullptr, &m_Client->ShowPixels);
             if (ImGui::MenuItem("Whole picture", nullptr, !m_Client->SoloCamera))
                 m_Client->SoloCamera = 0;
             for (const auto& pass : m_Scene->GetRenderWorld().Cameras())

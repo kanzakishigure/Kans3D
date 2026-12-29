@@ -626,6 +626,7 @@ namespace Kans
     {
         ScopedFontSystem sceneFonts(fonts);
         Collector        collector {project, project.GetConfig().RootDirectory, resources, fonts};
+        collector.Plan.Picture = project.GetConfig().Picture;
         auto&            cache   = collector.Cache;
         const auto       initial = cache.Digests.BytesRead();
         collector.RequireCamera  = !startup.empty();

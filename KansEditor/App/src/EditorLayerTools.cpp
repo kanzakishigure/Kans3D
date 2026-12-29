@@ -1106,7 +1106,7 @@ namespace Kans
                 else if (op == "capture")
                 {
                     auto panel = CapturePanel(args.value("panel", ""));
-                    if (args.contains("size") || args.contains("out"))
+                    if (args.contains("size") || args.contains("out") || args.contains("picture"))
                     {
                         auto dimensions = args.value("size", "1280x720");
                         auto path = fs::u8path(args.value("out", "capture.png"));
@@ -1132,6 +1132,7 @@ namespace Kans
                                                       {{"size", dimensions},
                                                        {"out", path.generic_u8string()},
                                                        {"time", 0},
+                                                       {"picture", args.value("picture", false)},
                                                        {"strictRayMaterials", args.value("strictRayMaterials", false)},
                                                        {"frames", 1},
                                                        {"snapshotOnly", true},

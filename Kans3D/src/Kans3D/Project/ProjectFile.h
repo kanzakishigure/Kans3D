@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <glm/glm.hpp>
 #include "Kans3D/Project/Project.h"
+#include "Kans3D/Renderer/Picture.h"
 #include "Kans3D/Renderer/RenderLayers.h"
 
 namespace Kans
@@ -35,6 +36,7 @@ namespace Kans
         uint32_t                    OcclusionStaleFrames     = DefaultOcclusionStaleFrames;
         PhysicsSettings       Physics;
         MeshLodSettings             MeshLod;
+        PictureSettings                Picture;
         RenderLayerSettings            RenderLayers;
         TextureStreamingSettings    TextureStreaming;
         // The shipped game's start-up window (a standalone player reads it; the editor does not).

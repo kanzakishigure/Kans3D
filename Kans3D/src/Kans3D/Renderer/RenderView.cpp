@@ -335,6 +335,8 @@ namespace Kans
         RenderView view;
         ApplyProjectSpotShadows(view);
         view.GameCameras                    = true;
+        view.Picture                        = scene.GetPicture();
+        view.ConstrainPicture               = entity.GetComponent<CameraComponent>().FixedAspectRatio;
         view.Scene.PostProcess            = scene.GetPostProcessSettings();
         view.Fade                           = scene.TimelineFade();
         view.FrameTimeDelta               = scene.GetFrameTimeDelta();

@@ -1,9 +1,10 @@
 #include "kspch.h"
-#include "Kans3D/Script/ScriptReferences.h"
 #include <thread>
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/ClothSolver.h"
 #include "Kans3D/Physics/GeometryCache.h"
+#include "Kans3D/Script/ScriptReferences.h"
 
 #include <set>
 #include <glm/glm.hpp>
@@ -1912,6 +1913,8 @@ namespace Kans
                     return mask;
         return 1;
     }
+
+    PictureSettings Scene::GetPicture() const { return PictureOverride.value_or(KansFileSystem::Picture()); }
 
     Kans::Entity Scene::GetCameraEntity()
     {

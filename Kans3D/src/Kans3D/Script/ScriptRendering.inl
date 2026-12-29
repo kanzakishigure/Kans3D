@@ -109,17 +109,24 @@ bool CameraPoint(Scene& scene, Entity e, uint32_t field, void* data)
         pixels = glm::vec2(scene.GetViewportSize());
     if (pixels.x <= 0 || pixels.y <= 0)
         return false;
-    const auto transform = scene.GetWorldTransform(e);
+    auto            transform = scene.GetWorldTransform(e);
     const auto&     settings  = e.GetComponent<CameraComponent>();
     const auto      rect      = settings.Rectangle;
-    const auto      area      = CameraPass {e.GetUUID(), {}, settings, transform}.Pixels(glm::uvec2(pixels));
-    const glm::vec2 offset(area);
-    pixels = glm::vec2(area.z, area.w);
+    const auto      layout    = LayoutPicture(scene.GetPicture(), glm::uvec2(pixels));
+    const auto      area      = CameraPass {e.GetUUID(), {}, settings, transform}.Pixels(layout.Size);
+    const auto      offset    = layout.ToWindow(glm::vec2(area));
+    pixels                    = glm::vec2(area.z, area.w) * layout.Scale();
     if (!(pixels.x > 0 && pixels.y > 0))
         return false;
     auto camera = settings.SceneCamera;
-    if (!settings.FixedAspectRatio && rect != glm::vec4(0, 0, 1, 1))
-        camera.SetAspectRatio(pixels.x / pixels.y);
+    if (!settings.FixedAspectRatio && (rect != glm::vec4(0, 0, 1, 1) || scene.GetPicture().Mode != PictureMode::Window))
+        camera.SetViewportSize(area.z, area.w);
+    if (scene.GetPicture().SnapCamera)
+    {
+        RenderCamera presented {camera, glm::inverse(transform), glm::vec3(transform[3]), e.GetUUID()};
+        PresentedCamera(presented, scene.GetPicture(), CameraLayout(layout, area));
+        transform = glm::inverse(presented.viewMatrix);
+    }
     const auto  projection = camera.GetProjectionMatrix();
     const auto view = glm::inverse(transform);
     const float metres = glm::length(glm::vec3(transform[2]));

@@ -634,6 +634,9 @@ void main() {
 #include <Kans3D/StandardMaterial.glsl>
 #include <Kans3D/ShadowCaster.glsl>
 #include <Kans3D/SpriteFragment.glsl>
+#ifdef KANS_LAYER_OUTPUT
+layout(location=0) out vec4 layerMask;
+#endif
 layout(location=0) in vec2 v_UV;
 layout(location=1) in vec3 v_WorldPosition;
 layout(location=2) in vec4 v_Color;
@@ -647,6 +650,9 @@ void main() {
     if (kans_SpriteMode < 0.0 && (u_Object.MaterialRender.x == 2.0 || u_Object.MaterialRender.x >= 6.0) && alpha <= 0.0) discard;
     KansAlphaClip(alpha);
     KansWriteShadowDepth(v_WorldPosition);
+#ifdef KANS_LAYER_OUTPUT
+    layerMask = unpackUnorm4x8(floatBitsToUint(u_Object.MaterialRender.w));
+#endif
 })";
         const char*                     OpaqueDepthVertex   = R"(#version 450
 #include <Kans3D/Frame.glsl>
@@ -731,7 +737,7 @@ void main() {
 
 namespace Kans
 {
-    GraphTexture BuildCustomDepthPass(RenderGraph& graph, RenderFrame& frame)
+    GraphTexture BuildCustomDepthPass(RenderGraph& graph, RenderFrame& frame, bool layers)
     {
         using namespace RenderHardware;
         auto        device = frame.GetDevice();
@@ -740,7 +746,14 @@ namespace Kans
         desc.Height       = frame.View.Viewport.y;
         desc.PixelFormat  = Format::Depth24Stencil8;
         desc.Usage        = RenderHardware::TextureUsage::DepthStencil | RenderHardware::TextureUsage::Sampled;
-        const auto target = graph.CreateTexture("CustomDepthStencil", desc);
+        const auto   target = graph.CreateTexture(layers ? "Layer depth" : "CustomDepthStencil", desc);
+        GraphTexture masks  = 0;
+        if (layers)
+        {
+            desc.PixelFormat = Format::RGBA8Unorm;
+            desc.Usage       = RenderHardware::TextureUsage::RenderTarget | RenderHardware::TextureUsage::Sampled;
+            masks            = graph.CreateTexture("Scene render layers", desc);
+        }
         struct Draw
         {
             std::shared_ptr<GpuShader>           Shader;
@@ -752,6 +765,8 @@ namespace Kans
         };
         std::vector<Draw>     draws;
         std::vector<GraphUse> uses {{target, GraphAccess::DepthWrite}};
+        if (layers)
+            uses.push_back({masks, GraphAccess::ColorWrite});
         auto                  sampled = [&](const auto& texture) {
             if (!texture)
                 return;
@@ -780,9 +795,9 @@ namespace Kans
             if (!item.Text && !item.UI)
             {
                 const auto& draw = frame.View.Draws[item.DrawIndex];
-                if (draw.RenderCustomDepth)
+                if (layers ? !IsTransparentMaterial(item.Render.AlphaMode) : draw.RenderCustomDepth)
                     batches.Add(i,
-                                {draw.InstanceMesh,
+                                {layers ? nullptr : draw.InstanceMesh,
                                  draw.InstanceBindings,
                                  draw.Section,
                                  uint32_t(draw.CustomStencil) | uint32_t(draw.Lod) << 8},
@@ -809,6 +824,8 @@ namespace Kans
                 if (selected != SIZE_MAX)
                     break;
             }
+            if (layers)
+                selected = SIZE_MAX;
             if (selected == SIZE_MAX)
             {
                 if (!IsStandardShader(bindings->Shader))
@@ -821,11 +838,16 @@ namespace Kans
             }
             EngineObjectUniforms object;
             object.Transform      = draw.Transform;
-            object.NormalMatrix   = glm::transpose(glm::inverse(draw.Transform));
+            object.NormalMatrix   = draw.NormalMatrix();
             object.MaterialRender = {float(bindings->Render.AlphaMode),
                                      bindings->Render.AlphaCutoff,
                                      bindings->Render.DoubleSided ? 1.0f : 0.0f,
                                      0};
+            if (layers)
+            {
+                const uint32_t bits = frame.World.LayersOf(draw.EntityID);
+                std::memcpy(&object.MaterialRender.w, &bits, sizeof(bits));
+            }
             const auto objectUpload = frame.AllocateUniforms(sizeof(object));
             auto       ob           = objectUpload.Buffer;
             ob->Write(objectUpload.Offset, &object, sizeof(object));
@@ -837,8 +859,13 @@ namespace Kans
             data.Frame         = buffer;
             data.Object        = ob;
             data.CustomDepth   = true;
-            data.CustomStencil = draw.CustomStencil;
+            data.CustomStencil      = layers ? 0 : draw.CustomStencil;
             data.ColorFormats.clear();
+            if (layers)
+            {
+                data.ColorFormats.push_back(Format::RGBA8Unorm);
+                data.WriteCoverage = true;
+            }
             data.Section            = draw.Section;
             data.Lod                = draw.Lod;
             data.Render             = bindings->Render;
@@ -848,7 +875,14 @@ namespace Kans
             data.Shadows            = frame.View.Shadows ? frame.View.Shadows : frame.Assets()->GetShadowFallback();
             data.Palette =
                 mesh->Skin ? frame.Assets()->GetSkinningPalette(draw.SkinPose, mesh) : Handle<RenderHardware::Buffer>();
-            if (selected == SIZE_MAX)
+            if (layers)
+            {
+                const auto source = Shaders::ShadowDepth(1);
+                data.DepthProgram =
+                    data.Palette ? GetSkinnedInternalProgram(*device, source.Label, source.Vertex, source.Fragment) :
+                                   source.Program(frame.Services);
+            }
+            else if (selected == SIZE_MAX)
                 data.DepthProgram = data.Palette ?
                                         GetSkinnedInternalProgram(*device, "ShadowDepth", DepthVertex, DepthFragment) :
                                         Shaders::ShadowDepth().Program(frame.Services);
@@ -884,7 +918,7 @@ namespace Kans
                 data.Instances =
                     UploadInstanceMatrices(*frame.UniformStorage, *device, batch, matrices, [&](size_t index) {
                         const auto& matrix = frame.View.Draws[frame.View.MaterialOrder[index].DrawIndex].Transform;
-                        return InstanceMatrices {matrix, glm::transpose(glm::inverse(matrix))};
+                        return InstanceMatrices {matrix, frame.View.Draws[frame.View.MaterialOrder[index].DrawIndex].NormalMatrix()};
                     });
                 data.InstanceRender = object.MaterialRender;
             }
@@ -896,8 +930,12 @@ namespace Kans
                              std::move(matrices)});
         }
         const auto pass = graph.AddPass(
-            "Custom depth/stencil", std::move(uses), [&frame, target, draws = std::move(draws)](auto& c) mutable {
+            layers ? "Render layers" : "Custom depth/stencil",
+            std::move(uses),
+            [&frame, target, masks, layers, draws = std::move(draws)](auto& c) mutable {
                 RenderingDesc rendering;
+                if (layers)
+                    rendering.Colors.push_back({c.Texture(masks), {}, LoadOp::Clear});
                 rendering.Depth.Target = c.Texture(target);
                 rendering.Depth.Load   = LoadOp::Clear; // Device depth=1, stencil=0.
                 c.Commands.BeginRendering(rendering);
@@ -927,7 +965,7 @@ namespace Kans
             });
         if (pass)
             graph.OrderAfter(pass, pass - 1);
-        return target;
+        return layers ? masks : target;
     }
     static void
     BuildSpotCookies(RenderGraph& graph, RenderFrame& frame, ShadowResources& resources, EngineFrameUniforms& uniforms)
@@ -3161,8 +3199,14 @@ void main() {
         [](unsigned i) -> Shaders::Source { return {"Opaque shadow depth", OpaqueDepthVertex, OpaqueDepthFragment}; }};
 
     const Shaders::Family Shaders::ShadowDepth {
-        1,
+        2,
         [](unsigned i) -> Shaders::Source {
+            if (i == 1)
+            {
+                std::string fragment = DepthFragment;
+                fragment.insert(fragment.find('\n') + 1, "#define KANS_LAYER_OUTPUT\n");
+                return {"Render layers", DepthVertex, fragment, {}, nullptr, true};
+            }
             return {"ShadowDepth", DepthVertex, DepthFragment, {}, nullptr, true, true, true};
         }};
 #endif

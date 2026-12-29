@@ -31,6 +31,7 @@
 #include "RenderFeature.h"
 #include "RenderFrame.h"
 #include "CameraWork.h"
+#include "PictureCamera.h"
 #include "Kans3D/UI/UIInstance.h"
 #include "RenderPipeline.h"
 #include "Resource/MeshFactory.h"
@@ -679,7 +680,33 @@ namespace Kans
         sprite.EntityTransform = pose;
     }
 
-    static void PrepareSpriteSurfaces(RenderView& view, bool& complete)
+    static glm::mat4 PlaceSprite(ViewSprite& sprite, const RenderView& view)
+    {
+        auto source = sprite.EntityTransform.value_or(sprite.Transform);
+        OrientSprite(sprite, view);
+        if (sprite.PixelSnap.value_or(view.Picture.SnapSprites) && sprite.Color.a > 0)
+        {
+            const auto& eye = view.Scene.sceneCamera;
+            const auto  vp  = eye.camera.GetProjectionMatrix() * eye.viewMatrix;
+            if (PictureVisible(vp * sprite.Transform))
+            {
+                const auto origin = sprite.Transform[3];
+                SnapToPicture(sprite.Transform, vp, view.Viewport, glm::vec2(-.5f));
+                const auto delta = sprite.Transform[3] - origin;
+                source[3] += delta;
+                if (sprite.EntityTransform)
+                    (*sprite.EntityTransform)[3] += delta;
+            }
+        }
+        return source;
+    }
+
+    bool ViewSprite::HardPixels() const
+    {
+        return !Pending && Color.a > 0 && (!Texture || Texture->GetSampling().Mag == RenderHardware::Filter::Nearest);
+    }
+
+    static void PrepareSpriteSurfaces(RenderView& view, bool& complete, std::vector<ViewShaderDraw>& pixels)
     {
         if (!view.Assets)
             return;
@@ -742,16 +769,17 @@ namespace Kans
                                         value[j] = param.Value[j];
                                 }
                     }
-                    const auto sourcePose = sprite.EntityTransform.value_or(sprite.Transform);
-                    OrientSprite(sprite, view);
-                    uint32_t piece = 0;
+                    const auto sourcePose = PlaceSprite(sprite, view);
+                    uint32_t   piece      = 0;
                     SpritePieces(sprite, [&](const glm::mat4& transform, glm::vec4 rect, glm::vec2 repeat) {
                         ViewShaderDraw draw {
                             SpriteQuad(), transform, page->second, SceneViewMode::Lit, ModelStencilMode::Disabled};
-                        draw.EntityID       = sprite.EntityID;
-                        draw.InstanceRoot   = sprite.InstanceRoot;
-                        draw.CastShadows    = sprite.CastShadows;
-                        draw.ReceiveShadows = sprite.ReceiveShadows;
+                        draw.EntityID          = sprite.EntityID;
+                        draw.RenderCustomDepth = sprite.RenderCustomDepth;
+                        draw.CustomStencil     = sprite.CustomStencil;
+                        draw.InstanceRoot      = sprite.InstanceRoot;
+                        draw.CastShadows       = sprite.CastShadows;
+                        draw.ReceiveShadows    = sprite.ReceiveShadows;
                         draw.Sprite =
                             CreateRef<SpriteSurface>(SpriteSurface {sprite.Color,
                                                                     rect,
@@ -766,7 +794,17 @@ namespace Kans
                                                                     value});
                         if (!packed)
                             draw.Parameters = sprite.Parameters;
-                        view.Draws.push_back(std::move(draw));
+                        const bool separate =
+                            view.SeparatePixelSprites && sprite.HardPixels() && !sprite.Facing.ShadowOnly;
+                        if (separate && draw.CastShadows)
+                        {
+                            auto caster                = draw;
+                            auto surface               = CreateRef<SpriteSurface>(*draw.Sprite);
+                            surface->Facing.ShadowOnly = true;
+                            caster.Sprite              = std::move(surface);
+                            view.Draws.push_back(std::move(caster));
+                        }
+                        (separate ? pixels : view.Draws).push_back(std::move(draw));
                     });
                     continue;
                 }
@@ -832,6 +870,7 @@ namespace Kans
             KANS_PROFILE_SCOPE("Copy render view inputs");
             result.View = input;
         }
+        std::vector<ViewShaderDraw> materialPixels;
         auto& view = result.View;
         if (view.ClearColour)
             view.DrawEnvironment = false;
@@ -889,6 +928,7 @@ namespace Kans
         }
         if (view.Assets)
         {
+            view.Assets->CameraBatch = view.SharedCameraWork;
             view.Assets->BeginFrame();
             view.Assets->BeginTextureStreaming(view.Quality == ScalabilityTier::Low);
             world.PrepareVideoTextures(*view.Assets);
@@ -941,6 +981,13 @@ namespace Kans
                 sprite.Color =
                     glm::vec4(layerColour(sprite.LayerOwner ? sprite.LayerOwner : sprite.EntityID), sprite.Color.a);
         }
+        if (view.Picture.SnapText)
+        {
+            const auto& eye = view.Scene.sceneCamera;
+            const auto  vp  = eye.camera.GetProjectionMatrix() * eye.viewMatrix;
+            for (auto& text : view.Texts)
+                SnapToPicture(text.Transform, vp, view.Viewport, {});
+        }
         // A project font can become ready during extraction. Upload the atlases used by the actual draws.
         if (!view.Texts.empty())
         {
@@ -982,6 +1029,8 @@ namespace Kans
             bool surfaces = false;
             for (auto& sprite : view.Sprites)
             {
+                if (!sprite.Material.IsValid())
+                    PlaceSprite(sprite, view);
                 surfaces |= sprite.Material.IsValid();
                 result.Complete &= !sprite.Pending;
                 if (sprite.TextureAsset.IsValid() && view.Assets)
@@ -992,7 +1041,7 @@ namespace Kans
                 }
             }
             if (surfaces)
-                PrepareSpriteSurfaces(view, result.Complete);
+                PrepareSpriteSurfaces(view, result.Complete, materialPixels);
             // SortingOrder precedes back-to-front distance; equal distances retain submission order.
             SortSprites(view.Sprites, view);
         }
@@ -1296,6 +1345,63 @@ namespace Kans
             statistics.RecordedBeforeExecuteMilliseconds = result.Graph.PassRecordMilliseconds();
             executeStart                   = RenderClockMilliseconds();
             result.Graph.Execute(*m_Device, target.GetTransientPool());
+            if (view.SeparatePixelSprites && !view.PostOnly)
+            {
+                // Draw nearest-sampled sprite coverage once, against the resolved room depth.
+                // Keeping it out of the temporal history also avoids trails behind moving figures.
+                auto& layer  = target.m_PixelSprites;
+                bool  active = false, erasing = false;
+                for (const auto& run : view.ImmediateOrder)
+                    if (run.Kind == ViewImmediateKind::Sprites)
+                    {
+                        const auto end = run.Count == SIZE_MAX ? view.Sprites.size() : run.Index + run.Count;
+                        for (size_t i = run.Index; i < end; ++i)
+                        {
+                            const auto& sprite = view.Sprites.at(i);
+                            const bool  erase  = !sprite.HardPixels();
+                            if (erase && !active)
+                                continue;
+                            // A later filtered sprite already contributes to the room.
+                            // Remove just its coverage from the earlier sharp layer.
+                            if (active && erase != erasing)
+                            {
+                                auto& sprites = GetSpriteBatch();
+                                sprites.EndScene();
+                                const auto& eye = view.Scene.sceneCamera;
+                                sprites.BeginScene(eye.camera,
+                                                   eye.viewMatrix,
+                                                   {true, false, RenderHardware::CompareOp::LessEqual, 15, erase});
+                                erasing = erase;
+                            }
+                            if (!active)
+                            {
+                                if (!layer)
+                                    layer = std::make_shared<ViewTarget>(m_Device, 1);
+                                layer->Resize(view.Viewport);
+                                auto output                      = layer->Target(RenderHardware::LoadOp::Clear);
+                                output.Colors.front().ClearColor = {0, 0, 0, 0};
+                                auto clear                       = m_Device->CreateCommandList();
+                                clear->BeginRendering(output);
+                                clear->EndRendering();
+                                m_Device->Submit(clear);
+                                output.Depth.Target = target.GetDepth();
+                                auto& sprites       = GetSpriteBatch();
+                                sprites.SetTarget(m_Device, output);
+                                const auto& eye = view.Scene.sceneCamera;
+                                sprites.BeginScene(eye.camera, eye.viewMatrix, {true, false});
+                                active = true;
+                            }
+                            GetSpriteBatch().DrawSprite(sprite);
+                        }
+                    }
+                if (active)
+                {
+                    GetSpriteBatch().EndScene();
+                    GetSpriteBatch().ClearTarget();
+                }
+                else
+                    layer.reset();
+            }
             if (rendering->PendingPathSamples)
                 target.PathSamples = *rendering->PendingPathSamples;
             if (statistics.RayTracing.TlasBytes)
@@ -1459,6 +1565,47 @@ namespace Kans
             PlotFrameStatistics(statistics);
         }
 #endif
+        if (!materialPixels.empty())
+        {
+            // Keep the original material, lighting and depth test, but rasterize at the
+            // picture resolution without temporal jitter or reconstruction.
+            auto& layer = target.m_MaterialPixels;
+            if (!layer)
+                layer = std::make_shared<ViewTarget>(m_Device, 1);
+            layer->Resize(view.Viewport);
+            layer->m_FrameNumber          = statistics.Frame - 1;
+            layer->m_PresentationProfiler = &target.GetFrameProfiler();
+            ComposeCamera(target,
+                          layer->GetColors().front(),
+                          layer->GetDepth(),
+                          {0, 0, view.Viewport.x, view.Viewport.y},
+                          CameraClear::Colour,
+                          true);
+            RenderView pixels;
+            pixels.Viewport           = view.Viewport;
+            pixels.Scene              = view.Scene;
+            pixels.Assets             = view.Assets;
+            pixels.MaterialResources  = view.MaterialResources;
+            pixels.MaterialParameters = view.MaterialParameters;
+            pixels.Draws              = std::move(materialPixels);
+            pixels.ExtractWorld = pixels.DrawEnvironment = false;
+            pixels.ReadOnlyParticles = pixels.PreserveCameraDepth = true;
+            pixels.UpdatePrefabs                                  = false;
+            pixels.ClearColour                                    = glm::vec4(0);
+            pixels.AntiAliasing                                   = AntiAliasing::None;
+            pixels.Time                                           = view.Time;
+            pixels.Quality                                        = view.Quality;
+            pixels.EnvironmentMaps                                = view.EnvironmentMaps;
+            pixels.Environment                                    = view.Environment;
+            pixels.UseWorldEnvironment                            = false;
+            pixels.SkipPostEffects                                = view.SkipPostEffects;
+            pixels.SharedCameraWork                               = view.SharedCameraWork;
+            auto rendered                                         = RenderSingle(world, pixels, *layer);
+            result.Complete &= rendered.Complete;
+            result.MissingAssets.Items.insert(rendered.MissingAssets.Items.begin(), rendered.MissingAssets.Items.end());
+        }
+        else if (!view.PostOnly)
+            target.m_MaterialPixels.reset();
         return result;
     }
     struct SpriteSelection
@@ -1580,7 +1727,7 @@ namespace Kans
         SpriteSelection         context;
         world.CollectSprites(sprites, view.HiddenHierarchy, view.Assets.get());
         for (auto& sprite : sprites)
-            OrientSprite(sprite, view);
+            PlaceSprite(sprite, view);
         for (const auto& sprite : sprites)
             if (!(sprite.Material.IsValid() && sprite.Facing.ShadowOnly) && sprite.EntityID != UUID::None &&
                 sprite.Color.a > 0 && world.IsIsolated(view.Highlights, sprite.EntityID, sprite.InstanceRoot, 0) &&
@@ -1672,7 +1819,7 @@ namespace Kans
         std::vector<ViewSprite> sprites;
         world.CollectSprites(sprites, hidden, view.Assets.get(), materialDrop);
         for (auto& sprite : sprites)
-            OrientSprite(sprite, view);
+            PlaceSprite(sprite, view);
         SortSprites(sprites, view, true);
         SpriteSelection context;
         for (size_t i = 0; i < sprites.size(); ++i)
@@ -1747,7 +1894,7 @@ namespace Kans
 
 #ifndef KANS_COOKED_PLAYER
     const Shaders::Family Shaders::CameraPicture {
-        7,
+        8,
         [](unsigned variant) -> Shaders::Source {
             // Camera layers are premultiplied. Published texture samples use straight alpha.
             std::string fragment = R"(#version 450
@@ -1758,6 +1905,17 @@ layout(location=0) out vec4 result;
 void main() {
     result = texture(imageColour,uv);
     gl_FragDepth = texture(imageDepth,uv).r;
+)";
+            if (variant == 7)
+                fragment += R"(
+    vec2 size = vec2(textureSize(imageColour,0));
+    vec2 p = uv * (size+2.0)-1.0;
+    gl_FragDepth = texture(imageDepth,p/size).r;
+    vec2 steps = max(vec2(1),floor(1.0/fwidth(p)+0.0001));
+    vec2 f = fract(p);
+    // Linear filtering of the virtual integer enlargement, without an intermediate image.
+    vec2 q = floor(p)+0.5+min(f*steps-0.5,vec2(0))+max((f-1.0)*steps+0.5,vec2(0));
+    result = texture(imageColour,q/size);
 )";
             if (variant == 1 || variant == 3)
                 fragment += "if (result.a > 0.0) result.rgb /= result.a;\n";

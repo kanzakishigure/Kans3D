@@ -47,6 +47,7 @@ namespace Kans
     class UIRenderer;
     struct RenderResult
     {
+        glm::vec2                                   PictureShift {0};
         RenderView       View;
         std::vector<std::pair<std::string, double>> CameraMilliseconds;
         size_t                                      CameraPasses          = 0;
@@ -141,18 +142,24 @@ namespace Kans
         ScenePipeline(const char* name, const char* vertex, const char* fragment, bool sampled);
 
     private:
+        RenderResult RenderCameras(RenderWorld&, const RenderView&, ViewTarget&);
         RenderResult RenderSingle(RenderWorld&, const RenderView&, ViewTarget&);
         void         ComposeCamera(ViewTarget&                                            source,
                                    const RenderHardware::Handle<RenderHardware::Texture>& colour,
                                    const RenderHardware::Handle<RenderHardware::Texture>& depth,
                                    glm::uvec4                                             rect,
                                    CameraClear                                            clear,
-                                   bool                                                   seed   = false,
-                                   bool                                                   linear = false,
-                                   bool                                                   erase  = false);
+                                   bool                                                   seed      = false,
+                                   bool                                                   linear    = false,
+                                   bool                                                   erase     = false,
+                                   FrameProfiler*                                         timing    = nullptr,
+                                   uint64_t                                               frame     = 0,
+                                   const PictureSettings*                                 picture   = nullptr,
+                                   glm::vec2                                              shift     = {},
+                                   bool                                                   clearBars = true);
         RenderHardware::Handle<RenderHardware::BindGroupLayout> m_CameraLayout;
-        RenderHardware::Handle<RenderHardware::Sampler>         m_CameraSampler;
-        std::map<std::tuple<RenderHardware::Format, bool, CameraClear, bool, bool>,
+        RenderHardware::Handle<RenderHardware::Sampler>         m_CameraSampler, m_SmoothSampler;
+        std::map<std::tuple<RenderHardware::Format, bool, CameraClear, bool, bool, bool>,
                  RenderHardware::Handle<RenderHardware::Pipeline>>
              m_CameraPipelines;
         bool CaptureProbeFace(RenderWorld&, UUID, glm::vec3, float, RenderHardware::Handle<RenderHardware::Texture>,

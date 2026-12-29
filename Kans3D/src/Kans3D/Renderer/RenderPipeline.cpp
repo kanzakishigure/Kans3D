@@ -225,6 +225,7 @@ namespace Kans
             if (pass)
                 graph.OrderAfter(pass, pass - 1);
         };
+        GraphTexture layers = 0;
         for (const auto& draw : m_PostDraws)
         {
             if (draw.Shader->PostStage != stage)
@@ -264,6 +265,13 @@ namespace Kans
                                         {depth, GraphAccess::SampledRead},
                                         {m_CustomDepth, GraphAccess::SampledRead},
                                         {output, GraphAccess::ColorReadWrite}};
+            for (const auto& resource : draw.Shader->EngineResources)
+                if (resource.Binding == 15)
+                {
+                    if (!layers)
+                        layers = BuildCustomDepthPass(graph, frame, true);
+                    uses.push_back({layers, GraphAccess::SampledRead});
+                }
             for (const auto& texture : draw.Images)
             {
                 const auto id = graph.ImportTexture("Post material texture", texture);
@@ -283,8 +291,6 @@ namespace Kans
             uniforms.CameraPosition    = glm::vec4(frame.View.Scene.sceneCamera.Position, 1);
             uniforms.Time              = frame.View.Time;
             uniforms.LightingInfo.y    = frame.View.GetPostProcessSettings().Exposure;
-            auto buffer                = frame.GetDevice()->CreateBuffer(
-                {sizeof(uniforms), ExposureUniformUsage(frame.View), MemoryUsage::Upload});
             const auto custom = m_CustomDepth;
             if (!m_PostLinearSampler)
             {
@@ -301,17 +307,18 @@ namespace Kans
                    std::move(uses),
                    [draw,
                     &frame,
-                    buffer,
                     uniforms,
                     input,
                     output,
                     depth,
                     custom,
+                    layers,
                     linear = m_PostLinearSampler,
                     point  = m_PostPointSampler](auto& c) {
                        // Upload in graph order, after deferred scene draws have written their jittered uniforms.
-                       buffer->Write(0, &uniforms, sizeof(uniforms));
-                       PatchFrameExposure(frame, c.Commands, buffer);
+                       auto range = frame.AllocateUniforms(c.Commands, sizeof(uniforms), bool(frame.View.GPUExposure));
+                       range.Buffer->Write(range.Offset, &uniforms, sizeof(uniforms));
+                       PatchFrameExposure(frame, c.Commands, range.Buffer);
                        PipelineDesc pipeline;
                        pipeline.Program         = draw.Shader->Program;
                        pipeline.GroupLayouts    = {draw.Shader->EngineLayout, draw.Shader->MaterialLayout};
@@ -326,7 +333,11 @@ namespace Kans
                            BindGroupEntry entry;
                            entry.Slot = resource.Binding;
                            if (resource.Binding == 0)
-                               entry.BufferResource = buffer;
+                           {
+                               entry.BufferResource = range.Buffer;
+                               entry.Offset         = range.Offset;
+                               entry.Bytes          = sizeof(uniforms);
+                           }
                            else if (resource.Binding == uint32_t(EngineBinding::MaterialParameters))
                                entry.BufferResource =
                                    frame.Assets()->GetMaterialParameterBuffer(frame.View.MaterialParameters);
@@ -334,6 +345,7 @@ namespace Kans
                            {
                                entry.TextureResource = c.Texture(resource.Binding == 11 ? input :
                                                                  resource.Binding == 12 ? depth :
+                                                                 resource.Binding == 15 ? layers :
                                                                                           custom);
                                entry.SamplerResource = resource.Binding == 11 ? linear : point;
                                if (resource.Binding == 14)
@@ -618,7 +630,8 @@ namespace Kans
                 for (size_t i = immediate.Index; i < end; ++i)
                 {
                     const auto& sprite = view.Sprites.at(i);
-                    sprites.DrawSprite(sprite);
+                    if (!view.SeparatePixelSprites || !sprite.HardPixels())
+                        sprites.DrawSprite(sprite);
                 }
                 sprites.EndScene();
                 renderer.SpriteStats.DrawCalls += sprites.GetStats().DrawCalls;
@@ -1499,7 +1512,8 @@ namespace Kans
                     for (size_t i = immediate.Index; i < end; ++i)
                     {
                         const auto& s = frame.View.Sprites[i];
-                        sprites.DrawSprite(s);
+                        if (!frame.View.SeparatePixelSprites || !s.HardPixels())
+                            sprites.DrawSprite(s);
                     }
                     sprites.EndScene();
                     frame.SpriteStats.DrawCalls += sprites.GetStats().DrawCalls;

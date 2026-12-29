@@ -7,6 +7,10 @@
 
 #ifdef _WIN32
 #include "Win32WindowFrame.h"
+#include "Kans3D/Core/Events/TouchEvent.h"
+#include <commctrl.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
 #endif
 
 #include <imgui.h>
@@ -14,6 +18,34 @@
 
 namespace Kans
 {
+
+#ifdef _WIN32
+    static LRESULT
+        CALLBACK TouchPointer(HWND window, UINT message, WPARAM key, LPARAM data, UINT_PTR id, DWORD_PTR user)
+    {
+        if (message == WM_POINTERDOWN || message == WM_POINTERUPDATE || message == WM_POINTERUP)
+        {
+            POINTER_INFO info {};
+            if (GetPointerInfo(GET_POINTERID_WPARAM(key), &info) && info.pointerType == PT_TOUCH &&
+                ScreenToClient(window, &info.ptPixelLocation))
+            {
+                using Phase      = TouchEvent::Phase;
+                auto       phase = message == WM_POINTERDOWN ? Phase::Press :
+                                   message == WM_POINTERUP   ? Phase::Release :
+                                                               Phase::Move;
+                TouchEvent touch {phase,
+                                  float(info.ptPixelLocation.x),
+                                  float(info.ptPixelLocation.y),
+                                  (info.pointerFlags & POINTER_FLAG_PRIMARY) != 0};
+                if (touch.Send(*reinterpret_cast<Window::EventCallbackFn*>(user)))
+                    return 0;
+            }
+        }
+        if (message == WM_NCDESTROY)
+            RemoveWindowSubclass(window, TouchPointer, id);
+        return DefSubclassProc(window, message, key, data);
+    }
+#endif
 
     int         WindowsWindow::s_GLFWWindowsCount = 0;
 
@@ -72,6 +104,8 @@ namespace Kans
             data.m_WaitingForRestore = iconified != 0 || data.IsMaximized();
         });
 #ifdef _WIN32
+        if (!SetWindowSubclass(glfwGetWin32Window(m_Window), TouchPointer, 1, DWORD_PTR(&m_EventCallback)))
+            CORE_WARN("Could not enable touch input for this window");
         if (!m_Specification.Fullscreen && m_Specification.Titlebar == TitlebarMode::Custom)
         {
             const auto position = GetPosition();

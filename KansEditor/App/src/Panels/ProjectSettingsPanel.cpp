@@ -14,6 +14,7 @@
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 
+#include "UI/PictureFields.h"
 namespace Kans
 {
     namespace
@@ -252,6 +253,12 @@ namespace Kans
                     }
                     PropertyGrid::EndGroup();
                 }
+                if (PropertyGrid::BeginGroup("Game picture"))
+                {
+                    if (PictureFields(KansFileSystem::Picture()))
+                        m_RenderPending = m_SavePending = true;
+                    PropertyGrid::EndGroup();
+                }
                 if (PropertyGrid::BeginGroup("Render layers"))
                 {
                     auto& layers = KansFileSystem::RenderLayers();
@@ -337,6 +344,7 @@ namespace Kans
             SetProjectUIStyles(project.UIStyles);
             KansFileSystem::SetProjectMeshLodSettings(project.MeshLod);
             KansFileSystem::RenderLayers() = project.RenderLayers;
+            KansFileSystem::Picture()      = project.Picture;
             KansFileSystem::SetProjectTextureStreamingSettings(project.TextureStreaming);
         }
         Bind(m_ProjectFile);
@@ -359,6 +367,7 @@ namespace Kans
         project.UIStyles = m_UIStyles;
         project.MeshLod = KansFileSystem::GetProjectMeshLodSettings();
         project.RenderLayers             = KansFileSystem::RenderLayers();
+        project.Picture                  = KansFileSystem::Picture();
         project.TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
         project.GameResolution = m_GameResolution;
         project.WindowMode = GameWindowMode(m_WindowMode);
@@ -394,6 +403,7 @@ namespace Kans
                     project->UIStyles = m_UIStyles;
                     project->MeshLod = KansFileSystem::GetProjectMeshLodSettings();
                     project->RenderLayers     = KansFileSystem::RenderLayers();
+                    project->Picture          = KansFileSystem::Picture();
                     project->TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
                 }
                 if (m_ExportPending)

@@ -18,6 +18,7 @@
 #include "Kans3D/Core/UUID.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
 #include "Kans3D/Renderer/Passes/PostProcessSettings.h"
+#include "Kans3D/Renderer/Picture.h"
 #include "Kans3D/UI/UIContext.h"
 #include "Kans3D/Video/VideoPlayer.h"
 #include "EnvironmentSettings.h"
@@ -98,6 +99,8 @@ namespace Kans
         bool SetMaterialParameter(std::string_view collection, std::string_view name, float value);
         std::shared_ptr<const MaterialParameterUniforms> CaptureMaterialParameters() const;
 
+        std::optional<PictureSettings> PictureOverride;
+        PictureSettings                GetPicture() const;
         const PostProcessSettings& GetPostProcessSettings() const { return m_PostProcessSettings; }
         void SetPostProcessSettings(PostProcessSettings settings) { m_PostProcessSettings = settings.Validated(); }
         Scene(const std::string& name = "UntitledScene");

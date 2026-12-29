@@ -40,6 +40,49 @@ struct ScriptPictures
 // The scene ABI uses 64-bit words. Managed buffers stay pinned only for this call.
 static uint64_t PictureOperation(Scene& scene, Entity entity, uint64_t op, const char* name, uint64_t* words, int count)
 {
+    if (op == 60010)
+    {
+        scene.PictureOverride.reset();
+        return 1;
+    }
+    if ((op == 60008 || op == 60009) && words && count == 10)
+    {
+        auto picture = scene.GetPicture();
+        if (op == 60009)
+        {
+            picture.Mode          = PictureMode(words[0]);
+            picture.Width         = uint32_t(words[1]);
+            picture.Height        = uint32_t(words[2]);
+            picture.Filter        = PictureFilter(words[3]);
+            picture.UI            = PictureUI(words[4]);
+            picture.Expand        = (words[5] & 1) != 0;
+            picture.SnapSprites   = (words[5] & 2) != 0;
+            picture.SnapCamera    = (words[5] & 4) != 0;
+            picture.SnapText      = (words[5] & 8) != 0;
+            picture.SnapParticles = (words[5] & 16) != 0;
+            for (int i = 0; i < 4; ++i)
+                std::memcpy(&picture.Bars[i], words + 6 + i, sizeof(float));
+            if (!picture.Valid())
+                return 0;
+            scene.PictureOverride = picture;
+        }
+        else
+        {
+            words[0] = uint64_t(picture.Mode);
+            words[1] = picture.Width;
+            words[2] = picture.Height;
+            words[3] = uint64_t(picture.Filter);
+            words[4] = uint64_t(picture.UI);
+            words[5] = picture.Expand | (picture.SnapSprites << 1) | (picture.SnapCamera << 2) |
+                       (picture.SnapText << 3) | (picture.SnapParticles << 4);
+            for (int i = 0; i < 4; ++i)
+            {
+                words[6 + i] = 0;
+                std::memcpy(words + 6 + i, &picture.Bars[i], sizeof(float));
+            }
+        }
+        return 1;
+    }
     auto* assets = scene.GetAssetManager();
     if (!assets || !words || count < 2)
         return 0;

@@ -259,9 +259,9 @@ void main() {
         blend.Enabled   = state.Blend;
         blend.WriteMask = state.WriteMask;
         // Preserve the original straight-alpha equation, including target alpha.
-        blend.SourceAlpha      = BlendFactor::SourceAlpha;
+        blend.SourceAlpha      = state.Erase ? BlendFactor::Zero : BlendFactor::SourceAlpha;
         blend.DestinationAlpha = BlendFactor::OneMinusSourceAlpha;
-        blend.SourceColor      = BlendFactor::SourceAlpha;
+        blend.SourceColor      = state.Erase ? BlendFactor::Zero : BlendFactor::SourceAlpha;
         blend.DestinationColor = BlendFactor::OneMinusSourceAlpha;
         desc.Blends.assign(desc.ColorFormats.size(), blend);
     }

@@ -728,6 +728,16 @@ layout(location=12) out vec4 kans_ParticleDynamic;
 layout(location=13) out vec3 kans_ParticleSubUV;
 void main(){uint slot=alive[gl_InstanceIndex];vec3 position=particle(sprite.offsets0.x,slot).xyz;
 if(sprite.options.w>0.5)position=(sprite.owner*vec4(position,1)).xyz;
+if(sprite.cameraVelocity.w>0.) {
+    vec2 extent=vec2(sprite.cameraVelocity.w,sprite.smokeShadow.w);
+    vec4 clip=sprite.projection*sprite.view*vec4(position,1);
+    if(clip.w>0.) {
+        vec2 pixel=(clip.xy/clip.w+1.)*.5*extent;
+        clip.xy+=(round(pixel)-pixel)*2.*clip.w/extent;
+        vec4 snapped=sprite.inverseView*sprite.inverseProjection*clip;
+        position=snapped.xyz/snapped.w;
+    }
+}
 vec3 right=sprite.inverseView[0].xyz,up=sprite.inverseView[1].xyz,normal=normalize(cross(right,up));
 int mode=int(sprite.options.x);
 if(mode==1){normal=normalize(sprite.inverseView[3].xyz-position);right=normalize(cross(up,normal));up=normalize(cross(normal,right));}

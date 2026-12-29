@@ -350,9 +350,12 @@ namespace Kans::Player
         {
             ExportPlan plan;
             plan.Registry = Assets->GetRegistry();
+            plan.Picture  = Config.Picture;
             ShaderCookingScope scope;
             std::set<AssetID>  pending;
-            std::string        identity = GetEngineShaderDigest() + "player-14";
+            std::string        identity =
+                GetEngineShaderDigest() + "player-15" + std::to_string(unsigned(Config.Picture.Mode)) +
+                std::to_string(unsigned(Config.Picture.Filter)) + std::to_string(Config.Picture.SnapCamera);
             {
                 if (Cancelled->load())
                     throw std::runtime_error("Shader preparation cancelled");

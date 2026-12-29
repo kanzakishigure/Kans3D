@@ -255,9 +255,9 @@ namespace Kans
 
     bool operator==(const SceneSnapshot& a, const SceneSnapshot& b)
     {
-        return a.PostProcess == b.PostProcess && a.Name == b.Name && a.Environment == b.Environment &&
-               a.MaterialParameterCollections == b.MaterialParameterCollections && a.RootOrder == b.RootOrder &&
-               a.Entities == b.Entities;
+        return a.PictureOverride == b.PictureOverride && a.PostProcess == b.PostProcess && a.Name == b.Name &&
+               a.Environment == b.Environment && a.MaterialParameterCollections == b.MaterialParameterCollections &&
+               a.RootOrder == b.RootOrder && a.Entities == b.Entities;
     }
 
     EntitySnapshot CaptureComponentValues(Entity entity)
@@ -366,6 +366,7 @@ namespace Kans
         const_cast<Scene*>(this)->CapturePrefabOverrides();
         SceneSnapshot snapshot;
         snapshot.Name        = m_Name;
+        snapshot.PictureOverride              = PictureOverride;
         snapshot.PostProcess = m_PostProcessSettings;
         snapshot.MaterialParameterCollections = GetMaterialParameterCollections();
         if (m_HasEnvironmentSettings)
@@ -423,6 +424,7 @@ namespace Kans
     {
         auto roots = m_RootOrder;
         m_Name = snapshot.Name;
+        PictureOverride = snapshot.PictureOverride;
         SetPostProcessSettings(snapshot.PostProcess);
         SetMaterialParameterCollections(snapshot.MaterialParameterCollections);
         if (snapshot.Environment)

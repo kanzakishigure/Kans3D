@@ -247,6 +247,7 @@ namespace Kans
                                      const VideoFrame*,
                                      double& uploadMilliseconds);
         void     EndVideoTextures();
+        std::weak_ptr<struct CameraWork>  CameraBatch;
         std::shared_ptr<DeformationCache> Deformations;
         // Sampling belongs to an independent RHI sampler, never mutable native image state.
         void SetTextureSampler(AssetID id, const RenderHardware::SamplerDesc& desc);

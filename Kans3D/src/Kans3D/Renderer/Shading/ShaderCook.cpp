@@ -22,6 +22,7 @@
 #include "../2D/CanvasPipeline.h"
 #include "../2D/UIRenderer.h"
 #include "../CameraWork.h"
+#include "../PictureYaml.h"
 #include "../Lighting/ShadowSettings.h"
 #include "../Passes/AntiAliasing.h"
 #include "../RayTracing/RayVariants.h"
@@ -218,6 +219,19 @@ namespace Kans
                 PipelineRecipe recipe;
                 recipe.Program = key;
                 recipe.Layouts = {{0, {{0, texture}, {1, texture}}}};
+                if (index == 7)
+                {
+                    for (auto clear : {CameraClear::Colour, CameraClear::Depth, CameraClear::Nothing})
+                        for (bool depth : {false, true})
+                        {
+                            if (!depth && clear != CameraClear::Depth)
+                                continue;
+                            recipe.Graphics = {};
+                            ConfigureCameraPicture(recipe.Graphics, Format::RGBA8Unorm, depth, clear, false);
+                            cook.Pipelines.Add(recipe, cook.Library);
+                        }
+                    return;
+                }
                 if (index == 6)
                 {
                     recipe.Layouts.front().Entries.pop_back();
@@ -487,6 +501,29 @@ namespace Kans
             }
         }
 
+        void PictureDepthPipelines(ShaderCook& cook, bool layers, uint8_t stencil, bool instances, bool skin)
+        {
+            // The layer and stencil passes use the standard material layout even for a fallback draw.
+            const auto source = Shaders::ShadowDepth(layers ? 1 : 0);
+            auto       recipe = GraphicsRecipe(cook, ShaderVariantKey({}, {ShaderOperation::Standard}), true);
+            recipe.Program    = ShaderSourceKey(ShaderOperation::Graphics, source.Vertex, source.Fragment);
+            MaterialPassData data;
+            data.CustomDepth   = true;
+            data.CustomStencil = stencil;
+            data.WriteCoverage = layers;
+            data.ColorFormats.clear();
+            if (layers)
+                data.ColorFormats.push_back(RenderHardware::Format::RGBA8Unorm);
+            for (auto shape : MeshShapes(cook.Library, recipe, !layers && instances, skin))
+                for (bool twoSides : {false, true})
+                {
+                    data.Render.DoubleSided = twoSides;
+                    auto pipeline           = shape;
+                    ConfigureMaterialPipeline(pipeline.Graphics, data, nullptr);
+                    cook.Pipelines.Add(std::move(pipeline), cook.Library);
+                }
+        }
+
         void CanvasPipelines(ShaderCook&            cook,
                              const std::string&     key,
                              bool                   material,
@@ -496,6 +533,17 @@ namespace Kans
             using Format = RenderHardware::Format;
             auto  recipe = GraphicsRecipe(cook, key, material);
             auto& desc   = recipe.Graphics;
+            if (&family == &Shaders::Sprite && cook.UsesSharpSprites())
+            {
+                desc.ColorFormats       = {Format::RGBA8Unorm};
+                desc.HasDepthStencil    = true;
+                desc.DepthStencilFormat = Format::Depth24Stencil8;
+                for (bool erase : {false, true})
+                {
+                    ConfigureSpritePipeline(desc, {true, false, RenderHardware::CompareOp::LessEqual, 15, erase});
+                    cook.Pipelines.Add(recipe, cook.Library);
+                }
+            }
             if (shadow)
             {
                 desc.HasDepthStencil    = true;
@@ -641,7 +689,8 @@ namespace Kans
                                     (invalidate && (count > 1 || pass || particle || transparent)) ||
                                     (temporal && count > 1) || (fog == 2 && (particle || transparent)) ||
                                     (GameOnly && (!UsesSamples(count) || (fog && !Fog) || (temporal && !Temporal) ||
-                                                  (colors == 1 && !particle))))
+                                                  (colors == 1 && !particle &&
+                                                   (!SharpSprites || count > 1 || temporal || invalidate)))))
                                     continue;
                                 MaterialPassData data;
                                 data.Render                   = render;
@@ -716,7 +765,7 @@ namespace Kans
                                             count > 1 && (render.AlphaMode == MaterialAlphaMode::Mask ||
                                                           render.AlphaMode == MaterialAlphaMode::Dithered);
                                         ConfigureMaterialPipeline(pipeline.Graphics, data, pass);
-                                        if (!particle && (!GameOnly || CameraCoverage))
+                                        if (!particle && (!GameOnly || CameraCoverage || colors == 1))
                                         {
                                             // Composited cameras retain alpha for the next layer.
                                             auto coverage = pipeline;
@@ -790,6 +839,22 @@ namespace Kans
         const auto original = ShaderVariantKey(
             shader.Code, {ShaderOperation::Original, uint32_t(shader.Domain), uint32_t(shader.OutputSpace)});
         Library.Add(original, shader.Code);
+        if (shader.Domain == ShaderDomain::PostProcess)
+        {
+            using namespace RenderHardware;
+            auto  recipe         = GraphicsRecipe(*this, original, true);
+            auto& desc           = recipe.Graphics;
+            desc.ColorFormats    = {shader.PostStage == PostProcessStage::BeforeToneMap ? Format::RGBA16Float :
+                                                                                          Format::RGBA8Unorm};
+            desc.Rasterizer.Cull = CullMode::None;
+            desc.Blends.resize(1);
+            desc.Blends.front().WriteMask = 7;
+            Pipelines.Add(recipe, Library);
+            const auto& inputs = recipe.Layouts.front().Entries;
+            if (GameOnly && Mesh &&
+                std::any_of(inputs.begin(), inputs.end(), [](const auto& slot) { return slot.Slot == 15; }))
+                PictureDepthPipelines(*this, true, 0, Instances, Skin);
+        }
         if (shader.Domain == ShaderDomain::UI)
         {
             CanvasPipelines(*this, original, true);
@@ -1083,13 +1148,23 @@ namespace Kans
     {
         if (!plan.Errors.empty() || !plan.Registry)
             throw std::invalid_argument(plan.Errors.empty() ? "Missing export registry" : plan.Errors.front());
-        GameOnly           = true;
-        bool scripts       = !plan.ScriptDigests.empty();
-        bool aoEnabled     = false;
+        GameOnly = true;
+        std::set<uint8_t> stencils;
+        bool              scripts      = !plan.ScriptDigests.empty();
+        bool              aoEnabled    = false;
+        bool              fixedPicture = false, filteredAA = false, dynamicMode = false, dynamicFilter = false;
+        auto              includePicture = [&](const PictureSettings& picture) {
+            if (picture.Mode == PictureMode::Window)
+                return;
+            fixedPicture = true;
+            PaddedPicture |= picture.SnapCamera || picture.Filter == PictureFilter::SharpSmooth;
+            SharpSprites |= picture.Filter == PictureFilter::Smooth || picture.Filter == PictureFilter::SharpSmooth;
+        };
         auto includeCamera = [&](AntiAliasing mode) {
             SingleSample |= AntiAliasingSamples(mode) == 1;
             Samples |= AntiAliasingSamples(mode);
             Temporal |= mode == AntiAliasing::TAA;
+            filteredAA |= mode == AntiAliasing::TAA || mode == AntiAliasing::FXAA;
         };
         for (auto mode : plan.InstanceCameraModes)
             includeCamera(mode);
@@ -1131,6 +1206,11 @@ namespace Kans
                 Fog |= environment["Fog"]["Enabled"].as<bool>(false);
             for (const YAML::Node entity : scene["Entities"])
             {
+                for (const auto* field :
+                     {"MeshComponent", "ModelComponent", "EditableMeshComponent", "SpriteRendererComponent"})
+                    if (const auto component = entity[field];
+                        component && component["RenderCustomDepth"].as<bool>(false))
+                        stencils.insert(uint8_t(component["CustomStencil"].as<unsigned>(0)));
                 if (const YAML::Node mesh = entity["MeshComponent"])
                     if (const YAML::Node deformation = mesh["Deformation"])
                         Post |= bool(deformation["Stack"]);
@@ -1174,6 +1254,7 @@ namespace Kans
                 if (auto error = std::get_if<AssetError>(&result))
                     throw std::runtime_error(entry.Path + ": " + error->Message);
                 const YAML::Node scene = *std::get<0>(result);
+                includePicture(scene["Picture"] ? DecodePicture(scene["Picture"]) : plan.Picture);
                 inspect(scene, false);
                 if (auto it = plan.Instances.find(entry.Input); it != plan.Instances.end())
                 {
@@ -1197,13 +1278,25 @@ namespace Kans
             Mesh |= type == AssetType::Mesh || type == AssetType::Model;
             Skin |= type == AssetType::Skeleton;
             // A mesh alias references its concrete geometry through the product dependencies.
-            if ((type == AssetType::StaticMesh && !record->IsMeshAlias()) || type == AssetType::VolumeProfile)
+            if ((type == AssetType::StaticMesh && !record->IsMeshAlias()) || type == AssetType::VolumeProfile ||
+                type == AssetType::Timeline)
             {
                 auto bytes = provider.Read(*record);
                 if (auto error = std::get_if<AssetError>(&bytes))
                     throw std::runtime_error(entry.Path + ": " + error->Message);
                 const auto& data = std::get<std::vector<std::byte>>(bytes);
-                if (type == AssetType::StaticMesh)
+                if (type == AssetType::Timeline)
+                {
+                    auto decoded = DecodeTimelineProduct(data.data(), data.size());
+                    if (auto error = std::get_if<AssetError>(&decoded))
+                        throw std::runtime_error(entry.Path + ": " + error->Message);
+                    for (const auto& track : std::get<TimelineData>(decoded).Properties)
+                    {
+                        dynamicMode |= track.Path == "Camera.PictureMode";
+                        dynamicFilter |= track.Path == "Camera.PictureFilter";
+                    }
+                }
+                else if (type == AssetType::StaticMesh)
                 {
                     Mesh         = true;
                     auto decoded = DecodeMeshProduct(data.data(), data.size());
@@ -1289,6 +1382,11 @@ namespace Kans
             else if (auto it = materials.find(id); it != materials.end())
                 includeSprite(it->second.first, it->second.second);
         }
+        if (scripts || dynamicMode || (fixedPicture && dynamicFilter))
+            PaddedPicture = SharpSprites = true;
+        SharpSprites |= fixedPicture && filteredAA;
+        if (SharpSprites)
+            includeCamera(AntiAliasing::None);
         TraceAO &= aoEnabled;
         if (scripts)
         {
@@ -1301,6 +1399,8 @@ namespace Kans
         Probes |= Fog || VfxSystem;
         Builtins();
         Products(plan, provider);
+        for (auto stencil : stencils)
+            PictureDepthPipelines(*this, false, stencil, Instances, Skin);
         for (const auto& item : m_RayLayouts)
         {
             auto linked = item.second;
@@ -1358,7 +1458,8 @@ namespace Kans
             for (unsigned i = 0; i < family->Count; ++i)
             {
                 if (GameOnly &&
-                    ((family == &Shaders::Object && (!Mesh || ((i & 4) && !Skin) || ((i & 2) && !Instances))) ||
+                    ((family == &Shaders::CameraPicture && i == 7 && !PaddedPicture) ||
+                     (family == &Shaders::Object && (!Mesh || ((i & 4) && !Skin) || ((i & 2) && !Instances))) ||
                      (family == &Shaders::Fsr && !Temporal) || (family == &Shaders::UIBlur && !Canvas) ||
                      (family == &Shaders::VfxAuxiliary && !VfxSystem) || (family == &Shaders::Video && !Video) ||
                      (family == &Shaders::RayAO && !TraceAO) || (family == &Shaders::ShadowFilters && !TraceShadows) ||

@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "ScriptUI.h"
+#include "Kans3D/UI/PictureCanvas.h"
+#include "Kans3D/Renderer/PictureCamera.h"
 #include <cmath>
 #include <cstring>
 #include "Kans3D/Asset/Manager/AssetManager.h"
@@ -805,7 +807,10 @@ namespace Kans::ScriptUI
                 }
                 if (p == "Position" || p == "Size" || p == "Rect")
                 {
-                    auto canvas = a->Screen ? SceneContext()->GetUIViewport().Pixels() : i->Data()->ReferenceResolution;
+                    auto canvas =
+                        a->Screen ?
+                            PictureCanvas(SceneContext()->GetUIViewport(), SceneContext()->GetPicture()).Pixels() :
+                            i->Data()->ReferenceResolution;
                     if (canvas.x <= 1 || canvas.y <= 1)
                         canvas = i->Data()->ReferenceResolution;
                     i->Update(canvas);
@@ -1067,7 +1072,7 @@ namespace Kans::ScriptUI
                     return 0;
                 if (operation == 11)
                 {
-                    const auto& viewport = s->GetUIViewport();
+                    const auto  viewport = PictureCanvas(s->GetUIViewport(), s->GetPicture());
                     auto        bounds   = UISafeBounds(viewport.Pixels(), viewport.SafeInsets);
                     Store(*v, glm::vec4(bounds.x, bounds.y, bounds.z - bounds.x, bounds.w - bounds.y));
                     return 1;
@@ -1106,7 +1111,16 @@ namespace Kans::ScriptUI
                     auto view = MakeRuntimeView(*s, glm::uvec2(s->GetUIViewport().Pixels()));
                     if (!view)
                         return 0;
-                    const auto& c   = view->Scene.sceneCamera;
+                    const auto& viewport = s->GetUIViewport();
+                    const auto  layout   = LayoutPicture(view->Picture, glm::uvec2(viewport.Pixels()));
+                    const auto  main     = s->GetCameraEntity();
+                    CameraPass  pass {
+                        main.GetUUID(), {}, main.GetComponent<CameraComponent>(), s->GetWorldTransform(main)};
+                    const auto rect = pass.Pixels(layout.Size);
+                    if (!rect.z || !rect.w)
+                        return 0;
+                    auto c = pass.CameraFor({rect.z, rect.w});
+                    PresentedCamera(c, view->Picture, CameraLayout(layout, rect));
                     auto        eye = c.viewMatrix * glm::vec4(v->X, v->Y, v->Z, 1);
                     if (eye.z >= 0)
                         return 0;
@@ -1114,15 +1128,15 @@ namespace Kans::ScriptUI
                     if (clip.w <= 0)
                         return 0;
                     auto p = glm::vec2(clip) / clip.w;
-                    p      = glm::vec2((p.x + 1) * .5f, (1 - p.y) * .5f) * s->GetUIViewport().Size +
-                             s->GetUIViewport().Origin;
+                    p      = glm::vec2(rect) + glm::vec2((p.x + 1) * .5f, (1 - p.y) * .5f) * glm::vec2(rect.z, rect.w);
+                    p      = layout.ToWindow(p) / viewport.Scale + viewport.Origin;
                     Store(*v, p);
                     return 1;
                 }
                 auto i = Instance(a);
                 if (!i || !i->Data() || !a->Screen)
                     return 0;
-                const auto& viewport = s->GetUIViewport();
+                const auto viewport = PictureCanvas(s->GetUIViewport(), s->GetPicture());
                 if (operation == 0)
                     Store(*v, viewport.Map(Vec2(*v)));
                 else if (operation == 1)

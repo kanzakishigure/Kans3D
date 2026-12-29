@@ -139,7 +139,7 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
         }
         if (op == SceneOp::Render && arg == 60000 && text)
             return KansFileSystem::RenderLayers().Find(text);
-        if (op == SceneOp::Render && arg >= 60001 && arg <= 60007)
+        if (op == SceneOp::Render && arg >= 60001 && arg <= 60010)
             return PictureOperation(scene, e, arg, text, static_cast<uint64_t*>(data), capacity);
         if (op == SceneOp::Render)
             return RenderProperty(scene,e,arg,data,capacity);

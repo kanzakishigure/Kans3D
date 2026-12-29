@@ -6,6 +6,40 @@ namespace Kans;
 public enum CameraClear { Sky, Colour, Depth, Nothing }
 public enum RenderTextureFormat { RGBA8SRGB, RGBA16F }
 
+public enum PictureMode { Window, Fixed, FixedHeight }
+public enum PictureFilter { WholeSteps, Sharp, SharpSmooth, Smooth }
+public enum PictureUI { OverGame, OverBars, InPicture }
+
+public readonly record struct GamePicture(PictureMode Mode, uint Width = 480, uint Height = 270,
+    PictureFilter Filter = PictureFilter.WholeSteps, PictureUI UI = PictureUI.OverGame,
+    bool Expand = false, bool SnapSprites = false, bool SnapCamera = false, bool SnapText = false, bool SnapParticles = false,
+    float Red = 0, float Green = 0, float Blue = 0, float Alpha = 1)
+{
+    public static unsafe GamePicture Current
+    {
+        get
+        {
+            ulong* p = stackalloc ulong[10];
+            if (Scene.Call(SceneOp.Render, 0, 60008, p, 10) == 0) throw new InvalidOperationException();
+            return new((PictureMode)p[0], (uint)p[1], (uint)p[2], (PictureFilter)p[3], (PictureUI)p[4],
+                (p[5] & 1) != 0, (p[5] & 2) != 0, (p[5] & 4) != 0, (p[5] & 8) != 0, (p[5] & 16) != 0,
+                BitConverter.UInt32BitsToSingle((uint)p[6]), BitConverter.UInt32BitsToSingle((uint)p[7]),
+                BitConverter.UInt32BitsToSingle((uint)p[8]), BitConverter.UInt32BitsToSingle((uint)p[9]));
+        }
+        set
+        {
+            ulong* p = stackalloc ulong[10] { (ulong)value.Mode, value.Width, value.Height, (ulong)value.Filter,
+                (ulong)value.UI, (value.Expand ? 1ul : 0) | (value.SnapSprites ? 2ul : 0) |
+                (value.SnapCamera ? 4ul : 0) | (value.SnapText ? 8ul : 0) | (value.SnapParticles ? 16ul : 0),
+                BitConverter.SingleToUInt32Bits(value.Red), BitConverter.SingleToUInt32Bits(value.Green),
+                BitConverter.SingleToUInt32Bits(value.Blue), BitConverter.SingleToUInt32Bits(value.Alpha) };
+            if (Scene.Call(SceneOp.Render, 0, 60009, p, 10) == 0) throw new ArgumentOutOfRangeException(nameof(value));
+        }
+    }
+
+    public static unsafe void UseProject() => Scene.Call(SceneOp.Render, 0, 60010, null, 0);
+}
+
 public static class RenderLayers
 {
     public static unsafe uint Named(string name)

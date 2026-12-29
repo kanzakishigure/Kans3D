@@ -5,6 +5,7 @@
 #include "PropertiesPanel.h"
 #include "UI/BloomSettingsWidget.h"
 #include "UI/EditorIcons.h"
+#include "UI/PictureFields.h"
 #include "UI/PropertyGrid.h"
 
 namespace Kans
@@ -412,6 +413,20 @@ namespace Kans
 
     void SceneSettingsPanel::DrawPostProcess(Scene& scene)
     {
+        if (PropertyGrid::BeginCard("GamePicture", ICON_FA_SLIDERS, "Game picture"))
+        {
+            bool use = scene.PictureOverride.has_value();
+            if (PropertyGrid::Checkbox("Override project", use))
+            {
+                if (use)
+                    scene.PictureOverride = scene.GetPicture();
+                else
+                    scene.PictureOverride.reset();
+            }
+            if (scene.PictureOverride)
+                PictureFields(*scene.PictureOverride);
+        }
+        PropertyGrid::EndCard();
         // Applies to every camera of the scene and to the editor view; a camera may override it.
         if (PropertyGrid::BeginCard("PostProcessing", ICON_FA_SLIDERS, "Post Processing"))
         {

@@ -72,6 +72,10 @@ namespace Kans
                                                      "AreaLight.RenderLayers",
                                                      "Camera.RenderLayers",
                                                      "Camera.Output",
+                                                     "Camera.PictureWidth",
+                                                     "Camera.PictureHeight",
+                                                     "Camera.PictureMode",
+                                                     "Camera.PictureFilter",
                                                      "Camera.Order",
                                                      "Camera.Clear",
                                                      "Camera.ClearColour",
@@ -616,6 +620,37 @@ namespace Kans
             return component(CameraComponent {}, &CameraComponent::ClearColour);
         if (field == "Camera.PostEffects")
             return component(CameraComponent {}, &CameraComponent::PostEffects);
+        if (field == "Camera.PictureWidth" || field == "Camera.PictureHeight" || field == "Camera.PictureMode" ||
+            field == "Camera.PictureFilter")
+        {
+            if (width)
+                return channel <= 0;
+            if (!e.HasComponent<CameraComponent>())
+                return false;
+            auto  picture = scene.GetPicture();
+            float scalar  = field == "Camera.PictureWidth"  ? float(picture.Width) :
+                            field == "Camera.PictureHeight" ? float(picture.Height) :
+                            field == "Camera.PictureMode"   ? float(picture.Mode) :
+                                                              float(picture.Filter);
+            if (!access(scalar) || !std::isfinite(scalar))
+                return false;
+            if (write)
+            {
+                auto number = uint32_t(std::clamp(std::round(scalar), 0.f, 16384.f));
+                if (field == "Camera.PictureWidth")
+                    picture.Width = number;
+                if (field == "Camera.PictureHeight")
+                    picture.Height = number;
+                if (field == "Camera.PictureMode")
+                    picture.Mode = PictureMode(number);
+                if (field == "Camera.PictureFilter")
+                    picture.Filter = PictureFilter(number);
+                if (!picture.Valid())
+                    return false;
+                scene.PictureOverride = picture;
+            }
+            return true;
+        }
         if (field == "Camera.Order" || field == "Camera.Clear")
         {
             if (width)

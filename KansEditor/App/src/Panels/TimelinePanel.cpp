@@ -2080,7 +2080,7 @@ namespace Kans
         if (members.empty())
             return paths;
         auto offer = [&](std::string path) {
-            if (path == "Sprite.Sprite")
+            if (path == "Sprite.Sprite" || path == "Camera.Output")
                 return;
             glm::vec4 v {};
             for (const auto& id : members)

@@ -547,6 +547,9 @@ namespace Kans
     struct SpriteRendererComponent
     {
         SpriteFacing   Facing;
+        std::optional<bool> PixelSnap;
+        bool                RenderCustomDepth = false;
+        uint8_t             CustomStencil     = 0;
         SpriteDrawMode DrawMode = SpriteDrawMode::Simple;
         glm::vec2      Size {1};
         bool           Repeat = false;
@@ -563,7 +566,8 @@ namespace Kans
     };
     inline bool operator==(const SpriteRendererComponent& a, const SpriteRendererComponent& b)
     {
-        return a.Facing == b.Facing && a.Material == b.Material && a.CastShadows == b.CastShadows &&
+        return a.RenderCustomDepth == b.RenderCustomDepth && a.CustomStencil == b.CustomStencil &&
+               a.Facing == b.Facing && a.PixelSnap == b.PixelSnap && a.Material == b.Material && a.CastShadows == b.CastShadows &&
                a.ReceiveShadows == b.ReceiveShadows && a.Sprite == b.Sprite && a.Texture == b.Texture &&
                a.Color == b.Color && a.UVRect == b.UVRect && a.TilingFactor == b.TilingFactor && a.FlipX == b.FlipX &&
                a.FlipY == b.FlipY && a.SortingOrder == b.SortingOrder && a.DrawMode == b.DrawMode && a.Size == b.Size &&

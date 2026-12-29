@@ -255,8 +255,9 @@ namespace Kans::CLI
                             return Link->Call(operation, args, Access == OperationAccess::Read);
                         return Local->Invoke(tool, {{"name", operation}, {"args", args}});
                     }
-                    if (operation == "capture" && (!Link || args.contains("size") || args.contains("out") ||
-                                                   args.contains("strictRayMaterials") || args.contains("times")))
+                    if (operation == "capture" &&
+                        (!Link || args.contains("size") || args.contains("out") ||
+                         args.contains("strictRayMaterials") || args.contains("picture") || args.contains("times")))
                     {
                         if (args.contains("panel"))
                             throw std::invalid_argument("Panel capture requires the editor without game view options");
@@ -280,6 +281,7 @@ namespace Kans::CLI
                                                 {"size", args.value("size", "1280x720")},
                                                 {"time", 0},
                                                 {"out", fs::absolute(path).generic_u8string()},
+                                                {"picture", args.value("picture", false)},
                                                 {"strictRayMaterials", args.value("strictRayMaterials", false)}});
                             CheckArguments(Definition(Tool::RenderFrame), requests.back());
                         }
@@ -307,6 +309,7 @@ namespace Kans::CLI
                                 request["snapshotTime"] = current.at("time");
                                 auto shot = Link ? Link->Call("capture",
                                                               {{"size", request.at("size")},
+                                                               {"picture", request.at("picture")},
                                                                {"strictRayMaterials", request.at("strictRayMaterials")},
                                                                {"out", request.at("out")}},
                                                               Access == OperationAccess::Read) :

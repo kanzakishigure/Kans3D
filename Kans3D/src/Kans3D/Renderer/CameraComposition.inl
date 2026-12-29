@@ -5,23 +5,40 @@ void Renderer::ComposeCamera(ViewTarget&                                        
                              CameraClear                                            clear,
                              bool                                                   seed,
                              bool                                                   linear,
-                             bool                                                   erase)
+                             bool                                                   erase,
+                             FrameProfiler*                                         timing,
+                             uint64_t                                               frame,
+                             const PictureSettings*                                 picture,
+                             glm::vec2                                              shift,
+                             bool                                                   clearBars)
 {
     using namespace RenderHardware;
     if (!m_CameraLayout)
     {
         SamplerDesc sampling;
         sampling.Min = sampling.Mag = sampling.Mip = Filter::Nearest;
+        sampling.U = sampling.V                    = AddressMode::ClampToEdge;
         m_CameraSampler                            = m_Device->CreateSampler(sampling);
         m_CameraLayout                             = m_Device->CreateBindGroupLayout(
             {0, {{0, BindingType::CombinedTextureSampler}, {1, BindingType::CombinedTextureSampler}}});
     }
     const auto format   = colour->GetDesc().PixelFormat;
-    auto&      pipeline = m_CameraPipelines[{format, bool(depth), clear, linear, erase}];
+    const bool fine     = picture && picture->Filter == PictureFilter::SharpSmooth;
+    const bool padded   = fine || shift != glm::vec2(0);
+    const bool smooth   = fine || (picture && picture->Filter == PictureFilter::Smooth);
+    if (smooth && !m_SmoothSampler)
+    {
+        SamplerDesc sampler;
+        sampler.Min = sampler.Mag = Filter::Linear;
+        sampler.U = sampler.V = AddressMode::ClampToEdge;
+        m_SmoothSampler       = m_Device->CreateSampler(sampler);
+    }
+    auto& pipeline = m_CameraPipelines[{format, bool(depth), clear, linear, erase, padded}];
     if (!pipeline)
     {
-        const auto variant = CameraVariant(clear, bool(depth), !linear && format == Format::RGBA8Srgb, erase);
-        auto           shader  = Shaders::CameraPicture(variant).Create(*m_Device);
+        const auto variant =
+            padded ? 7u : CameraVariant(clear, bool(depth), !linear && format == Format::RGBA8Srgb, erase);
+        auto shader = Shaders::CameraPicture(variant).Create(*m_Device);
         if (auto* error = std::get_if<AssetError>(&shader))
             throw std::runtime_error(error->Message);
         PipelineDesc desc;
@@ -31,15 +48,25 @@ void Renderer::ComposeCamera(ViewTarget&                                        
         desc.DebugName = "Camera composition";
         pipeline       = m_Device->CreatePipeline(desc);
     }
-    auto group = m_Device->CreateBindGroup(
-        {m_CameraLayout,
-         {{0, {}, 0, 0, linear ? source.GetHDR() : source.GetColors().front(), m_CameraSampler},
-          {1, {}, 0, 0, source.GetDepth(), m_CameraSampler}}});
+    auto          group    = m_Device->CreateBindGroup({m_CameraLayout,
+                                                        {{0,
+                                                          {},
+                                                          0,
+                                                          0,
+                                                          linear ? source.GetHDR() : source.GetColors().front(),
+                                                          smooth ? m_SmoothSampler : m_CameraSampler},
+                                                         {1, {}, 0, 0, source.GetDepth(), m_CameraSampler}}});
     auto          commands = m_Device->CreateCommandList();
     RenderingDesc output;
     output.Colors.push_back({colour, {}, LoadOp::Load});
     output.Depth.Target = depth;
-    output.Depth.Load   = LoadOp::Load;
+    output.Depth.Load   = picture && clearBars ? LoadOp::Clear : LoadOp::Load;
+    if (picture && clearBars)
+    {
+        output.Colors.front().Load       = LoadOp::Clear;
+        const auto bars                  = picture->Bars;
+        output.Colors.front().ClearColor = {bars.r, bars.g, bars.b, bars.a};
+    }
     commands->BeginRendering(output);
     if (seed)
     {
@@ -49,7 +76,13 @@ void Renderer::ComposeCamera(ViewTarget&                                        
     }
     else
     {
-        commands->SetViewport({float(rect.x), float(rect.y), float(rect.z), float(rect.w)});
+        // One extra source texel on each side lets the sampler extend edge pixels
+        // through the fractional camera movement without exposing the clear colour.
+        const auto pad = padded ? glm::vec2(rect.z, rect.w) / glm::vec2(source.GetSize()) : glm::vec2(0);
+        commands->SetViewport({float(rect.x) + shift.x - pad.x,
+                               float(rect.y) + shift.y - pad.y,
+                               float(rect.z) + 2 * pad.x,
+                               float(rect.w) + 2 * pad.y});
         commands->SetScissor({int32_t(rect.x), int32_t(rect.y), rect.z, rect.w});
     }
     commands->BindPipeline(pipeline);
@@ -58,6 +91,19 @@ void Renderer::ComposeCamera(ViewTarget&                                        
     commands->EndRendering();
     if (colour->GetDesc().MipLevels > 1)
         commands->GenerateMips(colour);
+    if (timing)
+    {
+        PassStatistics pass;
+        pass.Name           = picture ? "Enlarge picture" : "Compose camera";
+        pass.Culled         = false;
+        pass.ExecutionIndex = 0;
+        pass.ID             = GraphNameID(pass.Name, false, 0);
+        if (auto pool = timing->Begin(*m_Device, frame, {pass}))
+        {
+            commands->WriteTimestamp(pool, 0, true);
+            commands->WriteTimestamp(pool, 1);
+        }
+    }
     m_Device->Submit(commands);
 }
 
@@ -131,10 +177,231 @@ bool Renderer::CaptureCamera(RenderWorld&                             world,
 
 RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewTarget& target)
 {
+    if (input.Picture.Mode != PictureMode::Window && input.Picture.Valid())
+    {
+        const auto start  = RenderClockMilliseconds();
+        const auto window = input.Viewport == glm::uvec2(0) ? target.GetSize() : input.Viewport;
+        const auto layout = LayoutPicture(input.Picture, window);
+        const auto frame  = target.NextFrameNumber();
+        target.Resize(window);
+        if (!target.m_Picture)
+            target.m_Picture = std::make_shared<ViewTarget>(m_Device, target.m_OutputCount, true);
+        auto& source                  = *target.m_Picture;
+        source.m_FrameNumber          = frame - 1;
+        source.m_PresentationProfiler = &target.GetFrameProfiler();
+        RenderView game               = input;
+        game.Viewport                 = layout.Size;
+        game.Picture.Mode             = PictureMode::Window;
+        const auto requested          = input.AntiAliasing.value_or(input.Scene.sceneCamera.camera.GetAntiAliasing());
+        game.SeparatePixelSprites     = input.Picture.Filter == PictureFilter::Smooth ||
+                                        input.Picture.Filter == PictureFilter::SharpSmooth ||
+                                        requested == AntiAliasing::TAA || requested == AntiAliasing::FXAA;
+        // Screen visibility belongs to the scene, never to a camera's layer mask.
+        game.DeferScreen = true;
+        game.Fade        = {};
+        auto& eye        = game.Scene.sceneCamera;
+        auto  projection = eye.camera.GetProjectionMatrix();
+        if (!input.ConstrainPicture && layout.Size.y)
+        {
+            projection[0][0] = projection[1][1] * float(layout.Size.y) / layout.Size.x;
+            eye.camera.SetProjectionMatirx(projection);
+        }
+        const auto shift          = input.Picture.SnapCamera ? SnapPictureCamera(eye, layout) : glm::vec2(0);
+        auto       result         = RenderCameras(world, game, source);
+        result.PictureShift       = shift;
+        auto&            profiler = target.GetFrameProfiler();
+        const glm::uvec4 full(0, 0, layout.Size.x, layout.Size.y);
+        auto present = [&](ViewTarget& image, glm::uvec4 rect, CameraClear clear, glm::vec2 offset, bool first) {
+            const auto area = CameraLayout(layout, rect);
+            if (!area.Extent.x || !area.Extent.y)
+                return;
+            ComposeCamera(image,
+                          target.GetColors().front(),
+                          target.GetDepth(),
+                          {area.Offset, area.Extent},
+                          clear,
+                          false,
+                          false,
+                          false,
+                          &profiler,
+                          frame,
+                          &input.Picture,
+                          offset,
+                          first);
+            if (image.m_MaterialPixels)
+                ComposeCamera(*image.m_MaterialPixels,
+                              target.GetColors().front(),
+                              target.GetDepth(),
+                              {area.Offset, area.Extent},
+                              CameraClear::Nothing,
+                              false,
+                              false,
+                              false,
+                              &profiler,
+                              frame,
+                              nullptr,
+                              offset);
+            if (game.SeparatePixelSprites && image.m_PixelSprites)
+                ComposeCamera(*image.m_PixelSprites,
+                              target.GetColors().front(),
+                              {},
+                              {area.Offset, area.Extent},
+                              CameraClear::Depth,
+                              false,
+                              false,
+                              false,
+                              &profiler,
+                              frame,
+                              nullptr,
+                              offset);
+        };
+        // Scale and displace the individual camera textures. Sampling the combined
+        // picture here would let an earlier camera pull later layers past their edges.
+        bool first = true;
+        if (game.GameCameras && (game.Picture.SnapCamera || game.SeparatePixelSprites))
+            for (const auto& pass : world.Cameras())
+            {
+                const auto rect = pass.Pixels(layout.Size);
+                if (pass.Settings.Output.IsValid() || !rect.z || !rect.w)
+                    continue;
+                const auto image = source.m_CameraTargets.find(uint64_t(pass.EntityID));
+                if (image == source.m_CameraTargets.end())
+                    continue;
+                auto       camera = pass.CameraFor({rect.z, rect.w});
+                const auto offset =
+                    game.Picture.SnapCamera ? SnapPictureCamera(camera, CameraLayout(layout, rect)) : glm::vec2(0);
+                present(*image->second, rect, pass.Settings.Clear, offset, first);
+                first = false;
+            }
+        if (first)
+        {
+            present(source, full, CameraClear::Colour, shift, true);
+            if (source.m_MaterialPixels)
+                ComposeCamera(*source.m_MaterialPixels,
+                              source.GetColors().front(),
+                              source.GetDepth(),
+                              full,
+                              CameraClear::Nothing,
+                              false,
+                              false,
+                              false,
+                              &profiler,
+                              frame);
+            if (game.SeparatePixelSprites && source.m_PixelSprites)
+                ComposeCamera(*source.m_PixelSprites,
+                              source.GetColors().front(),
+                              {},
+                              full,
+                              CameraClear::Depth,
+                              false,
+                              false,
+                              false,
+                              &profiler,
+                              frame);
+        }
+        {
+            auto drawHud = [&](const RenderView& view, ViewTarget& destination) {
+                auto overlay = RenderSingle(world, view, destination);
+                result.Complete &= overlay.Complete;
+                result.MissingAssets.Items.insert(overlay.MissingAssets.Items.begin(), overlay.MissingAssets.Items.end());
+            };
+            RenderView hud   = input;
+            hud.ExtractWorld = false;
+            hud.PostOnly = hud.SkipPostEffects = hud.ReadOnlyParticles = true;
+            hud.AntiAliasing                                           = AntiAliasing::None;
+            hud.Fade                                                   = input.Fade;
+            if (input.ExtractWorld && input.ExtractWorldUI)
+                for (auto& ui : world.CollectUIs(eye, input.HiddenEntities))
+                    if (ui.Screen)
+                        hud.UIs.push_back(std::move(ui));
+            if (input.Picture.UI == PictureUI::InPicture && !hud.UIs.empty())
+            {
+                // Rasterize the HUD at the picture resolution, but composite it without camera motion.
+                if (!target.m_PixelSprites)
+                    target.m_PixelSprites = std::make_shared<ViewTarget>(m_Device, 1);
+                auto& surface = *target.m_PixelSprites;
+                surface.Resize(layout.Size);
+                surface.m_PresentationProfiler  = &profiler;
+                surface.m_FrameNumber           = frame;
+                auto clear                      = surface.Target(RenderHardware::LoadOp::Clear);
+                clear.Colors.front().ClearColor = {0, 0, 0, 0};
+                auto list                       = m_Device->CreateCommandList();
+                list->BeginRendering(clear);
+                list->EndRendering();
+                m_Device->Submit(list);
+                hud.Viewport = layout.Size;
+                for (auto& ui : hud.UIs)
+                    ui.BlurBackground = source.GetColors().front();
+                hud.Fade     = {};
+                drawHud(hud, surface);
+                ComposeCamera(surface,
+                              target.GetColors().front(),
+                              {},
+                              {layout.Offset, layout.Extent},
+                              CameraClear::Depth,
+                              false,
+                              false,
+                              false,
+                              &profiler,
+                              frame);
+                ComposeCamera(surface,
+                              source.GetColors().front(),
+                              {},
+                              {0, 0, layout.Size.x, layout.Size.y},
+                              CameraClear::Depth,
+                              false,
+                              false,
+                              false,
+                              &profiler,
+                              frame);
+                hud.Viewport = window;
+                hud.Fade     = input.Fade;
+                hud.UIs.clear();
+                hud.ExtractWorldUI = false;
+            }
+            else if (input.Picture.UI == PictureUI::OverGame)
+                for (auto& ui : hud.UIs)
+                {
+                    ui.CanvasSize = layout.Extent;
+                    ui.Transform[3] += glm::vec4(glm::vec2(layout.Offset), 0, 0);
+                }
+            if (input.Fade.a > 0)
+            {
+                auto capture = hud;
+                capture.UIs.clear();
+                capture.ExtractWorldUI = false;
+                capture.Viewport       = layout.Size;
+                drawHud(capture, source);
+            }
+            if (!hud.UIs.empty() || hud.Fade.a > 0)
+                drawHud(hud, target);
+        }
+        result.FrameStats.Frame             = frame;
+        result.FrameStats.TotalMilliseconds = RenderClockMilliseconds() - start;
+        result.FrameStats.Gpu               = profiler.Latest();
+        result.CameraGpuMilliseconds        = result.FrameStats.Gpu ? result.FrameStats.Gpu->PassMilliseconds : 0;
+        return result;
+    }
+    if (target.m_Picture)
+    {
+        target.m_Picture.reset();
+        target.m_PixelSprites.reset();
+        target.InvalidateTemporalHistory();
+    }
+    return RenderCameras(world, input, target);
+}
+
+// Compose cameras without recursively entering picture presentation. Each result owns a
+// full view and frame statistics, including when a sharp layer needs another view.
+RenderResult Renderer::RenderCameras(RenderWorld& world, const RenderView& input, ViewTarget& target)
+{
     if (!input.GameCameras)
         return RenderSingle(world, input, target);
     const auto started = RenderClockMilliseconds();
+    auto&      timing  = target.GetFrameProfiler();
     auto       profile = [&](RenderResult& result) {
+        result.FrameStats.Gpu        = timing.Latest();
+        result.CameraGpuMilliseconds = result.FrameStats.Gpu ? result.FrameStats.Gpu->PassMilliseconds : 0;
         if (result.CameraMilliseconds.size() > 1)
             result.FrameStats.TotalMilliseconds = RenderClockMilliseconds() - started;
         for (const auto& [name, elapsed] : result.CameraMilliseconds)
@@ -187,26 +454,49 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
                 missing.Items[key] = error;
     };
     bool       simulated  = input.ReadOnlyParticles;
-    const bool sharedPost = input.GetPostProcessSettings() != PostProcessSettings {} &&
-                            std::any_of(cameras.begin(), cameras.end(), [](const CameraPass& pass) {
+    // Material inputs belong to the camera that owns the geometry and projection.
+    const bool presentIndividually =
+        target.m_PresentationProfiler && (input.Picture.SnapCamera || input.SeparatePixelSprites);
+    const bool sharedPost  = !presentIndividually && input.GetPostProcessSettings().Materials.empty() &&
+                             input.GetPostProcessSettings() != PostProcessSettings {} &&
+                             std::any_of(cameras.begin(), cameras.end(), [](const CameraPass& pass) {
                                 return !pass.Settings.Output.IsValid() && pass.Settings.PostEffects;
-                            });
+                             });
     const bool mixed      = sharedPost && std::any_of(cameras.begin(), cameras.end(), [](const CameraPass& pass) {
                            return !pass.Settings.Output.IsValid() && !pass.Settings.PostEffects;
                             });
     auto       work       = std::make_shared<CameraWork>();
+    const auto composition = target.GetFrameNumber() + 1;
+    timing.Poll(composition);
     size_t     passes     = 1; // Picture clear.
-    double     gpu        = 0;
+    auto       submit     = [&](const auto& list) {
+        PassStatistics pass;
+        pass.Name           = "Compose cameras";
+        pass.Culled         = false;
+        pass.ExecutionIndex = 0;
+        pass.ID             = GraphNameID(pass.Name, false, uint32_t(passes));
+        if (auto pool = timing.Begin(*m_Device, composition, {pass}))
+        {
+            list->WriteTimestamp(pool, 0, true);
+            list->WriteTimestamp(pool, 1);
+        }
+        m_Device->Submit(list);
+    };
     auto       render     = [&](const CameraPass& pass, glm::uvec4 rect) {
         auto& image = targets[uint64_t(pass.EntityID)];
         if (!image)
             image = std::make_shared<ViewTarget>(m_Device, target.m_OutputCount);
+        image->m_FrameNumber          = composition - 1;
+        image->m_PresentationProfiler = &timing;
         auto view              = input;
+        view.SeparatePixelSprites &= !pass.Settings.Output.IsValid();
         view.GameCameras       = false;
         view.SharedCameraWork  = work;
         view.Assets            = assets;
         view.Viewport          = {rect.z, rect.w};
         view.Scene.sceneCamera = pass.CameraFor(view.Viewport);
+        if (input.Picture.SnapCamera && target.m_PresentationProfiler && !pass.Settings.Output.IsValid())
+            SnapPictureCamera(view.Scene.sceneCamera, {view.Viewport, {}, view.Viewport});
         view.ReadOnlyParticles = simulated;
         view.SaveParticleDepth = !input.ReadOnlyParticles && !pass.Settings.Output.IsValid() &&
                                  pass.EntityID == input.Scene.sceneCamera.SourceEntity;
@@ -235,7 +525,16 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
         else if (pass.Settings.Clear == CameraClear::Nothing)
         {
             image->Resize(view.Viewport);
-            ComposeCamera(target, image->GetColors().front(), image->GetDepth(), rect, CameraClear::Colour, true);
+            ComposeCamera(target,
+                          image->GetColors().front(),
+                          image->GetDepth(),
+                          rect,
+                          CameraClear::Colour,
+                          true,
+                          false,
+                          false,
+                          &timing,
+                          composition);
             view.PreserveCameraDepth = true;
         }
         auto result = RenderSingle(world, view, *image);
@@ -248,7 +547,6 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
         merge(result);
         simulated = true;
         passes += result.CameraPasses + 1;
-        gpu += result.CameraGpuMilliseconds;
         times.emplace_back(pass.Name, result.FrameStats.TotalMilliseconds);
         return result;
     };
@@ -398,7 +696,10 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
                           capture.Rect,
                           capture.Pass->Settings.Clear,
                           false,
-                          capture.Linear);
+                          capture.Linear,
+                          false,
+                          &timing,
+                          composition);
             assets->CameraComplete(capture.Output, frame, time, capture.Requests);
         }
 
@@ -408,6 +709,7 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
         for (const auto& pass : cameras)
             if (direct(pass))
             {
+                targets.erase(uint64_t(pass.EntityID));
                 auto view              = input;
                 view.ReadOnlyParticles = simulated;
                 view.SharedCameraWork  = work;
@@ -415,7 +717,6 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
                 times.emplace_back(pass.Name, result.FrameStats.TotalMilliseconds);
                 result.CameraMilliseconds = std::move(times);
                 result.CameraPasses += passes - 1;
-                result.CameraGpuMilliseconds += gpu;
                 result.View.SharedCameraWork.reset();
                 merge(result);
                 result.MissingAssets = std::move(missing);
@@ -423,6 +724,8 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
                 result.Complete &= complete;
                 return result;
             }
+    target.m_MaterialPixels.reset();
+    target.m_PixelSprites.reset();
     target.Resize(size);
     std::unique_ptr<ViewTarget> excluded;
     auto                        commands = m_Device->CreateCommandList();
@@ -437,13 +740,16 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
     }
     commands->BeginRendering(target.Target(RenderHardware::LoadOp::Clear));
     commands->EndRendering();
-    m_Device->Submit(commands);
+    submit(commands);
     RenderResult result;
     auto         finish = [&](bool effects) {
         RenderView view        = input;
         view.Assets            = assets;
         view.GameCameras       = false;
         view.PostOnly          = true;
+        view.DeferScreen       = false;
+        if (input.DeferScreen)
+            view.UIs.clear();
         view.ReadOnlyParticles = true;
         view.ExtractWorld      = false;
         view.DrawEnvironment   = false;
@@ -455,7 +761,7 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
             view.Fade = {};
             view.UIs.clear();
         }
-        else if (input.ExtractWorldUI)
+        else if (input.ExtractWorldUI && !input.DeferScreen)
         {
             auto screens = world.CollectUIs(view.Scene.sceneCamera);
             for (auto& ui : screens)
@@ -468,7 +774,6 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
         merge(processed);
         complete &= processed.Complete;
         passes += processed.CameraPasses;
-        gpu += processed.CameraGpuMilliseconds;
     };
     // The whole picture owns one frame, even when effects and HUD need separate passes.
     target.NextFrameNumber();
@@ -493,17 +798,59 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
                           pass.Settings.Clear,
                           false,
                           false,
-                          pass.Settings.PostEffects);
+                          pass.Settings.PostEffects,
+                          &timing,
+                          composition);
             ++passes;
         }
         if (!excluded || pass.Settings.PostEffects)
-            ComposeCamera(image, target.GetColors().front(), target.GetDepth(), rect, pass.Settings.Clear);
+            ComposeCamera(image,
+                          target.GetColors().front(),
+                          target.GetDepth(),
+                          rect,
+                          pass.Settings.Clear,
+                          false,
+                          false,
+                          false,
+                          &timing,
+                          composition);
+        if (image.m_MaterialPixels)
+            ComposeCamera(*image.m_MaterialPixels,
+                          target.GetColors().front(),
+                          target.GetDepth(),
+                          rect,
+                          CameraClear::Nothing,
+                          false,
+                          false,
+                          false,
+                          &timing,
+                          composition);
+        if (input.SeparatePixelSprites && image.m_PixelSprites)
+            ComposeCamera(*image.m_PixelSprites,
+                          target.GetColors().front(),
+                          {},
+                          rect,
+                          CameraClear::Depth,
+                          false,
+                          false,
+                          false,
+                          &timing,
+                          composition);
     }
     if (screenCount)
         finish(sharedPost);
     if (excluded)
     {
-        ComposeCamera(*excluded, target.GetColors().front(), {}, {0, 0, size.x, size.y}, CameraClear::Depth);
+        ComposeCamera(*excluded,
+                      target.GetColors().front(),
+                      {},
+                      {0, 0, size.x, size.y},
+                      CameraClear::Depth,
+                      false,
+                      false,
+                      false,
+                      &timing,
+                      composition);
         ++passes;
         finish(false);
     }
@@ -512,7 +859,6 @@ RenderResult Renderer::Render(RenderWorld& world, const RenderView& input, ViewT
     result.Complete              = complete;
     result.CameraMilliseconds    = std::move(times);
     result.CameraPasses          = passes;
-    result.CameraGpuMilliseconds = gpu;
     profile(result);
     return result;
 }

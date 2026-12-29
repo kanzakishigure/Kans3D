@@ -297,12 +297,14 @@ namespace Kans
         auto& draws  = cache->CurrentDraws;
         inputs.clear();
         draws.clear();
+        const bool preserveLayers = !View.GetPostProcessSettings().Materials.empty();
         for (size_t i = 0; i < worldDrawCount; ++i)
         {
             const auto& draw = View.Draws[i];
             if (draw.RenderMobility != Mobility::Static || draw.RenderCustomDepth ||
-                draw.Stencil != ModelStencilMode::Disabled || View.MeshResources.count(draw.Mesh) ||
-                (MeshLodsEnabled && draw.CullScreenSize > 0.f) || !IsStaticShadowCaster(ShadowDraw(draw)))
+                (preserveLayers && World.LayersOf(draw.EntityID) != 1u) || draw.Stencil != ModelStencilMode::Disabled ||
+                View.MeshResources.count(draw.Mesh) || (MeshLodsEnabled && draw.CullScreenSize > 0.f) ||
+                !IsStaticShadowCaster(ShadowDraw(draw)))
                 continue;
 
             const auto material = View.MaterialResources.find(draw.Material);

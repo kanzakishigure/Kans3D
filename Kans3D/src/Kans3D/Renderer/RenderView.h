@@ -15,6 +15,7 @@
 #include "ImmediatePassState.h"
 #include "Lighting/Fog.h"
 #include "MeshLodSettings.h"
+#include "Picture.h"
 #include "RenderSettings.h"
 #include "RenderStatistics.h"
 
@@ -303,6 +304,10 @@ namespace Kans
         std::optional<glm::mat4>            EntityTransform;
         SpriteFacing                          Facing;
         Ref<const InstanceMaterialParameters> Parameters;
+        std::optional<bool>                 PixelSnap;
+        bool                                RenderCustomDepth = false;
+        uint8_t                             CustomStencil     = 0;
+        bool                                HardPixels() const;
     };
     struct ViewUI
     {
@@ -316,6 +321,8 @@ namespace Kans
         int                         CameraRank = 0;
         std::optional<glm::mat4>    InputProjection;
         std::optional<glm::vec3>    LayerColour;
+        glm::uvec2                  CanvasSize {0};
+        RenderHardware::Handle<RenderHardware::Texture> BlurBackground;
     };
     struct GridSettings
     {
@@ -406,6 +413,9 @@ namespace Kans
 
     struct RenderView
     {
+        PictureSettings                                Picture;
+        bool                                           ConstrainPicture     = false;
+        bool                                           SeparatePixelSprites = false;
         bool                               GameCameras = false, LightweightCapture = false, SkipPostEffects = false;
         std::shared_ptr<struct CameraWork> SharedCameraWork;
         std::optional<bool>                SaveParticleDepth;

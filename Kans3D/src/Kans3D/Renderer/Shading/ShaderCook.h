@@ -26,6 +26,7 @@ namespace Kans
         std::function<bool()> Cancel;
         void                  Game(const ExportPlan& plan, const IAssetProvider& provider);
         bool UsesSamples(uint32_t count) const { return !GameOnly || (Samples & count) || (count > 1 && Samples > 1); }
+        bool UsesSharpSprites() const { return !GameOnly || SharpSprites; }
         void Builtins();
         void Products(const ExportPlan& plan, const IAssetProvider& provider);
         void Material(ShaderData shader, bool standard = false, bool smoke = false);
@@ -44,6 +45,7 @@ namespace Kans
     private:
         void     ParticleKernels(const Vfx::CompiledEmitter& emitter);
         uint32_t Samples      = 1;
+        bool     SharpSprites = false, PaddedPicture = false;
         bool     Post         = false;
         bool     Probes       = false;
         bool     SingleSample = false, TraceShadows = false, TraceAO = false, TraceReflections = false;
