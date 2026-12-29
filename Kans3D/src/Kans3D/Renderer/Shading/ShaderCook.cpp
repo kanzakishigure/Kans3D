@@ -5,6 +5,7 @@
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Loader/Loader.h"
 #include "Kans3D/Asset/Product/MeshProduct.h"
+#include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/Product/ModelProduct.h"
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
@@ -162,7 +163,8 @@ namespace Kans
                                                bool                 instances,
                                                bool                 skin,
                                                bool                 particle = false,
-                                               bool                 scatter  = false)
+                                               bool                 scatter  = false,
+                                               bool                 secondUV = false)
         {
             using namespace RenderHardware;
             const auto&   code = *library.Find(recipe.Program);
@@ -204,6 +206,39 @@ namespace Kans
                     }
                 }
             }
+            if (secondUV && !particle)
+                for (size_t i = 0, count = shapes.size(); i < count; ++i)
+                {
+                    auto uv = shapes[i];
+                    auto& desc = uv.Graphics;
+                    if (std::any_of(desc.VertexBindings.begin(), desc.VertexBindings.end(),
+                                    [](const auto& b) { return b.Slot == 1; }))
+                        continue;
+                    desc.VertexBindings.insert(desc.VertexBindings.begin() + 1, {1, sizeof(glm::vec2), false});
+                    desc.Attributes.insert(desc.Attributes.begin() + mesh.Attributes.size(), {6, 1, 0, VertexFormat::Float2});
+                    shapes.push_back(std::move(uv));
+                }
+            // Location 7 is supplied by the mesh or aliases its authored normal.
+            if (!particle && !scatter && !recipe.Bindless)
+            {
+                auto inspected = InspectShaderProgram(code);
+                if (auto error = std::get_if<AssetError>(&inspected))
+                    throw std::runtime_error(error->Message);
+                for (const auto& stage : std::get<std::vector<ShaderStageReflection>>(inspected))
+                    if (stage.Stage == ShaderProductStage::Vertex &&
+                        std::any_of(stage.Inputs.begin(), stage.Inputs.end(), [](const auto& i) { return i.Location == 7; }))
+                        for (size_t i = 0, count = shapes.size(); i < count; ++i)
+                        {
+                            auto stream = shapes[i];
+                            stream.Graphics.VertexBindings.push_back({2, 12, false});
+                            stream.Graphics.Attributes.push_back({7, 2, 0, VertexFormat::Float3});
+                            auto& alias = shapes[i];
+                            alias.Graphics.Attributes.push_back({7, 0, 12, VertexFormat::Float3});
+                            if (alias.Layouts.size() > recipe.Layouts.size())
+                                alias.Vertex = ShaderVariantKey(code, {ShaderOperation::Skin, 1});
+                            shapes.push_back(std::move(stream));
+                        }
+            }
             return shapes;
         }
 
@@ -214,6 +249,15 @@ namespace Kans
             using namespace Shaders;
             const auto texture = BindingType::CombinedTextureSampler;
             const auto uniform = BindingType::UniformBuffer;
+            if (&family == &Cookie)
+            {
+                auto recipe = GraphicsRecipe(cook, key, false);
+                recipe.Graphics.ColorFormats = {Format::RGBA8Unorm};
+                recipe.Graphics.Rasterizer.Cull = CullMode::None;
+                recipe.Graphics.Blends.resize(1);
+                cook.Pipelines.Add(std::move(recipe), cook.Library);
+                return;
+            }
             if (&family == &CameraPicture)
             {
                 PipelineRecipe recipe;
@@ -501,12 +545,16 @@ namespace Kans
             }
         }
 
-        void PictureDepthPipelines(ShaderCook& cook, bool layers, uint8_t stencil, bool instances, bool skin)
+        void PictureDepthPipelines(ShaderCook& cook, bool layers, uint8_t stencil, bool instances, bool skin,
+                                   bool secondUV, const PipelineRecipe* authored = nullptr,
+                                   const ShaderPassState* pass = nullptr)
         {
             // The layer and stencil passes use the standard material layout even for a fallback draw.
             const auto source = Shaders::ShadowDepth(layers ? 1 : 0);
             auto       recipe = GraphicsRecipe(cook, ShaderVariantKey({}, {ShaderOperation::Standard}), true);
             recipe.Program    = ShaderSourceKey(ShaderOperation::Graphics, source.Vertex, source.Fragment);
+            if (authored)
+                recipe = *authored;
             MaterialPassData data;
             data.CustomDepth   = true;
             data.CustomStencil = stencil;
@@ -514,12 +562,12 @@ namespace Kans
             data.ColorFormats.clear();
             if (layers)
                 data.ColorFormats.push_back(RenderHardware::Format::RGBA8Unorm);
-            for (auto shape : MeshShapes(cook.Library, recipe, !layers && instances, skin))
+            for (auto shape : MeshShapes(cook.Library, recipe, !layers && instances, skin, false, false, secondUV))
                 for (bool twoSides : {false, true})
                 {
                     data.Render.DoubleSided = twoSides;
                     auto pipeline           = shape;
-                    ConfigureMaterialPipeline(pipeline.Graphics, data, nullptr);
+                    ConfigureMaterialPipeline(pipeline.Graphics, data, pass);
                     cook.Pipelines.Add(std::move(pipeline), cook.Library);
                 }
         }
@@ -556,13 +604,25 @@ namespace Kans
                     }
                 return;
             }
-            for (auto color : {Format::RGBA8Unorm, Format::RGBA16Float})
+            if (cook.UsesTemporal() && (&family == &Shaders::Text || &family == &Shaders::UI))
+                for (bool doubleSided : {false, true})
+                {
+                    desc = {};
+                    desc.ColorFormats = {Format::RGBA8Srgb};
+                    if (&family == &Shaders::Text)
+                        ConfigureTextPipeline(desc, false, false, doubleSided, true);
+                    else
+                        UIRenderer::ConfigurePipeline(desc, false, doubleSided, true, material);
+                    cook.Pipelines.Add(recipe, cook.Library);
+                }
+            for (auto color : {Format::RGBA8Unorm, Format::RGBA16Float, Format::RGBA8Srgb})
                 for (auto samples : {1u, 2u, 4u, 8u})
                     for (unsigned mode = 0; mode < 5; ++mode)
                         for (bool masks : {false, true})
                             {
-                                if (!cook.UsesSamples(samples) || (masks && (samples > 1 || !mode)) ||
-                                    (!mode && (samples > 1 || color != Format::RGBA8Unorm)))
+                                if (!cook.UsesSamples(samples) || (masks && (samples > 1 || !mode || !cook.UsesTemporal())) ||
+                                    (color == Format::RGBA8Srgb && (mode || &family != &Shaders::UI)) ||
+                                    (!mode && (samples > 1 || color == Format::RGBA16Float)))
                                     continue;
                                 desc              = {};
                                 desc.Samples      = samples;
@@ -657,7 +717,7 @@ namespace Kans
         using namespace RenderHardware;
         const auto& code   = *Library.Find(recipe.Program);
         const auto  base   = FragmentCode(code);
-        const auto  shapes = MeshShapes(Library, recipe, !GameOnly || Instances, !GameOnly || Skin, particle, scatter);
+        const auto  shapes = MeshShapes(Library, recipe, !GameOnly || Instances, !GameOnly || Skin, particle, scatter, SecondUV);
         auto        states = States;
         if (!GameOnly)
         {
@@ -685,12 +745,12 @@ namespace Kans
                             for (unsigned colors : {1u, 2u})
                             {
                                 const bool transparent = IsTransparentMaterial(render.AlphaMode);
-                                if ((scatter && (transparent || count > 1)) ||
-                                    (invalidate && (count > 1 || pass || particle || transparent)) ||
+                                if ((scatter && (render.AlphaMode != MaterialAlphaMode::Opaque || count > 1)) ||
+                                    (invalidate && (count > 1 || particle || transparent)) ||
                                     (temporal && count > 1) || (fog == 2 && (particle || transparent)) ||
                                     (GameOnly && (!UsesSamples(count) || (fog && !Fog) || (temporal && !Temporal) ||
                                                   (colors == 1 && !particle &&
-                                                   (!SharpSprites || count > 1 || temporal || invalidate)))))
+                                                   (!SharpSprites || !Sprites || scatter || count > 1 || temporal || invalidate)))))
                                     continue;
                                 MaterialPassData data;
                                 data.Render                   = render;
@@ -800,7 +860,7 @@ namespace Kans
             {
                 if (GameOnly && !(choice.Mesh ? ParticleMesh : choice.Ribbon ? ParticleRibbon : ParticleSprite))
                     continue;
-                if (choice.Volume && !volume)
+                if (choice.Volume && (!volume || (GameOnly && !ParticleVolume)))
                     continue;
                 const auto key = ShaderVariantKey(shader.Code, choice.Selection());
                 Build(key, [&] {
@@ -853,7 +913,7 @@ namespace Kans
             const auto& inputs = recipe.Layouts.front().Entries;
             if (GameOnly && Mesh &&
                 std::any_of(inputs.begin(), inputs.end(), [](const auto& slot) { return slot.Slot == 15; }))
-                PictureDepthPipelines(*this, true, 0, Instances, Skin);
+                PictureDepthPipelines(*this, true, 0, Instances, Skin, SecondUV);
         }
         if (shader.Domain == ShaderDomain::UI)
         {
@@ -884,10 +944,18 @@ namespace Kans
                 texture.OutputSpace = shader.OutputSpace;
                 texture.Code        = Build(key, [&] { return RequireShader(std::move(generated)).Code; });
                 MakeSurfacePositionInvariant(texture);
-                Library.Add(ShaderVariantKey(
-                                texture.Code,
-                                {ShaderOperation::Original, uint32_t(texture.Domain), uint32_t(texture.OutputSpace)}),
-                            texture.Code);
+                const auto program = ShaderVariantKey(
+                    texture.Code, {ShaderOperation::Original, uint32_t(texture.Domain), uint32_t(texture.OutputSpace)});
+                Library.Add(program, texture.Code);
+                for (auto format : TextureTargets[CurrentShader])
+                {
+                    auto recipe = GraphicsRecipe(*this, program, true);
+                    recipe.Layouts[1] = GraphicsRecipe(*this, original, true).Layouts[1];
+                    recipe.Graphics.ColorFormats = {format};
+                    recipe.Graphics.Blends.resize(1);
+                    recipe.Graphics.Rasterizer.Cull = RenderHardware::CullMode::None;
+                    Pipelines.Add(std::move(recipe), Library);
+                }
             }
         }
         if (shader.Domain != ShaderDomain::Surface)
@@ -900,7 +968,7 @@ namespace Kans
             return;
         Surface(GraphicsRecipe(*this, original, true), shader.OutputSpace, nullptr, false, false);
         auto spriteMotion = [&](PipelineRecipe recipe, const ShaderPassState* pass) {
-            if (GameOnly && !Instances)
+            if (GameOnly && !Sprites)
                 return;
             const GpuMesh mesh;
             recipe.Graphics.VertexBindings = mesh.VertexBindings;
@@ -916,7 +984,66 @@ namespace Kans
             }
         };
         const auto depthVariants = [&](PipelineRecipe recipe, bool shadow, const ShaderPassState* pass) {
-            for (const auto& shape : MeshShapes(Library, recipe, !GameOnly || Instances, !GameOnly || Skin))
+            if (shadow && GameOnly && !ShadowLights)
+                return;
+            auto shapes = MeshShapes(Library, recipe, !GameOnly || Instances, !GameOnly || Skin, false, false, SecondUV);
+            if (shadow)
+            {
+                using namespace RenderHardware;
+                const auto& source = *Library.Find(recipe.Program);
+                if (standard && !pass && (!GameOnly || Instances))
+                {
+                    const auto depth = Shaders::ShadowDepth();
+                    auto pooled = shapes.front();
+                    pooled.Program = ShaderSourceKey(ShaderOperation::Bindless, depth.Vertex, depth.Fragment);
+                    pooled.Bindless = true;
+                    pooled.Layouts[1] = {1, {{0, BindingType::ReadOnlyStorageBuffer},
+                                             {1, BindingType::CombinedTextureSampler, UINT32_MAX}}};
+                    AddInstanceMatrixInput(pooled.Graphics);
+                    shapes.push_back(std::move(pooled));
+                }
+                if (GameOnly && Skin)
+                    for (auto stride : {PositionStride, DeformedStride})
+                    {
+                        if (pass && stride == PositionStride)
+                            continue;
+                        auto deformed = shapes.front();
+                        if (pass)
+                            deformed.Program = ShaderVariantKey(source, {ShaderOperation::DeformedShadow});
+                        auto& desc = deformed.Graphics;
+                        desc.VertexBindings.push_back({1, stride, false});
+                        for (auto& a : desc.Attributes)
+                            if (a.Location == 0 || (pass && (a.Location == 1 || a.Location == 4)))
+                            {
+                                a.BufferSlot = 1;
+                                a.Offset = a.Location == 0 ? 0 : a.Location == 1 ? 12 : 24;
+                            }
+                        if (pass)
+                        {
+                            const bool smooth = desc.Attributes.back().Location == 7;
+                            if (smooth)
+                                desc.Attributes.pop_back();
+                            desc.Attributes.push_back({5, 0, 0, VertexFormat::Float3});
+                            if (smooth)
+                                desc.Attributes.push_back({7, 1, 40, VertexFormat::Float3});
+                        }
+                        shapes.push_back(std::move(deformed));
+                    }
+                for (bool ribbon : {false, true})
+                    if (ribbon ? RibbonShadow : MeshShadow)
+                    {
+                        auto particle = shapes.front();
+                        particle.Program = ShaderVariantKey(source, {ShaderOperation::Particle, ribbon ? 2u : 1u});
+                        particle.Layouts.push_back(ParticleLayoutDescription(false));
+                        if (ribbon)
+                        {
+                            particle.Graphics.Attributes.clear();
+                            particle.Graphics.VertexBindings.clear();
+                        }
+                        shapes.push_back(std::move(particle));
+                    }
+            }
+            for (const auto& shape : shapes)
                 for (const auto& render : States)
                     for (bool second : {false, true})
                     {
@@ -972,15 +1099,28 @@ namespace Kans
             Geometry(extra, true, !GameOnly || Effects, false, depth);
             auto recipe    = GraphicsRecipe(*this, original, true);
             recipe.Program = program;
+            if (!Stencils.empty() && (pass.Tag == "DepthOnly" || pass.Tag == "ShadowCaster"))
+            {
+                const auto& masks = DisabledPasses[CurrentShader];
+                auto selects = [&](const std::vector<std::string>& disabled) {
+                    const auto chosen = CustomDepthPass(passes, disabled);
+                    return chosen != SIZE_MAX && &passes[chosen] == &pass;
+                };
+                if (masks.empty() ? selects({}) : std::any_of(masks.begin(), masks.end(), selects))
+                    for (auto stencil : Stencils)
+                        PictureDepthPipelines(*this, false, stencil, Instances, Skin, SecondUV, &recipe, &pass.State);
+            }
             if (pass.Tag == "DepthNormals" && shader.HasSurface)
                 spriteMotion(recipe, &pass.State);
             if (!depth)
                 Surface(recipe, shader.OutputSpace, &pass.State, false, false);
             else if (pass.Tag != "DepthOnly")
+            {
+                if (pass.Tag == "ShadowCaster")
+                    Build(ShaderVariantKey(extra.Code, {ShaderOperation::DeformedShadow}),
+                          [&] { return RequireShader(MakeDeformedShadowShader(extra)).Code; });
                 depthVariants(recipe, pass.Tag == "ShadowCaster", &pass.State);
-            if (pass.Tag == "ShadowCaster")
-                Build(ShaderVariantKey(extra.Code, {ShaderOperation::DeformedShadow}),
-                      [&] { return RequireShader(MakeDeformedShadowShader(extra)).Code; });
+            }
             if (pass.Tag == "DepthOnly")
             {
                 const auto  key      = ShaderVariantKey(FragmentCode(extra.Code), {ShaderOperation::DepthOnly});
@@ -1055,7 +1195,7 @@ namespace Kans
                         data.ColorFormats      = {RenderHardware::Format::RGBA16Float};
                         if (choice.Reflections)
                             data.ColorFormats.push_back(RenderHardware::Format::RGBA16Float);
-                        for (auto pipeline : MeshShapes(Library, recipe, !GameOnly || Instances, !GameOnly || Skin))
+                        for (auto pipeline : MeshShapes(Library, recipe, !GameOnly || Instances, !GameOnly || Skin, false, false, SecondUV))
                         {
                             ConfigureMaterialPipeline(pipeline.Graphics, data, nullptr);
                             Pipelines.Add(std::move(pipeline), Library);
@@ -1064,8 +1204,12 @@ namespace Kans
                 }
             }
         }
+        if (GameOnly && !Scatter)
+            return;
         for (auto choice : ScatteringVariants)
         {
+            if (GameOnly && choice.Instanced && !Instances)
+                continue;
             const auto key = ShaderVariantKey(choice.Instanced ? ShaderProgramCode {} : FragmentCode(shader.Code),
                                               choice.Selection());
             Build(key, [&] { return MakeScatteringShader(shader.Code, choice.Instanced, choice.Bindless).Code; });
@@ -1149,7 +1293,7 @@ namespace Kans
         if (!plan.Errors.empty() || !plan.Registry)
             throw std::invalid_argument(plan.Errors.empty() ? "Missing export registry" : plan.Errors.front());
         GameOnly = true;
-        std::set<uint8_t> stencils;
+        bool authoredLight = false, disabledRay = false, animatedShadows = false;
         bool              scripts      = !plan.ScriptDigests.empty();
         bool              aoEnabled    = false;
         bool              fixedPicture = false, filteredAA = false, dynamicMode = false, dynamicFilter = false;
@@ -1169,6 +1313,7 @@ namespace Kans
         for (auto mode : plan.InstanceCameraModes)
             includeCamera(mode);
 
+        std::vector<RenderTextureSpecification>                     targets;
         std::set<AssetID>                                          spriteMaterials;
         std::map<AssetID, std::pair<AssetID, MaterialRenderState>> materials;
         const auto includeState = [&](AssetID shader, const MaterialRenderState& value) {
@@ -1179,13 +1324,21 @@ namespace Kans
                 }))
                 states.push_back(value);
         };
+        const auto includePost = [&](const YAML::Node post) {
+            if (!post)
+                return;
+            const auto exposure = post["Exposure"];
+            AutomaticExposure |= exposure && exposure.IsMap() && exposure["Mode"].as<std::string>("Manual") == "Automatic";
+            Bloom |= bool(post["Lens"]) || (post["Bloom"] && post["Bloom"]["Enabled"].as<bool>(false));
+            Dof |= post["DepthOfField"] && post["DepthOfField"]["Mode"].as<std::string>("Off") != "Off";
+        };
         auto inspect = [&](const YAML::Node scene, bool prefab) {
             // The scene visitor includes added components and nested prefab field overrides.
             VisitSceneReferences(scene, [&](const SceneReference& ref) {
                 if (ref.Field == "SpriteRendererComponent.Material")
                 {
                     spriteMaterials.insert(ref.ID);
-                    Mesh = Instances = true;
+                    Sprites = Mesh = Instances = true;
                 }
             });
             const auto environment = scene["Environment"];
@@ -1196,6 +1349,8 @@ namespace Kans
                     return settings && settings.IsMap() ? settings["Method"].as<std::string>(fallback) :
                                                           std::string(fallback);
                 };
+                includePost(scene["PostProcess"]);
+                Reflections |= method("Reflections", "RayTraced") != "None";
                 TraceGI |= method("GlobalIllumination", "RayTraced") == "RayTraced";
                 TraceReflections |= method("Reflections", "RayTraced") == "RayTraced";
                 TraceAO |= method("AmbientOcclusion", "ScreenSpace") == "RayTraced";
@@ -1210,7 +1365,7 @@ namespace Kans
                      {"MeshComponent", "ModelComponent", "EditableMeshComponent", "SpriteRendererComponent"})
                     if (const auto component = entity[field];
                         component && component["RenderCustomDepth"].as<bool>(false))
-                        stencils.insert(uint8_t(component["CustomStencil"].as<unsigned>(0)));
+                        Stencils.insert(uint8_t(component["CustomStencil"].as<unsigned>(0)));
                 if (const YAML::Node mesh = entity["MeshComponent"])
                     if (const YAML::Node deformation = mesh["Deformation"])
                         Post |= bool(deformation["Stack"]);
@@ -1219,6 +1374,19 @@ namespace Kans
                     Instances |= Mesh || prefab;
                     Mesh = true;
                 }
+                if (entity["SpriteRendererComponent"])
+                {
+                    Mesh = Instances = Sprites = true;
+                    spriteMaterials.insert(SpriteLitMaterialID());
+                }
+                if (entity["LineComponent"] || entity["TrailComponent"])
+                {
+                    Mesh = true;
+                    spriteMaterials.insert(SpriteLitMaterialID());
+                    spriteMaterials.insert(RibbonBlendMaterialID());
+                }
+                Text |= bool(entity["TextComponent"]);
+                Spot |= bool(entity["SpotLightComponent"]);
                 Probes |= bool(entity["ParticleSystemComponent"]) || bool(entity["IrradianceVolumeComponent"]);
                 Canvas |= bool(entity["UIScreenComponent"]);
                 CaptureProbes |= bool(entity["ReflectionProbeComponent"]);
@@ -1226,19 +1394,29 @@ namespace Kans
                 for (const char* component :
                      {"DirLightComponent", "PointLightComponent", "SpotLightComponent", "AreaLightComponent"})
                     if (const YAML::Node light = entity[component])
+                    {
+                        authoredLight = true;
                         if (const YAML::Node shadows = light["Shadows"])
                         {
-                            TraceShadows |= shadows["Enabled"].as<bool>(false) &&
-                                            shadows["Method"].as<std::string>("ShadowMap") == "RayTraced";
+                            const bool ray = shadows["Method"].as<std::string>("ShadowMap") == "RayTraced";
+                            if (!shadows["Enabled"].as<bool>(false))
+                            {
+                                disabledRay |= ray;
+                                continue;
+                            }
+                            ShadowLights = true;
+                            TraceShadows |= ray;
                             ShadowSettings settings;
                             settings.ConstantBias = shadows["ConstantBias"].as<float>(settings.ConstantBias);
                             settings.SlopeBias    = shadows["SlopeBias"].as<float>(settings.SlopeBias);
                             settings              = settings.Validated();
                             ShadowBiases.emplace(settings.ConstantBias, settings.SlopeBias);
                         }
+                    }
 
                 if (const auto camera = entity["CameraComponent"])
                 {
+                    includePost(camera["PostProcessOverride"]);
                     includeCamera(AntiAliasing(camera["AntiAliasing"].as<unsigned>(unsigned(AntiAliasing::None))));
                     CameraCoverage |= camera["Clear"].as<unsigned>(0) != unsigned(CameraClear::Sky);
                     if (camera["Output"] && !camera["FullQuality"].as<bool>(false))
@@ -1246,10 +1424,11 @@ namespace Kans
                 }
             }
         };
+        bool productsOnly = true;
         for (const auto& entry : plan.Entries)
-        {
             if (entry.Kind == "Scene")
             {
+                productsOnly = false;
                 auto result = SceneSerializer::ReadChecked(entry.Input);
                 if (auto error = std::get_if<AssetError>(&result))
                     throw std::runtime_error(entry.Path + ": " + error->Message);
@@ -1259,6 +1438,8 @@ namespace Kans
                 if (auto it = plan.Instances.find(entry.Input); it != plan.Instances.end())
                 {
                     const auto& requirements = it->second;
+                    if (requirements.Expanded)
+                        inspect(*requirements.Expanded, true);
                     for (auto mode : requirements.Cameras)
                         includeCamera(mode);
                     CameraCoverage |= requirements.CameraCoverage;
@@ -1269,12 +1450,24 @@ namespace Kans
                     ShadowBiases.insert(requirements.Biases.begin(), requirements.Biases.end());
                 }
             }
+        // Folder play has no published assembly inventory. Keep its conservative fallback.
+        const auto uses = [&](const char* name) {
+            const auto& refs = plan.ScriptReferences;
+            return scripts && (refs.empty() || refs.count("*") || refs.count(name));
+        };
+        // Placed prefabs have already contributed their effective rows. Only runtime
+        // instantiation can introduce another copy with the original component defaults.
+        const bool prefabDefaults = productsOnly || uses("Instantiate");
+        for (const auto& entry : plan.Entries)
+        {
             if (!entry.ID.IsValid() || IsBuiltinAsset(entry.ID))
                 continue;
             const auto record = plan.Registry->Find(entry.ID, "vulkan12");
             if (!record)
                 throw std::runtime_error("Missing product: " + entry.Path);
             const auto type = record->Metadata.Type;
+            // Imported model nodes and GPU culling submit an instance stream even for a single model.
+            Instances |= type == AssetType::Model || type == AssetType::Mesh || type == AssetType::StaticMesh;
             Mesh |= type == AssetType::Mesh || type == AssetType::Model;
             Skin |= type == AssetType::Skeleton;
             // A mesh alias references its concrete geometry through the product dependencies.
@@ -1292,6 +1485,11 @@ namespace Kans
                         throw std::runtime_error(entry.Path + ": " + error->Message);
                     for (const auto& track : std::get<TimelineData>(decoded).Properties)
                     {
+                        animatedShadows |= track.Path.find("Shadows.Enabled") != std::string::npos;
+                        Bloom |= track.Path.find("Bloom.") != std::string::npos || track.Path.find("Lens.") != std::string::npos;
+                        Dof |= track.Path.find("DepthOfField.") != std::string::npos;
+                        Fog |= track.Path == "Environment.Fog.Enabled";
+                        Scatter |= track.Path.find("SubsurfaceWeight") != std::string::npos;
                         dynamicMode |= track.Path == "Camera.PictureMode";
                         dynamicFilter |= track.Path == "Camera.PictureFilter";
                     }
@@ -1314,6 +1512,10 @@ namespace Kans
                     environment.GlobalIllumination.Method = GlobalIlluminationMethod::None;
                     environment.Reflections.Method        = ReflectionMethod::None;
                     std::get<Ref<VolumeProfileAsset>>(loaded)->GetData().Blend(post, environment, 1.f);
+                    AutomaticExposure |= post.Exposure.Mode == ExposureMode::Automatic;
+                    Bloom |= post.Bloom.Enabled || post.Lens.Active();
+                    Dof |= post.DepthOfField.Mode != DepthOfFieldMode::Off;
+                    Reflections |= environment.Reflections.Method != ReflectionMethod::None;
                     Fog |= environment.Fog.Enabled;
                     TraceGI |= environment.GlobalIllumination.Method == GlobalIlluminationMethod::RayTraced;
                     TraceReflections |= environment.Reflections.Method == ReflectionMethod::RayTraced;
@@ -1321,10 +1523,25 @@ namespace Kans
                     TraceAO |= environment.AmbientOcclusion.Method == AmbientOcclusionMethod::RayTraced;
                 }
             }
+            // A material-driven render texture references its material as a product dependency.
+            if (type == AssetType::Texture && !record->Metadata.Dependencies.empty())
+            {
+                auto bytes = provider.Read(*record);
+                if (auto error = std::get_if<AssetError>(&bytes))
+                    throw std::runtime_error(entry.Path + ": " + error->Message);
+                const auto& data = std::get<std::vector<std::byte>>(bytes);
+                if (data.size() >= 4 && std::memcmp(data.data(), "KRTX", 4) == 0)
+                {
+                    auto decoded = DecodeTextureProduct(data.data(), data.size());
+                    if (auto error = std::get_if<AssetError>(&decoded))
+                        throw std::runtime_error(entry.Path + ": " + error->Message);
+                    targets.push_back(*std::get<TextureData>(decoded).RenderTexture);
+                }
+            }
             Canvas |= type == AssetType::UI;
             Video |= type == AssetType::VideoClip;
             VfxSystem |= type == AssetType::VfxSystem;
-            if (type == AssetType::Prefab)
+            if (type == AssetType::Prefab && prefabDefaults)
             {
                 auto bytes = provider.Read(*record);
                 if (auto error = std::get_if<AssetError>(&bytes))
@@ -1348,6 +1565,10 @@ namespace Kans
                 {
                     for (const auto& renderer : emitter.Settings.Renderers)
                     {
+                        ParticleVolume |= renderer.Kind != Vfx::RendererKind::Mesh &&
+                                          renderer.Lighting == Vfx::LightingEvaluation::Volume;
+                        MeshShadow |= renderer.Kind == Vfx::RendererKind::Mesh && renderer.CastsShadows();
+                        RibbonShadow |= renderer.Kind == Vfx::RendererKind::Ribbon && renderer.CastsShadows();
                         ParticleMesh |= renderer.Kind == Vfx::RendererKind::Mesh;
                         ParticleSprite |= renderer.Kind == Vfx::RendererKind::Sprite;
                         ParticleRibbon |= renderer.Kind == Vfx::RendererKind::Ribbon;
@@ -1366,9 +1587,58 @@ namespace Kans
                 throw std::runtime_error(entry.Path + ": " + error->Message);
             const auto& material = std::get<MaterialData>(decoded);
             const auto  shader   = material.Shader.IsValid() ? material.Shader : StandardShaderID();
+            if (!Scatter && IsStandardShader(shader) && material.Bindings)
+                for (const auto& resource : MaterialShaderResources(GetStandardShader().Reflection))
+                    for (const auto& block : material.Bindings->Uniforms)
+                        if (block.Binding == resource.Binding)
+                            for (const auto& write : block.Values)
+                                if (!write.Path.empty() && write.Path.front().Member < resource.Members.size())
+                                    if (auto values = std::get_if<std::vector<float>>(&write.Values);
+                                        values && !values->empty() && values->front() > 0 &&
+                                        resource.Members[write.Path.front().Member].Name == "SubsurfaceWeight")
+                                        Scatter = true;
+            DisabledPasses[shader].insert(material.DisabledPasses);
             materials.emplace(entry.ID, std::make_pair(shader, material.Render));
             includeState(shader, material.Render);
         }
+        for (const auto& target : targets)
+            if (auto material = materials.find(target.Material); material != materials.end())
+                TextureTargets[material->second.first].insert(target.Format == RenderTextureFormat::RGBA16F ?
+                    RenderHardware::Format::RGBA16Float : RenderHardware::Format::RGBA8Srgb);
+        if (uses("Line") || uses("Trail") || uses("Ribbon"))
+        {
+            Mesh = true;
+            spriteMaterials.insert(SpriteLitMaterialID());
+            spriteMaterials.insert(RibbonBlendMaterialID());
+        }
+        if (uses("SpriteRenderer") || uses("RuntimeSprite"))
+        {
+            Mesh = Instances = Sprites = true;
+            spriteMaterials.insert(SpriteLitMaterialID());
+            for (const auto& material : materials)
+                spriteMaterials.insert(material.first);
+        }
+        if (uses("RuntimeMesh") || uses("MeshRenderer"))
+            Mesh = Instances = true;
+        SecondUV = uses("SetUV1");
+        if (uses("set_RenderCustomDepth") || uses("set_CustomStencil"))
+            Stencils.insert(0);
+        // Newly created directional lights cast by default. Other light types start disabled
+        // but keep their default ray method when a script switches casting on.
+        const bool create = uses("AddComponent");
+        const bool toggle = uses("set_CastShadows") || animatedShadows;
+        const bool newCaster = create && (uses("DirectionalLight") ||
+            (toggle && (uses("PointLight") || uses("AreaLight") || uses("SpotLight"))));
+        TraceShadows |= (newCaster && ShadowSettings {}.Method == ShadowMethod::RayTraced) ||
+                        (toggle && disabledRay);
+        ShadowLights |= !ShadowBiases.empty() || newCaster || (toggle && authoredLight) || productsOnly;
+        Reflections |= productsOnly;
+        AutomaticExposure |= productsOnly || uses("Exposure");
+        Fog |= uses("Fog");
+        Text |= uses("TextRenderer");
+        Canvas |= uses("UIScreenComponent");
+        Spot |= uses("SpotLight");
+        Scatter |= uses("SetMaterialParameter") || uses("RuntimeMaterial");
         // Products can precede the scene that uses them in the export plan.
         for (auto id : spriteMaterials)
         {
@@ -1382,25 +1652,29 @@ namespace Kans
             else if (auto it = materials.find(id); it != materials.end())
                 includeSprite(it->second.first, it->second.second);
         }
-        if (scripts || dynamicMode || (fixedPicture && dynamicFilter))
+        if (uses("GamePicture") || dynamicMode || (fixedPicture && dynamicFilter))
             PaddedPicture = SharpSprites = true;
         SharpSprites |= fixedPicture && filteredAA;
         if (SharpSprites)
             includeCamera(AntiAliasing::None);
+        Occlusion = aoEnabled;
         TraceAO &= aoEnabled;
-        if (scripts)
-        {
-            CameraCoverage = TraceShadows = CaptureProbes = true;
+        CameraCoverage |= uses("set_Clear");
+        TraceShadows |= ShadowLights && uses("set_ShadowMethod");
+        Bloom |= uses("Bloom") || uses("Lens");
+        Dof |= uses("DepthOfField");
+        CaptureProbes |= uses("ReflectionProbe");
+        if (uses("set_Output") || uses("set_FullQuality") || uses("AddComponent"))
             includeCamera(AntiAliasing::None);
-        }
         // Reflection captures render a single-sample scene even with an MSAA camera.
         Pipelines.RequestedSamples = SingleSample || CaptureProbes || Samples == 1 ? Samples : Samples & ~1u;
         Effects                    = ParticleMesh || ParticleSprite || ParticleRibbon;
+        Mesh |= MeshShadow || RibbonShadow;
         Probes |= Fog || VfxSystem;
         Builtins();
         Products(plan, provider);
-        for (auto stencil : stencils)
-            PictureDepthPipelines(*this, false, stencil, Instances, Skin);
+        for (auto stencil : Stencils)
+            PictureDepthPipelines(*this, false, stencil, Instances, Skin, SecondUV);
         for (const auto& item : m_RayLayouts)
         {
             auto linked = item.second;
@@ -1459,7 +1733,23 @@ namespace Kans
             {
                 if (GameOnly &&
                     ((family == &Shaders::CameraPicture && i == 7 && !PaddedPicture) ||
+                     (family == &Shaders::Ssr && !Reflections) ||
+                     ((family == &Shaders::Exposure || family == &Shaders::ExposureFrame) && !AutomaticExposure) ||
+                     (family == &Shaders::Bloom && !Bloom) || (family == &Shaders::Dof && !Dof) ||
+                     ((family == &Shaders::Object || family == &Shaders::VelocityBindless) &&
+                      !Temporal && !TraceShadows && !Occlusion && !Reflections) ||
+                     (family == &Shaders::ClearShadow && !ShadowLights) ||
                      (family == &Shaders::Object && (!Mesh || ((i & 4) && !Skin) || ((i & 2) && !Instances))) ||
+                     (family == &Shaders::Diffusion && !Scatter) ||
+                     (family == &Shaders::Text && !Text) || (family == &Shaders::Sprite && !Sprites) ||
+                     (family == &Shaders::VelocityBindless && (!Mesh || !Instances)) ||
+                     (family == &Shaders::Gtao && !Occlusion) ||
+                     (family == &Shaders::ParticleLighting && !ParticleVolume) ||
+                     (family == &Shaders::Cookie && !Spot) ||
+                     (family == &Shaders::Beam && (!Fog || !Spot)) ||
+                     ((family == &Shaders::Froxel || family == &Shaders::FogBackground) && !Fog) ||
+                     (family == &Shaders::Injection && !VfxSystem) ||
+                     (family == &Shaders::HalfEffects && !Fog && !Effects) ||
                      (family == &Shaders::Fsr && !Temporal) || (family == &Shaders::UIBlur && !Canvas) ||
                      (family == &Shaders::VfxAuxiliary && !VfxSystem) || (family == &Shaders::Video && !Video) ||
                      (family == &Shaders::RayAO && !TraceAO) || (family == &Shaders::ShadowFilters && !TraceShadows) ||
@@ -1467,7 +1757,7 @@ namespace Kans
                      ((family == &Shaders::ProbeCapture || family == &Shaders::ProbeFilter) && !CaptureProbes) ||
                      (family == &Shaders::SkinDeformation && !Skin) ||
                      (family == &Shaders::PostDeformation && !Skin && !Post) ||
-                     (family == &Shaders::PathDistribution) || (family == &Shaders::OpaqueShadow && !Mesh) ||
+                     (family == &Shaders::PathDistribution) || (family == &Shaders::OpaqueShadow && (!Mesh || !ShadowLights)) ||
                      (family == &Shaders::UI && !Canvas)))
                     continue;
                 if (family == &Shaders::Beam && i < 2)
@@ -1548,9 +1838,12 @@ namespace Kans
                 if (cached)
                     ++Reused;
                 Library.AddBuiltin(key, shader);
-                if (!choice.Particle && (!GameOnly || Effects || (Mesh && op == ShaderOperation::Standard)))
+                if (!choice.Particle && (!GameOnly || Effects || (Mesh && op == ShaderOperation::Standard) ||
+                                         TextureTargets.count(op == ShaderOperation::Standard ? StandardShaderID() :
+                                                                                               SixWaySmokeShaderID())))
                 {
-                    States = Materials[op == ShaderOperation::Standard ? StandardShaderID() : SixWaySmokeShaderID()];
+                    CurrentShader = op == ShaderOperation::Standard ? StandardShaderID() : SixWaySmokeShaderID();
+                    States = Materials[CurrentShader];
                     if (GameOnly && op == ShaderOperation::Smoke)
                         States.push_back(GetSixWaySmokeMaterialAsset()->GetData().Render);
                     else
@@ -1612,6 +1905,7 @@ namespace Kans
                 const auto& data = std::get<Ref<ShaderDataAsset>>(result)->GetData();
                 if (!data.RayTracingWarning.empty())
                     Warnings.push_back(entry.Path + ": " + data.RayTracingWarning);
+                CurrentShader = entry.ID;
                 States = Materials[entry.ID];
                 if (States.empty())
                     States.push_back({});

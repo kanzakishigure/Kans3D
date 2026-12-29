@@ -15,6 +15,7 @@ namespace Kans
         static bool PrewarmMaterials(RenderAssetCache&,
                                      const VfxSystemAsset&,
                                      bool                      fog,
+                                     bool                      temporal,
                                      const std::set<uint32_t>& samples,
                                      std::set<AssetID>&        shaders);
         static std::vector<Bounds> ShadowReceivers(RenderFrame&);

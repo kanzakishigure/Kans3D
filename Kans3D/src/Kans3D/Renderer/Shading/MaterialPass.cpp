@@ -11,6 +11,7 @@
 #include "Kans3D/Renderer/Shading/FrameUniforms.h"
 #include "Kans3D/Renderer/Shading/MaterialOffsets.h"
 #include "Kans3D/Renderer/Shading/ShaderFault.h"
+#include "ShaderLibrary.h"
 #include "MaterialPipeline.h"
 #include "ShaderVariant.h"
 
@@ -477,7 +478,8 @@ namespace Kans
                     if (cache.AsyncMaterialPipelines() &&
                         job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                     {
-                        pending = true;
+                        pending = !CheckingPackagedPipelines() || !data.InstanceData || data.InstanceData->empty() ||
+                                  data.IndirectCount || data.BindlessGroup;
                         return {};
                     }
                     auto result = std::move(job->second);
@@ -539,6 +541,12 @@ namespace Kans
             }
             desc.DebugName =
                 data.DebugName.empty() ? desc.Program->DebugName : data.DebugName + "/" + desc.Program->DebugName;
+            if (GetShaderLibrary())
+                desc.DebugName += fmt::format("/{} alpha={} temporal={} fog={} covered={} scatter={} bindless={}",
+                                              data.ShadowDepth ? "shadow" : data.CustomDepth ? "custom depth" :
+                                              data.DepthPrepass ? "prepass" : extraPass ? extraPass->Name : "forward",
+                                              unsigned(data.Render.AlphaMode), data.WriteTemporalMasks, fog,
+                                              data.PrepassCovered, data.Scatter, bool(data.BindlessGroup));
             desc.GroupLayouts = {shader.EngineLayout, shader.MaterialLayout};
             if (data.Scatter)
             {
@@ -601,8 +609,17 @@ namespace Kans
             ConfigureMaterialPipeline(desc, data, extraPass ? &extraPass->State : nullptr);
             if (cache.AsyncMaterialPipelines() && asyncVariant)
             {
-                shader.PendingPipelines.emplace(pendingKey, device->CompilePipeline(desc));
-                pending = true;
+                auto ticket = device->CompilePipeline(desc);
+                if (CheckingPackagedPipelines() && ticket.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                    pipeline = ticket.get();
+                else
+                {
+                    shader.PendingPipelines.emplace(pendingKey, std::move(ticket));
+                    // Classic instanced batches can use their exact per-object draws while
+                    // the instanced variant is compiling. Indirect draws have no CPU matrices.
+                    pending = !CheckingPackagedPipelines() || !data.InstanceData || data.InstanceData->empty() ||
+                              data.IndirectCount || data.BindlessGroup;
+                }
             }
             else if (data.ShadowDepth || data.CustomDepth)
             {

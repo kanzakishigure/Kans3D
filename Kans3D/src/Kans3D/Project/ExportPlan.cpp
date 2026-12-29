@@ -41,6 +41,15 @@ namespace Kans
             }
             if (!prepare)
             {
+                if (entity.HasComponent<PrefabOwnedComponent>() || entity.HasComponent<PrefabInstanceComponent>())
+                {
+                    // Preserve the effective component rows, including added components and nested overrides.
+                    auto row = SceneSerializer::SerializeRow(entity);
+                    row.remove("PrefabInstanceComponent");
+                    if (!result.Expanded)
+                        result.Expanded = std::make_shared<YAML::Node>();
+                    (*result.Expanded)["Entities"].push_back(row);
+                }
                 result.Probes |= entity.HasComponent<ReflectionProbeComponent>();
                 result.Scripts |= entity.HasComponent<ScriptComponent>();
                 if (entity.HasComponent<MeshComponent>())
@@ -55,7 +64,8 @@ namespace Kans
                 }
                 auto add = [&](const ShadowSettings& source) {
                     auto settings = source.Validated();
-                    result.Biases.emplace(settings.ConstantBias, settings.SlopeBias);
+                    if (settings.Enabled)
+                        result.Biases.emplace(settings.ConstantBias, settings.SlopeBias);
                     result.RayShadows |= settings.Enabled && settings.Method == ShadowMethod::RayTraced;
                 };
                 if (entity.HasComponent<DirLightComponent>())
@@ -299,7 +309,7 @@ namespace Kans
             std::set<Path> CheckedInstances;
             void           CheckInstances()
             {
-                if (!Plan.Errors.empty() || Mode == SceneReferenceMode::Export)
+                if (!Plan.Errors.empty() || (Mode == SceneReferenceMode::Export && CameraScene.empty()))
                     return;
                 Scope<AssetManager> assets;
                 // Resolved fields may append built-in products to Entries.
@@ -307,7 +317,8 @@ namespace Kans
                 for (size_t index = 0; index < count; ++index)
                 {
                     const auto item = Plan.Entries[index];
-                    if (item.Kind != "Scene" || !CheckedInstances.insert(item.Input).second)
+                    if (item.Kind != "Scene" || (Mode == SceneReferenceMode::Export && item.Input != CameraScene) ||
+                        !CheckedInstances.insert(item.Input).second)
                         continue;
                     const auto document = Document(item.Input);
                     bool       placed   = false;
@@ -524,7 +535,7 @@ namespace Kans
                         {
                             Plan.Registry = Game.GetRuntimeAssetRegistry();
                             // Decoding, expanding and destroying scenes can all invoke plugin code.
-                            if (Dispatch && Mode != SceneReferenceMode::Export && Plan.Errors.empty())
+                            if (Dispatch && (Mode != SceneReferenceMode::Export || !CameraScene.empty()) && Plan.Errors.empty())
                                 Dispatch([&] { CheckInstances(); });
                             else
                                 CheckInstances();
@@ -662,6 +673,13 @@ namespace Kans
                         if (name != "ScriptCore")
                             files[name] = path.u8string();
                     collector.Mode = SceneReferenceMode::PublishedScripts;
+                    onMain([&] {
+                        const auto names =
+                            ScriptEngine::ProjectCommand("export:" + nlohmann::json {{"references", files}}.dump());
+                        auto references = nlohmann::json::parse(names, nullptr, false);
+                        if (references.is_array())
+                            collector.Plan.ScriptReferences = references.get<std::set<std::string>>();
+                    });
                     // Each editor dispatch owns its inspection, including cleanup on cancellation.
                     collector.Dispatch = [&, files](std::function<void()> inspect) {
                         onMain([&] {
@@ -720,6 +738,10 @@ namespace Kans
             options.SourceProgress = progress;
             options.CancelRequested = cancel;
             collector.Products(importers, options);
+            const auto& references = collector.Plan.ScriptReferences;
+            if (collector.Text.empty() &&
+                (references.count("TextRenderer") || references.count("UIScreenComponent") || references.count("*")))
+                collector.Text = "Game scripts > Text";
             if (!collector.Text.empty())
                 for (const auto* name : {"Roboto/Roboto-Regular.ttf", "NotoSansCJK/NotoSansCJK-Regular.ttc"})
                     collector.Attempt(collector.Text, [&] {

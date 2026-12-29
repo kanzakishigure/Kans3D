@@ -18,6 +18,13 @@ namespace Kans::RenderHardware
         std::unordered_map<std::string, std::shared_future<Value>> Pending;
 
     public:
+        Value Find(const std::string& key)
+        {
+            std::lock_guard lock(Mutex);
+            auto found = Ready.find(key);
+            return found == Ready.end() ? Value {} : found->second.lock();
+        }
+
         template<class Create>
         Value Get(const std::string& key, Create create, bool* hit = nullptr)
         {

@@ -125,6 +125,7 @@ namespace Kans::Player
                 window.SetVSync(Window.Current.VSync);
                 ApplyMode(false);
                 glfwShowWindow(Handle);
+                CORE_INFO("Game window in {} ms", std::chrono::duration<double, std::milli>(Clock::now() - Start).count());
             }
             KansFileSystem::SetProject(Config);
         }
@@ -215,6 +216,8 @@ namespace Kans::Player
                         if (!Limit && !RenderHardware::VulkanWindowPresented(Application::Get().GetWindow()))
                             return;
                         First = Clock::now();
+                        if (Staged && Later.Records().empty())
+                            RenderHardware::StartBackgroundGraphics(*Graphics->GetDevice());
                         CORE_INFO("First picture in {} ms",
                                   std::chrono::duration<double, std::milli>(First - Start).count());
                         if (ReportFrames || !Limit)
@@ -337,6 +340,9 @@ namespace Kans::Player
         std::future<ShaderCook>              Cooking;
         std::shared_ptr<const ShaderLibrary> Programs;
         std::vector<std::future<void>>       Jobs;
+        bool                                 Staged = false;
+        Clock::time_point                    NextProgress {};
+        std::vector<std::string>             Selected;
         PipelineLibrary                      Later;
         ScenePipelineJobs                    LaterJobs;
         const char*                          Phase     = "Opening game";
@@ -435,6 +441,17 @@ namespace Kans::Player
             return cook;
         }
 #endif
+        void SetPhase(const char* phase)
+        {
+            if (std::string_view(Phase) == phase)
+                return;
+            Phase = phase;
+            CORE_INFO("{}", Phase);
+            if (ReportFrames)
+                CORE_INFO("Export phase {}", Phase);
+            Log::Flush();
+        }
+
         void PrepareGraphics()
         {
             if (!Graphics)
@@ -446,9 +463,7 @@ namespace Kans::Player
 #ifndef KANS_COOKED_PLAYER
                 if (!Programs)
                 {
-                    Phase = "Preparing shaders";
-                    CORE_INFO("{}", Phase);
-                    Log::Flush();
+                    SetPhase("Preparing shaders");
                     Cooking = std::async(std::launch::async, [this] { return CookFolder(Path); });
                     return;
                 }
@@ -497,14 +512,17 @@ namespace Kans::Player
             {
 #ifdef _WIN32
                 if (GamePackage::Active())
-                    Later = Pipelines->TakeLater();
+                {
+                    CORE_INFO("Package inventory {} recipes", Pipelines->Records().size());
+                    Later  = Pipelines->TakeLater();
+                    Staged = true;
+                }
 #endif
-                Jobs = Pipelines->Prepare(device, Programs, Cancelled);
+                Jobs = Pipelines->Prepare(device, Programs, Cancelled, Staged ? &Selected : nullptr, Staged);
                 Pipelines.reset();
-                Phase = "Preparing graphics";
-                CORE_INFO("{}", Phase);
-                Log::Flush();
+                SetPhase("Preparing graphics");
                 Total = Jobs.size();
+                CORE_INFO("Selected {} startup recipes", Total);
                 // GLFW enumerates controllers on the first query. Let that overlap compilation
                 // instead of blocking the first gameplay update. No input state is consumed.
                 const auto scan = Clock::now();
@@ -526,11 +544,12 @@ namespace Kans::Player
                 Progress = .1f + .15f * float(Completed) / float(Total);
                 return;
             }
-            RenderHardware::FlushVulkanPipelineCache(device);
+            if (!Staged)
+                RenderHardware::FlushVulkanPipelineCache(device);
             CORE_INFO("Prepared {} pipelines in {} ms",
                       RenderHardware::RetainedPlayerPipelineCount(device),
                       std::chrono::duration<double, std::milli>(Clock::now() - Began).count());
-            Phase         = "Loading scene";
+            SetPhase("Loading scene");
             Completed     = 0;
             Total         = 100;
             AtPlay        = RenderHardware::RetainedPlayerPipelineCount(device);
@@ -541,8 +560,6 @@ namespace Kans::Player
 #endif
             Prepared = true;
             Programs.reset();
-            CORE_INFO("{}", Phase);
-            Log::Flush();
         }
 
         void Load()
@@ -565,6 +582,12 @@ namespace Kans::Player
             RegisterGameFeatures(Features);
             Plugins.InstallRenderFeatures(Features);
             Cache = Graphics->AcquireAssetCache(*Assets);
+            if (Staged)
+            {
+                Cache->SetAsyncMaterialPipelines(true);
+                // Optional Standard specializations can run after the first picture.
+                Cache->ForceStandardUber = true;
+            }
             World->SetAudioEngine(AudioSystem::Get());
             World->SetPrefabAssetManager(Assets.get());
             auto& world = World->GetRenderWorld();
@@ -646,6 +669,14 @@ namespace Kans::Player
                 return;
             }
 
+            if (ReportFrames && !Ready && Clock::now() >= NextProgress)
+            {
+                if (NextProgress == Clock::time_point {})
+                    CORE_INFO("Export phase {}", Phase);
+                CORE_INFO("Export progress {} {}/{}", Phase, Completed, Total);
+                Log::Flush();
+                NextProgress = Clock::now() + std::chrono::seconds(2);
+            }
             if (!Prepared)
             {
                 PrepareGraphics();
@@ -696,7 +727,11 @@ namespace Kans::Player
                 if (First != Clock::time_point {} && !Later.Records().empty())
                 {
                     LaterJobs = Later.PrepareScenes(*Graphics->GetDevice(), GetShaderLibrary(), Cancelled);
-                    Later     = {};
+                    Selected.insert(Selected.end(), LaterJobs.Selected.begin(), LaterJobs.Selected.end());
+                    std::sort(Selected.begin(), Selected.end());
+                    Selected.erase(std::unique(Selected.begin(), Selected.end()), Selected.end());
+                    CORE_INFO("Selected {} distinct recipes across scenes", Selected.size());
+                    Later = {};
                     Session.SetScenePreparation([this](const fs::path& file) {
                         const auto path = file.lexically_relative(Config.RootDirectory).generic_u8string();
                         std::promise<ScenePlaySession::PollPreparation> ticket;
@@ -715,6 +750,8 @@ namespace Kans::Player
                 if (!Session.IsActive())
                     throw std::runtime_error(Session.GetLastUpdateError());
             }
+            if (!Ready)
+                SetPhase("Rendering first picture");
             auto view = PlayerView(*World, size, Session.GetPlayTime(), Cache, Features, *Lighting, LightingPath);
             if (!view)
             {
@@ -730,8 +767,13 @@ namespace Kans::Player
             auto result = Graphics->Render(world, *view, *Target);
             if (!Ready)
             {
-                if (!result.Complete)
+                // A queued emitter can spawn on the first simulation tick. Let its pipeline
+                // finish alongside the visible materials before handing control to the player.
+                using RenderHardware::LoadCounters;
+                if (!result.Complete || (Staged && LoadCounters::Finished.load() != LoadCounters::Queued.load()))
                 {
+                    if (ReportFrames && MissingShaderCount())
+                        throw std::runtime_error(ShaderFaultMessage());
                     auto load = World->GetLoadState();
                     load.Assets.Items.insert(result.MissingAssets.Items.begin(), result.MissingAssets.Items.end());
                     if (load.HasFailures())
@@ -742,7 +784,12 @@ namespace Kans::Player
                 RenderHardware::FlushVulkanPipelineCache(*Graphics->GetDevice());
                 const auto count = RenderHardware::RetainedPlayerPipelineCount(*Graphics->GetDevice());
                 if (Limit)
-                    CORE_INFO("{} pipelines created while loading the scene", count - AtPlay);
+                    CORE_INFO("{} pipelines created while loading the scene ({} missing from package)",
+                              count - AtPlay, MissingPipelineCount());
+                if (Staged)
+                {
+                    Cache->ForceStandardUber = false;
+                }
 
                 Session.PlayLoaded(*World);
                 if (!Session.IsActive())
@@ -773,9 +820,17 @@ namespace Kans::Player
                 return;
             }
             Session.RecordRender(result.FrameStats);
+            if (!Limit && !ReportedPlay && First != Clock::time_point {})
+            {
+                ReportedPlay = true;
+                CORE_INFO("First playable frame in {} ms",
+                          std::chrono::duration<double, std::milli>(Clock::now() - Start).count());
+                Log::Flush();
+            }
             CountFrame();
         }
 
+        bool              ReportedPlay = false;
         Clock::time_point PreviousFrame;
         double            LongestFrame  = 0;
         uint64_t          CompilerCalls = 0;
@@ -809,6 +864,7 @@ namespace Kans::Player
                         {"missingShaderVariants", MissingShaderCount()},
                         {"queuedInputEvents", Scripted.size()},
                         {"inputEvents", Session.DeliveredInputs()},
+                        {"missingPipelines", MissingPipelineCount()},
                         {"pipelinesDuringPlay", MissingPipelineCount() - PlayingPipelines},
                         {"shaderCompilerCalls", ShaderCompilerCalls.load() - CompilerCalls}};
                     CORE_INFO("Export check {}", stats.dump());
@@ -1058,7 +1114,11 @@ namespace Kans::Player
                 }
             }
             if (showLog && !Log::StartFileLogging(data / "logs", 5, log))
-                throw std::runtime_error("Cannot open the game log");
+            {
+                if (!log.empty())
+                    throw std::runtime_error("Cannot open the game log");
+                CORE_WARN("Cannot open the game log, continuing with console logging");
+            }
             FatalError::Install();
             const auto stored   = Resolve(project, data / "settings.yaml", {});
             const auto settings = stored.WithOverrides(options);

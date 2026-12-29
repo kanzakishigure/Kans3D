@@ -91,8 +91,9 @@ namespace Kans
     unsigned MissingPipelineCount() { return missingPipelines.load(); }
 
     void CheckPackagedPipelines() { checkPipelines = true; }
+    bool CheckingPackagedPipelines() { return checkPipelines && !cooking; }
 
-    void ReportPipelineMiss(const char* kind, const std::string& key)
+    void ReportPipelineMiss(const char* kind, const std::string& key, const std::string& detail)
     {
         if (!checkPipelines || cooking)
             return;
@@ -103,7 +104,8 @@ namespace Kans
         ++missingPipelines;
         display = std::string("Missing ") + kind + " pipeline (" + digest.substr(0, 8) + ")";
         if (Log::GetCoreLogger())
-            CORE_ERROR("Game package is missing {} pipeline {}", kind, digest);
+            CORE_ERROR("Game package is missing {} pipeline {} draw={} {}", kind, digest,
+                       drawMaterial ? *drawMaterial : "", detail);
     }
 
     unsigned MissingShaderCount()

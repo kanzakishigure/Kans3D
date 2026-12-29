@@ -26,6 +26,7 @@ namespace Kans
         std::function<bool()> Cancel;
         void                  Game(const ExportPlan& plan, const IAssetProvider& provider);
         bool UsesSamples(uint32_t count) const { return !GameOnly || (Samples & count) || (count > 1 && Samples > 1); }
+        bool UsesTemporal() const { return !GameOnly || Temporal; }
         bool UsesSharpSprites() const { return !GameOnly || SharpSprites; }
         void Builtins();
         void Products(const ExportPlan& plan, const IAssetProvider& provider);
@@ -47,13 +48,21 @@ namespace Kans
         uint32_t Samples      = 1;
         bool     SharpSprites = false, PaddedPicture = false;
         bool     Post         = false;
+        bool     Bloom = false, Dof = false, Reflections = false, AutomaticExposure = false;
+        std::set<uint8_t> Stencils;
+        std::map<AssetID, std::set<std::vector<std::string>>> DisabledPasses;
+        bool     SecondUV = false, ShadowLights = false;
         bool     Probes       = false;
         bool     SingleSample = false, TraceShadows = false, TraceAO = false, TraceReflections = false;
         bool     TraceGI = false, CaptureProbes = false, Video = false, VfxSystem = false;
+        bool     Text = false, Sprites = false, Spot = false, Scatter = false, Occlusion = false;
+        bool     ParticleVolume = false, MeshShadow = false, RibbonShadow = false;
         bool     ParticleMesh = false, ParticleSprite = false, ParticleRibbon = false;
         bool     GameOnly = false, Mesh = false, Effects = false, Skin = false, Instances = false;
         bool     Fog = false, Temporal = false, Canvas = false, CameraCoverage = false;
         std::map<AssetID, std::vector<MaterialRenderState>> Materials;
+        std::map<AssetID, std::set<RenderHardware::Format>> TextureTargets;
+        AssetID                                            CurrentShader;
         std::vector<MaterialRenderState>                    States;
         const ShaderLibrary* m_Previous;
         using RayLayoutKey = std::pair<uint32_t, bool>;

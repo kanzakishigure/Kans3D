@@ -811,6 +811,7 @@ namespace Kans::SceneFields
         {"TrailComponent.MinimumDistance", "number"},
         {"TrailComponent.BreakDistance", "number"},
         {"LineComponent.Closed", "boolean"},
+        {"LineComponent.Points", "list"},
         {"LineComponent.Points.*", "vector"},
         {"SpriteAnimatorComponent.Start", "text"},
         {"SpriteAnimatorComponent.Speed", "number"},

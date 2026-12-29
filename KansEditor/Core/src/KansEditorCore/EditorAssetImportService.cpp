@@ -954,7 +954,8 @@ namespace Kans
                                  const AssetBuildOptions&     options,
                                  const ExportDispatch&        dispatch)
     {
-        const auto settings = ExportSettings::Load(file.parent_path(), Player::Require(LoadProjectFile(file), file));
+        const auto projectSettings = Player::Require(LoadProjectFile(file), file);
+        const auto settings        = ExportSettings::Load(file.parent_path(), projectSettings);
         auto       plan     = PlanExport(project,
                                file,
                                KansFileSystem::GetResoucesFolder(),
@@ -963,7 +964,7 @@ namespace Kans
                                options.CancelRequested,
                                dispatch,
                                nullptr,
-                               settings.StartupScene);
+                               settings.StartupScene.empty() ? projectSettings.StartupScene : settings.StartupScene);
         auto       entries  = nlohmann::json::array();
         uint64_t   total    = 0;
         for (const auto& entry : plan.Entries)

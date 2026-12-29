@@ -997,6 +997,7 @@ namespace Kans::Vfx
         }
 
         using namespace RenderHardware;
+        bool temporal = false;
         std::set<uint32_t> samples {1};
         if (device->SupportsSampleRateShading())
         {
@@ -1011,6 +1012,7 @@ namespace Kans::Vfx
             for (const auto entity : m_Scene.m_Registry.view<CameraComponent>())
             {
                 const auto aa = m_Scene.m_Registry.get<CameraComponent>(entity).SceneCamera.GetAntiAliasing();
+                temporal |= aa == AntiAliasing::TAA;
                 samples.insert(AntiAliasingSamples(EffectiveAntiAliasing(aa, supported)));
             }
         }
@@ -1037,7 +1039,7 @@ namespace Kans::Vfx
                 }
                 const bool fog = m_Scene.GetEnvironmentSettings().Fog.Enabled;
                 materialsReady = ParticleRenderFeature::PrewarmMaterials(
-                    *m_PrewarmAssets, *source.Asset, fog, samples, *m_PrewarmedShaders);
+                    *m_PrewarmAssets, *source.Asset, fog, temporal, samples, *m_PrewarmedShaders);
             }
         }
         catch (const std::exception& error)

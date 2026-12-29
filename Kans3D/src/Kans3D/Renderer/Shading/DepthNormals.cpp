@@ -177,10 +177,27 @@ namespace Kans
 #ifdef KANS_COOKED_PLAYER
         throw std::logic_error("A shader library is required");
 #else
-        const auto fragment = [reflections] {
+        bool spriteInputs = surface.HasSurface;
+        for (const auto& stage : surface.Reflection)
+            if (stage.Stage == ShaderProductStage::Vertex)
+                spriteInputs = std::any_of(stage.Outputs.begin(), stage.Outputs.end(),
+                                           [](const auto& output) { return output.Location == 11; });
+        const auto fragment = [reflections, spriteInputs] {
             // Reuse Standard's parameter ABI and exact tangent/derivative normal evaluation.
             auto text = GetStandardShader().DebugSources.at(ShaderProductStage::Fragment);
             text.resize(text.find("// Forward surface inputs"));
+            // Older Standard vertices do not export the sprite varyings at locations 11-13.
+            // Keep the original mesh vertex module and use the neutral mesh values.
+            if (!spriteInputs)
+            {
+                const std::string include = "#include <Kans3D/SpriteFragment.glsl>";
+                const auto& sprite = *FindEngineShaderInclude("Kans3D/SpriteFragment.glsl");
+                text.replace(text.find(include), include.size(),
+                             "const vec4 kans_SpriteRect = vec4(0);\n"
+                             "const vec3 kans_SpriteData = vec3(0);\n"
+                             "const vec3 kans_PreviousWorld = vec3(0);\n" +
+                                 sprite.substr(sprite.find("#define kans_SpriteMode")));
+            }
             text += ShaderText::Depth_include_Kans3D_DepthNormals_void;
             if (reflections)
                 text.insert(text.find('\n') + 1, ShaderText::Depth_ReflectionDefine);
@@ -190,8 +207,8 @@ namespace Kans
         // source: serialized products and patched skin/morph modules are authoritative.
         static std::mutex                                                               mutex;
         const std::lock_guard<std::mutex>                                               lock(mutex);
-        static std::array<std::optional<std::variant<ShaderModuleCode, AssetError>>, 2> variants;
-        auto& cached = variants[reflections ? 1 : 0];
+        static std::array<std::optional<std::variant<ShaderModuleCode, AssetError>>, 4> variants;
+        auto& cached = variants[(spriteInputs ? 2 : 0) + (reflections ? 1 : 0)];
         if (!cached)
             cached = [&]() -> std::variant<ShaderModuleCode, AssetError> {
                 shaderc::CompileOptions options;

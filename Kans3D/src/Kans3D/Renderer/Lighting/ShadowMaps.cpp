@@ -14,6 +14,7 @@
 #include "Kans3D/Renderer/Shading/FrameDeformation.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
+#include "Kans3D/Renderer/Shading/MaterialPipeline.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "Kans3D/Renderer/Shading/ViewPipeline.h"
@@ -812,20 +813,7 @@ namespace Kans
             const auto* shader   = bindings ? frame.GetShader(draw.Material, bindings->Shader) : nullptr;
             if (!mesh || !bindings || !shader || shader->Domain != ShaderDomain::Surface)
                 continue;
-            size_t selected = SIZE_MAX;
-            for (const auto* tag : {"DepthOnly", "ShadowCaster"})
-            {
-                for (size_t i = 0; i < shader->Passes.size(); ++i)
-                    if (shader->Passes[i].Tag == tag && bindings->PassEnabled(shader->Passes[i].Name))
-                    {
-                        selected = i;
-                        break;
-                    }
-                if (selected != SIZE_MAX)
-                    break;
-            }
-            if (layers)
-                selected = SIZE_MAX;
+            const auto selected = layers ? SIZE_MAX : CustomDepthPass(shader->Passes, bindings->DisabledPasses);
             if (selected == SIZE_MAX)
             {
                 if (!IsStandardShader(bindings->Shader))
