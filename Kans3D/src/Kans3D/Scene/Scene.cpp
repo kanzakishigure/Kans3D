@@ -502,7 +502,7 @@ namespace Kans
         m_MaterialParameterSnapshot.reset();
         m_MaterialParametersNeedRefresh = !m_MaterialCollectionIDs.empty();
         m_AssetChanges = assets ? assets->ObserveChanges() : nullptr;
-        m_MusicSetChanges               = assets ? assets->ObserveChanges() : nullptr;
+        m_MusicSetChanges               = assets ? assets->ObserveChanges(false) : nullptr;
         if (m_PhysicsWorld)
             m_PhysicsWorld->NotifyAssetProviderChanged();
         if (m_IKPreviewPhysics)
@@ -739,31 +739,34 @@ namespace Kans
         KANS_PROFILE_SCOPE("Scene asset change notifications");
         if (!m_AssetChanges)
             return;
-        const auto changes = m_AssetChanges->Drain();
+        auto changes = m_AssetChanges->Drain();
         if (changes.empty())
             return;
-        const std::unordered_set<AssetID> changed(changes.begin(), changes.end());
-        for (auto handle : m_Registry.view<AnimatorComponent>())
+        if (!m_Registry.view<AnimatorComponent>().empty())
         {
-            auto&      animator = m_Registry.get<AnimatorComponent>(handle);
-            const auto id       = animator.Controller;
-            if (animator.InlineController || !animator.ControllerSource || !id.IsValid())
-                continue;
-            // Successful loads also notify observers. Keep the player if its asset is still current.
-            const bool replaced = changed.count(id) &&
-                                  m_PrefabAssets->GetLoaded<AnimationControllerAsset>(id) != animator.ControllerSource;
-            // A clip-only rebuild can leave the controller product byte-for-byte identical.
-            const auto& motions = animator.ControllerSource->GetData().Motions;
-            if (!replaced && std::none_of(motions.begin(), motions.end(), [&](const auto& motion) {
-                    if (motion.InlineClip || !changed.count(motion.Clip))
-                        return false;
-                    auto cached = animator.ClipSources.find(motion.Clip);
-                    return cached != animator.ClipSources.end() &&
-                           cached->second != m_PrefabAssets->GetLoaded<AnimationClipAsset>(motion.Clip);
-                }))
-                continue;
-            Entity root {handle, this};
-            ResetAnimator(root);
+            const std::unordered_set<AssetID> changed(changes.begin(), changes.end());
+            for (auto handle : m_Registry.view<AnimatorComponent>())
+            {
+                auto&      animator = m_Registry.get<AnimatorComponent>(handle);
+                const auto id       = animator.Controller;
+                if (animator.InlineController || !animator.ControllerSource || !id.IsValid())
+                    continue;
+                // Successful loads also notify observers. Keep the player if its asset is still current.
+                const bool replaced = changed.count(id) && m_PrefabAssets->GetLoaded<AnimationControllerAsset>(id) !=
+                                                               animator.ControllerSource;
+                // A clip-only rebuild can leave the controller product byte-for-byte identical.
+                const auto& motions = animator.ControllerSource->GetData().Motions;
+                if (!replaced && std::none_of(motions.begin(), motions.end(), [&](const auto& motion) {
+                        if (motion.InlineClip || !changed.count(motion.Clip))
+                            return false;
+                        auto cached = animator.ClipSources.find(motion.Clip);
+                        return cached != animator.ClipSources.end() &&
+                               cached->second != m_PrefabAssets->GetLoaded<AnimationClipAsset>(motion.Clip);
+                    }))
+                    continue;
+                Entity root {handle, this};
+                ResetAnimator(root);
+            }
         }
         for (auto id : changes)
         {
@@ -787,6 +790,7 @@ namespace Kans
                     m_PendingPrefabs.insert(handle);
                 }
         }
+        m_AssetChanges->Recycle(std::move(changes));
     }
     Ref<const MeshAsset> Scene::ResolveMesh(Entity entity) const
     {
@@ -807,6 +811,8 @@ namespace Kans
             if (status.IsReady())
                 return status.Asset;
         }
+        if (id.IsRuntime())
+            return {};
         // Explicit code binding retains ready CPU metadata too (procedural tools need no asset-manager round trip).
         if (const auto* cloth = GetClothState(entity);
             cloth && cloth->Mesh && cloth->Source && cloth->Source->GetData().Mesh == id)
@@ -823,7 +829,7 @@ namespace Kans
         auto& a = entity.GetComponent<SpriteAnimatorComponent>();
         if (a.Player)
             return true;
-        if (!GetAssetManager() || !a.Asset.IsValid())
+        if (a.Missing.IsValid() || !GetAssetManager() || !a.Asset.IsValid())
             return false;
         auto library = GetAssetManager()->Request<SpriteAnimation>(a.Asset);
         if (!library.IsReady())
@@ -966,6 +972,17 @@ namespace Kans
         if (ScriptEngine::GetSceneContext() == this)
             ScriptEngine::OnUpdate(ts);
         UpdateTransformConstraints(animationDelta);
+        if ((!m_PhysicsPaused || m_PhysicsSingleStep) && float(ts) > 0)
+            for (auto handle : m_Registry.view<TrailComponent, TransformComponent>())
+            {
+                Entity entity {handle, this};
+                auto&  trail    = entity.GetComponent<TrailComponent>();
+                auto   position = glm::vec3(GetWorldTransform(entity)[3]);
+                if (!trail.WorldSpace)
+                    if (auto parent = GetParent(entity))
+                        position = glm::vec3(glm::inverse(GetWorldTransform(parent)) * glm::vec4(position, 1));
+                trail.Advance(position, Clock.Seconds, IsEntityActive(entity));
+            }
         auto vfxCamera = GetCameraEntity();
         m_VfxWorld->Tick(float(ts), false, vfxCamera ? glm::vec3(GetWorldTransform(vfxCamera)[3]) : glm::vec3(0));
         UpdateAudio(realSeconds);
@@ -1522,6 +1539,8 @@ namespace Kans
         CopyComponent<TextComponent>(source, copy);
         CopyComponent<UIScreenComponent>(source, copy);
         CopyComponent<UIWorldComponent>(source, copy);
+        CopyComponent<LineComponent>(source, copy);
+        CopyComponent<TrailComponent>(source, copy);
         CopyComponent<SpriteRendererComponent>(source, copy);
         CopyComponent<SpriteAnimatorComponent>(source, copy);
         if (copy.HasComponent<SpriteAnimatorComponent>())
@@ -1894,6 +1913,12 @@ namespace Kans
         DestroyNativeScriptInstances();
         if (ScriptEngine::GetSceneContext() == this)
             ScriptEngine::OnRuntimeEnd();
+        for (auto h : m_Registry.view<TrailComponent>())
+        {
+            auto& trail = m_Registry.get<TrailComponent>(h);
+            trail.History.clear();
+            trail.Recording = false;
+        }
         m_RenderWorld->Pictures.reset();
         m_RenderWorld->m_UIRecords.clear();
         if (!m_Registry.view<SpringBoneComponent>().empty() || !m_Registry.view<ClothComponent>().empty() ||
@@ -2096,6 +2121,15 @@ namespace Kans
     template<>
     void Scene::OnComponentAdd<NativeScriptComponent>(Entity entity, NativeScriptComponent& component)
     {}
+    template<>
+    void Scene::OnComponentAdd<LineComponent>(Entity, LineComponent&)
+    {}
+    template<>
+    void Scene::OnComponentAdd<TrailComponent>(Entity, TrailComponent& trail)
+    {
+        trail.History.clear();
+        trail.Recording = false;
+    }
     template<>
     void Scene::OnComponentAdd<SpriteAnimatorComponent>(Entity, SpriteAnimatorComponent&)
     {}

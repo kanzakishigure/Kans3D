@@ -24,6 +24,21 @@ namespace Kans
         }
         else
             e.AddComponent<ActiveComponent>(ActiveComponent {active});
+        if (!active)
+        {
+            // A pool may disable and enable a whole hierarchy between two ticks.
+            auto clear = [&](auto& self, Entity node) -> void {
+                if (node.HasComponent<TrailComponent>())
+                {
+                    auto& trail = node.GetComponent<TrailComponent>();
+                    trail.History.clear();
+                    trail.Recording = false;
+                }
+                for (auto child : GetChildren(node))
+                    self(self, child);
+            };
+            clear(clear, e);
+        }
         ScriptEngine::HierarchyChanged(*this);
     }
     bool Scene::PrepareTimeline(Entity owner)

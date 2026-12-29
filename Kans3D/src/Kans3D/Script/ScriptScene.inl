@@ -139,7 +139,7 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
         }
         if (op == SceneOp::Render && arg == 60000 && text)
             return KansFileSystem::RenderLayers().Find(text);
-        if (op == SceneOp::Render && arg >= 60001 && arg <= 60010)
+        if (op == SceneOp::Render && arg >= 60001 && arg <= 60039)
             return PictureOperation(scene, e, arg, text, static_cast<uint64_t*>(data), capacity);
         if (op == SceneOp::Render)
             return RenderProperty(scene,e,arg,data,capacity);
@@ -378,6 +378,10 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
                         return RemoveNative<ScriptComponent>(e);
                     case Scripting::ComponentType::TextComponent:
                         return RemoveNative<TextComponent>(e);
+                    case Scripting::ComponentType::LineComponent:
+                        return RemoveNative<LineComponent>(e);
+                    case Scripting::ComponentType::TrailComponent:
+                        return RemoveNative<TrailComponent>(e);
                     case Scripting::ComponentType::SpriteAnimatorComponent:
                         return RemoveNative<SpriteAnimatorComponent>(e);
                     case Scripting::ComponentType::SpriteRendererComponent:
@@ -488,8 +492,16 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
                 return 0;
         }
     }
+    catch (const std::exception& error)
+    {
+        if (Log::GetCoreLogger())
+            CORE_ERROR("Scene operation {} on entity {} failed: {}", command, id, error.what());
+        return 0;
+    }
     catch (...)
     {
+        if (Log::GetCoreLogger())
+            CORE_ERROR("Scene operation {} on entity {} failed", command, id);
         return 0;
     }
 }

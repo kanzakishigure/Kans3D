@@ -108,6 +108,140 @@ namespace Kans::ComponentEditors
             entity.SetComponent<UIWorldComponent>(c);
     }
 
+    static bool DrawRibbon(ComponentUI& ui, RibbonStyle& style)
+    {
+        bool changed = ui.AssetPicker("Material", AssetType::Material, style.Material);
+        changed |= PropertyGrid::Checkbox("Emitting", style.Emitting);
+        changed |= PropertyGrid::Checkbox("World space", style.WorldSpace);
+        changed |= PropertyGrid::Checkbox("Flat in XY", style.Flat);
+        changed |= PropertyGrid::Checkbox("Lit", style.Lit);
+        changed |= PropertyGrid::Checkbox("Cast shadows", style.CastShadows);
+        changed |= PropertyGrid::Checkbox("Round corners", style.RoundCorners);
+        changed |= PropertyGrid::Checkbox("Round ends", style.RoundEnds);
+        if (PropertyGrid::Row("Start width"))
+            changed |= ImGui::DragFloat("##startWidth", &style.Width, .01f, 0.f, FLT_MAX);
+        if (PropertyGrid::Row("End width"))
+            changed |= ImGui::DragFloat("##endWidth", &style.EndWidth, .01f, 0.f, FLT_MAX);
+        auto keys = [&](auto& values, const char* title, auto initial, auto position, auto edit) {
+            ImGui::PushID(title);
+            for (size_t i = 0; i < values.size(); ++i)
+            {
+                ImGui::PushID(int(i));
+                float lower = i ? position(values[i - 1]) : 0;
+                float upper = i + 1 < values.size() ? position(values[i + 1]) : 1;
+                if (PropertyGrid::Row("Position"))
+                    changed |= ImGui::SliderFloat("##position",
+                                                  &position(values[i]),
+                                                  std::nextafter(lower, upper),
+                                                  std::nextafter(upper, lower),
+                                                  "%.4f",
+                                                  ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoRoundToFormat);
+                if (PropertyGrid::Row(title))
+                    changed |= edit(values[i]);
+                bool remove = PropertyGrid::Row("Remove") && ImGui::SmallButton("Remove key");
+                ImGui::PopID();
+                if (remove)
+                {
+                    values.erase(values.begin() + i);
+                    changed = true;
+                    break;
+                }
+            }
+            if (PropertyGrid::Row(title) && ImGui::SmallButton("Add key"))
+            {
+                float  gap = 0;
+                size_t at  = 0;
+                for (size_t i = 0; i <= values.size(); ++i)
+                {
+                    float a = i ? position(values[i - 1]) : 0;
+                    float b = i < values.size() ? position(values[i]) : 1;
+                    if (b - a > gap)
+                    {
+                        gap               = b - a;
+                        at                = i;
+                        position(initial) = (a + b) * .5f;
+                    }
+                }
+                values.insert(values.begin() + at, initial);
+                changed = true;
+            }
+            ImGui::PopID();
+        };
+        keys(
+            style.WidthKeys,
+            "Width",
+            glm::vec2(.5f, style.Width),
+            [](glm::vec2& key) -> float& { return key.x; },
+            [](glm::vec2& key) {
+                return ImGui::DragFloat("##width", &key.y, .01f, 0, FLT_MAX, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            });
+        keys(
+            style.Stops,
+            "Colour stop",
+            RibbonStop {.5f, style.Color},
+            [](RibbonStop& key) -> float& { return key.At; },
+            [](RibbonStop& key) { return ImGui::ColorEdit4("##colour", &key.Color.x); });
+        if (PropertyGrid::Row("Start colour"))
+            changed |= ImGui::ColorEdit4("##startColor", &style.Color.x);
+        if (PropertyGrid::Row("End colour"))
+            changed |= ImGui::ColorEdit4("##endColor", &style.EndColor.x);
+        if (PropertyGrid::Row("Texture"))
+            changed |= ImGui::Combo("##texture", &style.TextureMode, "Stretch\0Repeat\0Per piece\0");
+        if (PropertyGrid::Row("Order"))
+            changed |= ImGui::DragInt("##order", &style.SortingOrder);
+        return changed;
+    }
+
+    void DrawLine(Entity entity, ComponentUI& ui)
+    {
+        if (!PropertyGrid::BeginGroup("Line"))
+            return;
+        auto line    = entity.GetComponent<LineComponent>();
+        bool changed = DrawRibbon(ui, line);
+        changed |= PropertyGrid::Checkbox("Closed", line.Closed);
+        for (size_t i = 0; i < line.Points.size(); ++i)
+        {
+            ImGui::PushID(int(i));
+            if (PropertyGrid::Row(("Point " + std::to_string(i + 1)).c_str()))
+                changed |= ImGui::DragFloat3("##position", &line.Points[i].x, .01f);
+            ImGui::PopID();
+        }
+        if (PropertyGrid::Row("Points"))
+        {
+            if (ImGui::Button("Add point"))
+            {
+                line.Points.push_back(line.Points.empty() ? glm::vec3(0) : line.Points.back() + glm::vec3(1, 0, 0));
+                changed = true;
+            }
+            ImGui::SameLine();
+            if (!line.Points.empty() && ImGui::Button("Delete last"))
+            {
+                line.Points.pop_back();
+                changed = true;
+            }
+        }
+        PropertyGrid::EndGroup();
+        if (changed)
+            entity.SetComponent(line);
+    }
+
+    void DrawTrail(Entity entity, ComponentUI& ui)
+    {
+        if (!PropertyGrid::BeginGroup("Trail"))
+            return;
+        auto trail   = entity.GetComponent<TrailComponent>();
+        bool changed = DrawRibbon(ui, trail);
+        if (PropertyGrid::Row("Lifetime (s)"))
+            changed |= ImGui::DragFloat("##life", &trail.Lifetime, .01f, 0.f, FLT_MAX);
+        if (PropertyGrid::Row("Minimum distance"))
+            changed |= ImGui::DragFloat("##spacing", &trail.MinimumDistance, .01f, 0.f, FLT_MAX);
+        if (PropertyGrid::Row("Break distance"))
+            changed |= ImGui::DragFloat("##break", &trail.BreakDistance, .01f, 0.f, FLT_MAX);
+        PropertyGrid::EndGroup();
+        if (changed)
+            entity.SetComponent(trail);
+    }
+
     void DrawSpriteAnimator(Entity entity, ComponentUI& ui)
     {
         auto c = entity.GetComponent<SpriteAnimatorComponent>();

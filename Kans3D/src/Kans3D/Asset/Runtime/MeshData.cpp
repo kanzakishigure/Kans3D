@@ -1,12 +1,13 @@
 #include "kspch.h"
-#include <meshoptimizer.h>
 #include "MeshData.h"
+#include <meshoptimizer.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <map>
+#include <numeric>
 #include <set>
+#include "MeshCalculation.h"
 
 namespace Kans
 {
@@ -132,19 +133,30 @@ namespace Kans
 
     void GenerateSmoothNormals(MeshData& mesh)
     {
-        // Bit keys preserve the imported representation (including signed zero). Map lookup never
-        // determines summation order: triangles and corners are accumulated in source index order.
-        std::map<std::array<uint32_t, 3>, size_t> groups;
-        std::vector<size_t>                       membership;
-        std::vector<glm::dvec3>                   sums;
-        for (const auto& vertex : mesh.Vertices)
+        MeshCalculation scratch;
+        GenerateSmoothNormals(mesh, scratch);
+    }
+    void GenerateSmoothNormals(MeshData& mesh, MeshCalculation& scratch)
+    {
+        // Sort only the lookup indices. Triangle accumulation stays in source order
+        // and position bits still distinguish positive and negative zero.
+        auto& order      = scratch.Order;
+        auto& membership = scratch.Membership;
+        auto& sums       = scratch.Sums;
+        order.resize(mesh.Vertices.size());
+        membership.resize(order.size());
+        sums.clear();
+        sums.reserve(order.size());
+        std::iota(order.begin(), order.end(), size_t(0));
+        auto compare = [&](size_t a, size_t b) {
+            return std::memcmp(mesh.Vertices[a].Position.data(), mesh.Vertices[b].Position.data(), sizeof(float) * 3);
+        };
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return compare(a, b) < 0; });
+        for (size_t i = 0; i < order.size(); ++i)
         {
-            std::array<uint32_t, 3> key;
-            std::memcpy(key.data(), vertex.Position.data(), sizeof(key));
-            const auto [at, inserted] = groups.emplace(key, sums.size());
-            if (inserted)
+            if (!i || compare(order[i - 1], order[i]))
                 sums.emplace_back(0);
-            membership.push_back(at->second);
+            membership[order[i]] = sums.size() - 1;
         }
         for (size_t i = 0; i + 2 < mesh.Indices.size(); i += 3)
         {
@@ -322,27 +334,30 @@ namespace Kans
                    std::isfinite(bounds.Min.z) && std::isfinite(bounds.Max.x) && std::isfinite(bounds.Max.y) &&
                    std::isfinite(bounds.Max.z);
         };
-        std::set<std::string> morphNames;
-        uint64_t              morphBytes = 0;
-        for (const auto& target : mesh.MorphTargets)
+        uint64_t morphBytes = 0;
+        if (!mesh.MorphTargets.empty())
         {
-            if (target.Name.empty() || target.Name.size() > 4096 || target.Name.find('\0') != std::string::npos ||
-                !morphNames.insert(target.Name).second || !std::isfinite(target.DefaultWeight) ||
-                !validBounds(target.PositionBounds))
-                return AssetError {AssetErrorCode::InvalidData, "Invalid morph target metadata"};
-            int64_t previous = -1;
-            for (const auto& d : target.Deltas)
+            std::set<std::string> morphNames;
+            for (const auto& target : mesh.MorphTargets)
             {
-                if (d.Vertex >= vertices || int64_t(d.Vertex) <= previous || !finite(d.Position) || !finite(d.Normal) ||
-                    !finite(d.Tangent) ||
-                    glm::any(glm::lessThan(glm::vec3(d.Position[0], d.Position[1], d.Position[2]),
-                                           target.PositionBounds.Min)) ||
-                    glm::any(glm::greaterThan(glm::vec3(d.Position[0], d.Position[1], d.Position[2]),
-                                              target.PositionBounds.Max)))
-                    return AssetError {AssetErrorCode::InvalidData, "Invalid sparse morph delta"};
-                previous = d.Vertex;
+                if (target.Name.empty() || target.Name.size() > 4096 || target.Name.find('\0') != std::string::npos ||
+                    !morphNames.insert(target.Name).second || !std::isfinite(target.DefaultWeight) ||
+                    !validBounds(target.PositionBounds))
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid morph target metadata"};
+                int64_t previous = -1;
+                for (const auto& d : target.Deltas)
+                {
+                    if (d.Vertex >= vertices || int64_t(d.Vertex) <= previous || !finite(d.Position) ||
+                        !finite(d.Normal) || !finite(d.Tangent) ||
+                        glm::any(glm::lessThan(glm::vec3(d.Position[0], d.Position[1], d.Position[2]),
+                                               target.PositionBounds.Min)) ||
+                        glm::any(glm::greaterThan(glm::vec3(d.Position[0], d.Position[1], d.Position[2]),
+                                                  target.PositionBounds.Max)))
+                        return AssetError {AssetErrorCode::InvalidData, "Invalid sparse morph delta"};
+                    previous = d.Vertex;
+                }
+                morphBytes += 36 + target.Name.size() + target.Deltas.size() * 40ull;
             }
-            morphBytes += 36 + target.Name.size() + target.Deltas.size() * 40ull;
         }
         if (mesh.MorphTargets.size() > 65536 ||
             morphBytes + mesh.SmoothNormals.size() * 12ull + vertices * 64ull + indices * 4ull > 512ull * 1024 * 1024)

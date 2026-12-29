@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ParticleRenderFeature.h"
+#include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
@@ -71,30 +72,35 @@ namespace Kans
                                                       mesh.Material;
         }
 
-        Bounds ParticleBounds(const Vfx::SystemInstance& instance, const Vfx::EmitterInstance& e)
+        // Colour and shadow draws must sample the same effect inputs, including a released image.
+        Ref<GpuMaterialBindings>
+        BindPictures(const Vfx::SystemInstance& instance, const GpuShader& shader, const GpuMaterialBindings*& bindings)
         {
-            const auto& settings = e.Compiled->Settings;
-            // A previous burst's bounds cannot cull particles spawned since that readback.
-            Bounds bounds = settings.FixedBounds.value_or(
-                e.ReadbackSpawnRevision == e.SpawnRevision ? e.DynamicBounds : Bounds {});
-            if (settings.SimulationSpace == Vfx::Space::Local)
-                bounds = bounds.Transformed(instance.OwnerTransform());
-            if (!settings.FixedBounds && !instance.FixedBounds && bounds.IsValid())
+            Ref<GpuMaterialBindings> result;
+            for (const auto& [name, value] : instance.Parameters())
             {
-                float radius = e.SpriteRadius;
-                if (settings.SimulationSpace == Vfx::Space::Local)
+                if (value.Kind != Vfx::Type::Texture || !value.Texture.IsValid())
+                    continue;
+                for (const auto& sampler : MaterialShaderResources(shader.Source()->Reflection))
                 {
-                    auto owner = instance.OwnerTransform();
-                    radius *= std::max({glm::length(glm::vec3(owner[0])),
-                                        glm::length(glm::vec3(owner[1])),
-                                        glm::length(glm::vec3(owner[2]))});
+                    if (sampler.Kind != ShaderBindingKind::CombinedImageSampler ||
+                        std::string_view(name).substr(5) != sampler.Name)
+                        continue;
+                    if (!result)
+                        result = CreateRef<GpuMaterialBindings>(bindings->Snapshot());
+                    auto& textures = result->Textures;
+                    auto  slot     = std::find_if(textures.begin(), textures.end(), [&](const auto& pair) {
+                        return pair.first == sampler.Binding;
+                    });
+                    if (slot == textures.end())
+                        textures.emplace_back(sampler.Binding, value.Texture);
+                    else
+                        slot->second = value.Texture;
                 }
-                bounds.Min -= glm::vec3(radius);
-                bounds.Max += glm::vec3(radius);
             }
-            if (instance.FixedBounds)
-                bounds = instance.FixedBounds->Transformed(instance.OwnerTransform());
-            return bounds;
+            if (result)
+                bindings = result.get();
+            return result;
         }
     } // namespace
 
@@ -111,7 +117,7 @@ namespace Kans
                 if (frame.View.HiddenHierarchy.count(id) || !e.Failure.empty() || e.HiddenByDistance ||
                     !Vfx::GpuEmitter::CanDraw(e))
                     continue;
-                const auto bounds = ParticleBounds(*instance, e);
+                const auto bounds = instance->ParticleBounds(e);
                 if (bounds.IsValid() && !frustum.Intersects(bounds))
                     continue;
                 const auto& renderers = e.Compiled->Settings.Renderers;
@@ -135,11 +141,11 @@ namespace Kans
                             });
                     };
                     if (renderer.Kind != Vfx::RendererKind::Mesh)
-                        return samples(renderer.Material);
+                        return samples(instance->MaterialFor(renderer.Material));
                     for (uint32_t i = 0; i < renderer.Meshes.size(); ++i)
                         if (auto mesh = frame.GetMesh(renderer.Meshes[i].Mesh))
                             for (uint32_t j = 0; j < mesh->Sections.size(); ++j)
-                                if (samples(MeshMaterial(renderer, i, *mesh, j)))
+                                if (samples(instance->MaterialFor(MeshMaterial(renderer, i, *mesh, j))))
                                     return true;
                     return false;
                 }))
@@ -284,8 +290,10 @@ namespace Kans
                         };
                         if (renderer.Kind == Vfx::RendererKind::Ribbon)
                         {
-                            auto bindings = frame.GetBindings(renderer.Material, false);
-                            auto shader   = bindings ? frame.GetShader(renderer.Material, bindings->Shader) : nullptr;
+                            auto bindings = frame.GetBindings(instance->MaterialFor(renderer.Material), false);
+                            auto shader =
+                                bindings ? frame.GetShader(instance->MaterialFor(renderer.Material), bindings->Shader) :
+                                           nullptr;
                             if (!bindings || !shader || IsTransparentMaterial(bindings->Render.AlphaMode))
                                 continue;
                             const GpuShaderPass* caster    = nullptr;
@@ -304,8 +312,10 @@ namespace Kans
                                 continue;
                             if (!caster)
                             {
-                                bindings = frame.GetBindings(renderer.Material, true);
-                                shader   = bindings ? frame.GetShader(renderer.Material, bindings->Shader) : nullptr;
+                                bindings = frame.GetBindings(instance->MaterialFor(renderer.Material), true);
+                                shader   = bindings ? frame.GetShader(instance->MaterialFor(renderer.Material),
+                                                                      bindings->Shader) :
+                                                      nullptr;
                             }
                             if (!bindings || !shader)
                                 continue;
@@ -371,6 +381,9 @@ namespace Kans
                                  GraphAccess::IndirectRead});
                             for (auto u : {pass.Frame, pass.Object, uniforms})
                                 use({graph.ImportBuffer("VFX ribbon shadow uniform", u), GraphAccess::UniformRead});
+                            auto textured = BindPictures(*instance, *shader, bindings);
+                            if (textured)
+                                bindings = PrepareSurfaceBindings(*frame.Assets(), *shader, *bindings, pass);
                             for (auto image : bindings->Images)
                                 use({graph.ImportTexture("VFX ribbon shadow material", image),
                                      GraphAccess::SampledRead});
@@ -398,12 +411,8 @@ namespace Kans
                             auto bin = gpu->BinMesh(graph, renderer, entry, mesh->Sections, gpu->Alive);
                             for (uint32_t section = 0; section < mesh->Sections.size(); ++section)
                             {
-                                auto    slot     = mesh->Sections[section].MaterialSlot;
-                                auto    override = item.MaterialOverrides.find(slot);
-                                AssetID material =
-                                    override != item.MaterialOverrides.end() ? override->second :
-                                    slot < mesh->MaterialSlots.size() ? mesh->MaterialSlots[slot].DefaultMaterial :
-                                                                        mesh->Material;
+                                const auto material =
+                                    instance->MaterialFor(MeshMaterial(renderer, entry, *mesh, section));
                                 auto bindings = frame.GetBindings(material, false);
                                 auto shader   = bindings ? frame.GetShader(material, bindings->Shader) : nullptr;
                                 if (!bindings || !shader || IsTransparentMaterial(bindings->Render.AlphaMode))
@@ -508,6 +517,9 @@ namespace Kans
                                 use({graph.ImportBuffer("VFX shadow vertices", mesh->Vertices),
                                      GraphAccess::VertexRead});
                                 use({graph.ImportBuffer("VFX shadow indices", mesh->Indices), GraphAccess::IndexRead});
+                                auto textured = BindPictures(*instance, *shader, bindings);
+                                if (textured)
+                                    bindings = PrepareSurfaceBindings(*frame.Assets(), *shader, *bindings, pass);
                                 for (auto image : bindings->Images)
                                     use({graph.ImportTexture("VFX shadow material", image), GraphAccess::SampledRead});
                                 use({graph.ImportTexture("VFX shadow fallback", pass.Shadows->Directional),
@@ -585,7 +597,7 @@ namespace Kans
                 if (e.HiddenByDistance || !Vfx::GpuEmitter::CanDraw(e))
                     continue;
                 const auto& settings = e.Compiled->Settings;
-                const auto bounds = ParticleBounds(*instance, e);
+                const auto  bounds   = instance->ParticleBounds(e);
                 if (bounds.IsValid() && !frustum.Intersects(bounds) &&
                     std::none_of(settings.Renderers.begin(), settings.Renderers.end(), [](const auto& r) {
                         return r.Kind == Vfx::RendererKind::Sprite && r.StretchMode == Vfx::Renderer::Stretch::Velocity;
@@ -598,17 +610,16 @@ namespace Kans
                     if (renderer.Kind == Vfx::RendererKind::Sprite)
                     {
                         if (point == RenderExtensionPoint::AfterTransparent)
-                            draws.push_back(
-                                {instance.get(), &e, &renderer, distance, nullptr, 0, 0, renderer.Material});
+                            draws.push_back({instance.get(),
+                                             &e,
+                                             &renderer,
+                                             distance,
+                                             nullptr,
+                                             0,
+                                             0,
+                                             instance->MaterialFor(renderer.Material)});
                     }
-                    else if (renderer.Kind == Vfx::RendererKind::Ribbon)
-                    {
-                        auto bindings = frame->GetBindings(renderer.Material, false);
-                        if (bindings && IsTransparentMaterial(bindings->Render.AlphaMode) ==
-                                            (point == RenderExtensionPoint::AfterTransparent))
-                            draws.push_back(
-                                {instance.get(), &e, &renderer, distance, nullptr, 0, 0, renderer.Material});
-                    }
+
                     else if (renderer.Kind == Vfx::RendererKind::Mesh)
                         for (uint32_t entry = 0; entry < renderer.Meshes.size(); ++entry)
                         {
@@ -618,7 +629,8 @@ namespace Kans
                                 continue;
                             for (uint32_t section = 0; section < mesh->Sections.size(); ++section)
                             {
-                                const auto material = MeshMaterial(renderer, entry, *mesh, section);
+                                const auto material =
+                                    instance->MaterialFor(MeshMaterial(renderer, entry, *mesh, section));
                                 auto bindings = frame->GetBindings(material, false);
                                 if (!bindings || IsTransparentMaterial(bindings->Render.AlphaMode) !=
                                                      (point == RenderExtensionPoint::AfterTransparent))
@@ -629,6 +641,29 @@ namespace Kans
                         }
                 }
             }
+        for (const auto& ribbon : context.View.Ribbons)
+        {
+            const auto& draw = ribbon.Draw;
+            if (!ribbon.Particle || (draw.HasWorldBounds && !frustum.Intersects(draw.WorldBounds)))
+                continue;
+            auto* instance = world->Find(draw.EntityID);
+            auto [i, j]    = *ribbon.Particle;
+            if (!instance || i >= instance->Emitters().size())
+                continue;
+            auto&       emitter   = instance->Emitters()[i];
+            const auto& renderers = emitter.Compiled->Settings.Renderers;
+            if (j >= renderers.size() || renderers[j].Kind != Vfx::RendererKind::Ribbon ||
+                !Vfx::GpuEmitter::CanDraw(emitter))
+                continue;
+            auto bindings = frame->GetBindings(draw.Material, false);
+            if (!bindings ||
+                IsTransparentMaterial(bindings->Render.AlphaMode) != (point == RenderExtensionPoint::AfterTransparent))
+                continue;
+            float distance = glm::distance(camera.Position,
+                                           draw.HasWorldBounds ? draw.WorldBounds.Center() :
+                                                                 glm::vec3(instance->OwnerTransform()[3]));
+            draws.push_back({instance, &emitter, &renderers[j], distance, nullptr, 0, 0, draw.Material});
+        }
         if (draws.empty() && !needsCollisionDepth)
             return;
         std::stable_sort(
@@ -776,13 +811,15 @@ namespace Kans
                 MaterialPassData pass;
                 if (!shader || !PrepareParticleShader(*shader, r.Kind, pass, volumeLighting))
                     continue;
-                auto material = frame->Assets()->GetMaterialGroup(*shader, *bindings, nullptr, frame->MaterialMipBias);
-                if (!material)
+                auto textured        = BindPictures(*draw.System, *shader, bindings);
+                pass.MaterialMipBias = frame->MaterialMipBias;
+                bindings             = PrepareSurfaceBindings(*frame->Assets(), *shader, *bindings, pass);
+                if (!pass.MaterialGroup)
                     continue;
                 if (frame->Assets()->IsStreamingTextures() && !bindings->Textures.empty())
                 {
                     // The visible emitter bounds cover all sprites, including GPU particles without a CPU copy.
-                    const auto bounds = ParticleBounds(*draw.System, emitter);
+                    const auto  bounds = draw.System->ParticleBounds(emitter);
                     const float scale = std::abs(projection[1][1]) * float(frame->View.Viewport.y) *
                                         std::exp2(-frame->MaterialMipBias);
                     const float pixels = ProjectedMeshScreenSize(bounds, projection * camera.viewMatrix, scale);
@@ -1039,7 +1076,6 @@ namespace Kans
                     pass.AmbientOcclusion = frame->AmbientOcclusion;
                     use({graph.ImportTexture("GTAO filtered", pass.AmbientOcclusion), GraphAccess::SampledRead});
                 }
-                pass.MaterialGroup = material;
                 for (auto image : bindings->Images)
                     use({graph.ImportTexture("VFX material texture", image), GraphAccess::SampledRead});
                 for (auto image : pass.Environment)
@@ -1065,6 +1101,7 @@ namespace Kans
                      mesh    = draw.Mesh,
                      shader,
                      bindings,
+                     textured,
                      pass,
                      sprite,
                      a,

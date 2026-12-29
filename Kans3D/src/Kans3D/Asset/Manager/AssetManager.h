@@ -76,10 +76,12 @@ namespace Kans
     {
     public:
         std::vector<AssetID> Drain();
+        void                 Recycle(std::vector<AssetID> batch);
 
     private:
         std::mutex           m_Mutex;
         std::vector<AssetID> m_Changes;
+        bool                 m_IncludeRuntime = true;
         friend class AssetManager;
     };
 
@@ -168,12 +170,14 @@ namespace Kans
         // next Registry, or a list without the source, decides.
         void SetExpectedSources(std::set<SourceAssetID> sources);
 
-        std::shared_ptr<AssetChangeObserver> ObserveChanges();
+        std::shared_ptr<AssetChangeObserver> ObserveChanges(bool includeRuntime = true);
         uint64_t GetChangeRevision() const { return m_ChangeRevision.load(std::memory_order_acquire); }
+        void                     PublishRuntime(Ref<const Asset> asset);
         void                     PublishRuntimeMaterial(Ref<const class MaterialDataAsset> material);
         void                     PublishRuntimeTexture(Ref<const class TextureAsset> texture);
         std::weak_ptr<const int> Lifetime() const { return m_Lifetime; }
         void   Unload(AssetID id);
+        void                     ReleaseRuntime(AssetID id, const std::string& name);
         size_t CollectUnused();
         size_t GetResidentCount() const;
 
@@ -221,6 +225,8 @@ namespace Kans
         ProfilerConditionVariable                m_Changed;
         Ref<const AssetRegistry>                 m_Registry;
         std::unordered_map<AssetID, Entry>       m_Entries;
+        // Bare script handles can outlive their creator and every native consumer.
+        std::unordered_map<AssetID, std::string> m_Released;
         std::set<SourceAssetID>                  m_Expected;
         std::deque<std::pair<AssetID, uint64_t>> m_Queue;
         std::vector<std::thread>                 m_Workers;

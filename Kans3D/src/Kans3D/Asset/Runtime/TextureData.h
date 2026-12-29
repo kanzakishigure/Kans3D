@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <cstring>
 #include <functional>
 #include <mutex>
 #include <optional>
@@ -95,6 +96,7 @@ namespace Kans
         TextureWrap                 Wrap   = TextureWrap::Repeat;
         std::optional<RenderTextureSpecification> RenderTexture;
         bool TopDownBlocks = false; // Native DDS order, unlike GPU-ready encoded blocks.
+        bool Readable      = false;
     };
 
     [[nodiscard]] std::variant<uint64_t, AssetError> TextureMipByteSize(const TextureData& texture, uint32_t level);
@@ -130,6 +132,24 @@ namespace Kans
         const TextureData&                   GetData() const;
         const TextureData&                   Resident() const { return m_Data; }
         const Ref<const TextureRangeSource>& Ranges() const { return m_Ranges; }
+        bool WritePixels(uint32_t x, uint32_t y, uint32_t width, uint32_t height, const void* pixels, size_t bytes)
+        {
+            if (!assetID.IsRuntime() || m_Data.RenderTexture || m_Data.Mips.empty() || !pixels || !width || !height ||
+                x >= m_Data.Width || width > m_Data.Width - x || y >= m_Data.Height || height > m_Data.Height - y)
+                return false;
+            const size_t stride = TexturePixelBlockBytes(m_Data.Format);
+            if (!stride || IsBlockCompressed(m_Data.Format) || bytes != stride * width * height)
+                return false;
+            auto& base = m_Data.Mips.front().Pixels;
+            if (base.size() != stride * m_Data.Width * m_Data.Height)
+                return false;
+            for (size_t row = 0; row < height; ++row)
+                std::memcpy(base.data() + ((row + y) * m_Data.Width + x) * stride,
+                            static_cast<const std::byte*>(pixels) + row * width * stride,
+                            width * stride);
+            RequestUpdate();
+            return true;
+        }
         void               RequestUpdate() const { m_Requests.fetch_add(1, std::memory_order_relaxed); }
         uint64_t           UpdateRequests() const { return m_Requests.load(std::memory_order_relaxed); }
 

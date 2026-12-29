@@ -84,6 +84,15 @@ namespace Kans
         }
         bool                 IsValid() const noexcept { return m_sourceID.IsValid() && m_localID != UUID::None; }
         const SourceAssetID& GetSourceID() const noexcept { return m_sourceID; }
+        // Runtime products share a reserved source. Only the local part varies.
+        static SourceAssetID RuntimeSource()
+        {
+            static const auto source = SourceAssetID::FromString("d5a55e7d5a55e701");
+            return source;
+        }
+        static AssetID       Runtime() { return {RuntimeSource(), SourceAssetID::Generate().GetUUID()}; }
+        bool                 IsRuntime() const { return m_sourceID == RuntimeSource(); }
+        AssetID              Persistent() const { return IsRuntime() ? AssetID {} : *this; }
         uint64_t             GetLocalID() const noexcept { return m_localID; }
         std::string          ToString() const;
 

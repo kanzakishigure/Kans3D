@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ScriptVfx.h"
+#include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/VFX/VfxWorld.h"
 #include "ScriptEngine.h"
@@ -75,6 +76,18 @@ namespace Kans::ScriptVfx
                         if (!text || v->Integer < 0 || uint64_t(v->Integer) > UINT32_MAX)
                             return -1;
                         instance->Emit(text, uint32_t(v->Integer));
+                        break;
+                    case 13: {
+                        if (!text || !*text || !scene->GetAssetManager())
+                            return -1;
+                        uint64_t words[2];
+                        std::memcpy(words, v, sizeof(words));
+                        auto asset = scene->GetAssetManager()->FromHandle(words[0], words[1]);
+                        instance->SetTexture(text, asset);
+                        break;
+                    }
+                    case 12:
+                        instance->MaterialOverride = AssetID::FromString(text ? text : "");
                         break;
                     case 10:
                     case 11: {

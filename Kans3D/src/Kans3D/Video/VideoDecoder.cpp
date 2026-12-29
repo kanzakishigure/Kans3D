@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "VideoDecoder.h"
+#include "WebPicture.h"
 #if defined(_WIN32) && KANS_HAS_FFMPEG
 #include <Windows.h>
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -489,6 +490,66 @@ namespace Kans
 #else
         return false;
 #endif
+    }
+
+    std::variant<TextureData, AssetError> DecodeWebPicture(const std::vector<std::byte>& bytes)
+    {
+#if KANS_HAS_FFMPEG
+        if (IsVideoDecodingAvailable())
+        {
+            const auto* decoder = avcodec_find_decoder_by_name("webp");
+            if (!decoder)
+                return AssetError {AssetErrorCode::InvalidData, "WebP decoder unavailable"};
+            CodecContext                                    codec(avcodec_alloc_context3(decoder));
+            auto                                            freePacket = [](AVPacket* p) { av_packet_free(&p); };
+            auto                                            freeFrame  = [](AVFrame* p) { av_frame_free(&p); };
+            std::unique_ptr<AVPacket, decltype(freePacket)> packet(av_packet_alloc(), freePacket);
+            std::unique_ptr<AVFrame, decltype(freeFrame)>   frame(av_frame_alloc(), freeFrame);
+            if (!codec || !frame || !packet || bytes.empty() || bytes.size() > INT32_MAX ||
+                av_new_packet(packet.get(), int(bytes.size())) < 0)
+                return AssetError {AssetErrorCode::InvalidData, "Invalid WebP buffer"};
+            std::memcpy(packet->data, bytes.data(), bytes.size());
+            codec->max_pixels = 128 * 1024 * 1024 - 12;
+            if (avcodec_open2(codec.get(), decoder, nullptr) < 0 ||
+                avcodec_send_packet(codec.get(), packet.get()) < 0 ||
+                avcodec_receive_frame(codec.get(), frame.get()) < 0)
+                return AssetError {AssetErrorCode::InvalidData, "Cannot decode WebP"};
+            TextureData data;
+            data.Width      = uint32_t(frame->width);
+            data.Height     = uint32_t(frame->height);
+            data.ColorSpace = TextureColorSpace::SRGB;
+            auto size       = TextureMipByteSize(data, 0);
+            if (!std::holds_alternative<uint64_t>(size))
+                return std::get<AssetError>(size);
+            auto& pixels = data.Mips.emplace_back().Pixels;
+            pixels.resize(std::get<uint64_t>(size));
+            auto sample  = [&](int plane, int x, int y) { return frame->data[plane][y * frame->linesize[plane] + x]; };
+            auto channel = [](int value) { return std::byte(std::clamp((value + 128) >> 8, 0, 255)); };
+            for (int y = 0; y < frame->height; ++y)
+                for (int x = 0; x < frame->width; ++x)
+                {
+                    auto p = pixels.data() + (size_t(y) * data.Width + x) * 4;
+                    if (frame->format == AV_PIX_FMT_BGRA)
+                    {
+                        for (int lane : {0, 1, 2, 3})
+                            p[lane] = std::byte(sample(0, 4 * x + (lane == 3 ? 3 : 2 - lane), y));
+                    }
+                    else if (frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVA420P)
+                    {
+                        int luma = 298 * (sample(0, x, y) - 16);
+                        int u = sample(1, x / 2, y / 2) - 128, v = sample(2, x / 2, y / 2) - 128;
+                        p[0] = channel(luma + 409 * v);
+                        p[1] = channel(luma - 100 * u - 208 * v);
+                        p[2] = channel(luma + 516 * u);
+                        p[3] = std::byte(frame->format == AV_PIX_FMT_YUVA420P ? sample(3, x, y) : 255);
+                    }
+                    else
+                        return AssetError {AssetErrorCode::InvalidData, "Unsupported WebP pixel format"};
+                }
+            return data;
+        }
+#endif
+        return AssetError {AssetErrorCode::InvalidData, "WebP needs FFmpeg"};
     }
 
     std::variant<VideoClipInfo, AssetError> ProbeVideo(const VideoBytes& bytes, bool* ignoredTransform)

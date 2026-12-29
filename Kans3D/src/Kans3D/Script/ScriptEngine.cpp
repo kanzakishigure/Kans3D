@@ -1,15 +1,16 @@
 #include "kspch.h"
 #include "ScriptEngine.h"
-#include "ScriptInput.h"
-#include "ScriptReferences.h"
-#include "../../../vendor/json/single_include/nlohmann/json.hpp"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
+#include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
+#include "../../../vendor/json/single_include/nlohmann/json.hpp"
 #include "ScriptAgent.h"
 #include "ScriptAnimation.h"
+#include "ScriptInput.h"
+#include "ScriptReferences.h"
 #include "ScriptTimeline.h"
 #include "ScriptUI.h"
 #if defined(_WIN32)
@@ -310,7 +311,9 @@ namespace Kans
             return Fail("Packaged games cannot reload scripts");
         if (s_Backend == ScriptBackend::NativeAot)
             return Fail("NativeAOT reload is unsupported");
-        return s_Api.ReloadAssembly() == 0 || Fail("reload failed; previous assembly retained");
+        if (s_Api.ReloadAssembly() != 0)
+            return Fail("reload failed; previous assembly retained");
+        return true;
     }
     static void VisitScriptReferences(ScriptComponent& scripts, const std::function<void(nlohmann::json&)>& update)
     {
@@ -600,11 +603,13 @@ namespace Kans
                               event && event->Number ? *event->Number : NAN,
                               event ? event->Text.c_str() : nullptr);
     }
+    void         RefreshScriptMaterials(RenderWorld&);
     void         ScriptEngine::OnUpdate(TimeStep ts)
     {
         KANS_PROFILE_SCOPE("Script update");
         if (s_Initialized && s_Scene)
         {
+            RefreshScriptMaterials(s_Scene->GetRenderWorld());
             ScriptUI::BeginFrame();
             ScriptAnimation::BeginFrame();
             ScriptTimeline::BeginFrame();

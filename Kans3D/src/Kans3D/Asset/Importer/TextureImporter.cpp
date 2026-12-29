@@ -108,6 +108,7 @@ namespace Kans
             else if (!IsBlockCompressed(texture.Format) && configuration.Compression != TextureCompression::Auto)
                 return AssetError {AssetErrorCode::InvalidArgument, "Forced compression requires an 8-bit 2D texture"};
         }
+        texture.Readable = configuration.Readable;
         return EncodeTextureProduct(texture);
     }
 } // namespace Kans

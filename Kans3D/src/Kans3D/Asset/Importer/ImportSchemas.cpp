@@ -298,6 +298,7 @@ namespace Kans
                              {"premultiplied", "Premultiplied", "Color already multiplied by alpha."}}));
         s.push_back(Setting(
             "generate_mips", T::Bool, "true", "Generate mips", "Texture", "Build a complete filtered mip chain."));
+        s.push_back(Setting("readable", T::Bool, "false", "Readable", "Texture", "Allow scripts to copy pixels."));
         s.push_back(Setting("compression",
                             T::Enum,
                             "auto",

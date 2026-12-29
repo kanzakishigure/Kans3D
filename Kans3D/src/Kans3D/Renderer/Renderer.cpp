@@ -933,6 +933,8 @@ namespace Kans
             view.Assets->BeginTextureStreaming(view.Quality == ScalabilityTier::Low);
             world.PrepareVideoTextures(*view.Assets);
         }
+        if (!view.ExtractWorld)
+            world.CollectRibbons(view, hidden);
         size_t worldDrawCount = 0;
         if (view.ExtractWorld)
         {

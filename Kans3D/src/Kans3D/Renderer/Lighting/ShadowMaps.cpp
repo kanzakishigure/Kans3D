@@ -1220,7 +1220,9 @@ namespace Kans
                 frame.World.CollectDraws(0, view.ShadowOnly.empty() ? view.HiddenHierarchy : shadowHidden());
         auto& proxies   = frame.BatchedShadowDraws ? *frame.BatchedShadowDraws : unbatched;
         for (const auto& draw : view.Draws)
-            if (draw.Sprite && draw.CastShadows && draw.Ready)
+            if ((draw.Sprite || draw.RibbonOrder) && draw.CastShadows && draw.Ready &&
+                !(draw.RibbonOrder && frame.BatchedShadowDraws &&
+                  std::any_of(proxies.begin(), proxies.end(), [&](const auto& p) { return p.Mesh == draw.Mesh; })))
             {
                 RenderWorld::DrawProxy proxy {draw.Mesh,
                                               draw.Material,
@@ -1232,7 +1234,8 @@ namespace Kans
                                               draw.InstanceRoot};
                 proxy.Sprite = draw.Sprite;
                 proxy.Parameters = draw.Parameters;
-                if (draw.Sprite->Facing.ShadowFacesLight || draw.Sprite->Facing.Billboard != SpriteBillboard::Off)
+                if (draw.Sprite &&
+                    (draw.Sprite->Facing.ShadowFacesLight || draw.Sprite->Facing.Billboard != SpriteBillboard::Off))
                 {
                     const auto      pivot    = glm::vec3(draw.Sprite->EntityTransform[3]);
                     const auto      extent   = glm::abs(proxy.WorldBounds.Max - pivot);

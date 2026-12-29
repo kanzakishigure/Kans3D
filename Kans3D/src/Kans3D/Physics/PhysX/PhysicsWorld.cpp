@@ -3,6 +3,7 @@
 #include <PxPhysicsAPI.h>
 #include <cstring>
 #include <deque>
+#include <future>
 #include <map>
 #include <mutex>
 #include <set>
@@ -12,6 +13,7 @@
 #include <characterkinematic/PxControllerManager.h>
 #include <cooking/PxCooking.h>
 #include <extensions/PxDefaultCpuDispatcher.h>
+#include <extensions/PxDefaultStreams.h>
 #include <extensions/PxRigidBodyExt.h>
 #include <glm/gtx/quaternion.hpp>
 #include "Kans3D/Asset/Manager/AssetManager.h"
@@ -233,6 +235,69 @@ namespace Kans
         std::map<UUID, UUID>              ColliderOwners;
         std::map<UUID, std::set<UUID>>    GroupColliders;
         std::map<UUID, MeshSourceStamp>   MeshSources;
+        // Each collider has at most one worker. Its result belongs to this world,
+        // never to the SDK-wide file-mesh cache.
+        struct RuntimeCook
+        {
+            Ref<const MeshAsset>              Source;
+            uint32_t                          Section = 0;
+            bool                              Convex = false, Reflected = false;
+            std::future<std::vector<uint8_t>> Worker;
+            std::shared_ptr<PxTriangleMesh>   Triangles;
+            std::shared_ptr<PxConvexMesh>     Hull;
+        };
+        std::map<UUID, RuntimeCook> RuntimeCooks;
+
+        static std::vector<uint8_t> CookRuntime(Ref<const MeshAsset> source,
+                                                uint32_t             first,
+                                                uint32_t             count,
+                                                bool                 convex,
+                                                bool                 reflected,
+                                                PxCookingParams      params)
+        {
+            auto&                                  data = source->GetGeometry();
+            std::vector<glm::vec3>                 points;
+            std::vector<uint32_t>                  indices;
+            std::unordered_map<uint32_t, uint32_t> remap;
+            for (uint32_t i = first; i < first + count; ++i)
+            {
+                auto index          = data.Indices[i];
+                auto [it, inserted] = remap.emplace(index, uint32_t(points.size()));
+                if (inserted)
+                {
+                    auto p = data.Vertices.at(index).Position;
+                    points.emplace_back(glm::vec3(p[0], p[1], p[2]) * (reflected ? -1.f : 1.f));
+                }
+                indices.push_back(it->second);
+            }
+            PxDefaultMemoryOutputStream bytes;
+            if (convex)
+            {
+                PxConvexMeshDesc desc;
+                desc.points.count  = PxU32(points.size());
+                desc.points.stride = sizeof(glm::vec3);
+                desc.points.data   = points.data();
+                desc.flags         = PxConvexFlag::eCOMPUTE_CONVEX;
+                if (!PxCookConvexMesh(params, desc, bytes))
+                    return {};
+            }
+            else
+            {
+                if (reflected)
+                    for (size_t i = 0; i < indices.size(); i += 3)
+                        std::swap(indices[i + 1], indices[i + 2]);
+                PxTriangleMeshDesc desc;
+                desc.points.count     = PxU32(points.size());
+                desc.points.stride    = sizeof(glm::vec3);
+                desc.points.data      = points.data();
+                desc.triangles.count  = count / 3;
+                desc.triangles.data   = indices.data();
+                desc.triangles.stride = 3 * sizeof(uint32_t);
+                if (!PxCookTriangleMesh(params, desc, bytes))
+                    return {};
+            }
+            return {bytes.getData(), bytes.getData() + bytes.getSize()};
+        }
         std::map<AssetID, std::set<UUID>> MeshUsers;
         std::map<UUID, glm::mat4>         ColliderLocalMatrices;
         ForceFieldSet                     Fields;
@@ -673,6 +738,7 @@ namespace Kans
         {
             std::lock_guard lock(SdkMutex());
             Clear();
+            RuntimeCooks.clear();
             for (auto& [id, m] : Materials)
                 m.Material->release();
             ControllerManager->release();
@@ -818,6 +884,44 @@ namespace Kans
                             if (uint64_t(first) + count > data->Indices.size() || count % 3)
                             {
                                 valid = false;
+                                return;
+                            }
+                            if (meshID.IsRuntime())
+                            {
+                                auto& cook = RuntimeCooks[entity.GetUUID()];
+                                if (!cook.Worker.valid() && (cook.Source != mesh || cook.Section != sectionIndex ||
+                                                             cook.Convex != convex || cook.Reflected != w.Reflected))
+                                {
+                                    cook.Source    = mesh;
+                                    cook.Section   = sectionIndex;
+                                    cook.Convex    = convex;
+                                    cook.Reflected = w.Reflected;
+                                    cook.Worker    = std::async(std::launch::async,
+                                                                CookRuntime,
+                                                                mesh,
+                                                                first,
+                                                                count,
+                                                                convex,
+                                                                w.Reflected,
+                                                                PxCookingParams(sdk.Physics->getTolerancesScale()));
+                                    ++sdk.Cooks;
+                                }
+                                if constexpr (convex)
+                                {
+                                    if (cook.Hull)
+                                        geometry.storeAny(
+                                            PxConvexMeshGeometry(cook.Hull.get(), PxMeshScale(Px(w.Scale))));
+                                    else
+                                        valid = false;
+                                }
+                                else
+                                {
+                                    if (cook.Triangles)
+                                        geometry.storeAny(
+                                            PxTriangleMeshGeometry(cook.Triangles.get(), PxMeshScale(Px(w.Scale))));
+                                    else
+                                        valid = false;
+                                }
                                 return;
                             }
                             // Compact the selected section so convex cooking excludes other sections' vertices.
@@ -1426,6 +1530,55 @@ namespace Kans
                 if (previous == i.ColliderLocalMatrices.end() || !Impl::SameMatrix(local, previous->second))
                     i.DirtyBodies.insert(owner->second);
             }
+        }
+        for (auto it = i.RuntimeCooks.begin(); it != i.RuntimeCooks.end();)
+        {
+            auto&      cook  = it->second;
+            const UUID id    = it->first;
+            auto       owner = i.ColliderOwners.find(id);
+            if (cook.Worker.valid() && cook.Worker.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            {
+                ++it;
+                continue;
+            }
+            auto source = i.MeshSources.find(id);
+            if (owner == i.ColliderOwners.end() || source == i.MeshSources.end() || !source->second.Asset.IsRuntime())
+            {
+                it = i.RuntimeCooks.erase(it);
+                continue;
+            }
+            if (cook.Worker.valid())
+            {
+                try
+                {
+                    auto bytes = cook.Worker.get();
+                    if (cook.Source == source->second.Resident && cook.Section == source->second.Section)
+                    {
+                        cook.Hull.reset();
+                        cook.Triangles.reset();
+                        if (!bytes.empty())
+                        {
+                            PxDefaultMemoryInputData input(bytes.data(), PxU32(bytes.size()));
+                            auto                     release = [](auto* p) {
+                                if (p)
+                                    p->release();
+                            };
+                            if (cook.Convex)
+                                cook.Hull.reset(Sdk().Physics->createConvexMesh(input), release);
+                            else
+                                cook.Triangles.reset(Sdk().Physics->createTriangleMesh(input), release);
+                        }
+                        if (!cook.Hull && !cook.Triangles)
+                            i.Error(id, "Cannot cook runtime mesh. Check for degenerate triangles.");
+                    }
+                }
+                catch (const std::exception& error)
+                {
+                    i.Error(id, error.what());
+                }
+                i.DirtyBodies.insert(owner->second);
+            }
+            ++it;
         }
         std::vector<UUID> bodies(i.DirtyBodies.begin(), i.DirtyBodies.end());
         i.DirtyBodies.clear();

@@ -88,6 +88,9 @@ namespace Kans
             RenderHardware::Handle<RenderHardware::BindGroupLayout>      Engine, Material;
             RenderHardware::Handle<RenderHardware::BindGroup>            Group;
             std::vector<RenderHardware::Handle<RenderHardware::Texture>> Images;
+            AssetID                                                      RuntimeMaterial;
+            uint64_t                                                     Revision = 0;
+            Ref<const InstanceMaterialParameters>                        Overrides;
         };
         struct Batch
         {

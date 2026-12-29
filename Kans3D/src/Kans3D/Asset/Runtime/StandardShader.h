@@ -31,6 +31,7 @@ namespace Kans
 
     // Reserved engine identity, never a project dependency or file.
     [[nodiscard]] AssetID                      StandardShaderID();
+    [[nodiscard]] AssetID                      RibbonBlendMaterialID();
     [[nodiscard]] AssetID                      SpriteLitMaterialID();
     [[nodiscard]] AssetID                      SpriteUnlitMaterialID();
     [[nodiscard]] Ref<const MaterialDataAsset> GetSpriteMaterialAsset(AssetID id);

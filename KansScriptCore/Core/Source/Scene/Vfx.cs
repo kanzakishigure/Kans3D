@@ -48,6 +48,15 @@ namespace Kans
         // GPU particle counts arrive asynchronously, normally one or two retired frames later.
         public uint ParticleCount=>(uint)Call(Entity.ID,7).Integer;
         public void Emit(string emitterName,uint count)=>Call(Entity.ID,8,new(){Integer=count},emitterName);
+        /// <summary>Override particle materials on this particle system. Pass default to restore.</summary>
+        public void SetMaterial(MaterialAsset material) => Call(Entity.ID, 12, default, material.Handle.ToString());
+        /// <summary>Override a material sampler on this effect. Pass default to restore it.</summary>
+        public unsafe void SetTexture(string name, TextureAsset picture)
+        {
+            PropertyValue value = default;
+            *(AssetHandle*)&value = picture.Handle;
+            Call(Entity.ID, 13, value, name);
+        }
         public void SetFloat(string name,float value)=>Call(Entity.ID,10,new(){X=value},name,0);
         public float GetFloat(string name)=>Call(Entity.ID,11,default,name,0).X;
         public void SetInt(string name,int value)=>Call(Entity.ID,10,new(){Integer=value},name,4);

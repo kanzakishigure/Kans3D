@@ -12,7 +12,7 @@ namespace Kans::Vfx
     {
         constexpr const char* Placements[] = {"Default", "BeforeSolve", "AfterSolve"};
         constexpr const char* Types[] =
-            {"float", "vec2", "vec3", "vec4", "int", "bool", "color", "quat", "position", "ivec3"};
+            {"float", "vec2", "vec3", "vec4", "int", "bool", "color", "quat", "position", "ivec3", "texture"};
         constexpr const char* Stages[] = {"SystemSpawn",
                                           "SystemUpdate",
                                           "EmitterSpawn",
@@ -84,6 +84,7 @@ namespace Kans::Vfx
                 Parameter p;
                 p.Name = x["Name"].as<std::string>();
                 p.Kind = Parse<Type>(x["Type"], Types);
+                Check(p.Kind != Type::Texture || prefix == "User.", "Textures must be user parameters");
                 Check(p.Name.rfind(prefix, 0) == 0 && p.Name.size() > prefix.size(),
                       "VFX parameter namespace: " + p.Name);
                 Check(names.insert(p.Name).second, "Duplicate VFX parameter: " + p.Name);
@@ -686,7 +687,9 @@ namespace Kans::Vfx
     {
         YAML::Node n;
         n["Type"] = TypeName(x.Kind);
-        if (x.Kind == Type::Int)
+        if (x.Kind == Type::Texture)
+            n["Value"] = x.Texture.Persistent().ToString();
+        else if (x.Kind == Type::Int)
             n["Value"] = x.Integer;
         else if (x.Kind == Type::Bool)
             n["Value"] = bool(x.Integer);
@@ -700,7 +703,9 @@ namespace Kans::Vfx
     {
         Value x;
         x.Kind = Parse<Type>(n["Type"], Types);
-        if (x.Kind == Type::Int)
+        if (x.Kind == Type::Texture)
+            x.Texture = ReadID(n["Value"]);
+        else if (x.Kind == Type::Int)
             x.Integer = n["Value"].as<int32_t>();
         else if (x.Kind == Type::Bool)
             x.Integer = n["Value"].as<bool>();

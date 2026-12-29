@@ -29,6 +29,8 @@ namespace Kans::ComponentEditors
 
     void DrawTransform(Entity entity, ComponentUI& ui);
     void DrawCamera(Entity entity, ComponentUI& ui);
+    void                  DrawLine(Entity entity, ComponentUI& ui);
+    void                  DrawTrail(Entity entity, ComponentUI& ui);
     void                  DrawSpriteAnimator(Entity entity, ComponentUI& ui);
     void DrawSprite(Entity entity, ComponentUI& ui);
     void DrawUIScreen(Entity entity, ComponentUI& ui);

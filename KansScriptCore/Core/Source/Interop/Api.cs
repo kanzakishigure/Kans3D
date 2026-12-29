@@ -133,6 +133,7 @@ namespace Kans.Interop
     public interface IScriptRegistry
     {
         ScriptField[] Fields(string name);
+        void TraceAssets(string name, object target, System.Action<global::Kans.AssetHandle> visit) { }
         string[] Names { get; }
         string[] ServiceNames => [];
         object? Create(string name);

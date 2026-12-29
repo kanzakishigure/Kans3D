@@ -354,6 +354,8 @@ namespace Kans
     {
         internal override int ExpectedType => 1;
         public string Texture { get => ReadText("Texture"); set => WriteText("Texture", value); }
+        public SpriteAsset Sprite { get => new(AssetHandle.Parse(Texture)); set => Texture = value.Handle.ToString(); }
+        public TextureAsset Image { get => new(AssetHandle.Parse(Texture)); set => Texture = value.Handle.ToString(); }
         public void Play(string name = "") => WriteText("PlaySprite", name);
         public event Action<string> SpriteEvent { add => Subscribe(UIEventType.SpriteEvent, value); remove => Unsubscribe(UIEventType.SpriteEvent, value); }
         public event Action<string> SpriteFinished { add => Subscribe(UIEventType.SpriteFinished, value); remove => Unsubscribe(UIEventType.SpriteFinished, value); }

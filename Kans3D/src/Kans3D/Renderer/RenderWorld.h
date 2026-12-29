@@ -131,6 +131,16 @@ namespace Kans
         std::vector<CameraPass>                Cameras() const;
         uint32_t                               LayersOf(UUID id) const;
         std::shared_ptr<struct ScriptPictures> Pictures;
+        void                                   ReleaseScenePictures();
+        void                                   RetirePicture(AssetID id);
+        void                                   CollectScriptAssets(uint64_t* words, int count);
+        void CollectRibbons(RenderView& output, const std::unordered_set<UUID>& hidden) const;
+        struct ScriptAssetInfo
+        {
+            std::string Kind, Name, Creator;
+            size_t      Bytes;
+        };
+        std::vector<ScriptAssetInfo>           ScriptAssets() const;
         std::unordered_set<UUID>               ResolveVisibility(RenderView& view) const;
         mutable uint32_t                       ReportedLayers = 0;
         bool                          MatchesSubtree(UUID entity, UUID instanceRoot, UUID subtree) const;

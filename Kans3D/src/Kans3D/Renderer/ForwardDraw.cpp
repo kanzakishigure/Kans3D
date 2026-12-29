@@ -1356,6 +1356,10 @@ namespace Kans
             if (!objectUniform.Buffer)
             {
                 object.NormalMatrix = gpu ? glm::mat4(1) : draw.NormalMatrix();
+                // Sprite quads use negative mode values and replace vertex colour.
+                // Ribbons keep their own UVs, normals and gradient.
+                if (draw.RibbonOrder && !draw.RibbonLit)
+                    object.NormalMatrix[3][3] = .5f;
                 objectUniform       = {objects, objectUpload.Offset + range * objectStride};
                 objects->Write(objectUniform.Offset, &object, sizeof(object));
             }
@@ -1475,12 +1479,10 @@ namespace Kans
             // Velocity must use the exact alpha descriptor consumed by Main, including
             // the prepass snapshot and instance overrides; asynchronous loads may replace caches.
             const GpuMaterialBindings* instance = nullptr;
-            if (!pass.MaterialGroup && tag.empty() && !suppliedView && (VelocityActive || sampled))
+            if (!pass.MaterialGroup && tag.empty() && !suppliedView && (draw.RibbonOrder || VelocityActive || sampled))
             {
-                instance           = Assets()->GetInstanceMaterialBindings(*bindings, draw.Parameters);
-                bool complete      = true;
-                pass.MaterialGroup = Assets()->GetMaterialGroup(
-                    *shader, *instance, &complete, MaterialMipBias, nullptr, pass.ReuseMaterialPreparation);
+                bool complete = true;
+                instance      = PrepareSurfaceBindings(*Assets(), *shader, *bindings, pass, &complete);
                 Complete &= complete;
             }
             if (gpu)

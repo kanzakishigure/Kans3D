@@ -8,6 +8,9 @@
 #include <string>
 #include "Kans3D/Core/Debug/Profiler.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Scene/Scene.h"
+#include "Kans3D/Script/ScriptEngine.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 
@@ -170,6 +173,10 @@ namespace Kans
 
         DrawToolbar();
         DrawHints();
+        if (auto* scene = ScriptEngine::GetSceneContext(); scene && ImGui::CollapsingHeader("Script assets"))
+            for (const auto& item : scene->GetRenderWorld().ScriptAssets())
+                ImGui::Text(
+                    "%s   %s   %zu bytes   %s", item.Kind.c_str(), item.Name.c_str(), item.Bytes, item.Creator.c_str());
         if (m_History.Size() == 0)
         {
             ImGui::TextDisabled("No frames recorded yet.");

@@ -55,6 +55,7 @@ namespace Kans
         TextureCompression               Compression  = TextureCompression::Auto;
         uint32_t                         BC7Quality   = 0;
         SpriteSettings                   Sprites;
+        bool                             Readable = false;
     };
 
     [[nodiscard]] std::variant<TextureImportSettings, AssetError>

@@ -142,12 +142,14 @@ namespace Kans
                 else
                     return AssetError {AssetErrorCode::InvalidArgument, "Invalid Texture alpha_mode: " + value};
             }
-            else if (key == "generate_mips" || key == "flip_y" || key == "normal_flip_y")
+            else if (key == "readable" || key == "generate_mips" || key == "flip_y" || key == "normal_flip_y")
             {
                 if (value != "true" && value != "false")
                     return AssetError {AssetErrorCode::InvalidArgument, "Invalid Texture boolean: " + key};
                 const bool enabled = value == "true";
-                if (key == "generate_mips")
+                if (key == "readable")
+                    result.Readable = enabled;
+                else if (key == "generate_mips")
                     result.GenerateMips = enabled;
                 else if (key == "flip_y")
                     result.FlipY = enabled;

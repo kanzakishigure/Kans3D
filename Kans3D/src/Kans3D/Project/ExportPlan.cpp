@@ -189,6 +189,8 @@ namespace Kans
 
             void Include(AssetID id, const std::string& reason, AssetType type = AssetType::None)
             {
+                if (id.IsRuntime())
+                    return;
                 if (type != AssetType::None && id.IsValid())
                     Expected.emplace(std::make_pair(id, type), reason);
                 if (!id.IsValid() || !Reasons.emplace(id, reason).second)

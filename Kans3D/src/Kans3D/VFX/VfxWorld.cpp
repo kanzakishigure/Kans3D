@@ -327,11 +327,55 @@ namespace Kans::Vfx
             throw std::invalid_argument("Unknown VFX user parameter: " + name);
         if (at->Kind != value.Kind)
             throw std::invalid_argument("VFX user parameter type mismatch: " + name);
-        if (value.Kind != Type::Int && value.Kind != Type::Bool)
+        if (value.Kind != Type::Int && value.Kind != Type::Bool && value.Kind != Type::Texture)
             for (uint32_t i = 0; i < Components(value.Kind); ++i)
                 if (!std::isfinite(value.Data[i]))
                     throw std::invalid_argument("Non-finite VFX user parameter: " + name);
         m_Parameters[name] = value;
+    }
+    Bounds SystemInstance::ParticleBounds(const EmitterInstance& e) const
+    {
+        const auto& settings = e.Compiled->Settings;
+        // A previous burst's bounds cannot cull particles spawned since that readback.
+        Bounds bounds =
+            settings.FixedBounds.value_or(e.ReadbackSpawnRevision == e.SpawnRevision ? e.DynamicBounds : Bounds {});
+        if (settings.SimulationSpace == Vfx::Space::Local)
+            bounds = bounds.Transformed(OwnerTransform());
+        if (!settings.FixedBounds && !FixedBounds && bounds.IsValid())
+        {
+            float radius = e.SpriteRadius;
+            if (settings.SimulationSpace == Vfx::Space::Local)
+            {
+                auto owner = OwnerTransform();
+                radius *= std::max({glm::length(glm::vec3(owner[0])),
+                                    glm::length(glm::vec3(owner[1])),
+                                    glm::length(glm::vec3(owner[2]))});
+            }
+            bounds.Min -= glm::vec3(radius);
+            bounds.Max += glm::vec3(radius);
+        }
+        if (FixedBounds)
+            bounds = FixedBounds->Transformed(OwnerTransform());
+        return bounds;
+    }
+    void SystemInstance::SetTexture(const std::string& name, AssetID texture)
+    {
+        const bool  qualified    = name.rfind("User.", 0) == 0;
+        const auto  key          = qualified ? name : "User." + name;
+        const auto& declarations = m_Asset->GetData().Settings.UserParameters;
+        auto        entry =
+            std::find_if(declarations.begin(), declarations.end(), [&](const auto& p) { return p.Name == key; });
+        if (entry != declarations.end() || qualified)
+        {
+            if (entry != declarations.end() && entry->Kind != Type::Texture)
+                throw std::invalid_argument("VFX user parameter type mismatch: " + key);
+            Set(key, texture.IsValid() || entry == declarations.end() ? Value::Picture(texture) : *entry->Default);
+        }
+        // Bare sampler names are also supported for materials on existing effects.
+        else if (texture.IsValid())
+            m_Parameters[key] = Value::Picture(texture);
+        else
+            m_Parameters.erase(key);
     }
     Value SystemInstance::Get(const std::string& name, Type type) const
     {

@@ -70,15 +70,78 @@ namespace Kans.Generators
             private static string Arg(ISymbol s, string name, int i = 0, string fallback = "\"\"") =>
                 Attr(s,name).FirstOrDefault()?.ConstructorArguments[i].ToCSharpString() ?? fallback;
 
+            private readonly StringBuilder trace = new();
+
             public void Emit(INamedTypeSymbol[] types)
             {
                 registered = types;
                 source.Append("#nullable disable\n");
                 var table = new StringBuilder("public ScriptField[] Fields(string name) => name switch {\n");
                 foreach (var type in types)
+                {
+                    trace.Append("case ").Append(Quote(type.ToDisplayString())).Append(": {\n");
                     table.Append(Quote(type.ToDisplayString())).Append(" => ").Append(Members(type,0)).Append(",\n");
+                    trace.Append("break; }\n");
+                }
+                source.Append("public void TraceAssets(string name, object o, global::System.Action<global::Kans.AssetHandle> visit) { switch(name) {\n")
+                    .Append(trace).Append("} }\n");
                 output.AddSource("ScriptFields.g.cs", Microsoft.CodeAnalysis.Text.SourceText.From(metadata.ToString(), Encoding.UTF8));
                 source.Append(table).Append("_ => new ScriptField[0] };\n#nullable enable\n");
+            }
+
+            private (string Get, string Set) Access(INamedTypeSymbol owner, ISymbol member)
+            {
+                string id = "Access" + index++, ot = Full(owner);
+                string receiver = owner.IsValueType ? "ref Unsafe.Unbox<" + ot + ">(o)" : "(" + ot + ")o";
+                // UnsafeAccessor must match the declaring type's generic parameters, even
+                // though the registry and field codec use the closed script type.
+                string prefix = "";
+                int wrappers = 0;
+                var owners = new Stack<INamedTypeSymbol>();
+                for (var t = owner; t != null; t = t.ContainingType)
+                    if (t.Arity > 0) owners.Push(t);
+                foreach (var generic in owners)
+                {
+                    string wrapper = id + "Owner" + wrappers++;
+                    var definition = generic.OriginalDefinition;
+                    var parameters = definition.ToDisplayParts(GenericDeclaration)
+                        .SkipWhile(p => !SymbolEqualityComparer.Default.Equals(p.Symbol, definition)).Skip(1);
+                    source.Append($"internal static class {wrapper}{string.Concat(parameters)} {{\n");
+                    prefix += wrapper + "<" + string.Join(",", generic.TypeArguments.Select(Full)) + ">.";
+                }
+                string vt = Full(member is IFieldSymbol f ? f.OriginalDefinition.Type :
+                    ((IPropertySymbol)member).OriginalDefinition.Type);
+                string parameter = (owner.IsValueType ? "ref " : "") + Full(owner.OriginalDefinition) + " item";
+                string get = prefix + id + "(" + receiver + ")", set = get + "=v";
+                if (member is IFieldSymbol)
+                    source.Append($"[UnsafeAccessor(UnsafeAccessorKind.Field, Name={Quote(member.Name)})] internal static extern ref {vt} {id}({parameter});\n");
+                else
+                {
+                    source.Append($"[UnsafeAccessor(UnsafeAccessorKind.Method, Name=\"get_{member.Name}\")] internal static extern {vt} {id}({parameter});\n");
+                    source.Append($"[UnsafeAccessor(UnsafeAccessorKind.Method, Name=\"set_{member.Name}\")] internal static extern void Set{id}({parameter},{vt} value);\n");
+                    set = $"{prefix}Set{id}({receiver},v)";
+                }
+                source.Append('}', wrappers);
+                return (get, set);
+            }
+
+            // Lifetime follows storage, including private, readonly and auto-property fields.
+            // The visitor never calls a script property or changes its persistence policy.
+            private void TraceField(INamedTypeSymbol owner, IFieldSymbol field)
+            {
+                ITypeSymbol element = field.Type;
+                if (element is IArrayTypeSymbol array) element = array.ElementType;
+                else if (element is INamedTypeSymbol list && list.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.List<T>")
+                    element = list.TypeArguments[0];
+                if (element is not INamedTypeSymbol value || !value.IsValueType) return;
+                bool handle = value.ToDisplayString() == "Kans.AssetHandle";
+                if (!handle && !value.AllInterfaces.Any(i => i.ToDisplayString() == "Kans.IAssetReference")) return;
+                string read = Access(owner, field).Get;
+                string suffix = handle ? "" : ".Handle";
+                if (SymbolEqualityComparer.Default.Equals(element, field.Type))
+                    trace.Append($"visit({read}{suffix});\n");
+                else
+                    trace.Append($"{{ if ({read} is {{}} values) foreach (var item in values) visit(item{suffix}); }}\n");
             }
 
             private string Members(INamedTypeSymbol type, int depth)
@@ -90,6 +153,8 @@ namespace Kans.Generators
                 foreach (var owner in hierarchy)
                 foreach (var member in owner.GetMembers())
                 {
+                    if (depth == 0 && member is IFieldSymbol { IsStatic:false, IsConst:false } storage)
+                        TraceField(owner, storage);
                     bool exposed = depth == 0 && Attr(member,"ExposeToCinematics").Any();
                     if (member.IsStatic || member.IsImplicitlyDeclared || Attr(member,"NonSerialized").Any()) continue;
                     if (depth == 0 && member is IFieldSymbol or IPropertySymbol)
@@ -116,37 +181,7 @@ namespace Kans.Generators
                         continue;
                     }
                     if (depth == 0) Describe(type, member, value);
-                    string id = "Access" + index++, ot = Full(owner);
-                    string receiver = owner.IsValueType ? "ref Unsafe.Unbox<" + ot + ">(o)" : "(" + ot + ")o";
-                    // UnsafeAccessor must match the declaring type's generic parameters, even
-                    // though the registry and field codec use the closed script type.
-                    string prefix = "";
-                    int wrappers = 0;
-                    var owners = new Stack<INamedTypeSymbol>();
-                    for (var t = owner; t != null; t = t.ContainingType)
-                        if (t.Arity > 0) owners.Push(t);
-                    foreach (var generic in owners)
-                    {
-                        string wrapper = id + "Owner" + wrappers++;
-                        var definition = generic.OriginalDefinition;
-                        var parameters = definition.ToDisplayParts(GenericDeclaration)
-                            .SkipWhile(p => !SymbolEqualityComparer.Default.Equals(p.Symbol, definition)).Skip(1);
-                        source.Append($"internal static class {wrapper}{string.Concat(parameters)} {{\n");
-                        prefix += wrapper + "<" + string.Join(",", generic.TypeArguments.Select(Full)) + ">.";
-                    }
-                    string vt = Full(member is IFieldSymbol f ? f.OriginalDefinition.Type :
-                        ((IPropertySymbol)member).OriginalDefinition.Type);
-                    string parameter = (owner.IsValueType ? "ref " : "") + Full(owner.OriginalDefinition) + " item";
-                    string get = prefix + id + "(" + receiver + ")", set = get + "=v";
-                    if (member is IFieldSymbol)
-                        source.Append($"[UnsafeAccessor(UnsafeAccessorKind.Field, Name={Quote(member.Name)})] internal static extern ref {vt} {id}({parameter});\n");
-                    else
-                    {
-                        source.Append($"[UnsafeAccessor(UnsafeAccessorKind.Method, Name=\"get_{member.Name}\")] internal static extern {vt} {id}({parameter});\n");
-                        source.Append($"[UnsafeAccessor(UnsafeAccessorKind.Method, Name=\"set_{member.Name}\")] internal static extern void Set{id}({parameter},{vt} value);\n");
-                        set = $"{prefix}Set{id}({receiver},v)";
-                    }
-                    source.Append('}', wrappers);
+                    var (get, set) = Access(owner, member);
                     string aliases = string.Join(",",Attr(member,"FormerlySerializedAs").Select(a => a.ConstructorArguments[0].ToCSharpString()));
                     string hidden = Attr(member,"HideInInspector").Any() ? "true" : "false";
                     string cinematic = "";
@@ -202,7 +237,7 @@ namespace Kans.Generators
                 {
                     string read = "global::Kans.AssetHandle.Parse(n[\"$asset\"].GetValue<string>())";
                     return prefix + "v=>new JsonObject{[\"$asset\"]=v" + (type=="Kans.AssetHandle"?"":".Handle") +
-                        ".ToString()},n=>" + (type=="Kans.AssetHandle"?read:$"new {vt}({read})") + ")";
+                        ".PersistentId()},n=>" + (type=="Kans.AssetHandle"?read:$"new {vt}({read})") + ")";
                 }
                 for (var b = named; b != null; b = b.BaseType)
                     if (b.ToDisplayString().TrimEnd('?') is "Kans.Entity" or "Kans.Component") return $"ScriptField.Reference<{vt}>(\"ref:{type}\"{Classes(named)})";

@@ -36,7 +36,8 @@ namespace Kans::Vfx
         Color,
         Quat,
         Position,
-        IVec3
+        IVec3,
+        Texture
     };
     enum class Stage
     {
@@ -106,11 +107,16 @@ namespace Kans::Vfx
         Type         Kind = Type::Float;
         glm::vec4    Data {0};
         int32_t      Integer = 0;
+        AssetID      Texture {};
+        static Value Picture(AssetID id) { return {Type::Texture, {}, 0, id}; }
         static Value Float(float x) { return {Type::Float, glm::vec4(x), 0}; }
         static Value Int(int32_t x) { return {Type::Int, {}, x}; }
         static Value Bool(bool x) { return {Type::Bool, {}, int32_t(x)}; }
         static Value Vector(glm::vec4 x, Type type = Type::Vec4) { return {type, x, 0}; }
-        bool operator==(const Value& b) const { return Kind == b.Kind && Data == b.Data && Integer == b.Integer; }
+        bool         operator==(const Value& b) const
+        {
+            return Kind == b.Kind && Data == b.Data && Integer == b.Integer && Texture == b.Texture;
+        }
         bool operator!=(const Value& b) const { return !(*this == b); }
     };
     using ParameterMap = std::map<std::string, Value>;

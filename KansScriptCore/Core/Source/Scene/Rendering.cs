@@ -243,7 +243,7 @@ public sealed class MeshRenderer : Component
     public bool ReceiveShadows { get => RenderAccess.Read<bool>(this, 3); set => RenderAccess.Write(this, 3, value); }
     public bool RenderCustomDepth { get => RenderAccess.Read<bool>(this, 4); set => RenderAccess.Write(this, 4, value); }
     public byte CustomStencil { get => RenderAccess.Read<byte>(this, 5); set => RenderAccess.Write(this, 5, value); }
-    /// <summary>Imported mesh only. Editable meshes own their geometry.</summary>
+    /// <summary>Imported or runtime mesh. Editable meshes own their geometry.</summary>
     public MeshAsset Mesh { get => RenderAccess.Read<MeshAsset>(this, 6); set => RenderAccess.Write(this, 6, value); }
     public float CullScreenSize { get => RenderAccess.Read<float>(this, 7); set => RenderAccess.Write(this, 7, value); }
     public int MaterialCount => RenderAccess.Read<int>(this, 90);
@@ -259,6 +259,7 @@ public sealed class MeshRenderer : Component
 /// <summary>The texture reference belongs to this instance. UV coordinates are normalized.</summary>
 public sealed partial class SpriteRenderer
 {
+    public MaterialAsset Material { get => RenderAccess.Read<MaterialAsset>(this, 4); set => RenderAccess.Write(this, 4, value); }
     public SpriteAsset Sprite { get => RenderAccess.Read<SpriteAsset>(this, 3); set => RenderAccess.Write(this, 3, value); }
     public TextureAsset Texture { get => RenderAccess.Read<TextureAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
     public float TilingFactor { get => RenderAccess.Read<float>(this, 2); set => RenderAccess.Write(this, 2, value); }

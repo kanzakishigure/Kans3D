@@ -55,6 +55,16 @@ namespace Kans
                                                      "Text.BoxHeight",
                                                      "Text.LineSpacing",
                                                      "Text.LetterSpacing",
+                                                     "Line.Color",
+                                                     "Line.EndColor",
+                                                     "Line.Width",
+                                                     "Line.EndWidth",
+                                                     "Line.Emitting",
+                                                     "Trail.Color",
+                                                     "Trail.EndColor",
+                                                     "Trail.Width",
+                                                     "Trail.EndWidth",
+                                                     "Trail.Emitting",
                                                      "Sprite.Sprite",
                                                      "Sprite.Color",
                                                      "Sprite.TilingFactor",
@@ -232,6 +242,10 @@ namespace Kans
             return e.HasComponent<DirLightComponent>();
         if (name == "TextComponent")
             return e.HasComponent<TextComponent>();
+        if (name == "LineComponent")
+            return e.HasComponent<LineComponent>();
+        if (name == "TrailComponent")
+            return e.HasComponent<TrailComponent>();
         if (name == "SpriteRendererComponent")
             return e.HasComponent<SpriteRendererComponent>();
         if (name == "MeshComponent")
@@ -688,6 +702,26 @@ namespace Kans
             return component(TextComponent {}, &TextComponent::LineSpacing);
         if (field == "Text.LetterSpacing")
             return component(TextComponent {}, &TextComponent::LetterSpacing);
+        if (field == "Line.Color")
+            return component(LineComponent {}, &LineComponent::Color);
+        if (field == "Line.EndColor")
+            return component(LineComponent {}, &LineComponent::EndColor);
+        if (field == "Line.Width")
+            return component(LineComponent {}, &LineComponent::Width);
+        if (field == "Line.EndWidth")
+            return component(LineComponent {}, &LineComponent::EndWidth);
+        if (field == "Line.Emitting")
+            return component(LineComponent {}, &LineComponent::Emitting);
+        if (field == "Trail.Color")
+            return component(TrailComponent {}, &TrailComponent::Color);
+        if (field == "Trail.EndColor")
+            return component(TrailComponent {}, &TrailComponent::EndColor);
+        if (field == "Trail.Width")
+            return component(TrailComponent {}, &TrailComponent::Width);
+        if (field == "Trail.EndWidth")
+            return component(TrailComponent {}, &TrailComponent::EndWidth);
+        if (field == "Trail.Emitting")
+            return component(TrailComponent {}, &TrailComponent::Emitting);
         if (field == "Sprite.Color")
             return component(SpriteRendererComponent {}, &SpriteRendererComponent::Color);
         if (field == "Volume.Weight")

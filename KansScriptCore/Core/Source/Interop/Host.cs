@@ -593,7 +593,11 @@ namespace Kans.Interop
                 ++agentGeneration;
                 s_Registry = registry;
                 s_Path = images == null ? path : null;
-                if (s_Playing) ResumeInstances(saved);
+                if (s_Playing)
+                {
+                    Scene.Call(SceneOp.Render, 0, 60028);
+                    ResumeInstances(saved);
+                }
             }
             catch
             {
@@ -812,6 +816,7 @@ namespace Kans.Interop
             {
                 if (!s_Playing) return;
                 if (dirty || rankDirty) Sync(handles, count);
+                RuntimeAsset.CollectForgotten();
                 InputAction.Advance(false);
                 UI.Drain();
                 Input.DispatchConnections();

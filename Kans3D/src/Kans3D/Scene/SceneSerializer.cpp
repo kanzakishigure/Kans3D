@@ -81,6 +81,8 @@ namespace Kans
                                                                 "AreaLightComponent",
                                                                 "FogVolumeComponent",
                                                                 "ScriptComponent",
+                                                                "LineComponent",
+                                                                "TrailComponent",
                                                                 "SpriteAnimatorComponent",
                                                                 "SpriteRendererComponent",
                                                                 "PluginComponents"};
@@ -575,7 +577,7 @@ namespace Kans
             Require(value.IsValid(), "Invalid Scene Product identity");
             return value;
         }
-        std::string IdentityText(AssetID id) { return id.IsValid() ? id.ToString() : std::string(); }
+        std::string IdentityText(AssetID id) { return id.Persistent().IsValid() ? id.ToString() : std::string(); }
         YAML::Node  EncodeModel(const ProductModelComponent& component)
         {
             auto valid = ValidateProductModelComponent(component);
@@ -2914,6 +2916,50 @@ namespace Kans
             {
                 node["ScriptComponent"] = EncodeScripts(entity.GetComponent<ScriptComponent>());
             }
+            auto writeRibbon = [&](YAML::Node target, const RibbonStyle& style) {
+                target["Material"] = IdentityText(style.Material);
+                target["Color"]    = Vector(style.Color, 4);
+                target["EndColor"] = Vector(style.EndColor, 4);
+                for (auto key : style.WidthKeys)
+                    target["WidthKeys"].push_back(Vector(key, 2));
+                for (auto key : style.Stops)
+                {
+                    YAML::Node stop;
+                    stop["At"]    = key.At;
+                    stop["Color"] = Vector(key.Color, 4);
+                    target["ColorStops"].push_back(stop);
+                }
+                target["Width"]        = style.Width;
+                target["EndWidth"]     = style.EndWidth;
+                target["SortingOrder"] = style.SortingOrder;
+                target["TextureMode"]  = style.TextureMode;
+                target["Emitting"]     = style.Emitting;
+                target["WorldSpace"]   = style.WorldSpace;
+                target["Flat"]         = style.Flat;
+                target["RoundCorners"] = style.RoundCorners;
+                target["RoundEnds"]    = style.RoundEnds;
+                target["Lit"]          = style.Lit;
+                target["CastShadows"]  = style.CastShadows;
+            };
+            if (entity.HasComponent<LineComponent>())
+            {
+                auto& line = entity.GetComponent<LineComponent>();
+                value.reset(node["LineComponent"]);
+                writeRibbon(value, line);
+                value["Closed"] = line.Closed;
+                value["Points"] = YAML::Node(YAML::NodeType::Sequence);
+                for (auto p : line.Points)
+                    value["Points"].push_back(Vector(p, 3));
+            }
+            if (entity.HasComponent<TrailComponent>())
+            {
+                auto& trail = entity.GetComponent<TrailComponent>();
+                value.reset(node["TrailComponent"]);
+                writeRibbon(value, trail);
+                value["Lifetime"]        = trail.Lifetime;
+                value["MinimumDistance"] = trail.MinimumDistance;
+                value["BreakDistance"]   = trail.BreakDistance;
+            }
             if (entity.HasComponent<SpriteAnimatorComponent>())
             {
                 const auto& a = entity.GetComponent<SpriteAnimatorComponent>();
@@ -4159,6 +4205,109 @@ namespace Kans
                 if (node["ScriptComponent"])
                 {
                     entity.AddComponent<ScriptComponent>(DecodeScripts(node["ScriptComponent"]));
+                }
+                auto readRibbon = [&](const YAML::Node& src, RibbonStyle& style) {
+                    float previous = 0;
+                    if (src["WidthKeys"])
+                    {
+                        Require(src["WidthKeys"].IsSequence(), "Width keys must be a list");
+                        for (const YAML::Node key : src["WidthKeys"])
+                        {
+                            auto v = UIVec2(key, glm::vec2(-1));
+                            Require(v.x > previous && v.x < 1 && v.y >= 0, "Order width keys between 0 and 1");
+                            style.WidthKeys.push_back(v);
+                            previous = v.x;
+                        }
+                    }
+                    previous = 0;
+                    if (src["ColorStops"])
+                    {
+                        Require(src["ColorStops"].IsSequence(), "Colour stops must be a list");
+                        for (const YAML::Node stop : src["ColorStops"])
+                        {
+                            float at = Number(stop["At"]);
+                            Require(at > previous && at < 1, "Order colour stops between 0 and 1");
+                            style.Stops.push_back({at, Vec4(stop["Color"])});
+                            previous = at;
+                        }
+                    }
+                    style.Material     = Identity(src["Material"]);
+                    style.Color        = Vec4(src["Color"]);
+                    style.EndColor     = Vec4(src["EndColor"]);
+                    style.Width        = Number(src["Width"]);
+                    style.EndWidth     = Number(src["EndWidth"]);
+                    style.SortingOrder = src["SortingOrder"].as<int>();
+                    style.TextureMode  = src["TextureMode"].as<int>();
+                    style.Emitting     = src["Emitting"].as<bool>();
+                    style.WorldSpace   = src["WorldSpace"].as<bool>();
+                    style.Flat         = src["Flat"].as<bool>();
+                    style.RoundCorners = src["RoundCorners"].as<bool>();
+                    style.RoundEnds    = src["RoundEnds"].as<bool>();
+                    style.Lit          = src["Lit"].as<bool>();
+                    style.CastShadows  = src["CastShadows"].as<bool>();
+                    Require(style.Width >= 0 && style.EndWidth >= 0 && style.TextureMode >= 0 && style.TextureMode <= 2,
+                            "Check ribbon widths and texture mode");
+                };
+                if (node["LineComponent"])
+                {
+                    value.reset(node["LineComponent"]);
+                    Keys(value,
+                         {"Material",
+                          "Color",
+                          "EndColor",
+                          "Width",
+                          "EndWidth",
+                          "WidthKeys",
+                          "ColorStops",
+                          "SortingOrder",
+                          "TextureMode",
+                          "Emitting",
+                          "WorldSpace",
+                          "Flat",
+                          "RoundCorners",
+                          "RoundEnds",
+                          "Lit",
+                          "CastShadows",
+                          "Closed",
+                          "Points"});
+                    auto& line = entity.AddComponent<LineComponent>();
+                    readRibbon(value, line);
+                    line.Closed = value["Closed"].as<bool>();
+                    Require(value["Points"].IsSequence(), "Line points must be a list");
+                    line.Points.clear();
+                    for (const YAML::Node p : value["Points"])
+                        line.Points.push_back(Vec3(p));
+                }
+                if (node["TrailComponent"])
+                {
+                    value.reset(node["TrailComponent"]);
+                    Keys(value,
+                         {"Material",
+                          "Color",
+                          "EndColor",
+                          "Width",
+                          "EndWidth",
+                          "WidthKeys",
+                          "ColorStops",
+                          "SortingOrder",
+                          "TextureMode",
+                          "Emitting",
+                          "WorldSpace",
+                          "Flat",
+                          "RoundCorners",
+                          "RoundEnds",
+                          "Lit",
+                          "CastShadows",
+                          "Lifetime",
+                          "MinimumDistance",
+                          "BreakDistance"});
+                    auto& trail = entity.AddComponent<TrailComponent>();
+                    readRibbon(value, trail);
+                    trail.Lifetime        = Number(value["Lifetime"]);
+                    trail.MinimumDistance = Number(value["MinimumDistance"]);
+                    trail.BreakDistance   = Number(value["BreakDistance"]);
+                    Require(trail.Lifetime >= 0 && trail.MinimumDistance >= 0 && trail.BreakDistance >= 0,
+                            "Use nonnegative trail distances and lifetime");
                 }
                 if (node["SpriteAnimatorComponent"])
                 {

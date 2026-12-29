@@ -240,11 +240,18 @@ namespace Kans
                         std::max(binding.Lifetime.Start + 1 / Data.FrameRate, Frame / Data.FrameRate);
                 continue;
             }
+            auto WarnTemporary = [&] {
+                const std::string note = " Temporary pictures and animations cannot be recorded.";
+                if (Warning.find(note) == std::string::npos)
+                    Warning += note;
+            };
             if (s.SpriteTrack != SIZE_MAX && e.HasComponent<SpriteAnimatorComponent>() && endFrame > Frame)
             {
                 auto& a     = e.GetComponent<SpriteAnimatorComponent>();
                 auto& clips = Data.Animations[s.SpriteTrack].Clips;
-                if (a.Player && a.Player->Clip && a.Player->Playing && a.Asset.IsValid())
+                if (a.Asset.IsRuntime())
+                    WarnTemporary();
+                else if (a.Player && a.Player->Clip && a.Player->Playing && a.Asset.IsValid())
                 {
                     const auto& movement = *a.Player->Clip;
                     double      start    = Frame / Data.FrameRate;
@@ -321,7 +328,9 @@ namespace Kans
                         auto output =
                             blend(time) >= .99999f ? e.GetComponent<CameraComponent>().Output : s.PreviousOutput;
                         auto& keys = property.Curve.Keys;
-                        if (keys.empty() || keys.back().Sprite != output)
+                        if (output.IsRuntime())
+                            WarnTemporary();
+                        else if (keys.empty() || keys.back().Sprite != output)
                         {
                             TimelineKey key;
                             key.Time          = time;
@@ -335,7 +344,9 @@ namespace Kans
                         auto  sprite = blend(time) >= .99999f ? e.GetComponent<SpriteRendererComponent>().Sprite :
                                                                 s.PreviousSprite;
                         auto& keys   = property.Curve.Keys;
-                        if (keys.empty() || keys.back().Sprite != sprite)
+                        if (sprite.IsRuntime())
+                            WarnTemporary();
+                        else if (keys.empty() || keys.back().Sprite != sprite)
                         {
                             TimelineKey key;
                             key.Time          = time;
@@ -383,6 +394,18 @@ namespace Kans
             if (Omitted > OmittedNames.size())
                 Warning += " ...";
         }
+        Data.Properties.erase(std::remove_if(Data.Properties.begin(),
+                                             Data.Properties.end(),
+                                             [](const auto& property) {
+                                                 return property.Curve.Keys.empty() &&
+                                                        (property.Path == "Sprite.Sprite" ||
+                                                         property.Path == "Camera.Output");
+                                             }),
+                              Data.Properties.end());
+        Data.Animations.erase(std::remove_if(Data.Animations.begin(),
+                                             Data.Animations.end(),
+                                             [](const auto& track) { return track.Sprites && track.Clips.empty(); }),
+                              Data.Animations.end());
         for (auto& track : Data.Transforms)
         {
             Reduce(track.Position, Options.Position);

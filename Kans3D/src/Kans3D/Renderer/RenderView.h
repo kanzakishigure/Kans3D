@@ -254,10 +254,24 @@ namespace Kans
         float                                 CullScreenSize    = 0;
         uint8_t                               Lod               = 0;
         Ref<const SpriteSurface>              Sprite;
+        std::optional<int>                    RibbonOrder;
+        bool                                  RibbonLit = true;
         glm::mat4                             NormalMatrix() const
         {
             return Sprite ? Sprite->Instance(Transform) : glm::transpose(glm::inverse(Transform));
         }
+    };
+    // One view submission per ribbon. CPU streams use Draw.Mesh. GPU streams are
+    // built after simulation, using stable indices instead of pointers into the world.
+    struct RibbonSubmission
+    {
+        ViewShaderDraw Draw {};
+        struct ParticleSource
+        {
+            size_t Emitter, Renderer;
+        };
+        std::optional<ParticleSource> Particle;
+        std::vector<AssetID>          Pictures;
     };
     struct ViewGeometryDraw
     {
@@ -283,6 +297,7 @@ namespace Kans
         MaterialRenderState Render;
         float               DistanceSquared;
         bool                Text = false, AlwaysOnTop = false, UI = false;
+        int                 Order = 0;
     };
     struct SpriteLayout;
     struct ViewSprite
@@ -532,6 +547,7 @@ namespace Kans
         // Flattened once per extraction, also used by shadows, VFX and selection overlays.
         std::unordered_set<UUID>             HiddenHierarchy;
         std::vector<ViewShaderDraw>        Draws;
+        std::vector<RibbonSubmission>        Ribbons;
         std::vector<ViewTextDraw>            Texts;
         std::vector<ViewUI>                  UIs;
         std::vector<ViewReadyDraw>         MaterialOrder;

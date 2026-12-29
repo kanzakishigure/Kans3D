@@ -113,6 +113,13 @@ namespace Kans
     CreateMaterialEngineGroup(RenderAssetCache&, const GpuShader&, const MaterialPassData&);
     bool RecordSpriteCoverage(RenderAssetCache&, RenderHardware::CommandList&, const GpuShader&,
                               const GpuMaterialBindings&, const GpuMesh&, MaterialPassData&);
+    // Resolve a snapshot before declaring the graph's sampled images. Both
+    // procedural particles and indexed surfaces retain it in MaterialPassData.
+    const GpuMaterialBindings* PrepareSurfaceBindings(RenderAssetCache&,
+                                                      const GpuShader&,
+                                                      const GpuMaterialBindings&,
+                                                      MaterialPassData&,
+                                                      bool* complete = nullptr);
     // Shared immutable pipeline/engine group/material group binding for scene and previews.
     // Returns false when assigned textures are unavailable; fallback textures still draw.
     // recorded distinguishes a submitted draw from a missing material group.

@@ -45,4 +45,5 @@ namespace Kans
     std::vector<std::array<uint32_t, 3>> TriangulateFace(const EditableMesh& mesh, const Face& face);
     // Invalid input throws invalid_argument. Empty input returns empty MeshData (no draw).
     MeshData Build(const EditableMesh& mesh);
+    void     GenerateMeshTangents(MeshData& result);
 } // namespace Kans

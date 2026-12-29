@@ -27,6 +27,7 @@
 #include "Kans3D/Renderer/Shading/Deformer.h"
 #include "Kans3D/Timeline/Timeline.h"
 #include "Kans3D/VFX/ParticleSystemComponent.h"
+#include "Kans3D/VFX/RibbonComponents.h"
 #include "Kans3D/Video/VideoPlayer.h"
 #include "TransformConstraints.h"
 
@@ -695,6 +696,8 @@ namespace Kans
                                          TextComponent,
                                          UIScreenComponent,
                                          UIWorldComponent,
+                                         LineComponent,
+                                         TrailComponent,
                                          SpriteRendererComponent,
                                          SpriteAnimatorComponent,
                                          NativeScriptComponent,

@@ -440,7 +440,7 @@ namespace Kans
         {
             for (const auto& key : t.Curve.Keys)
                 if ((t.Path == "Sprite.Sprite" || t.Path == "Camera.Output") != key.Sprite.has_value() ||
-                    (key.Sprite && key.Interpolation != TimelineInterpolation::Constant))
+                    (key.Sprite && (key.Sprite->IsRuntime() || key.Interpolation != TimelineInterpolation::Constant)))
                     return error("Asset keys must hold their value until the next key");
             const bool script = t.Path.rfind("Script/", 0) == 0;
             if (script)
@@ -537,7 +537,7 @@ namespace Kans
                 !slots.insert(t.Binding + (t.Sprites ? "\nsprite" : "\nslot:" + t.Slot)).second)
                 return error("unknown or duplicate animation binding/slot");
             for (const auto& c : t.Clips)
-                if (!c.Clip.IsValid() || !range(c.Start, c.End) || !std::isfinite(c.Speed) ||
+                if (c.Clip.IsRuntime() || !c.Clip.IsValid() || !range(c.Start, c.End) || !std::isfinite(c.Speed) ||
                     (!t.Sprites && c.Speed <= 0) || !std::isfinite(c.ClipIn) || c.ClipIn < 0 ||
                     !std::isfinite(c.ClipOut) || c.ClipOut < 0 || (c.ClipOut != 0 && c.ClipOut <= c.ClipIn) ||
                     !std::isfinite(c.BlendIn) || c.BlendIn < 0 || !std::isfinite(c.BlendOut) || c.BlendOut < 0)
@@ -554,8 +554,9 @@ namespace Kans
                     return std::isfinite(f.Length) && f.Length >= 0 && f.Length <= c.End - c.Start &&
                            unsigned(f.Curve) <= unsigned(AudioFadeCurve::SCurve);
                 };
-                if (!c.Clip.IsValid() || !range(c.Start, c.End) || c.Start < previousEnd || !std::isfinite(c.ClipIn) ||
-                    c.ClipIn < 0 || !IsValidAudioBusLevel(c.VolumeDb) || !fade(c.FadeIn) || !fade(c.FadeOut))
+                if (c.Clip.IsRuntime() || !c.Clip.IsValid() || !range(c.Start, c.End) || c.Start < previousEnd ||
+                    !std::isfinite(c.ClipIn) || c.ClipIn < 0 || !IsValidAudioBusLevel(c.VolumeDb) || !fade(c.FadeIn) ||
+                    !fade(c.FadeOut))
                     return error("invalid or overlapping audio clip");
                 previousEnd = c.End;
             }

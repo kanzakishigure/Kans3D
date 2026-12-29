@@ -819,6 +819,8 @@ namespace Kans
             if (data.DeformedPositions)
                 commands->BindVertexBuffers({{1, data.DeformedPositions, 0}});
         }
+        if (mesh.UV1 && !data.DeformedPositions)
+            commands->BindVertexBuffers({{1, mesh.UV1, 0}});
         if (smoothStream && !(data.DeformedPositions && extraPass))
             commands->BindVertexBuffers({{2,
                                           data.Geometry                      ? data.Geometry->SmoothNormals :
@@ -861,6 +863,18 @@ namespace Kans
                                          const MaterialPassData& data)
     {
         return RecordMaterialDrawImpl(cache, nullptr, shader, nullptr, mesh, data, nullptr, nullptr, nullptr);
+    }
+
+    const GpuMaterialBindings* PrepareSurfaceBindings(RenderAssetCache&          cache,
+                                                      const GpuShader&           shader,
+                                                      const GpuMaterialBindings& base,
+                                                      MaterialPassData&          pass,
+                                                      bool*                      complete)
+    {
+        auto instance      = cache.GetInstanceMaterialBindings(base, pass.Parameters);
+        pass.MaterialGroup = cache.GetMaterialGroup(
+            shader, *instance, complete, pass.MaterialMipBias, nullptr, pass.ReuseMaterialPreparation);
+        return instance;
     }
 
     bool RecordMaterialDraw(RenderAssetCache&            cache,

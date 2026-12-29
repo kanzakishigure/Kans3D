@@ -1,20 +1,31 @@
 #include "kspch.h"
 #include "ScriptAgent.h"
+#include <future>
+#include "Kans3D/Asset/Importer/TextureSource.h"
+#include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
+#include "Kans3D/Asset/Runtime/MeshCalculation.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/Input/Input.h"
+#include "Kans3D/Geometry/EditableMesh.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
 #include "Kans3D/Project/PlayerSettings.h"
 #include "Kans3D/RHI/Backend.h"
-#include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/PictureCamera.h"
+#include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/AuthoredPrefab.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
+#include "Kans3D/UI/UIInstance.h"
+#include "Kans3D/VFX/VfxWorld.h"
+#include "Kans3D/Video/WebPicture.h"
 #include "ScriptAnimation.h"
 #include "ScriptAudio.h"
 #include "ScriptEngine.h"
@@ -150,6 +161,10 @@ namespace Kans
                         return entity.HasComponent<CameraComponent>();
                     case Scripting::ComponentType::TextComponent:
                         return entity.HasComponent<TextComponent>();
+                    case Scripting::ComponentType::LineComponent:
+                        return entity.HasComponent<LineComponent>();
+                    case Scripting::ComponentType::TrailComponent:
+                        return entity.HasComponent<TrailComponent>();
                     case Scripting::ComponentType::SpriteAnimatorComponent:
                         return entity.HasComponent<SpriteAnimatorComponent>();
                     case Scripting::ComponentType::SpriteRendererComponent:

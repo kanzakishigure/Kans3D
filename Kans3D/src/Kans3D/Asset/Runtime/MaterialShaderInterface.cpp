@@ -237,7 +237,9 @@ layout(location=12) flat in vec3 kans_SpriteData;
 layout(location=13) in vec3 kans_PreviousWorld;
 #define kans_SpriteMode kans_SpriteData.x
 bool KansSpriteFlag(int flag) {
-    return kans_SpriteMode < 0.0 && (int(-kans_SpriteMode) & flag) != 0;
+    // A fractional mode cannot alias a bindless material index.
+    return (flag == 2 && kans_SpriteMode == 0.5) ||
+        (kans_SpriteMode < 0.0 && (int(-kans_SpriteMode) & flag) != 0);
 }
 vec2 KansSpriteUV(vec2 uv)
 {
@@ -2442,9 +2444,11 @@ vec4 KansToneMap(vec3 color)
         }
         else
             for (const auto& input : vertex->Inputs)
-                if ((input.Location >= 5 && input.Location != 7) || input.Columns != 1 ||
-                    input.Scalar != ShaderInterfaceScalar::Float ||
-                    input.Components != (input.Location == 7 ? 3 : vertexComponents[input.Location]))
+                if ((input.Location >= 5 && input.Location != 7 && !(input.Location == 6 && input.Name == "a_UV1")) ||
+                    input.Columns != 1 || input.Scalar != ShaderInterfaceScalar::Float ||
+                    input.Components != (input.Location == 7 ? 3 :
+                                         input.Location == 6 ? 2 :
+                                                               vertexComponents[input.Location]))
                     return Contract("vertex input '" + input.Name + "' does not match the engine vertex layout");
         auto colorOutputs = fragment->Outputs;
         if (domain == ShaderDomain::Surface && !depthOnly && !depthNormals)

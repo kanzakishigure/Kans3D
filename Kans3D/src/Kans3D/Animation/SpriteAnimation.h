@@ -72,6 +72,7 @@ namespace Kans
         std::string      TimelineMovement;
         size_t           TimelineFrame = 0;
         mutable AssetID  WarnedSprite;
+        AssetID          Missing;
         bool             operator==(const SpriteAnimatorComponent& b) const
         {
             return Asset == b.Asset && Start == b.Start && Speed == b.Speed && RandomStart == b.RandomStart &&
@@ -81,6 +82,8 @@ namespace Kans
         {
             if (TimelineSprite.IsValid())
                 return TimelineSprite;
+            if (Missing.IsValid())
+                return Missing;
             return Player && Player->Display.IsValid() ? Player->Display : fallback;
         }
     };

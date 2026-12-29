@@ -88,7 +88,7 @@ namespace Kans
         // leave every byte other than the version identical to v1.
         Write(bytes,
               uint16_t(uint16_t(texture.Origin) | (uint16_t(texture.Filter) << 1) | (uint16_t(texture.Wrap) << 2) |
-                       (texture.TopDownBlocks ? 16 : 0)));
+                       (texture.TopDownBlocks ? 16 : 0) | (texture.Readable ? 32 : 0)));
         Write(bytes, payload);
         for (const auto& mip : texture.Mips)
             bytes.insert(bytes.end(), mip.Pixels.begin(), mip.Pixels.end());
@@ -149,12 +149,13 @@ namespace Kans
         const auto levels  = Read<uint32_t>(cursor);
         out.AlphaMode      = TextureAlphaMode(Read<uint16_t>(cursor));
         const auto sampling = Read<uint16_t>(cursor);
-        if ((version == 1 && sampling > 1) || (sampling & ~uint16_t(31)))
+        if ((version == 1 && sampling > 1) || (sampling & ~uint16_t(63)))
             return AssetError {AssetErrorCode::InvalidData, "Invalid Texture Product sampler flags"};
         out.Origin         = TextureOrigin(sampling & 1);
         out.Filter         = TextureFilter((sampling >> 1) & 1);
         out.Wrap           = TextureWrap((sampling >> 2) & 3);
         out.TopDownBlocks  = (sampling & 16) != 0;
+        out.Readable       = (sampling & 32) != 0;
         if (out.TopDownBlocks && !IsBlockCompressed(out.Format))
             return AssetError {AssetErrorCode::InvalidData, "Unexpected block orientation"};
         const auto payload = Read<uint64_t>(cursor);

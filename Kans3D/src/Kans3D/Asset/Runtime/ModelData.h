@@ -188,6 +188,9 @@ namespace Kans
     class MaterialDataAsset final : public Asset
     {
     public:
+        // Shared by every renderer using this instance. Per-entity overrides apply last.
+        Ref<InstanceMaterialParameters> RuntimeParameters;
+        uint64_t                        ParameterRevision = 0;
         explicit MaterialDataAsset(MaterialData data) : m_Data(std::move(data)) {}
         static AssetType    GetStaticType() { return AssetType::Material; }
         AssetType           GetAssetType() const override { return GetStaticType(); }

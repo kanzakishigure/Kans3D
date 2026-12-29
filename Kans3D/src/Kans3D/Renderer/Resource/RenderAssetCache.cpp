@@ -848,7 +848,16 @@ namespace Kans
             }
             else
             {
-                entry.Value = CreateScope<Resource>(std::get<Resource>(std::move(built)));
+                auto next = CreateScope<Resource>(std::get<Resource>(std::move(built)));
+                if constexpr (std::is_same_v<T, MeshAsset>)
+                    if (id.IsRuntime() && status.Asset->Revision && entry.Value && entry.Value->Vertices &&
+                        entry.Value->Vertices != next->Vertices && entry.Value->VertexCount == next->VertexCount &&
+                        entry.Value->IndexCount == next->IndexCount)
+                    {
+                        entry.Value->DeferredSource.reset();
+                        entry.Retired.push_back(std::move(entry.Value));
+                    }
+                entry.Value  = std::move(next);
                 entry.Source = status.Asset;
                 entry.FailedSource.reset();
                 entry.ReportedError.reset();
@@ -860,6 +869,13 @@ namespace Kans
             if (Log::GetCoreLogger())
                 CORE_ERROR("Asset {}: {}", id.ToString(), status.Error->Message);
             entry.ReportedError = status.Error;
+        }
+        if (id.IsRuntime() && !status.IsReady())
+        {
+            if constexpr (std::is_same_v<T, MeshAsset>)
+                entry.Retired.clear();
+            entry.Value.reset();
+            entry.Source.reset();
         }
         if (status.IsReady() && entry.ReportedError)
             m_Assets.RecordLoadIssue(id, T::GetStaticType(), entry.ReportedError);
@@ -935,7 +951,9 @@ namespace Kans
             e.Current            = nullptr;
             for (auto& mesh : e.Pool)
                 if (mesh->VertexCount == d.Vertices.size() && mesh->IndexCount == d.Indices.size() &&
-                    mesh->Vertices.use_count() == 1 && (!mesh->SmoothNormals || mesh->SmoothNormals.use_count() == 1) &&
+                    mesh->Vertices.use_count() == 1 && mesh->Indices.use_count() == 1 &&
+                    bool(mesh->SmoothNormals) == d.HasSmoothNormals() &&
+                    (!mesh->SmoothNormals || mesh->SmoothNormals.use_count() == 1) &&
                     mesh->NormalLines.use_count() == 1)
                 {
                     e.Current = mesh.get();
@@ -943,6 +961,19 @@ namespace Kans
                 }
             if (!e.Current)
             {
+                // A growing trail can have a different length every frame. Retire
+                // obsolete sizes once no command references their buffers.
+                e.Pool.erase(std::remove_if(e.Pool.begin(),
+                                            e.Pool.end(),
+                                            [&](const auto& candidate) {
+                                                return candidate.get() != previous &&
+                                                       candidate->Vertices.use_count() == 1 &&
+                                                       candidate->Indices.use_count() == 1 &&
+                                                       candidate->NormalLines.use_count() == 1 &&
+                                                       (candidate->VertexCount != d.Vertices.size() ||
+                                                        candidate->IndexCount != d.Indices.size());
+                                            }),
+                             e.Pool.end());
                 auto built = TryGpuBuild([&] { return UploadMeshImpl(d, GetDevice(), true); });
                 if (auto error = std::get_if<AssetError>(&built))
                 {
@@ -992,6 +1023,73 @@ namespace Kans
         }
         if (!id.Runtime)
         {
+            if (id.Asset.IsRuntime())
+            {
+                auto& entry   = m_Meshes[id.Asset];
+                auto  current = m_Assets.GetLoaded<MeshAsset>(id.Asset);
+                auto* prior   = entry.Value.get();
+                if (current && current != entry.Source && current->Revision && prior && entry.Source)
+                {
+                    const auto& data    = current->GetGeometry();
+                    auto        matches = [&](const GpuMesh& mesh) {
+                        return mesh.VertexCount == data.Vertices.size() && mesh.IndexCount == data.Indices.size() &&
+                               bool(mesh.SmoothNormals) == data.HasSmoothNormals() &&
+                               bool(mesh.UV1) == !current->UV1.empty();
+                    };
+                    auto available = [](const GpuMesh& mesh) {
+                        return mesh.Vertices.use_count() == 1 && mesh.Indices.use_count() == 1 &&
+                               mesh.Vertices->GetDesc().Memory == RenderHardware::MemoryUsage::Upload &&
+                               mesh.UV1.use_count() <= 1 && mesh.SmoothNormals.use_count() <= 1;
+                    };
+                    // The renderer may still be recording or executing an older revision.
+                    // Retain only compatible streams and never write a referenced buffer.
+                    auto& retired = entry.Retired;
+                    retired.erase(std::remove_if(retired.begin(),
+                                                 retired.end(),
+                                                 [&](const auto& mesh) { return !matches(*mesh); }),
+                                  retired.end());
+                    bool consecutive = true;
+                    if (!available(*prior) || !matches(*prior))
+                        for (auto& candidate : retired)
+                            if (available(*candidate))
+                            {
+                                entry.Value.swap(candidate);
+                                candidate->DeferredSource.reset();
+                                prior       = entry.Value.get();
+                                consecutive = false;
+                                break;
+                            }
+                    if (matches(*prior) && available(*prior))
+                    {
+                        const bool patch =
+                            consecutive && current->ChangedCount && entry.Source->Revision + 1 == current->Revision;
+                        size_t first = patch ? current->FirstChanged : 0;
+                        size_t count = patch ? current->ChangedCount : data.Vertices.size();
+                        prior->Vertices->Write(first * sizeof(MeshVertexData),
+                                               data.Vertices.data() + first,
+                                               count * sizeof(MeshVertexData));
+                        if (!patch)
+                        {
+                            WriteMeshIndices(*prior->Indices, 0, data);
+                            if (prior->UV1)
+                                prior->UV1->Write(0, current->UV1.data(), current->UV1.size() * sizeof(glm::vec2));
+                            if (prior->SmoothNormals)
+                                prior->SmoothNormals->Write(0,
+                                                            data.SmoothNormals.data(),
+                                                            data.SmoothNormals.size() * sizeof(data.SmoothNormals[0]));
+                        }
+                        prior->NormalLines.reset();
+                        prior->LocalBounds   = data.LocalBounds;
+                        prior->Sections      = data.Sections;
+                        prior->MaterialSlots = data.MaterialSlots;
+                        prior->UvSpan =
+                            ComputeMeshUvDensity(data) * glm::length(data.LocalBounds.Max - data.LocalBounds.Min);
+                        prior->DeferredSource = current;
+                        entry.Source          = current;
+                        entry.ReportedError.reset();
+                    }
+                }
+            }
             const auto* mesh = Resolve(
                 m_Meshes, id.Asset, [&](const Ref<const MeshAsset>& asset) -> std::variant<GpuMesh, AssetError> {
                     if (const auto geometryID = asset->GetGeometryID(); geometryID != id.Asset)
@@ -1018,11 +1116,39 @@ namespace Kans
                     metadata.UseTransferUpload = AsyncMaterialPipelines() ||
                         (data.Vertices.size() * sizeof(MeshVertexData) >= 1024 * 1024 &&
                          RenderHardware::GetBackend() == RenderHardware::Backend::Vulkan);
-                    if ((requireBuffers || m_Meshes.at(id.Asset).Value) && !metadata.EnsureBuffers(true))
+                    if (id.Asset.IsRuntime())
+                    {
+                        // Keep the new source identity for bounds and ray tracing. Only
+                        // recycle host-visible buffers after all old draws retire.
+                        const auto& previous       = m_Meshes.at(id.Asset).Value;
+                        metadata.UseTransferUpload = false;
+                        if (!asset->UV1.empty())
+                        {
+                            using namespace RenderHardware;
+                            size_t bytes = asset->UV1.size() * sizeof(glm::vec2);
+                            metadata.UV1 = GetDevice()->CreateBuffer({bytes, BufferUsage::Vertex, MemoryUsage::Upload});
+                            metadata.UV1->Write(0, asset->UV1.data(), bytes);
+                            metadata.VertexBindings.push_back({1, sizeof(glm::vec2), false});
+                            metadata.Attributes.push_back({6, 1, 0, VertexFormat::Float2});
+                        }
+                        if (previous && previous->VertexCount == data.Vertices.size() &&
+                            previous->IndexCount == data.Indices.size() && !data.HasSmoothNormals() &&
+                            previous->Vertices.use_count() == 1 && previous->Indices.use_count() == 1 &&
+                            previous->Vertices->GetDesc().Memory == RenderHardware::MemoryUsage::Upload)
+                        {
+                            metadata.Vertices = previous->Vertices;
+                            metadata.Indices  = previous->Indices;
+                            metadata.Vertices->Write(
+                                0, data.Vertices.data(), data.Vertices.size() * sizeof(MeshVertexData));
+                            WriteMeshIndices(*metadata.Indices, 0, data);
+                        }
+                    }
+                    if ((requireBuffers || m_Meshes.at(id.Asset).Value) &&
+                        !metadata.EnsureBuffers(!id.Asset.IsRuntime()))
                         return *metadata.BufferError;
                     return metadata;
                 });
-            if (mesh && requireBuffers && !mesh->EnsureBuffers(true))
+            if (mesh && requireBuffers && !mesh->EnsureBuffers(!id.Asset.IsRuntime()))
                 return nullptr;
             return mesh;
         }
@@ -1235,7 +1361,7 @@ namespace Kans
     {
         if (mesh.Geometry)
             return mesh.Geometry;
-        if (key.Runtime || key.Stream || mesh.Skin || !mesh.MorphTargets.empty())
+        if (key.Asset.IsRuntime() || key.Runtime || key.Stream || mesh.Skin || !mesh.MorphTargets.empty())
             return {};
         const auto it = m_Meshes.find(key.Asset);
         if (it == m_Meshes.end() || it->second.Value.get() != &mesh || it->second.ReportedError)
@@ -1443,6 +1569,19 @@ namespace Kans
                 m_VideoTextures.erase(id);
                 uploaded = texture;
             }
+            else if (id.IsRuntime())
+            {
+                auto  device   = GetDevice();
+                auto& data     = asset.Resident();
+                auto  image    = device->CreateTexture(Texture2D::ProductDescription(data, 0));
+                auto  commands = device->CreateCommandList();
+                Texture2D::RecordProductRegion(*device, *commands, image, data, 0, 0, 0, 0, data.Width, data.Height);
+                if (image->GetDesc().MipLevels > 1)
+                    commands->GenerateMips(image);
+                device->Submit(commands);
+                uploaded                   = CreateRef<Texture2D>(device, image, Texture2D::ProductSampling(data));
+                m_Textures.at(id).Uploaded = asset.UpdateRequests();
+            }
             else if (m_TextureStreaming.Active() && asset.Resident().Kind == TextureKind::Texture2D)
             {
                 m_TextureStreaming.Load(source, GetDevice());
@@ -1616,17 +1755,22 @@ namespace Kans
         Ref<const MaterialDataAsset> materialSource;
         if (material)
             materialSource = m_Materials.at(materialID).Source;
+        auto instance = [&](const GpuMaterialBindings* base) {
+            return base && materialSource && materialSource->RuntimeParameters ?
+                       GetInstanceMaterialBindings(*base, materialSource->RuntimeParameters) :
+                       base;
+        };
         const auto            label = GetShaderLibrary() ? materialID.ToString() : std::string {};
         const ShaderDrawScope scope(label);
         if (material && !standard && !IsStandardShader(material->Shader) && GetShader(material->Shader))
             if (const auto* bindings =
                     ResolveBindings(materialID, materialSource, m_Shaders.at(material->Shader).Source, false))
-                return bindings;
+                return instance(bindings);
         if (material && !standard && !IsStandardShader(material->Shader) && GetShaderLibrary())
             return nullptr;
         if (!GetShader(StandardShaderID()))
             return nullptr;
-        return ResolveBindings(materialID, materialSource, GetStandardShaderAsset(), true);
+        return instance(ResolveBindings(materialID, materialSource, GetStandardShaderAsset(), true));
     }
 
     const GpuMaterialBindings* RenderAssetCache::ResolveBindings(AssetID                      materialID,
@@ -2101,6 +2245,75 @@ namespace Kans
         for (auto it = m_BiasedSamplers.begin(); it != m_BiasedSamplers.end();)
             it = it->second.use_count() == 1 ? m_BiasedSamplers.erase(it) : std::next(it);
         m_FullTextureUploadMilliseconds = 0;
+        // One submission for all edited pictures. Command lists retain each staging
+        // buffer until its copy finishes, including when the script releases early.
+        size_t uploadBytes  = 0;
+        bool   havePictures = false;
+        auto   aligned      = [](size_t bytes) { return (bytes + 255) & ~size_t(255); };
+        auto   dirty        = [](const auto& entry) {
+            return entry.Source && entry.Value && *entry.Value && !entry.Source->Resident().RenderTexture &&
+                   entry.Uploaded != entry.Source->UpdateRequests();
+        };
+        for (auto& [id, entry] : m_Textures)
+            if (id.IsRuntime())
+            {
+                if (!m_Assets.GetLoaded<TextureAsset>(id))
+                {
+                    entry.Source.reset();
+                    entry.Value.reset();
+                    continue;
+                }
+                havePictures = true;
+                if (dirty(entry))
+                    uploadBytes += aligned(entry.Source->Resident().Mips.front().Pixels.size());
+            }
+        if (!havePictures)
+        {
+            m_PictureUploads.clear();
+            std::vector<std::byte>().swap(m_PictureRows);
+        }
+        if (uploadBytes)
+        {
+            using namespace RenderHardware;
+            auto device = GetDevice();
+            auto copies = device->CreateCommandList();
+            auto it     = std::find_if(m_PictureUploads.begin(), m_PictureUploads.end(), [](const auto& buffer) {
+                return buffer.use_count() == 1;
+            });
+            if (it == m_PictureUploads.end() || (*it)->GetDesc().Bytes < uploadBytes)
+            {
+                auto buffer = device->CreateBuffer({uploadBytes, BufferUsage::CopySource, MemoryUsage::Upload});
+                if (it == m_PictureUploads.end())
+                    it = m_PictureUploads.insert(it, std::move(buffer));
+                else
+                    *it = std::move(buffer);
+            }
+            size_t offset = 0;
+            for (auto& [id, entry] : m_Textures)
+            {
+                if (!id.IsRuntime() || !dirty(entry))
+                    continue;
+                const auto&  data   = entry.Source->Resident();
+                const auto&  pixels = data.Mips.front().Pixels;
+                const size_t row    = pixels.size() / data.Height;
+                const auto*  source = pixels.data();
+                if (data.Origin == TextureOrigin::TopLeft)
+                {
+                    m_PictureRows.resize(pixels.size());
+                    for (size_t y = 0; y < data.Height; ++y)
+                        std::memcpy(m_PictureRows.data() + y * row, source + (data.Height - 1 - y) * row, row);
+                    source = m_PictureRows.data();
+                }
+                (*it)->Write(offset, source, pixels.size());
+                auto image = (*entry.Value)->GetResource();
+                copies->CopyBufferToTexture(*it, offset, image);
+                if (image->GetDesc().MipLevels > 1)
+                    copies->GenerateMips(image);
+                offset += aligned(pixels.size());
+                entry.Uploaded = entry.Source->UpdateRequests();
+            }
+            device->Submit(copies);
+        }
         for (auto it = m_InstanceBindings.begin(); it != m_InstanceBindings.end();)
             if (it->second.Source.expired() || it->second.Base.expired() ||
                 m_Frame - it->second.LastUsedFrame > unusedFrames)
@@ -2193,6 +2406,8 @@ namespace Kans
         m_EditableMeshes.clear();
         m_Streams.clear();
         m_Materials.clear();
+        m_PictureUploads.clear();
+        m_PictureRows.clear();
         m_Textures.clear();
         m_TextureStreaming.Clear();
         m_RenderTextures.clear();

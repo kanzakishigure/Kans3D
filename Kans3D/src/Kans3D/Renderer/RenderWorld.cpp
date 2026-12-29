@@ -3,13 +3,14 @@
 #include <stdexcept>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
-#include "Kans3D/UI/PictureCanvas.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/ClothSolver.h"
 #include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
+#include "Kans3D/UI/PictureCanvas.h"
 #include "Kans3D/VFX/VfxWorld.h"
 #include "2D/SpriteLayout.h"
 #include "OcclusionMap.h"
@@ -1390,6 +1391,10 @@ namespace Kans
             };
             return rank(a) < rank(b);
         });
+        CollectRibbons(output, hidden);
+        for (auto& ribbon : output.Ribbons)
+            if (!ribbon.Particle)
+                output.Draws.push_back(std::move(ribbon.Draw));
         CollectSprites(output.Sprites, hidden, output.Assets.get(), false, &output.ShadowOnly);
         if (!output.Sprites.empty())
             output.ImmediateOrder.push_back({ViewImmediateKind::Sprites, 0});
@@ -1456,6 +1461,13 @@ namespace Kans
             else if (assets)
             {
                 auto failed = [&] {
+                    if (id.IsRuntime() || (displayed && displayed->Texture.IsRuntime()))
+                    {
+                        displayed.reset();
+                        if (auto status = assets->Preload(id);
+                            status.Error && Log::GetCoreLogger() && (!animator || animator->WarnedSprite != id))
+                            CORE_WARN("{}", status.Error->Message);
+                    }
                     if (!animator ||
                         (!animator->TimelineSprite.IsValid() && !(animator->Player && animator->Player->Clip)))
                     {
@@ -1520,9 +1532,16 @@ namespace Kans
             // An unavailable picture is distinct from a deliberate white quad or zero
             // tint. Omit it before any colour, shadow or picking lists are built.
             const bool unavailable = id.IsValid() && (!assets || !displayed);
-            if (unavailable && component.Material.IsValid())
+            if (unavailable && (component.Material.IsValid() || (id.IsRuntime() && !draw.Pending)))
                 output.pop_back();
         }
+    }
+
+    void RenderWorld::CollectRibbons(RenderView& output, const std::unordered_set<UUID>& hidden) const
+    {
+        if (!m_Scene)
+            return;
+#include "RibbonDraws.inl"
     }
 
     void RenderWorld::Validate() const

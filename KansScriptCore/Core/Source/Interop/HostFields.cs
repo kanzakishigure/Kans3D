@@ -337,6 +337,20 @@ public static unsafe partial class Host
         return saved;
     }
 
+    internal static void TraceAssetFields()
+    {
+        static void Trace(string name, object target)
+        {
+            s_Registry!.TraceAssets(name, target, RuntimeAsset.Mark);
+            // The codecs also descend into nested serializable records.
+            ScriptField.CaptureAll(target, FieldsFor(name));
+        }
+        foreach (var i in ordered)
+            if (i.Target != null) Trace(i.Class, i.Target);
+        foreach (var i in services)
+            if (i.Target != null) Trace(i.Class, i.Target);
+    }
+
     private static void ResumeInstances(List<Saved> saved)
     {
         UI.SetPlaying(true);

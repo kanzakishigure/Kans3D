@@ -236,6 +236,10 @@ namespace Kans::ScriptUI
                         return Add<TimelinePlayerComponent>(e);
                     case Scripting::ComponentType::TextComponent:
                         return Add<TextComponent>(e);
+                    case Scripting::ComponentType::LineComponent:
+                        return Add<LineComponent>(e);
+                    case Scripting::ComponentType::TrailComponent:
+                        return Add<TrailComponent>(e);
                     case Scripting::ComponentType::SpriteAnimatorComponent:
                         return Add<SpriteAnimatorComponent>(e);
                     case Scripting::ComponentType::SpriteRendererComponent:

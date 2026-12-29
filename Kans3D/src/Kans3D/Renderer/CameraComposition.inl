@@ -635,6 +635,15 @@ RenderResult Renderer::RenderCameras(RenderWorld& world, const RenderView& input
                 for (const auto& draw : world.CollectDraws(0, hidden))
                     if (!draw.WorldBounds.IsValid() || frustum.Intersects(draw.WorldBounds))
                         material(draw.Material);
+                visible.RenderLayers = pass.Settings.RenderLayers;
+                world.CollectRibbons(visible, hidden);
+                for (const auto& ribbon : visible.Ribbons)
+                    if (!ribbon.Draw.HasWorldBounds || frustum.Intersects(ribbon.Draw.WorldBounds))
+                    {
+                        material(ribbon.Draw.Material);
+                        for (auto picture : ribbon.Pictures)
+                            use(picture);
+                    }
                 world.CollectLights(visible.Scene, hidden);
                 for (const auto& light : visible.Scene.spotLights)
                     use(light.Cookie);

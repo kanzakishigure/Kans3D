@@ -181,6 +181,8 @@ namespace Kans
         drivers.IconRank = 9;
         drivers.Draw     = DrawMaterialParameterDrivers;
 
+        registry.Register<LineComponent>("Line", ICON_FA_WAND_MAGIC_SPARKLES, "Effects").Draw   = DrawLine;
+        registry.Register<TrailComponent>("Trail", ICON_FA_WAND_MAGIC_SPARKLES, "Effects").Draw = DrawTrail;
         auto& frames    = registry.Register<SpriteAnimatorComponent>("Sprite Animator", ICON_FA_IMAGE, "Rendering");
         frames.Draw     = DrawSpriteAnimator;
         auto& sprite    = registry.Register<SpriteRendererComponent>("Sprite Renderer", ICON_FA_IMAGE, "Rendering");

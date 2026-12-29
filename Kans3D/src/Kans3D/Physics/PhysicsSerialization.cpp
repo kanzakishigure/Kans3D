@@ -664,7 +664,7 @@ namespace Kans::PhysicsYaml
                 n = value;
             }
             else if constexpr (std::is_same_v<T, AssetID>)
-                n = value.ToString();
+                n = value.Persistent().ToString();
             else if constexpr (std::is_same_v<T, UUID>)
                 n = uint64_t(value);
             else if constexpr ((std::is_same_v<T, glm::vec3> || std::is_same_v<T, glm::vec4>))

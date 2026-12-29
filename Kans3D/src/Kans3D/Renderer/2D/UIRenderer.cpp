@@ -256,6 +256,34 @@ void main() {
                 for (const auto& [id, resource] : cached.Textures)
                     if (assets->GetTextureResource(id) != resource)
                         stale.insert(id);
+                if (cached.AssetRevision == changes)
+                    for (const auto& batch : cached.Batches)
+                    {
+                        if (!batch.Draw || !batch.Draw->RuntimeMaterial.IsValid())
+                            continue;
+                        auto& draw     = *batch.Draw;
+                        auto  material = assets->GetAssetManager().GetLoaded<MaterialDataAsset>(draw.RuntimeMaterial);
+                        if (!material || material->ParameterRevision == draw.Revision)
+                            continue;
+                        auto shader = assets->GetShader(material->GetData().Shader);
+                        auto base   = assets->GetMaterialBindings(draw.RuntimeMaterial);
+                        if (!shader || !base)
+                        {
+                            stale.insert(draw.RuntimeMaterial);
+                            continue;
+                        }
+                        auto current = assets->GetInstanceMaterialBindings(*base, draw.Overrides);
+                        bool ready   = false;
+                        auto group   = assets->GetMaterialGroup(*shader, *current, &ready);
+                        if (!ready || !group)
+                        {
+                            stale.insert(draw.RuntimeMaterial);
+                            continue;
+                        }
+                        draw.Group    = group;
+                        draw.Images   = current->Images;
+                        draw.Revision = material->ParameterRevision;
+                    }
                 if (cached.Reusable && cached.Revision == revision && cached.AssetRevision == changes && stale.empty())
                 {
                     m_Stats.Quads += cached.Quads;
@@ -285,7 +313,8 @@ void main() {
                 return {};
             auto& manager = assets->GetAssetManager();
             auto  record  = registry->Find(id, manager.GetTarget());
-            if (!record || record->Metadata.Type != AssetType::Sprite)
+            if (id.IsRuntime() ? !manager.GetLoaded<SpriteAsset>(id) :
+                                 !record || record->Metadata.Type != AssetType::Sprite)
                 return {};
             if (preview)
                 preview->Dependencies.insert(id);
@@ -403,6 +432,12 @@ void main() {
                                                                        shader->MaterialLayout,
                                                                        group,
                                                                        bindings->Images});
+            if (!preview && id.IsRuntime())
+            {
+                result->RuntimeMaterial = id;
+                result->Overrides       = w.EffectiveParameters();
+                result->Revision        = assets->GetAssetManager().GetLoaded<MaterialDataAsset>(id)->ParameterRevision;
+            }
             for (const auto& entry : bindings->Textures)
                 if (entry.second.IsValid())
                     result->Textures.push_back(entry.second);

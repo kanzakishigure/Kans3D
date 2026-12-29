@@ -10,6 +10,12 @@ namespace Kans
     /// <summary>The source and local parts of a Kans asset ID.</summary>
     public readonly record struct AssetHandle(ulong Source, ulong Local)
     {
+        public string PersistentId()
+        {
+            if (Source != 0xd5a55e7d5a55e701UL) return ToString();
+            RuntimeAsset.Mark(this);
+            return "";
+        }
         public bool IsValid => Source != 0 && Local != 0;
 
         public static bool TryParse(string? text, out AssetHandle handle)

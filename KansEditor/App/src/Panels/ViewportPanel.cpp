@@ -322,6 +322,50 @@ namespace Kans
                 }
             }
         }
+        if (!m_Playing && !editing && selected && !UsesSceneCamera() && selected.HasComponent<LineComponent>() &&
+            !m_Client->HiddenInEditor().count(selected.GetUUID()))
+        {
+            auto       line    = selected.GetComponent<LineComponent>();
+            const auto world   = line.WorldSpace ? glm::mat4(1) : m_Scene->GetWorldTransform(selected);
+            bool       changed = false;
+            if (std::abs(glm::determinant(world)) > 1e-10f)
+                for (size_t i = 0; i < line.Points.size(); ++i)
+                {
+                    auto id   = Gizmo::MakeHandleId(uint64_t(selected.GetUUID()), 0x4c494e4500000000ull + i);
+                    auto p    = glm::vec3(world * glm::vec4(line.Points[i], 1));
+                    auto drag = m_Handles.Point(id, {}, p);
+                    if (drag.Started)
+                        m_Handles.Stash(line.Points[i]);
+                    if (drag.Changed)
+                    {
+                        line.Points[i] = glm::vec3(glm::inverse(world) * glm::vec4(p, 1));
+                        changed        = true;
+                    }
+                    if (drag.Cancelled)
+                        if (auto start = m_Handles.Stashed<glm::vec3>())
+                        {
+                            line.Points[i] = *start;
+                            changed        = true;
+                        }
+                    if (m_Handles.Hot() == id && ImGui::GetIO().KeyShift &&
+                        ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+                    {
+                        if (ImGui::GetIO().KeyCtrl)
+                            line.Points.erase(line.Points.begin() + i);
+                        else
+                        {
+                            auto next =
+                                i + 1 < line.Points.size() ? line.Points[i + 1] : line.Points[i] + glm::vec3(1, 0, 0);
+                            line.Points.insert(line.Points.begin() + i + 1, (line.Points[i] + next) * .5f);
+                        }
+                        m_SwallowRightClick = true;
+                        changed             = true;
+                        break;
+                    }
+                }
+            if (changed)
+                selected.SetComponent(line);
+        }
         // A particle entity's VFX handles edit (or show) its system asset, outside play.
         if (!m_Playing && !editing)
             VfxHandles(selected);

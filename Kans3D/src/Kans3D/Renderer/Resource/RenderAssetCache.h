@@ -49,7 +49,7 @@ namespace Kans
         // A retained mesh can be the last device owner. Declare all GPU handles after Device
         // so reverse member destruction retires them before destroying the device.
         std::shared_ptr<RenderHardware::Device> Device;
-        mutable RenderHardware::Handle<RenderHardware::Buffer> Vertices, Indices, NormalLines, SmoothNormals;
+        mutable RenderHardware::Handle<RenderHardware::Buffer> Vertices, Indices, NormalLines, SmoothNormals, UV1;
         mutable RenderHardware::Handle<RenderHardware::Buffer> Meshlets, MeshletVertices, MicroIndices, MeshletBounds;
         RenderHardware::Handle<RenderHardware::Buffer>         Skin, NormalSkin, BindPalette;
         RenderHardware::Handle<RenderHardware::Buffer>         BindSmoothNormals;
@@ -339,9 +339,11 @@ namespace Kans
         {
             Ref<const T>              Source;
             Ref<const T>              FailedSource;
+            uint64_t                  Uploaded       = 0;
             uint64_t                  BuildAttempts = 0;
             uint64_t                  FailedRevision = 0;
             Scope<Resource>           Value;
+            std::conditional_t<std::is_same_v<T, MeshAsset>, std::vector<Scope<Resource>>, std::monostate> Retired;
             uint64_t                  LastUsedFrame = 0;
             std::optional<AssetError> ReportedError;
         };
@@ -472,6 +474,8 @@ namespace Kans
         std::shared_ptr<StaticGeometryPool>                                 m_StaticGeometry;
         std::unordered_map<AssetID, Entry<MaterialDataAsset, GpuMaterial>> m_Materials;
         std::unordered_map<AssetID, Entry<TextureAsset, Ref<Texture2D>>>   m_Textures;
+        std::vector<RenderHardware::Handle<RenderHardware::Buffer>>         m_PictureUploads;
+        std::vector<std::byte>                                              m_PictureRows;
         TextureStreaming                                                    m_TextureStreaming;
         std::weak_ptr<void>                                                 m_Preparing;
         bool                                                                m_AsyncMaterialPipelines        = false;

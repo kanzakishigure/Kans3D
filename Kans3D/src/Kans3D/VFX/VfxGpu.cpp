@@ -1,10 +1,20 @@
 #include "kspch.h"
-#include "Kans3D/Renderer/Shading/ShaderArchive.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
 #include "VfxGpu.h"
 #include <cstring>
 #include "Kans3D/Renderer/ComputeUtils.h"
+#include "Kans3D/Renderer/Shading/ShaderArchive.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "RibbonComponents.h"
+
+namespace
+{
+    constexpr const char* stripGeometry =
+#define KANS_RIBBON_FUNCTION(...) #__VA_ARGS__
+#include "RibbonGeometry.inl"
+#undef KANS_RIBBON_FUNCTION
+        ;
+} // namespace
 namespace Kans::Vfx
 {
     using namespace RenderHardware;
@@ -1789,7 +1799,10 @@ struct Scan{uint start;uint end;uint segments;float distance;};
             switch (i)
             {
                 case 0:
-                    return {"RibbonVertices", {}, {}, "#version 450\nlayout(local_size_x=64) in;\n" + common + R"(
+                    return {"RibbonVertices",
+                            {},
+                            {},
+                            "#version 450\nlayout(local_size_x=64) in;\n" + common + stripGeometry + R"(
 layout(set=0,binding=4,std430) readonly buffer Input{Scan scan[];};
 layout(set=0,binding=5,std430) buffer Vertices{vec4 vertices[];};
 layout(set=0,binding=6,std430) buffer Args{uint args[];};
@@ -1811,7 +1824,18 @@ if(v==0){uint segments=n>0?scan[n-1].segments:0;args[0]=segments*p.config.y*6;ar
 if(i>=n||i==0||id(i)!=id(i-1))return;
 uint j=i-1,start=scan[i].start,end=scan[i].end;
 vec3 a=position(j>start?j-1:j),b=position(j),c=position(i),d=position(i<end?i+1:i);
-uint corners[6]=uint[](0,2,3,0,3,1);
+uint corners[6]=uint[]()" +
+                                [] {
+                                    std::string indices;
+                                    for (auto corner : Kans::Vfx::RibbonCorners)
+                                    {
+                                        if (!indices.empty())
+                                            indices += ',';
+                                        indices += std::to_string(corner);
+                                    }
+                                    return indices;
+                                }() +
+                                R"();
 for(uint q=0;q<6;++q){uint corner=corners[q];float t=float(k+(corner>>1))/float(p.config.y);
 vec3 pos=p.config.y==1?mix(b,c,t):curve(a,b,c,d,t);
 vec3 tangent=safe(derivative(a,b,c,d,t),vec3(1,0,0));
@@ -1821,15 +1845,15 @@ vec3 worldPos=pos,worldTangent=tangent;
 if(p.config.w!=0){worldPos=(p.owner*vec4(pos,1)).xyz;worldTangent=safe(mat3(p.owner)*tangent,vec3(1,0,0));}
 vec3 side;
 if(p.config.z==0){vec3 normal=p.inverseView[3].xyz-worldPos;
-side=safe(cross(normal,worldTangent),safe(cross(worldTangent,p.inverseView[1].xyz),p.inverseView[0].xyz));
+side=RibbonSide(normal,worldTangent,safe(cross(worldTangent,p.inverseView[1].xyz),p.inverseView[0].xyz));
 if(p.config.w!=0)side=safe(inverse(mat3(p.owner))*side,vec3(0,1,0));}
 else {vec3 perpendicular=safe(cross(vec3(0,0,1),tangent),vec3(1,0,0));
 if(p.config.z==2)side=safe(facing-tangent*dot(facing,tangent),perpendicular);
-else side=safe(cross(facing,tangent),perpendicular);}
+else side=RibbonSide(facing,tangent,perpendicular);}
 float twist=mix(particle(p.offsets0.z,j).x,particle(p.offsets0.z,i).x,t);
 side=side*cos(twist)+cross(tangent,side)*sin(twist);
 float width=mix(particle(p.offsets0.y,j).x,particle(p.offsets0.y,i).x,t);
-pos+=side*(float(corner&1u)-0.5)*abs(width);
+pos=RibbonEdge(pos,side,0.5*abs(width),float(corner&1u));
 vec3 normal=safe(cross(tangent,side),vec3(0,0,1));
 if(p.config.w!=0){pos=(p.owner*vec4(pos,1)).xyz;normal=safe(transpose(inverse(mat3(p.owner)))*normal,vec3(0,0,1));tangent=worldTangent;}
 float across=float(corner&1u);vec2 uv0=vec2(coordinate(0,i,t),across)*p.uv[1].zw+p.uv[1].xy;

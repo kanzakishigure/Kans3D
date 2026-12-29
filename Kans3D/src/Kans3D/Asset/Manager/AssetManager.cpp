@@ -1,10 +1,12 @@
 #include "kspch.h"
 #include "AssetManager.h"
+#include "Kans3D/Animation/SpriteAnimation.h"
 #include "Kans3D/Asset/NaturalLess.h"
 #include "Kans3D/Asset/Product/MeshProduct.h"
 #include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
@@ -127,12 +129,22 @@ namespace Kans
     {
         std::lock_guard             lock(m_Mutex);
         std::vector<AssetID>        result;
-        result.swap(m_Changes);
+        if (!m_Changes.empty())
+            result.swap(m_Changes);
         return result;
     }
-    std::shared_ptr<AssetChangeObserver> AssetManager::ObserveChanges()
+    void AssetChangeObserver::Recycle(std::vector<AssetID> batch)
     {
-        auto                        observer = std::make_shared<AssetChangeObserver>();
+        batch.clear();
+        std::lock_guard lock(m_Mutex);
+        // A worker may have notified us while the scene processed this batch.
+        if (m_Changes.empty() && m_Changes.capacity() < batch.capacity())
+            batch.swap(m_Changes);
+    }
+    std::shared_ptr<AssetChangeObserver> AssetManager::ObserveChanges(bool includeRuntime)
+    {
+        auto observer              = std::make_shared<AssetChangeObserver>();
+        observer->m_IncludeRuntime = includeRuntime;
         std::lock_guard             lock(m_Mutex);
         m_Observers.push_back(observer);
         return observer;
@@ -144,7 +156,8 @@ namespace Kans
             if (auto observer = it->lock())
             {
                 std::lock_guard lock(observer->m_Mutex);
-                observer->m_Changes.push_back(id);
+                if (observer->m_IncludeRuntime || !id.IsRuntime())
+                    observer->m_Changes.push_back(id);
                 ++it;
             }
             else
@@ -188,7 +201,7 @@ namespace Kans
 
     std::variant<Ref<const Asset>, AssetError> AssetManager::ReadAndDecode(AssetID id, AssetType type)
     {
-        if (id == SpriteLitMaterialID() || id == SpriteUnlitMaterialID())
+        if (id == RibbonBlendMaterialID() || id == SpriteLitMaterialID() || id == SpriteUnlitMaterialID())
         {
             if (type != AssetType::Material)
                 return AssetError {AssetErrorCode::InvalidArgument, "Sprite materials require a Material field"};
@@ -461,6 +474,13 @@ namespace Kans
     {
         if (!id.IsValid())
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid asset ID"};
+        if (id.IsRuntime())
+        {
+            auto status = RequestEntry(id, type);
+            if (status.Asset)
+                return status.Asset;
+            return status.Error.value_or(AssetError {AssetErrorCode::NotFound, "Runtime asset unavailable"});
+        }
         uint64_t                     attempted = 0;
         std::unique_lock             lock(m_Mutex);
         while (true)
@@ -536,6 +556,13 @@ namespace Kans
         return status;
     }
 
+    static AssetLoadStatus<Asset> ReleasedAsset(AssetID id, const std::unordered_map<AssetID, std::string>& names)
+    {
+        auto it    = names.find(id);
+        auto label = it == names.end() ? id.ToString() : it->second;
+        return {AssetLoadState::Failed, {}, AssetError {AssetErrorCode::NotFound, "Released runtime asset " + label}};
+    }
+
     AssetLoadStatus<Asset> AssetManager::RequestEntry(AssetID id, AssetType type)
     {
         AssetLoadStatus<Asset> status;
@@ -551,6 +578,8 @@ namespace Kans
             if (found == m_Entries.end() ||
                 (found->second.Type != type && found->second.State == AssetLoadState::Failed))
             {
+                if (id.IsRuntime())
+                    return ReleasedAsset(id, m_Released);
                 if (type == AssetType::Prefab && !m_Expected.count(id.GetSourceID()) && !m_Registry->Find(id, m_Target))
                 {
                     status.State = AssetLoadState::Failed;
@@ -715,6 +744,8 @@ namespace Kans
 
     AssetID AssetManager::FromHandle(uint64_t source, uint64_t local) const
     {
+        if (source == AssetID::RuntimeSource().GetUUID() && local)
+            return {AssetID::RuntimeSource(), local};
         if (!source || !local)
             return {};
         std::lock_guard lock(m_Mutex);
@@ -747,6 +778,30 @@ namespace Kans
 
     AssetLoadStatus<Asset> AssetManager::Preload(AssetID id)
     {
+        if (id.IsRuntime())
+        {
+            Ref<const Asset> source;
+            {
+                std::lock_guard lock(m_Mutex);
+                auto            found = m_Entries.find(id);
+                if (found == m_Entries.end())
+                    return ReleasedAsset(id, m_Released);
+                source = found->second.Value;
+            }
+            if (source->GetAssetType() == AssetType::Sprite)
+                return Preload(static_cast<const SpriteAsset&>(*source).Texture);
+            if (source->GetAssetType() == AssetType::SpriteAnimation)
+                for (const auto& movement : static_cast<const SpriteAnimation&>(*source).Animations)
+                    for (const auto& frame : movement.Frames)
+                        if (auto result = Preload(frame.Sprite); !result.IsReady())
+                            return result;
+            if (source->GetAssetType() == AssetType::Material)
+                for (const auto& map : static_cast<const MaterialDataAsset&>(*source).GetData().Textures)
+                    if (map.Texture.IsValid())
+                        if (auto result = Preload(map.Texture); !result.IsReady())
+                            return result;
+            return {AssetLoadState::Ready, source, {}};
+        }
         auto                        registry = GetRegistry();
         auto                        root     = registry->Find(id, m_Target);
         bool                        sprites  = root && root->Metadata.Type == AssetType::SpriteAnimation;
@@ -850,6 +905,17 @@ namespace Kans
         return m_Registry;
     }
 
+    void AssetManager::PublishRuntime(Ref<const Asset> asset)
+    {
+        const auto      id   = asset->assetID;
+        const auto      type = asset->GetAssetType();
+        std::lock_guard lock(m_Mutex);
+        if (!id.IsValid() || !id.IsRuntime() || m_Registry->Find(id, m_Target))
+            throw std::invalid_argument("Expected a runtime asset");
+        m_Entries[id] = {AssetLoadState::Ready, type, std::move(asset), {}, ++m_NextTicket, false, true};
+        NotifyChange(id);
+    }
+
     void AssetManager::PublishRuntimeMaterial(Ref<const MaterialDataAsset> material)
     {
         const auto      id = material->assetID;
@@ -870,6 +936,17 @@ namespace Kans
         auto& entry = m_Entries[id];
         entry       = {AssetLoadState::Ready, AssetType::Texture, std::move(texture), {}, ++m_NextTicket, false, true};
         NotifyChange(id);
+    }
+
+    void AssetManager::ReleaseRuntime(AssetID id, const std::string& name)
+    {
+        if (!id.IsRuntime())
+            return;
+        {
+            std::lock_guard lock(m_Mutex);
+            m_Released.emplace(id, name);
+        }
+        Unload(id);
     }
 
     void AssetManager::Unload(AssetID id)

@@ -259,6 +259,8 @@ namespace Kans::ScriptTools
             KANS_REFERENCE(GeometryCache, GeometryCacheComponent)
             KANS_REFERENCE(MaterialParameterDrivers, MaterialParameterDriversComponent)
             KANS_REFERENCE(TextRenderer, TextComponent)
+            KANS_REFERENCE(Line, LineComponent)
+            KANS_REFERENCE(Trail, TrailComponent)
             KANS_REFERENCE(SpriteRenderer, SpriteRendererComponent)
             KANS_REFERENCE(SpriteAnimator, SpriteAnimatorComponent)
             KANS_REFERENCE(UIScreenComponent, UIScreenComponent)

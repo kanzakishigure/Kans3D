@@ -1706,7 +1706,8 @@ namespace Kans::Vfx
         auto known                    = BuiltinParameters();
         known["Transient.SpawnIndex"] = {"Transient.SpawnIndex", Type::Int, Value::Int(0), {}};
         for (const auto& p : system.UserParameters)
-            known[p.Name] = p;
+            if (p.Kind != Type::Texture) // Texture parameters bind samplers, never arithmetic registers.
+                known[p.Name] = p;
         known = Collect(system.Stages, modules, std::move(known));
         for (const auto& [s, stack] : system.Stages)
         {

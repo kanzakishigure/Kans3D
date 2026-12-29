@@ -160,6 +160,7 @@ namespace Kans
                     const auto center = glm::vec3(draw.Transform * glm::vec4(draw.LocalBounds.Center(), 1));
                     const auto offset = center - view.Scene.sceneCamera.Position;
                     transparent.push_back({i, draw.Render, glm::dot(offset, offset)});
+                    transparent.back().Order = draw.RibbonOrder.value_or(0);
                 }
                 else
                     view.MaterialOrder.push_back({i, draw.Render, 0});
@@ -196,6 +197,8 @@ namespace Kans
         std::stable_sort(transparent.begin(), transparent.end(), [](const auto& a, const auto& b) {
             if (a.AlwaysOnTop != b.AlwaysOnTop)
                 return !a.AlwaysOnTop;
+            if (a.Order != b.Order)
+                return a.Order < b.Order;
             return a.DistanceSquared > b.DistanceSquared;
         });
         view.MaterialOrder.insert(view.MaterialOrder.end(), transparent.begin(), transparent.end());

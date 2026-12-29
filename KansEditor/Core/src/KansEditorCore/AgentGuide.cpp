@@ -42,8 +42,28 @@ namespace Kans
              "Import external files with assets_import.",
              "describe",
              {{"kind", "material"}}},
+            {"runtime_assets",
+             "Make a picture and sprite in Awake. Hold them until OnDestroy. Move the object to draw a trail. "
+             "Use a material instance for shared changes and SetMaterialParameter for one object. "
+             R"(private RuntimeTexture? image;
+private RuntimeSprite? icon;
+protected override void Awake()
+{
+    image = RuntimeTexture.Create("Score", 1, 1);
+    image.SetPixels(0, 0, 1, 1, new byte[] { 255, 0, 0, 255 });
+    icon = image.Sprite("Digit", 0, 0, 1, 1, 1);
+    Entity.AddComponent<SpriteRenderer>().Sprite = icon;
+    var line = Entity.AddComponent<Line>();
+    line.SetPoint(1, new Vector3(3, 2, 0));
+    line.SetWidthKeys(new Vector2[] { new Vector2(.5f, .3f) });
+    Entity.AddComponent<Trail>().Lifetime = 2;
+}
+protected override void OnDestroy() { icon?.Release(); image?.Release(); })",
+             "create",
+             {{"kind", "spriteanim"}, {"path", "Hero.spriteanim"}, {"source", "Art/Hero"}}},
             {"sprite_animation",
-             "Create a .spriteanim from pictures or imported sprites. Read value, write its YAML with the revision and save. Use "
+             "Create a .spriteanim from pictures or imported sprites. Read value, write its YAML with the revision and "
+             "save. Use "
              "simulate with player and samples, or capture with animation and out for a strip.",
              "create",
              {{"kind", "spriteanim"}, {"path", "Hero.spriteanim"}, {"source", "Art/Hero"}}},

@@ -142,6 +142,13 @@ namespace Kans
     class MeshAsset final : public Asset
     {
     public:
+        // Script-only streams are separate from the 64-byte imported vertex ABI.
+        std::vector<glm::vec2> UV1;
+        uint64_t               Revision     = 0;
+        uint32_t               FirstChanged = 0, ChangedCount = 0;
+        // Only recycle an unpublished revision without cached topology queries.
+        bool      Reusable() const { return !m_Geometry && !m_Topology && m_Incident.empty(); }
+        MeshData& UnpublishedGeometry() { return m_Data; }
         explicit MeshAsset(MeshData data) : m_Data(std::move(data)) {}
         MeshAsset(Ref<const MeshAsset> geometry, std::vector<MeshMaterialSlot> slots) :
             m_Geometry(std::move(geometry)), m_AliasSlots(std::move(slots))

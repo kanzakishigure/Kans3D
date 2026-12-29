@@ -16,6 +16,7 @@ namespace Kans
         static const AssetID id {SourceAssetID::FromString("ffffffffffffffff"), 1};
         return id;
     }
+    AssetID RibbonBlendMaterialID() { return {StandardShaderID().GetSourceID(), 6}; }
     AssetID SpriteLitMaterialID()
     {
         static const AssetID id {StandardShaderID().GetSourceID(), 4};
@@ -32,12 +33,15 @@ namespace Kans
             MaterialData data;
             data.Name               = name;
             data.Shader             = StandardShaderID();
-            data.Render.AlphaMode   = MaterialAlphaMode::Mask;
+            data.Render.AlphaMode = key == RibbonBlendMaterialID() ? MaterialAlphaMode::Blend : MaterialAlphaMode::Mask;
             data.Render.DoubleSided = true;
             auto asset              = CreateRef<MaterialDataAsset>(std::move(data));
             asset->assetID          = key;
             return asset;
         };
+        static const auto blend = make(RibbonBlendMaterialID(), "Ribbon");
+        if (id == RibbonBlendMaterialID())
+            return blend;
         static const auto lit   = make(SpriteLitMaterialID(), "Sprite Lit");
         static const auto unlit = make(SpriteUnlitMaterialID(), "Sprite Unlit");
         return id == SpriteLitMaterialID() ? lit : id == SpriteUnlitMaterialID() ? unlit : nullptr;
@@ -68,7 +72,7 @@ namespace Kans
     bool IsBuiltinAsset(AssetID id)
     {
         return IsStandardShader(id) || id == SixWaySmokeShaderID() || id == SixWaySmokeMaterialID() ||
-               id == SpriteLitMaterialID() || id == SpriteUnlitMaterialID();
+               id == RibbonBlendMaterialID() || id == SpriteLitMaterialID() || id == SpriteUnlitMaterialID();
     }
     bool IsStandardShader(AssetID id) { return !id.IsValid() || id == StandardShaderID(); }
 

@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <set>
 #include "Kans3D/Core/UUID.h"
@@ -111,6 +112,11 @@ namespace Kans::Vfx
         double                                  FieldTime  = 0;
         double                                  Age() const { return m_Time; }
         bool                                    TimelineDesiredAge = false; // Timeline owns stepping until released.
+        const ParameterMap&                     Parameters() const { return m_Parameters; }
+        void                                    SetTexture(const std::string& name, AssetID texture);
+        Bounds                                  ParticleBounds(const EmitterInstance&) const;
+        AssetID                                 MaterialOverride;
+        AssetID MaterialFor(AssetID original) const { return MaterialOverride.IsValid() ? MaterialOverride : original; }
         const Ref<const VfxSystemAsset>&        Asset() const { return m_Asset; }
         std::vector<EmitterInstance>&           Emitters() { return m_Emitters; }
         const std::vector<EmitterInstance>&     Emitters() const { return m_Emitters; }

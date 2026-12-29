@@ -191,6 +191,73 @@ bool LightField(Entity e, uint32_t field, void* data, bool write)
     }
 }
 
+template<class Native>
+bool RibbonField(Entity e, uint32_t field, void* data, bool write, size_t index)
+{
+    if (!e.HasComponent<Native>())
+        return false;
+    auto& style = e.GetComponent<Native>();
+    if constexpr (std::is_same_v<Native, TrailComponent>)
+    {
+        if (write && (field == 7 || field == 8))
+        {
+            bool next;
+            std::memcpy(&next, data, sizeof(next));
+            if ((field == 7 && !next) || (field == 8 && next != style.WorldSpace))
+                style.Recording = false;
+        }
+        switch (field)
+        {
+            RENDER_FIELD(15, Lifetime);
+            RENDER_FIELD(16, MinimumDistance);
+            RENDER_FIELD(17, BreakDistance);
+            case 18:
+                style.History.clear();
+                style.Recording = false;
+                return true;
+        }
+    }
+    else
+    {
+        switch (field)
+        {
+            RENDER_FIELD(19, Closed);
+            case 20: {
+                int count = int(style.Points.size());
+                if (TransferRenderValue(count, data, write))
+                {
+                    if (count < 0)
+                        return false;
+                    e.PatchComponent<Native>([&](auto& line) { line.Points.resize(count); });
+                }
+                return true;
+            }
+            case 21:
+                return index < style.Points.size() &&
+                       RenderMember<Native>(e, data, write, [&](auto& line) -> auto& { return line.Points[index]; });
+        }
+    }
+    switch (field)
+    {
+        RENDER_FIELD(1, Color);
+        RENDER_FIELD(2, EndColor);
+        RENDER_FIELD(3, Width);
+        RENDER_FIELD(4, EndWidth);
+        RENDER_FIELD(5, SortingOrder);
+        RENDER_FIELD(6, TextureMode);
+        RENDER_FIELD(7, Emitting);
+        RENDER_FIELD(8, WorldSpace);
+        RENDER_FIELD(9, Flat);
+        RENDER_FIELD(10, RoundCorners);
+        RENDER_FIELD(11, RoundEnds);
+        RENDER_FIELD(12, Lit);
+        RENDER_FIELD(13, CastShadows);
+        RENDER_FIELD(14, Material);
+        default:
+            return false;
+    }
+}
+
 #include "ScriptSettings.inl"
 
 bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
@@ -205,6 +272,10 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
     switch (key >> 32)
     {
 #include "ScriptSettingRows.inl"
+        case uint32_t(Scripting::ComponentType::LineComponent):
+            return RibbonField<LineComponent>(e, field, data, write, index);
+        case uint32_t(Scripting::ComponentType::TrailComponent):
+            return RibbonField<TrailComponent>(e, field, data, write, index);
         case uint32_t(Scripting::ComponentType::DirLightComponent): {
             using Native = DirLightComponent;
             if (!e.HasComponent<Native>())
@@ -550,7 +621,10 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
             {
                 case 1:
                     if (TransferRenderValue(a.Asset, data, write))
+                    {
                         a.Player.reset();
+                        a.Missing = {};
+                    }
                     return true;
                 case 2:
                     TransferRenderValue(a.Speed, data, write);
@@ -642,6 +716,7 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
             {
                 RENDER_FIELD(1, Texture);
                 RENDER_FIELD(2, TilingFactor);
+                RENDER_FIELD(4, Material);
                 case 3:
                     // View extraction reads the current frame directly. No proxy rebuild.
                     if (write && scene.GetAssetManager())

@@ -45,6 +45,7 @@ namespace Kans
     private:
         static bool ProductNeedsDecoding(const TextureData&, RenderHardware::Device&);
         friend class TextureStreaming;
+        friend class RenderAssetCache;
         static RenderHardware::TextureDesc ProductDescription(const TextureData& data, uint32_t firstMip);
         static RenderHardware::SamplerDesc ProductSampling(const TextureData& data);
         static RenderHardware::Handle<RenderHardware::Buffer> StageProductRegion(RenderHardware::Device&,
