@@ -22,7 +22,7 @@ namespace Kans
         void OpenStyle(const std::filesystem::path& file);
 
         void Bind(EditorAssetImportService* service);
-        void SetAssetChoices(std::vector<EditorAssetChoice> choices);
+        void SetAssetChoices(AssetChoiceList choices);
         void SetRenderer(std::shared_ptr<Renderer> renderer, std::shared_ptr<RenderAssetCache> assets);
         void SetScene(UIDesignerPanel::SceneSource scene, UIDesignerPanel::SceneRenderer render,
                       UIDesignerPanel::SceneVersion version = {});
@@ -50,7 +50,7 @@ namespace Kans
 
         AssetEditorWindow                               m_Window, m_Styles, m_Tables;
         EditorAssetImportService*                       m_Service = nullptr;
-        std::vector<EditorAssetChoice>                  m_Choices;
+        AssetChoiceList                                 m_Choices;
         std::shared_ptr<Renderer>                       m_Renderer;
         std::shared_ptr<RenderAssetCache>               m_PreviewAssets;
         UIStyleResolver m_StyleResolver;

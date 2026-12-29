@@ -53,17 +53,18 @@ namespace Kans
         std::sort(choices.begin(), choices.end(), [](const auto& a, const auto& b) { return NaturalLess(a.Name, b.Name); });
     }
 
-    std::vector<EditorAssetChoice> BuildAssetChoices(const EditorAssetImportService& imports,
-                                                     const AssetRegistry&            registry,
-                                                     std::vector<EditorAssetChoice>* files)
+    template<class Resolver>
+    static std::vector<EditorAssetChoice> CollectChoices(const Resolver& imports, const AssetRegistry& registry,
+                                                        const std::vector<SourceAssetMetadata>& known,
+                                                        const std::variant<ImporterRegistry, AssetError>& importers,
+                                                        std::vector<EditorAssetChoice>* files)
     {
-        std::unordered_map<SourceAssetID, std::filesystem::path> sources;
+        std::unordered_map<SourceAssetID, const AssetPath*> sources;
         std::unordered_map<AssetID, std::string> names;
-        const auto known = imports.GetKnownSources();
         for (const auto& source : known)
             if (source.Exists)
             {
-                sources.emplace(source.sourceAssetID, source.Path.GetPath());
+                sources.emplace(source.sourceAssetID, &source.Path);
                 if (!source.SpriteRecords.empty())
                 {
                     auto parsed = ReadSpriteRecords(source.SpriteRecords);
@@ -79,10 +80,8 @@ namespace Kans
         const auto products = registry.GetAllProducts();
         choices.reserve(products.size());
         std::unordered_map<SourceAssetID, size_t> counts;
-        const auto physical = [&imports](const std::filesystem::path& path) {
-            std::error_code error;
-            return std::filesystem::weakly_canonical(imports.ResolveSourcePath(AssetPath(path)), error);
-        };
+        // The scanner already excludes links and project and mount roots are canonical.
+        // Avoid opening every file again on the UI thread when the worker publishes a batch.
         for (const auto& record : products)
             if (record.Target == EditorAssetTarget)
                 ++counts[record.Metadata.assetID.GetSourceID()];
@@ -97,12 +96,12 @@ namespace Kans
             const auto found = sources.find(id.GetSourceID());
             if (found == sources.end())
                 continue; // Products left behind by a deleted or moved source are not offered.
-            choice.SourcePath = physical(found->second);
-            choice.Name       = found->second.generic_u8string();
+            choice.SourcePath = imports.ResolveSourcePath(*found->second);
+            choice.Name       = found->second->ToString();
             if (counts.at(id.GetSourceID()) > 1)
             {
                 if (auto it = names.find(id); it != names.end())
-                    choice.Name = ProductChoiceLabel(it->second, found->second);
+                    choice.Name = ProductChoiceLabel(it->second, found->second->GetPath());
                 else if (choice.Type != AssetType::Model && choice.Type != AssetType::Prefab &&
                          choice.Type != AssetType::Texture && choice.Type != AssetType::AudioClip &&
                          choice.Type != AssetType::AudioEvent && choice.Type != AssetType::AudioAttenuation &&
@@ -113,7 +112,6 @@ namespace Kans
         }
         if (files)
             files->clear();
-        const auto importers = imports.CreateImporters();
         if (const auto* registered = std::get_if<ImporterRegistry>(&importers))
             for (const auto& source : known)
             {
@@ -124,7 +122,7 @@ namespace Kans
                     continue;
                 EditorAssetChoice choice;
                 choice.Imported   = false;
-                choice.SourcePath = physical(source.Path.GetPath());
+                choice.SourcePath = imports.ResolveSourcePath(source.Path);
                 choice.Name       = source.Path.ToString();
                 if (const auto root =
                         std::get<RegisteredImporter>(importer).Importer->GetRootProduct(source.Path.GetPath()))
@@ -143,5 +141,19 @@ namespace Kans
             SortAssetChoices(*files);
         SortAssetChoices(choices);
         return choices;
+    }
+
+    std::vector<EditorAssetChoice> BuildAssetChoices(const EditorAssetImportService& imports,
+                                                     const AssetRegistry&            registry,
+                                                     std::vector<EditorAssetChoice>* files)
+    {
+        return CollectChoices(imports, registry, imports.GetKnownSources(), imports.CreateImporters(), files);
+    }
+
+    std::vector<EditorAssetChoice> BuildAssetChoices(Project& project, const AssetRegistry& registry,
+                                                     const std::vector<SourceAssetMetadata>& known,
+                                                     std::vector<EditorAssetChoice>* files)
+    {
+        return CollectChoices(project, registry, known, project.GetPluginHost().CreateImporters(), files);
     }
 }

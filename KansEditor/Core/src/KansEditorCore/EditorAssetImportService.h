@@ -55,6 +55,8 @@ namespace Kans
         [[nodiscard]] std::variant<std::monostate, AssetError> Start(SourceAssetID source, AssetBuildOptions options);
         std::function<bool(SourceAssetID)> HasPictureDraft;
         std::function<void()> PicturesFinished;
+        // Called on the worker after the startup build. Its output is read only after Poll completes.
+        std::function<void(Project&)> PrepareStartupAssets;
         struct PictureBatch
         {
             std::vector<SourceAssetID> Sources;
@@ -65,7 +67,8 @@ namespace Kans
         // Check all published sources for a target in one background session.
         // Snapshot names the current source; Result.Root summarizes the session,
         // including its final Registry and per-source failure warnings.
-        [[nodiscard]] std::variant<std::monostate, AssetError> StartOutdated(AssetBuildOptions options);
+        [[nodiscard]] std::variant<std::monostate, AssetError> StartOutdated(AssetBuildOptions options,
+                                                                             bool importNewPictures = false);
         // True once when a started build finishes (successfully or not).
         [[nodiscard]] std::variant<bool, AssetError>                      Poll();
         [[nodiscard]] std::variant<std::monostate, AssetError>            Cancel();
@@ -195,6 +198,7 @@ namespace Kans
         struct Job
         {
             std::atomic<bool> Cancel {false};
+            bool                                                                             ImportNewPictures = false;
             std::function<void(Project&, const std::function<void(std::function<void()>)>&)> Export;
             std::function<void()> CancelExport;
             std::function<void(const AssetError*)> FinishExport;
@@ -237,6 +241,8 @@ namespace Kans
         bool                                                         m_Closed = false;
         uint64_t                                                     m_NextSession = 1;
         Ref<const AssetRegistry>                                     m_RegistryChange;
+        // Retain failed startup pictures too. An edit may repair one after the sweep finishes.
+        std::set<SourceAssetID>                                      m_SweepPictures;
         Ref<Job>                                                     m_Job;
         std::future<std::variant<AssetBuildGraphResult, AssetError>> m_Future;
         EditorAssetImportSnapshot                                    m_Snapshot;

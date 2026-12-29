@@ -17,8 +17,10 @@ namespace Kans
         std::vector<YAML::Node> path;
         size_t                  visits = 0;
         auto                    visit  = [&](auto&& self, const YAML::Node& node) -> void {
-            if (++visits > 4 * 1024 * 1024 || path.size() > 256)
-                throw std::runtime_error("Scene document is too large or too deeply nested");
+            if (++visits > 16 * 1024 * 1024)
+                throw std::runtime_error("Scene YAML graph visit limit (16777216 nodes)");
+            if (path.size() > 256)
+                throw std::runtime_error("Scene YAML nesting limit (256 levels)");
             if (!node.IsMap() && !node.IsSequence())
                 return;
             for (const auto& parent : path)

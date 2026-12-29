@@ -78,7 +78,7 @@ namespace Kans
         void SyncScene();
         // The open timeline, pending players and navigation history follow file or folder moves.
         void FileMoved(const std::filesystem::path& from, const std::filesystem::path& to);
-        void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_Choices = std::move(choices); }
+        void SetAssetChoices(AssetChoiceList choices) { m_Choices = std::move(choices); }
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
         void Bind(EditorAssetImportService* service) { m_Service = service; }
         // Shows the viewport through the scene's primary camera (camera cuts) while previewing.
@@ -402,7 +402,7 @@ namespace Kans
         void StopPreviewAudio();
 
         HierarchyPanel&                m_Hierarchy;
-        std::vector<EditorAssetChoice> m_Choices;
+        AssetChoiceList                m_Choices;
         AssetManager*                  m_Assets  = nullptr;
         EditorAssetImportService*      m_Service = nullptr;
         std::function<void(bool)>      m_ViewThrough;

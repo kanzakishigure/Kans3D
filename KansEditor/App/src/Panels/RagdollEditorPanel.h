@@ -72,7 +72,7 @@ namespace Kans
         static constexpr const char* DetailsPanel  = "Ragdoll.Details";
 
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
-        void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_Choices = std::move(choices); }
+        void SetAssetChoices(AssetChoiceList choices) { m_Choices = std::move(choices); }
         // Renders the preview scene through the camera at a size, with the transform gizmo's handles,
         // and returns the image to show (0: none); without one the overlay draws on a plain backdrop.
         using PreviewRenderer =
@@ -186,7 +186,7 @@ namespace Kans
 
         AssetManager*                  m_Assets = nullptr;
         PreviewRenderer                m_Render;
-        std::vector<EditorAssetChoice> m_Choices;
+        AssetChoiceList                m_Choices;
         std::function<bool(const std::filesystem::path&)> m_ReadOnly;
         std::function<void(const std::filesystem::path&)> m_Saved;
         std::function<bool(const std::filesystem::path&)> m_Taken;

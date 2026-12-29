@@ -7,9 +7,11 @@ namespace Kans
     {
         while (!a.empty() && !b.empty())
         {
-            const auto x = a.find_first_not_of("0123456789"), y = b.find_first_not_of("0123456789");
-            if (x && y)
+            // Large choice lists share long folder prefixes. Scan a number only at the
+            // start of a numeric run, and avoid case conversion for identical bytes.
+            if (a.front() >= '0' && a.front() <= '9' && b.front() >= '0' && b.front() <= '9')
             {
+                const auto x = a.find_first_not_of("0123456789"), y = b.find_first_not_of("0123456789");
                 auto left = a.substr(0, x), right = b.substr(0, y);
                 a.remove_prefix(left.size());
                 b.remove_prefix(right.size());
@@ -23,9 +25,12 @@ namespace Kans
                     return left < right;
                 continue;
             }
-            const int l = std::tolower((unsigned char)a.front()), r = std::tolower((unsigned char)b.front());
-            if (l != r)
-                return l < r;
+            if (a.front() != b.front())
+            {
+                const int l = std::tolower((unsigned char)a.front()), r = std::tolower((unsigned char)b.front());
+                if (l != r)
+                    return l < r;
+            }
             a.remove_prefix(1);
             b.remove_prefix(1);
         }

@@ -1,12 +1,15 @@
 #include "AssetScanner.h"
 #include "Kans3D/Core/WorkCancellation.h"
+#include "Importer/ImportWorkers.h"
 #include "Importer/ImporterRegistry.h"
 #include "Importer/TextureImportSettings.h"
 #include "SourceAssetMetaSerializer.h"
-#include "Importer/ImportWorkers.h"
+#include "Storage/ProductFiles.h"
 
 #include <algorithm>
 #include <cctype>
+#include <map>
+#include <mutex>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -36,8 +39,52 @@ namespace Kans
                    name.find(".kmeta.tmp-") != std::string::npos;
         }
 
-        std::variant<SourceAssetMetadata, AssetError>
-        ReadSource(const fs::directory_entry& entry, const fs::path& root, bool readOnly)
+        struct PictureDefaults
+        {
+            using Result = std::variant<SourceImportConfiguration, AssetError>;
+            std::mutex                 Mutex;
+            std::map<fs::path, Result> Folders;
+
+            Result Find(fs::path folder, const fs::path& root, const AssetPath& logicalPath)
+            {
+                std::lock_guard       lock(Mutex);
+                std::vector<fs::path> missing;
+                Result                result;
+                for (;;)
+                {
+                    if (auto found = Folders.find(folder); found != Folders.end())
+                    {
+                        result = found->second;
+                        break;
+                    }
+                    missing.push_back(folder);
+                    auto loaded = SourceAssetMetaSerializer::Load(folder / ".pictures.kmeta", logicalPath);
+                    if (auto* data = std::get_if<SourceAssetMetadata>(&loaded))
+                    {
+                        result = std::move(data->Import);
+                        break;
+                    }
+                    const auto& failure = std::get<AssetError>(loaded);
+                    if (failure.Code != AssetErrorCode::NotFound)
+                    {
+                        result = failure;
+                        break;
+                    }
+                    if (folder == root || !folder.has_relative_path())
+                        break;
+                    folder = folder.parent_path();
+                }
+                for (auto& path : missing)
+                    Folders.emplace(std::move(path), result);
+                return result;
+            }
+        };
+
+        std::variant<SourceAssetMetadata, AssetError> ReadSource(const fs::directory_entry& entry,
+                                                                 const fs::path&            root,
+                                                                 bool                       readOnly,
+                                                                 PictureDefaults&           defaults,
+                                                                 uint8_t&                   writeFailed)
         {
             const auto&     file = entry.path();
             const AssetPath logicalPath(file.lexically_relative(root));
@@ -77,25 +124,31 @@ namespace Kans
                 if (const auto* picture = std::get_if<RegisteredImporter>(&importer);
                     picture && picture->Name == "TextureImporter")
                 {
-                    for (auto folder = file.parent_path();; folder = folder.parent_path())
-                    {
-                        const auto defaults  = folder / ".pictures.kmeta";
-                        auto       inherited = SourceAssetMetaSerializer::Load(defaults, logicalPath);
-                        if (auto* data = std::get_if<SourceAssetMetadata>(&inherited))
-                        {
-                            metadata.Import = data->Import;
-                            break;
-                        }
-                        const auto& failure = std::get<AssetError>(inherited);
-                        if (failure.Code != AssetErrorCode::NotFound)
-                            return failure;
-                        if (folder == root || folder == folder.parent_path())
-                            break;
-                    }
+                    auto inherited = defaults.Find(file.parent_path(), root, logicalPath);
+                    if (auto* failure = std::get_if<AssetError>(&inherited))
+                        return *failure;
+                    metadata.Import = std::get<SourceImportConfiguration>(std::move(inherited));
+                    // TextureImporter always allocates the root first. Reserve it now to avoid
+                    // replacing every newly created sidecar again during the first import.
+                    if (metadata.Import.Importer.empty() || metadata.Import.Importer == "TextureImporter")
+                        metadata.LocalIDs.emplace("texture:root", 1);
                 }
-                auto saved             = SourceAssetMetaSerializer::Save(metaPath, metadata);
-                if (const auto* saveError = std::get_if<AssetError>(&saved))
-                    return *saveError;
+                auto encoded = SourceAssetMetaSerializer::Encode(metaPath, metadata);
+                if (auto* failure = std::get_if<AssetError>(&encoded))
+                    return *failure;
+                auto created = CreateSidecarFile(metaPath, std::get<std::string>(encoded));
+                if (auto* failure = std::get_if<AssetError>(&created))
+                {
+                    writeFailed = true;
+                    return *failure;
+                }
+                if (!std::get<bool>(created))
+                {
+                    loaded = SourceAssetMetaSerializer::Load(metaPath, logicalPath);
+                    if (auto* failure = std::get_if<AssetError>(&loaded))
+                        return *failure;
+                    metadata = std::get<SourceAssetMetadata>(std::move(loaded));
+                }
             }
             else
             {
@@ -137,8 +190,10 @@ namespace Kans
         return true;
     }
 
-    std::variant<AssetScanResult, AssetError>
-    AssetScanner::Scan(const fs::path& assetRoot, bool readOnly, const std::vector<fs::path>& excluded)
+    std::variant<AssetScanResult, AssetError> AssetScanner::Scan(const fs::path&              assetRoot,
+                                                                 bool                         readOnly,
+                                                                 const std::vector<fs::path>& excluded,
+                                                                 AssetScanProgress*           progress)
     {
         if (assetRoot.empty())
             return Error(AssetErrorCode::InvalidArgument, assetRoot, "Empty asset root");
@@ -160,11 +215,13 @@ namespace Kans
             return Error(AssetErrorCode::IoError, root, ec.message());
         if (!directory)
             return Error(AssetErrorCode::InvalidArgument, root, "Asset root must be a directory");
-        return ScanNode(root, readOnly, excluded);
+        return ScanNode(root, readOnly, excluded, progress);
     }
 
-    std::variant<AssetScanResult, AssetError>
-    AssetScanner::ScanNode(const fs::path& assetRoot, bool readOnly, const std::vector<fs::path>& excluded)
+    std::variant<AssetScanResult, AssetError> AssetScanner::ScanNode(const fs::path&              assetRoot,
+                                                                     bool                         readOnly,
+                                                                     const std::vector<fs::path>& excluded,
+                                                                     AssetScanProgress*           progress)
     {
         AssetScanResult                  result;
         std::vector<fs::directory_entry> files;
@@ -178,7 +235,16 @@ namespace Kans
         while (it != end)
         {
             WorkCancellation::Check();
-            const fs::path path   = it->path();
+            const fs::path path = it->path();
+            // Another scanner may have already published this entry under its final name.
+            if (path.filename().native().front() == '.')
+            {
+                it.disable_recursion_pending();
+                it.increment(ec);
+                if (ec)
+                    return Error(AssetErrorCode::IoError, path, ec.message());
+                continue;
+            }
             const auto     status = it->symlink_status(ec);
             if (ec)
                 return Error(AssetErrorCode::IoError, path, ec.message());
@@ -205,6 +271,10 @@ namespace Kans
                     files.end());
         // Sidecars are independent. Register in path order so a duplicate identity
         // still reports every conflicting source in the same order on each scan.
+        if (progress)
+            progress->Total += files.size();
+        PictureDefaults                                            defaults;
+        std::vector<uint8_t>                                       writeFailed(files.size());
         std::vector<std::variant<SourceAssetMetadata, AssetError>> records(files.size());
         const auto*                                                cancel = WorkCancellation::Flag();
         auto                                                       read   = [&](size_t i) {
@@ -212,12 +282,14 @@ namespace Kans
                 return;
             try
             {
-                records[i] = ReadSource(files[i], assetRoot, readOnly);
+                records[i] = ReadSource(files[i], assetRoot, readOnly, defaults, writeFailed[i]);
             }
             catch (const std::exception& e)
             {
                 records[i] = Error(AssetErrorCode::IoError, files[i].path(), e.what());
             }
+            if (progress)
+                ++progress->Completed;
         };
         RunImportJobs(files.size(), &read, [](void* data, size_t i) { (*static_cast<decltype(read)*>(data))(i); });
         WorkCancellation::Check();
@@ -225,8 +297,14 @@ namespace Kans
         for (size_t i = 0; i < records.size(); ++i)
             if (const auto* error = std::get_if<AssetError>(&records[i]))
             {
-                result.Errors.push_back(*error);
-                result.Skipped.emplace_back(files[i].path().lexically_relative(assetRoot));
+                AssetPath path(files[i].path().lexically_relative(assetRoot));
+                if (writeFailed[i])
+                    result.CreationFailures.emplace_back(std::move(path), *error);
+                else
+                {
+                    result.Errors.push_back(*error);
+                    result.Skipped.push_back(std::move(path));
+                }
             }
             else
                 ++occurrences[std::get<SourceAssetMetadata>(records[i]).sourceAssetID];

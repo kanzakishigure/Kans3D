@@ -15,6 +15,22 @@ namespace Kans
     class SceneAssetImportQueue
     {
     public:
+        struct Revision
+        {
+            uint64_t                        Size;
+            std::filesystem::file_time_type Time;
+            bool                            Exists;
+        };
+        struct StartupIndex
+        {
+            std::map<SourceAssetID, SourceAssetMetadata> Sources;
+            std::map<SourceAssetID, Revision>            Revisions;
+            std::set<SourceAssetID>                      Published;
+            std::vector<SourceAssetID>                   Unpublished;
+            StartupIndex(const AssetRegistry& registry, const std::vector<SourceAssetMetadata>& sources);
+        };
+        void PrepareRematch(Scope<StartupIndex> index) { m_StartupIndex = std::move(index); }
+
         SceneAssetImportQueue() = default;
         ~SceneAssetImportQueue();
         SceneAssetImportQueue(const SceneAssetImportQueue&)            = delete;
@@ -23,6 +39,8 @@ namespace Kans
         // Reads every scene file of the project on a worker. What they use is imported after the assets of the
         // captured scene, so that a later scene switch finds it.
         void CollectProject(const EditorAssetImportService& service);
+        std::variant<std::monostate, AssetError>
+        StartStartupSweep(EditorAssetImportService& service, AssetBuildOptions options, bool pictures);
         // Assets a running game waits for, imported before everything else. Call every frame with those still missing.
         struct Requirement
         {
@@ -71,18 +89,13 @@ namespace Kans
         SourceAssetID                        m_Started;
         uint64_t                             m_StartedSession = 0;
         std::map<SourceAssetID, std::string> m_Failures;
+        Scope<StartupIndex> m_StartupIndex;
         // As the last idle match saw them.
         std::map<SourceAssetID, SourceAssetMetadata> m_Sources;
         std::set<SourceAssetID>                      m_Published;
         bool                    m_CollectPending = false;
         std::map<AssetID, std::string> m_LightTextures;
         std::set<AssetID>              m_ReportedTextures;
-        struct Revision
-        {
-            uint64_t                        Size;
-            std::filesystem::file_time_type Time;
-            bool                            Exists;
-        };
         std::map<SourceAssetID, Revision> m_Revisions;
         std::variant<std::monostate, AssetError> StartRequest(EditorAssetImportService& service);
         void                                     Started(const EditorAssetImportService& service, SourceAssetID source);

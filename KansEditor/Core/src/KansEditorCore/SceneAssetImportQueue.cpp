@@ -40,6 +40,20 @@ namespace Kans
             m_ProjectRead->Cancel = true; // The future waits for the scene being read.
     }
 
+    std::variant<std::monostate, AssetError>
+    SceneAssetImportQueue::StartStartupSweep(EditorAssetImportService& service, AssetBuildOptions options, bool pictures)
+    {
+        // During import Collect can only capture scene references. Match script roots
+        // while the scanned database is still available, before handing it to the worker.
+        if (!service.GetConfig().ScriptFolders.empty())
+        {
+            auto matched = Rematch(service);
+            if (auto* error = std::get_if<AssetError>(&matched))
+                return *error;
+        }
+        return service.StartOutdated(std::move(options), pictures);
+    }
+
     void SceneAssetImportQueue::CollectProject(const EditorAssetImportService& service)
     {
         if (m_ProjectRead)
@@ -184,22 +198,62 @@ namespace Kans
         return CollectSources(service);
     }
 
+    SceneAssetImportQueue::StartupIndex::StartupIndex(const AssetRegistry& registry,
+                                                      const std::vector<SourceAssetMetadata>& sources)
+    {
+        registry.ForEachProduct(EditorAssetTarget, [&](const auto& record) {
+            Published.insert(record.Metadata.assetID.GetSourceID());
+        });
+        for (const auto& source : sources)
+        {
+            const auto id = source.sourceAssetID;
+            Sources.emplace(id, source);
+            Revisions.emplace(id, Revision {source.FileSize, source.last_edit_time, source.Exists});
+            if (source.Exists && !Published.count(id))
+                Unpublished.push_back(id);
+        }
+    }
+
     std::variant<std::monostate, AssetError> SceneAssetImportQueue::CollectSources(EditorAssetImportService& service)
     {
-        auto sources = service.GetSources();
-        if (auto error = std::get_if<AssetError>(&sources))
+        auto ready = std::move(m_StartupIndex);
+        std::vector<SourceAssetMetadata> sources;
+        if (!ready)
         {
-            if (error->Code == AssetErrorCode::Cancelled)
-                return std::monostate {};
-            return *error;
+            auto result = service.GetSources();
+            if (auto error = std::get_if<AssetError>(&result))
+            {
+                if (error->Code == AssetErrorCode::Cancelled)
+                    return std::monostate {};
+                return *error;
+            }
+            sources = std::get<std::vector<SourceAssetMetadata>>(std::move(result));
         }
         try
         {
             m_CollectPending = false;
-            m_Published.clear();
-            for (const auto& record : service.GetRuntimeAssetRegistry()->GetAllProducts())
-                if (record.Target == EditorAssetTarget)
+            if (ready)
+            {
+                m_Published = std::move(ready->Published);
+                m_Sources   = std::move(ready->Sources);
+                for (const auto& [id, old] : m_Revisions)
+                    if (auto found = ready->Revisions.find(id); found != ready->Revisions.end() &&
+                        (old.Size != found->second.Size || old.Time != found->second.Time ||
+                         old.Exists != found->second.Exists))
+                    {
+                        m_AutoImported.erase(id);
+                        m_Failures.erase(id);
+                    }
+                m_Revisions = std::move(ready->Revisions);
+            }
+            else
+            {
+                m_Sources.clear();
+                m_Published.clear();
+                service.GetRuntimeAssetRegistry()->ForEachProduct(EditorAssetTarget, [&](const auto& record) {
                     m_Published.insert(record.Metadata.assetID.GetSourceID());
+                });
+            }
             ScriptPathIndex                 paths(service.GetConfig());
             std::optional<ImporterRegistry> importers;
             if (!service.GetConfig().ScriptFolders.empty())
@@ -210,19 +264,8 @@ namespace Kans
                 importers.emplace(std::get<ImporterRegistry>(std::move(registry)));
             }
             m_Included.clear();
-            m_Sources.clear();
-            for (const auto& source : std::get<std::vector<SourceAssetMetadata>>(sources))
-            {
-                Revision revision {source.FileSize, source.last_edit_time, source.Exists};
-                auto [old, inserted] = m_Revisions.emplace(source.sourceAssetID, revision);
-                if (!inserted && (old->second.Size != revision.Size || old->second.Time != revision.Time ||
-                                  old->second.Exists != revision.Exists))
-                {
-                    m_AutoImported.erase(source.sourceAssetID);
-                    m_Failures.erase(source.sourceAssetID);
-                    old->second = revision;
-                }
-                m_Sources.emplace(source.sourceAssetID, source);
+            std::set<SourceAssetID> queued(m_AutoImports.begin(), m_AutoImports.end());
+            auto match = [&](const SourceAssetMetadata& source) {
                 // A sprite keeps its picture ID, so the scene has no direct reference to its atlas.
                 if (source.Exists && !m_Published.count(source.sourceAssetID) &&
                     (source.Path.GetPath().extension() == ".katlas" ||
@@ -233,11 +276,30 @@ namespace Kans
                     (m_Referenced.count(source.sourceAssetID) || m_Included.count(source.sourceAssetID) ||
                      m_ProjectReferenced.count(source.sourceAssetID) ||
                      source.Path.GetPath().extension() == ".shaderprog") &&
-                    m_AutoImported.insert(source.sourceAssetID).second)
-                    if (std::find(m_AutoImports.begin(), m_AutoImports.end(), source.sourceAssetID) ==
-                        m_AutoImports.end())
-                        m_AutoImports.push_back(source.sourceAssetID);
+                    m_AutoImported.insert(source.sourceAssetID).second && !queued.count(source.sourceAssetID))
+                    m_AutoImports.push_back(source.sourceAssetID);
+            };
+            if (ready)
+            {
+                // Scene and explicit requests may have changed while the worker built the index.
+                for (auto id : ready->Unpublished)
+                    match(m_Sources.at(id));
             }
+            else
+                for (auto& source : sources)
+                {
+                    Revision revision {source.FileSize, source.last_edit_time, source.Exists};
+                    auto [old, inserted] = m_Revisions.emplace(source.sourceAssetID, revision);
+                    if (!inserted && (old->second.Size != revision.Size || old->second.Time != revision.Time ||
+                                      old->second.Exists != revision.Exists))
+                    {
+                        m_AutoImported.erase(source.sourceAssetID);
+                        m_Failures.erase(source.sourceAssetID);
+                        old->second = revision;
+                    }
+                    match(source);
+                    m_Sources.emplace(source.sourceAssetID, std::move(source));
+                }
             // The scene the user looks at comes first, the other scenes of the project after it.
             std::stable_partition(m_AutoImports.begin(), m_AutoImports.end(), [this](SourceAssetID source) {
                 return m_Referenced.count(source) || !m_ProjectReferenced.count(source);
@@ -402,9 +464,9 @@ namespace Kans
             return std::monostate {};
         // A prior root may have published a queued source as a dependency.
         std::set<SourceAssetID> published;
-        for (const auto& record : service.GetRuntimeAssetRegistry()->GetAllProducts())
-            if (record.Target == EditorAssetTarget)
-                published.insert(record.Metadata.assetID.GetSourceID());
+        service.GetRuntimeAssetRegistry()->ForEachProduct(EditorAssetTarget, [&](const auto& record) {
+            published.insert(record.Metadata.assetID.GetSourceID());
+        });
         for (auto it = m_Background.begin(); m_AutoImports.empty() && !m_ProjectRead && it != m_Background.end();)
         {
             if (AssetFolderWatch::Revision(it->first) != it->second)

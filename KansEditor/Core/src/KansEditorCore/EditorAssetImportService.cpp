@@ -1037,7 +1037,8 @@ namespace Kans
             {
                 const auto id        = source.sourceAssetID;
                 const auto published = m_Project->GetProductStore().FindBuild(id, EditorAssetTarget);
-                if ((published && !published->Products.empty()) || expected.count(id) || (build && build->Failed) ||
+                if (m_SweepPictures.count(id) || (published && !published->Products.empty()) || expected.count(id) ||
+                    (build && build->Failed) ||
                     (m_Snapshot.State == EditorAssetImportState::Building && m_Snapshot.Source == id &&
                      m_Snapshot.Target == EditorAssetTarget) ||
                     !m_Project->GetProductStore().FindDependents(id, EditorAssetTarget).empty())
@@ -1079,13 +1080,16 @@ namespace Kans
         return StartJob({}, options, {}, {}, {}, std::make_shared<PictureBatch>(std::move(batch)));
     }
 
-    std::variant<std::monostate, AssetError> EditorAssetImportService::StartOutdated(AssetBuildOptions options)
+    std::variant<std::monostate, AssetError> EditorAssetImportService::StartOutdated(AssetBuildOptions options,
+                                                                                     bool importNewPictures)
     {
         if (auto error = CheckIdle())
             return *error;
         if (!IsProductTarget(options.Target))
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid build target"};
-        return StartJob({}, std::move(options));
+        auto job               = CreateRef<Job>();
+        job->ImportNewPictures = importNewPictures;
+        return StartJob({}, std::move(options), {}, {}, {}, {}, std::move(job));
     }
 
     std::variant<std::monostate, AssetError> EditorAssetImportService::StartToolImport(const Json&           request,
@@ -1162,8 +1166,22 @@ namespace Kans
         }
         m_Job             = job;
         m_JobSources      = m_Project->GetSourceAssetDatabase().GetAllSources();
-        m_Future          = std::async(
-            std::launch::async, [project = m_Project.get(), source, options, request, job, exportFile, pictures]() {
+        if (job->ImportNewPictures && options.Target == EditorAssetTarget)
+        {
+            auto importers = CreateImporters();
+            if (const auto* registry = std::get_if<ImporterRegistry>(&importers))
+                for (const auto& entry : m_JobSources)
+                    if (entry.Exists && !m_Project->IsReadOnly(entry.Path))
+                    {
+                        auto type = registry->Resolve(entry.Path.GetPath(), entry.Import.Importer);
+                        if (auto* registered = std::get_if<RegisteredImporter>(&type);
+                            registered && registered->Name == "TextureImporter")
+                            m_SweepPictures.insert(entry.sourceAssetID);
+                    }
+        }
+        m_Future = std::async(
+            std::launch::async, [project = m_Project.get(), source, options, request, job, exportFile, pictures,
+                                 prepare = PrepareStartupAssets]() {
                 try
                 {
                     if (pictures)
@@ -1258,8 +1276,12 @@ namespace Kans
                                             job->Report->at("error").at("message").get<std::string>()});
                         return Project::BuildOutcome(std::move(summary));
                     }
-                    return source.IsValid() ? project->BuildAsset(source, options) :
-                                              project->BuildPublishedAssets(options);
+                    if (source.IsValid())
+                        return project->BuildAsset(source, options);
+                    auto outcome = project->BuildPublishedAssets(options, job->ImportNewPictures);
+                    if (prepare && job->ImportNewPictures && !job->Cancel)
+                        prepare(*project);
+                    return outcome;
                 }
                 catch (const std::exception& error)
                 {

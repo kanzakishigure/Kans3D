@@ -50,7 +50,7 @@ namespace Kans
             m_Assets = assets;
         }
         // The published assets; the AudioHRTFs are offered as the active HRTF.
-        void SetAssetChoices(const std::vector<EditorAssetChoice>& choices);
+        void SetAssetChoices(const AssetChoiceList& choices);
         // Called after the Audio page changed a value (the editor keeps its project config in step).
         void SetAudioChangedCallback(std::function<void(const AudioSpatialEditing::ProjectAudioValues&)> callback)
         {
@@ -78,7 +78,7 @@ namespace Kans
         void DrawExport();
 
         std::vector<ExportRoot>        m_AlwaysInclude;
-        std::vector<EditorAssetChoice> m_ExportAssets;
+        AssetChoiceList                m_ExportAssets;
         struct ExportChoice
         {
             std::string Label, Kind, Value;

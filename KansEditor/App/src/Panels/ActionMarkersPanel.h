@@ -27,7 +27,7 @@ namespace Kans
     public:
         void Bind(EditorAssetImportService* service) { m_Service = service; }
         // The published assets; the AudioClips and AudioEvents are offered to Audio markers.
-        void SetAssetChoices(const std::vector<EditorAssetChoice>& choices) { m_Choices = choices; }
+        void SetAssetChoices(const AssetChoiceList& choices) { m_Choices = choices; }
 
         // Loads a .action; false (with the reason in the status) when it cannot be read.
         bool Open(const std::filesystem::path& file, bool discard = false);
@@ -67,7 +67,7 @@ namespace Kans
         void CommitPending();
 
         EditorAssetImportService*           m_Service = nullptr;
-        std::vector<EditorAssetChoice>      m_Choices;
+        AssetChoiceList                     m_Choices;
         ActionMarkerEditing::ActionDocument m_Document;
         std::optional<ActionData>           m_Pending;
         bool                                m_PendingContinuous = false;

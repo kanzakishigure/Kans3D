@@ -24,7 +24,7 @@ namespace Kans
         RagdollEditorWindow();
 
         void SetAssetManager(AssetManager* assets);
-        void SetAssetChoices(std::vector<EditorAssetChoice> choices);
+        void SetAssetChoices(AssetChoiceList choices);
         void SetReadOnly(std::function<bool(const std::filesystem::path&)> readOnly);
         // After a save (and after Create writes a new file): rebuild the file.
         void SetSavedCallback(std::function<void(const std::filesystem::path&)> saved);
@@ -79,7 +79,7 @@ namespace Kans
 
         AssetEditorWindow                                 m_Window;
         AssetManager*                                     m_Assets = nullptr;
-        std::vector<EditorAssetChoice>                    m_Choices;
+        AssetChoiceList                                   m_Choices;
         std::function<bool(const std::filesystem::path&)> m_ReadOnly;
         std::function<void(const std::filesystem::path&)> m_Saved;
         RenderPreview                                     m_Render;

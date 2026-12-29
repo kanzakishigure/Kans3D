@@ -155,7 +155,7 @@ namespace Kans
             Publish();
         }
         EditorAssetImportService* Service = nullptr;
-        std::vector<EditorAssetChoice> Choices;
+        AssetChoiceList                Choices;
         explicit UIStyleDocument(const std::filesystem::path& file) : m_File(file) {}
         void SetRenderer(std::shared_ptr<Renderer> renderer, std::shared_ptr<RenderAssetCache> assets)
         {

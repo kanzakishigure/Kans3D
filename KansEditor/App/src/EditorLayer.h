@@ -3,6 +3,7 @@
 #include <deque>
 #include <future>
 #include <set>
+#include "Kans3D/Asset/AssetScanner.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Project/Project.h"
 #include <Kans3D.h>
@@ -113,6 +114,7 @@ namespace Kans
 
         friend struct CaptureRunner;
         friend struct ViewportInputTest;
+        friend struct StartupFrameTest;
     public:
         // Replaces `editor` with the project Hub in this process; called after the frame.
         using InProcessHubOpener = std::function<void(Layer* editor)>;
@@ -161,6 +163,10 @@ namespace Kans
         // Loads and opens the project; an error message when it cannot.
         void BindPrefabCommands();
         std::optional<std::string> OpenProject();
+        std::optional<std::string>                            FinishOpeningProject();
+        AssetScanProgress                                     m_ScanProgress;
+        std::atomic<bool>                                     m_CancelScan {false};
+        std::future<std::variant<Scope<Project>, AssetError>> m_OpeningProject;
         std::filesystem::path m_ProjectFile, m_StartupScene, m_LayoutFile;
         Scope<Autosave>            m_Autosave;
         void                       TickAutosave(bool beforePlay = false);
@@ -193,7 +199,11 @@ namespace Kans
         bool                                     m_ThumbnailPending = false;
         std::future<std::optional<AssetError>>   m_ThumbnailWrite;
         void                                     PollProjectThumbnail();
-        std::variant<std::monostate, AssetError> RefreshProductAssets(Ref<const AssetRegistry> snapshot = {});
+        struct PreparedAssets;
+        Ref<PreparedAssets> m_StartupProducts;
+        void StartProjectImports();
+        std::variant<std::monostate, AssetError> RefreshProductAssets(Ref<const AssetRegistry> snapshot = {},
+                                                                      Ref<PreparedAssets> prepared = {});
         std::vector<EditorAssetChoice>           CollectAssetChoices(const AssetRegistry& registry) const;
         // The name the Stats panel shows for a published AudioEvent; empty for any other ID.
         std::string AudioEventName(AssetID event) const;

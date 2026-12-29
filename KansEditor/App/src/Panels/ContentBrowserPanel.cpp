@@ -478,6 +478,40 @@ namespace Kans
         Navigate(target, false);
     }
 
+    ContentBrowserPanel::StartupSources ContentBrowserPanel::PrepareSources(
+        Project& project, const AssetRegistry& registry, const std::vector<SourceAssetMetadata>& sources,
+        const std::vector<EditorAssetChoice>& choices)
+    {
+        StartupSources ready;
+        std::unordered_map<SourceAssetID, size_t> counts;
+        registry.ForEachProduct(EditorAssetTarget, [&](const auto& record) {
+            if (!record.IsMeshAlias())
+                ++counts[record.Metadata.assetID.GetSourceID()];
+        });
+        for (const auto& source : sources)
+            if (source.Exists)
+                ready.Files.emplace(Key(project.ResolveSourcePath(source.Path)),
+                                    SourceStatus {source, counts[source.sourceAssetID]});
+        for (const auto& choice : choices)
+        {
+            ready.Names.emplace(choice.ID, choice.Name);
+            if (choice.Type == AssetType::Sprite)
+                ready.Sprites.emplace(choice.ID, choice.SourcePath);
+        }
+        return ready;
+    }
+
+    void ContentBrowserPanel::ApplySources(StartupSources sources, Ref<const AssetRegistry> registry)
+    {
+        m_Sources           = std::move(sources.Files);
+        m_ProductNames      = std::move(sources.Names);
+        m_SpriteFiles       = std::move(sources.Sprites);
+        m_Registry          = std::move(registry);
+        m_SourcesGeneration = m_Cache.Generation();
+        m_SourcesTime       = ImGui::GetTime();
+        m_SourcesDirty      = false;
+    }
+
     void ContentBrowserPanel::UpdateSources(bool force)
     {
         KANS_PROFILE_SCOPE("Content browser source refresh");
@@ -499,13 +533,21 @@ namespace Kans
         if (const auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
             for (const auto& source : *list)
                 if (source.Exists)
-                    m_Sources[Key(Normal(m_Service->ResolveSourcePath(source.Path)))] = {source, 0};
-        if (m_Registry)
+                {
+                    // Use the same canonical root as directory listings, even when the service
+                    // was bound through an alias. Plugin assets have their own physical roots.
+                    const auto path = source.Path.ToString().rfind("Plugins/", 0) == 0 ?
+                                          m_Service->ResolveSourcePath(source.Path) :
+                                          m_Root / source.Path.GetPath();
+                    m_Sources[Key(path)] = {source, 0};
+                }
+        if (m_Registry && !m_Sources.empty())
         {
             std::unordered_map<SourceAssetID, size_t> products;
-            for (const auto& record : m_Registry->GetAllProducts())
-                if (record.Target == EditorAssetTarget && !record.IsMeshAlias())
+            m_Registry->ForEachProduct(EditorAssetTarget, [&](const auto& record) {
+                if (!record.IsMeshAlias())
                     ++products[record.Metadata.assetID.GetSourceID()];
+            });
             for (auto& [path, status] : m_Sources)
                 if (const auto found = products.find(status.Source.sourceAssetID); found != products.end())
                     status.Products = found->second;

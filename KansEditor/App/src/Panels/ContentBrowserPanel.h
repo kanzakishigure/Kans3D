@@ -200,6 +200,7 @@ namespace Kans
             Grid,
             List
         };
+    public:
         // Per-file asset state shown as a badge and in the details.
         struct SourceStatus
         {
@@ -207,6 +208,18 @@ namespace Kans
             size_t              Products = 0;
         };
 
+        struct StartupSources
+        {
+            std::unordered_map<std::string, SourceStatus> Files;
+            std::unordered_map<AssetID, std::string> Names;
+            std::map<AssetID, std::filesystem::path> Sprites;
+        };
+        static StartupSources PrepareSources(Project& project, const AssetRegistry& registry,
+                                             const std::vector<SourceAssetMetadata>& sources,
+                                             const std::vector<EditorAssetChoice>& choices);
+        void ApplySources(StartupSources sources, Ref<const AssetRegistry> registry);
+
+    private:
         // ---- navigation and data ----
         void                         Navigate(const std::filesystem::path& directory, bool record = true);
         void                         GoBack();

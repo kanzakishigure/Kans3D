@@ -722,18 +722,15 @@ namespace Kans
             if (!inserted)
                 item->second = {};
         };
-        for (const auto& product : m_Registry->GetAllProducts())
-        {
-            if (product.Target != m_Target)
-                continue;
+        m_Registry->ForEachProduct(m_Target, [&](const auto& product) {
             auto id = product.Metadata.assetID;
             m_SourceHandles.emplace(id.GetSourceID().GetUUID(), id.GetSourceID());
             auto found = paths.find(id);
             if (found == paths.end())
-                continue;
+                return;
             add(product.Metadata.Type, found->second, id);
             paths.erase(found);
-        }
+        });
         // Only scene files have script paths without a product.
         for (const auto& [id, path] : paths)
         {
@@ -839,9 +836,8 @@ namespace Kans
         m_Models.clear();
         if (sources.empty())
             return;
-        for (const auto& product : m_Registry->GetAllProducts())
-            if (product.Target == m_Target &&
-                (product.Metadata.Type == AssetType::Model || product.Metadata.Type == AssetType::Prefab))
+        m_Registry->ForEachProduct(m_Target, [&](const auto& product) {
+            if (product.Metadata.Type == AssetType::Model || product.Metadata.Type == AssetType::Prefab)
             {
                 const auto source = sources.find(product.Metadata.assetID.GetSourceID());
                 if (source != sources.end())
@@ -851,6 +847,7 @@ namespace Kans
                         item->second = {};
                 }
             }
+        });
     }
 
     AssetID AssetManager::ResolveModelPath(const std::string& name)

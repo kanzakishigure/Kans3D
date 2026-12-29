@@ -114,7 +114,7 @@ namespace Kans
         void ResetImports();
         AssetID FindController(const std::filesystem::path& file) const;
         EditorAssetImportService* Service = nullptr;
-        std::vector<EditorAssetChoice> Choices;
+        AssetChoiceList                Choices;
         std::function<AssetID(const std::filesystem::path&)> Published;
         std::function<Scene*()> ActiveScene;
         std::function<Entity()> Selection;

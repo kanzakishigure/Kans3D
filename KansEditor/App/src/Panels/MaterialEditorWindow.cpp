@@ -56,7 +56,7 @@ namespace Kans
         m_Assets = assets;
         KANS_EACH_DOCUMENT(document.SetAssetManager(assets));
     }
-    void MaterialEditorWindow::SetAssetChoices(std::vector<EditorAssetChoice> choices)
+    void MaterialEditorWindow::SetAssetChoices(AssetChoiceList choices)
     {
         m_Choices = std::move(choices);
         KANS_EACH_DOCUMENT(document.SetAssetChoices(m_Choices));

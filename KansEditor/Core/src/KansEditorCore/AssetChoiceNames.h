@@ -7,6 +7,11 @@ namespace Kans
 {
     class EditorAssetImportService;
     class AssetRegistry;
+    class Project;
+    class SourceAssetMetadata;
+    std::vector<EditorAssetChoice> BuildAssetChoices(Project& project, const AssetRegistry& registry,
+                                                     const std::vector<SourceAssetMetadata>& known,
+                                                     std::vector<EditorAssetChoice>* files);
     std::string_view ProductNameFromKey(std::string_view key) noexcept;
     std::string ProductChoiceLabel(std::string_view name, const std::filesystem::path& source);
     void SortAssetChoices(std::vector<EditorAssetChoice>& choices);

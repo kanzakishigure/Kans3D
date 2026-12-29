@@ -156,9 +156,9 @@ namespace Kans
     void EditorLayer::BuildStartup()
     {
         // Weights roughly follow how long each stage takes on a typical project.
-        m_Startup.Add("Opening the project", 3.0f, [this] { return OpenProject(); });
+        m_Startup.Add("Opening the project", 0.5f, [this] { return OpenProject(); });
+        m_Startup.Add("Scanning assets", 2.5f, [this] { return FinishOpeningProject(); });
         m_Startup.Add("Loading project scripts", 1.0f, [this] {
-            m_Preferences.Load();
             OpenProjectScripts();
             return std::nullopt;
         });
@@ -176,8 +176,6 @@ namespace Kans
         });
         m_Startup.Add("Loading project assets", 2.0f, [this] {
             Record(m_StartupAssets = RefreshProductAssets());
-            if (!OffscreenSession::Current)
-                m_AssetFolder.Open(KansFileSystem::GetAssetFolder());
             return std::nullopt;
         });
         m_Startup.Add("Opening the startup scene", 3.0f, [this] {
@@ -348,6 +346,9 @@ namespace Kans
 
     void EditorLayer::OnDetach()
     {
+        m_CancelScan = true;
+        if (m_OpeningProject.valid())
+            m_OpeningProject.wait();
 #ifdef _WIN32
         if (m_Export.Task)
         {
@@ -424,7 +425,7 @@ namespace Kans
         m_AudioEvents.Window().DiscardAll();
         m_Controllers.Window().DiscardAll();
         m_Controllers.ResetImports();
-        m_Controllers.Choices.clear();
+        m_Controllers.Choices = {};
         m_AudioEvents.Bind(nullptr, nullptr, nullptr);
         m_VolumePath.clear();
         m_AudioAttenuationPanel.Bind(nullptr);
@@ -565,7 +566,10 @@ namespace Kans
                             CORE_INFO("Import: the file {} no longer exists; what it produced was removed", path);
                 Record(m_Controllers.CompleteBuild());
                 // Dependencies can be published even when the root build fails.
-                Record(RefreshProductAssets());
+                const bool startup = bool(m_StartupProducts);
+                const bool placing = m_PendingPlacement || !m_PendingAudio.empty() || !m_PendingSlotInstances.empty() ||
+                                     !m_PendingCloth.empty() || !m_PendingVideoTargets.Empty() || m_PendingRagdolls.Count();
+                Record(RefreshProductAssets({}, std::move(m_StartupProducts)));
                 AssignPendingSlotInstances();
                 AssignPendingCloth();
                 AssignPendingRagdolls();
@@ -576,7 +580,9 @@ namespace Kans
                 // The open-time sweep may have discovered previously unknown scene sources. The scene's
                 // references were captured when it opened; serializing it again here froze the editor.
                 Record(m_SceneAssetImports.Rematch(*m_AssetImports));
-                if (!PlayingHere())
+                // Publishing a catalog alone does not edit the scene. The normal edit tracker
+                // still records interactions, and the controller records its own assignments.
+                if (!PlayingHere() && (!startup || placing))
                     m_History.Record(*m_ActiveScene);
             }
         }

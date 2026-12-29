@@ -62,7 +62,7 @@ namespace Kans
         for (RagdollEditorPanel* document : Documents())
             document->SetAssetManager(assets);
     }
-    void RagdollEditorWindow::SetAssetChoices(std::vector<EditorAssetChoice> choices)
+    void RagdollEditorWindow::SetAssetChoices(AssetChoiceList choices)
     {
         m_Choices = std::move(choices);
         for (RagdollEditorPanel* document : Documents())
