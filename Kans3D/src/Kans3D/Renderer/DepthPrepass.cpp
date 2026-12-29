@@ -142,6 +142,8 @@ namespace Kans
                 if (ClusterEarly && !ClusterMeshes[item.DrawIndex])
                     continue;
                 const auto& draw = View.Draws[item.DrawIndex];
+                if (draw.Sprite && View.Sorting.Get({draw.EntityID, draw.Sprite->Part}).Interaction)
+                    continue; // Main writes depth only where stencil allows the sprite.
                 auto [mesh, bindings, shader] = [&] {
                     KANS_PROFILE_SCOPE("Resolve depth draw assets");
                     return GetDrawAssets(View, item.DrawIndex, DrawPreparation.DepthAssetHits);

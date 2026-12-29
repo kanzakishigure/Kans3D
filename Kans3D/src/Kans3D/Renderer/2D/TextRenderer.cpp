@@ -73,7 +73,10 @@ void main(){
     float fa=fill*color.a, oa=outline*d.Outline.a*(1-fa), sa=shadow*d.Shadow.a*(1-fa)*(1-outline*d.Outline.a);
     float a=fa+oa+sa;
     if(a<=0.001) discard;
-    outputColor=vec4((color.rgb*fa+d.Outline.rgb*oa+d.Shadow.rgb*sa)/a,a);
+    if (d.Light.w < 0.0)
+        outputColor=unpackUnorm4x8(uint(d.Light.x) | (uint(d.Light.y) << 16));
+    else
+        outputColor=vec4((color.rgb*fa+d.Outline.rgb*oa+d.Shadow.rgb*sa)/a,a);
 }
 )";
         const char* ShadowFragment = R"(#version 450
@@ -218,7 +221,9 @@ void main(){
                             float                                 constantBias,
                             float                                 slopeBias,
                             bool                                  point,
-                            const std::shared_ptr<FrameUniforms>& storage)
+                            const std::shared_ptr<FrameUniforms>& storage,
+                            uint32_t                              pickID,
+                            bool                                  pickDepth)
     {
         auto& g = Prepare(text);
         if (!g.Vertices)
@@ -238,7 +243,21 @@ void main(){
         for (auto& color : target.Colors)
             p.ColorFormats.push_back(color.Target->GetDesc().PixelFormat);
         p.Samples = target.Colors.empty() ? 1 : target.Colors[0].Target->GetDesc().Samples;
+        if (pickID)
+        {
+            p.HasDepthStencil    = true;
+            p.DepthStencilFormat = RH::Format::Depth32Float;
+            p.ColorFormats       = {RH::Format::RGBA8Unorm};
+            pointLight           = {float(pickID & 65535u), float(pickID >> 16), 0, -1};
+        }
         ConfigureTextPipeline(p, shadow, point, text.Style.DoubleSided, text.Style.AlwaysOnTop);
+        if (pickID)
+        {
+            p.Blends.front().Enabled  = false;
+            p.DepthStencil.DepthWrite = pickDepth;
+            p.DepthStencil.DepthTest  = pickDepth || !text.Style.AlwaysOnTop;
+        }
+        ConfigureMaskTest(p, text.MaskInteraction);
         commands.BindPipeline(m_Renderer.CachedPipeline(p));
         DrawData data {projection * text.Transform,
                        text.Transform,

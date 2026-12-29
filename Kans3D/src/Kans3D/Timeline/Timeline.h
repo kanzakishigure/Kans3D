@@ -44,6 +44,13 @@ namespace Kans
     {
         std::string   Binding, Path;
         TimelineCurve Curve;
+        bool          IsDiscrete() const
+        {
+            return IsLayerMask() || Path == "Transform.SortingLayer" || Path == "Transform.SortingOrder" ||
+                   Path == "Transform.MaskInteraction" || Path == "Line.SortingLayer" || Path == "Line.SortingOrder" ||
+                   Path == "Line.MaskInteraction" || Path == "Trail.SortingLayer" || Path == "Trail.SortingOrder" ||
+                   Path == "Trail.MaskInteraction";
+        }
         bool          IsLayerMask() const
         {
             return Path.size() >= 13 && Path.compare(Path.size() - 13, 13, ".RenderLayers") == 0;

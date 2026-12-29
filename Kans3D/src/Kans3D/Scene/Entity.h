@@ -65,6 +65,17 @@ namespace Kans
                 edit(component);
                 if (!SameRenderValue(before, component))
                     m_Scene->m_Registry.patch<T>(m_EntityHandle);
+                else if constexpr (std::is_same_v<T, TransformComponent>)
+                {
+                    if (before.SortingLayer != component.SortingLayer ||
+                        before.SortingOrder != component.SortingOrder ||
+                        before.SortingGroup != component.SortingGroup ||
+                        before.SortByCentre != component.SortByCentre ||
+                        before.MaskInteraction != component.MaskInteraction ||
+                        before.SortingAxis != component.SortingAxis ||
+                        before.SortingOverride != component.SortingOverride)
+                        QueuePrefabEdit();
+                }
             }
             else
                 m_Scene->m_Registry.patch<T>(m_EntityHandle, std::forward<F>(edit));
@@ -130,6 +141,7 @@ namespace Kans
         bool operator!=(const Entity& other) const { return !(*this == other); }
 
     private:
+        // Sorting is read per view and does not invalidate cached transforms or descendants.
         static bool SameRenderValue(const TransformComponent& a, const TransformComponent& b)
         {
             return a.RenderLayers == b.RenderLayers && a.CastWhenHidden == b.CastWhenHidden &&

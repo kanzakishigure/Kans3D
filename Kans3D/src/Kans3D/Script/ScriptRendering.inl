@@ -253,6 +253,8 @@ bool RibbonField(Entity e, uint32_t field, void* data, bool write, size_t index)
         RENDER_FIELD(12, Lit);
         RENDER_FIELD(13, CastShadows);
         RENDER_FIELD(14, Material);
+        RENDER_FIELD(22, SortingLayer);
+        RENDER_FIELD(23, MaskInteraction);
         default:
             return false;
     }
@@ -540,6 +542,35 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
             {
                 RENDER_FIELD(1, RenderLayers);
                 RENDER_FIELD(2, CastWhenHidden);
+                case 4: {
+                    auto layer = SortingLayerValue(e);
+                    if (TransferRenderValue(layer, data, write))
+                        SortingLayerValue(e, &layer);
+                    return true;
+                }
+                case 5: {
+                    int order = ReadSortingOrder(e);
+                    if (TransferRenderValue(order, data, write))
+                        WriteSortingOrder(e, order);
+                    return true;
+                }
+                case 6: {
+                    auto mode = SortingInteraction(e);
+                    if (TransferRenderValue(mode, data, write))
+                        SortingInteraction(e, &mode);
+                    return true;
+                }
+                case 7: {
+                    bool group = e.HasComponent<SortingGroupComponent>() || e.GetComponent<Native>().SortingGroup;
+                    if (TransferRenderValue(group, data, write))
+                        SetSortingGroup(e, group);
+                    return true;
+                }
+                case 8: {
+                    if (e.HasComponent<SpriteRendererComponent>())
+                        return RenderMember<SpriteRendererComponent>(e, data, write, [](auto& c) -> auto& { return c.SortByCentre; });
+                    return RenderMember<Native>(e, data, write, [](auto& c) -> auto& { return c.SortByCentre; });
+                }
                 case 3:
                     if (write)
                         return false;
@@ -608,6 +639,33 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
                 RENDER_FIELD(7, AlwaysOnTop);
                 RENDER_FIELD(8, DoubleSided);
                 RENDER_FIELD(9, CastShadows);
+                default:
+                    return false;
+            }
+        }
+        case uint32_t(Scripting::ComponentType::SortingGroupComponent): {
+            using Native = SortingGroupComponent;
+            if (!e.HasComponent<Native>())
+                return false;
+            switch (field)
+            {
+                RENDER_FIELD(1, SortingOrder);
+                RENDER_FIELD(2, SortingLayer);
+                default:
+                    return false;
+            }
+        }
+        case uint32_t(Scripting::ComponentType::SpriteMaskComponent): {
+            using Native = SpriteMaskComponent;
+            if (!e.HasComponent<Native>())
+                return false;
+            switch (field)
+            {
+                RENDER_FIELD(1, Sprite);
+                RENDER_FIELD(2, MaskThreshold);
+                RENDER_FIELD(3, MaskFrom);
+                RENDER_FIELD(4, MaskTo);
+                RENDER_FIELD(5, LimitMask);
                 default:
                     return false;
             }

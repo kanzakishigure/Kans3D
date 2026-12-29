@@ -196,6 +196,13 @@ namespace Kans
             transform("TransformComponent.Scale", &TransformComponent::Scale);
             transform("TransformComponent.RenderLayers", &TransformComponent::RenderLayers);
             transform("TransformComponent.CastWhenHidden", &TransformComponent::CastWhenHidden);
+            transform("TransformComponent.SortingLayer", &TransformComponent::SortingLayer);
+            transform("TransformComponent.SortingOrder", &TransformComponent::SortingOrder);
+            transform("TransformComponent.SortingGroup", &TransformComponent::SortingGroup);
+            transform("TransformComponent.SortByCentre", &TransformComponent::SortByCentre);
+            transform("TransformComponent.SortingOverride", &TransformComponent::SortingOverride);
+            transform("TransformComponent.MaskInteraction", &TransformComponent::MaskInteraction);
+            transform("TransformComponent.SortingAxis", &TransformComponent::SortingAxis);
             transform("TransformComponent.Mobility", &TransformComponent::RenderMobility);
             EntitySnapshot patched = *old;
             auto           light   = [&](auto member, const char* name) {
@@ -218,6 +225,13 @@ namespace Kans
             patched.Transform.RenderMobility = item.Transform.RenderMobility;
             patched.Transform.RenderLayers   = item.Transform.RenderLayers;
             patched.Transform.CastWhenHidden = item.Transform.CastWhenHidden;
+            patched.Transform.SortingLayer    = item.Transform.SortingLayer;
+            patched.Transform.SortingOrder    = item.Transform.SortingOrder;
+            patched.Transform.SortingGroup    = item.Transform.SortingGroup;
+            patched.Transform.SortByCentre    = item.Transform.SortByCentre;
+            patched.Transform.SortingOverride = item.Transform.SortingOverride;
+            patched.Transform.MaskInteraction = item.Transform.MaskInteraction;
+            patched.Transform.SortingAxis     = item.Transform.SortingAxis;
             if (!(patched == item))
             {
                 field("Components of " + item.Tag);

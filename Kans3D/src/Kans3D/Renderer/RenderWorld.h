@@ -111,7 +111,8 @@ namespace Kans
                                                         const std::unordered_set<UUID>& hidden,
                                                         RenderAssetCache*               cache        = nullptr,
                                                         bool                            materialDrop = false,
-                                                        const std::unordered_set<UUID>* shadowOnly = nullptr) const;
+                                                        const std::unordered_set<UUID>* shadowOnly   = nullptr,
+                                                        std::vector<ViewSpriteMask>*    masks        = nullptr) const;
         std::vector<ViewTextDraw>        CollectTexts(const std::unordered_set<UUID>& hidden = {}) const;
         std::shared_ptr<UIInstance>      GetUIInstance(Entity entity, bool world = false) const;
         std::vector<ViewUI> CollectUIs(const RenderCamera&, const std::unordered_set<UUID>& hidden = {}) const;
@@ -129,6 +130,8 @@ namespace Kans
         // Expands explicitly hidden roots to descendants in one traversal.
         std::unordered_set<UUID>      ResolveHiddenEntities(const std::unordered_set<UUID>& hidden) const;
         std::vector<CameraPass>                Cameras() const;
+        ViewSorting                            CollectSorting(const RenderView& view) const;
+        mutable std::unordered_set<uint32_t>   ReportedSortingLayers;
         uint32_t                               LayersOf(UUID id) const;
         std::shared_ptr<struct ScriptPictures> Pictures;
         void                                   ReleaseScenePictures();

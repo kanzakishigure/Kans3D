@@ -32,6 +32,11 @@ namespace Kans
         void BeginScene(const OrthographicCamera& camera, ImmediatePassState state = {});
         void BeginScene(const Camera& camera, const glm::mat4& view, ImmediatePassState state = {});
 
+        void WriteMask(RenderHardware::CommandList&         commands,
+                       const RenderHardware::RenderingDesc& target,
+                       const RenderView&                    view,
+                       SortingSubject                       owner,
+                       const glm::mat4&                     projection);
         void EndScene();
         void Shutdown();
         void Flush();

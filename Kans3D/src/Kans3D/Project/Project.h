@@ -1,6 +1,7 @@
 #pragma once
 #include "Kans3D/Renderer/Picture.h"
 #include "Kans3D/Renderer/RenderLayers.h"
+#include "Kans3D/Renderer/Sorting.h"
 
 #include "Kans3D/Asset/AssetError.h"
 #include "Kans3D/Asset/Importer/AssetBuildService.h"
@@ -43,6 +44,7 @@ namespace Kans
         MeshLodSettings             MeshLod;
         PictureSettings                    Picture;
         RenderLayerSettings                RenderLayers;
+        SortingSettings                    Sorting;
         TextureStreamingSettings    TextureStreaming;
         std::string           Name;
         std::filesystem::path RootDirectory;

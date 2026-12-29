@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "SceneSerializer.h"
+#include "SortingOrder.h"
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -84,6 +85,8 @@ namespace Kans
                                                                 "LineComponent",
                                                                 "TrailComponent",
                                                                 "SpriteAnimatorComponent",
+                                                                "SortingGroupComponent",
+                                                                "SpriteMaskComponent",
                                                                 "SpriteRendererComponent",
                                                                 "PluginComponents"};
         return keys;
@@ -631,6 +634,20 @@ namespace Kans
                 value["RenderLayers"] = transform.RenderLayers;
             if (transform.CastWhenHidden)
                 value["CastWhenHidden"] = true;
+            if (transform.SortingLayer != 0)
+                value["SortingLayer"] = transform.SortingLayer;
+            if (transform.SortingOrder != 0)
+                value["SortingOrder"] = transform.SortingOrder;
+            if (transform.SortingGroup != false)
+                value["SortingGroup"] = transform.SortingGroup;
+            if (transform.SortByCentre != false)
+                value["SortByCentre"] = transform.SortByCentre;
+            if (transform.SortingOverride != 0)
+                value["SortingOverride"] = transform.SortingOverride;
+            if (transform.MaskInteraction != 0)
+                value["MaskInteraction"] = transform.MaskInteraction;
+            if (transform.SortingAxis != glm::vec3(0, 1, 0))
+                value["SortingAxis"] = Vector(transform.SortingAxis, 3);
             if (transform.RenderMobility == Mobility::Static)
                 value["Mobility"] = "Static";
             // Preserve an imported matrix without a TRS round trip.
@@ -645,11 +662,33 @@ namespace Kans
         }
         TransformComponent DecodeTransform(const YAML::Node& value)
         {
-            Keys(value, {"Position", "Rotation", "Scale", "Matrix", "Mobility", "RenderLayers", "CastWhenHidden"});
+            Keys(value,
+                 {"Position",
+                  "Rotation",
+                  "Scale",
+                  "Matrix",
+                  "Mobility",
+                  "RenderLayers",
+                  "CastWhenHidden",
+                  "SortingLayer",
+                  "SortingOrder",
+                  "SortingGroup",
+                  "SortByCentre",
+                  "SortingOverride",
+                  "MaskInteraction",
+                  "SortingAxis"});
             TransformComponent result {Vec3(value["Position"]), Vec3(value["Rotation"]), Vec3(value["Scale"])};
             result.RenderMobility = DecodeMobility(value["Mobility"]);
             result.RenderLayers   = value["RenderLayers"].as<uint32_t>(0);
             result.CastWhenHidden = value["CastWhenHidden"].as<bool>(false);
+            result.SortingLayer    = value["SortingLayer"].as<uint32_t>(0);
+            result.SortingOrder    = value["SortingOrder"].as<int>(0);
+            result.SortingGroup    = value["SortingGroup"].as<bool>(false);
+            result.SortByCentre    = value["SortByCentre"].as<bool>(false);
+            result.SortingOverride = value["SortingOverride"].as<int>(0);
+            result.MaskInteraction = value["MaskInteraction"].as<int>(0);
+            if (value["SortingAxis"])
+                result.SortingAxis = Vec3(value["SortingAxis"]);
             if (const auto matrix = value["Matrix"])
             {
                 Require(matrix.IsSequence() && matrix.size() == 16, "Invalid transform matrix");
@@ -890,6 +929,12 @@ namespace Kans
         YAML::Node EncodeText(const TextComponent& c)
         {
             YAML::Node n;
+            if (c.SortingLayer)
+                n["SortingLayer"] = c.SortingLayer;
+            if (c.SortingOrder)
+                n["SortingOrder"] = c.SortingOrder;
+            if (c.MaskInteraction)
+                n["MaskInteraction"] = c.MaskInteraction;
             n["Text"]           = c.Text;
             n["Font"]           = IdentityText(c.Font);
             n["Language"]       = c.Language;
@@ -915,11 +960,15 @@ namespace Kans
         }
         TextComponent DecodeText(const YAML::Node& n)
         {
-            Keys(n, {"Text",         "Font",         "Language",     "Size",           "Color",         "Horizontal",
-                     "Vertical",     "WrapWidth",    "BoxHeight",    "LineSpacing",    "LetterSpacing", "Overflow",
-                     "OutlineWidth", "OutlineColor", "ShadowOffset", "ShadowSoftness", "ShadowColor",   "Billboard",
-                     "AlwaysOnTop",  "DoubleSided",  "CastShadows"});
+            Keys(n,
+                 {"SortingLayer",   "SortingOrder",  "MaskInteraction", "Text",         "Font",         "Language",
+                  "Size",           "Color",         "Horizontal",      "Vertical",     "WrapWidth",    "BoxHeight",
+                  "LineSpacing",    "LetterSpacing", "Overflow",        "OutlineWidth", "OutlineColor", "ShadowOffset",
+                  "ShadowSoftness", "ShadowColor",   "Billboard",       "AlwaysOnTop",  "DoubleSided",  "CastShadows"});
             TextComponent c;
+            c.SortingLayer    = n["SortingLayer"].as<uint32_t>(0);
+            c.SortingOrder    = n["SortingOrder"].as<int>(0);
+            c.MaskInteraction = n["MaskInteraction"].as<int>(0);
             Require(n["Text"].IsScalar(), "Missing text content");
             c.Text = n["Text"].as<std::string>();
             Require(c.Text.size() <= 1024 * 1024 && c.Text.find('\0') == std::string::npos, "Invalid text content");
@@ -1079,6 +1128,10 @@ namespace Kans
         YAML::Node EncodeMesh(const MeshComponent& mesh)
         {
             YAML::Node value;
+            if (mesh.SortingLayer)
+                value["SortingLayer"] = mesh.SortingLayer;
+            if (mesh.SortingOrder)
+                value["SortingOrder"] = mesh.SortingOrder;
             value["Mesh"]        = IdentityText(mesh.Mesh);
             value["CastShadows"] = mesh.CastShadows;
             if (mesh.RenderCustomDepth)
@@ -1101,7 +1154,9 @@ namespace Kans
         MeshComponent DecodeMesh(const YAML::Node& value)
         {
             Keys(value,
-                 {"Mesh",
+                 {"SortingLayer",
+                  "SortingOrder",
+                  "Mesh",
                   "Materials",
                   "Section",
                   "CastShadows",
@@ -1111,6 +1166,8 @@ namespace Kans
                   "Deformation",
                   "CullScreenSize"});
             MeshComponent mesh;
+            mesh.SortingLayer = value["SortingLayer"].as<uint32_t>(0);
+            mesh.SortingOrder = value["SortingOrder"].as<int>(0);
             mesh.Mesh = Identity(value["Mesh"]);
             if (value["Deformation"])
                 mesh.Deformation = DecodeDeformation(value["Deformation"]);
@@ -1300,6 +1357,10 @@ namespace Kans
                 throw std::runtime_error(error);
             Require(c.Materials.size() <= 65536, "Too many editable mesh materials");
             YAML::Node            node;
+            if (c.SortingLayer)
+                node["SortingLayer"] = c.SortingLayer;
+            if (c.SortingOrder)
+                node["SortingOrder"] = c.SortingOrder;
             if (!referencesOnly && !GeneratedGeometry(c))
             {
                 std::vector<uint32_t> positions, sizes, indices;
@@ -1358,7 +1419,9 @@ namespace Kans
         EditableMeshComponent DecodeEditable(const YAML::Node& node, SceneAllocationBudget& budget)
         {
             Keys(node,
-                 {"Positions",
+                 {"SortingLayer",
+                  "SortingOrder",
+                  "Positions",
                   "FaceSizes",
                   "Indices",
                   "FaceAttributes",
@@ -1371,6 +1434,8 @@ namespace Kans
             const auto positions = node["Positions"], sizes = node["FaceSizes"], indices = node["Indices"],
                        attributes = node["FaceAttributes"], materials = node["Materials"];
             EditableMeshComponent c;
+            c.SortingLayer = node["SortingLayer"].as<uint32_t>(0);
+            c.SortingOrder = node["SortingOrder"].as<int>(0);
             if (node["Shape"])
                 c.Shape = DecodeShape(node["Shape"]);
             if (c.Shape && !positions && !sizes && !indices && !attributes)
@@ -1476,6 +1541,10 @@ namespace Kans
                         c.WorldSize.y > 0 && int(c.Billboard) >= 0 && int(c.Billboard) <= 2,
                     "Invalid world UI size/billboard");
             YAML::Node n;
+            if (c.SortingLayer)
+                n["SortingLayer"] = c.SortingLayer;
+            if (c.SortingOrder)
+                n["SortingOrder"] = c.SortingOrder;
             n["UI"]          = IdentityText(c.UI);
             n["WorldSize"]   = UIEncode(c.WorldSize);
             n["SortOrder"]   = c.SortOrder;
@@ -1508,8 +1577,19 @@ namespace Kans
         }
         UIWorldComponent DecodeUIWorld(const YAML::Node& n)
         {
-            Keys(n, {"UI", "WorldSize", "Billboard", "AlwaysOnTop", "DoubleSided", "SortOrder", "Visible"});
+            Keys(n,
+                 {"SortingLayer",
+                  "SortingOrder",
+                  "UI",
+                  "WorldSize",
+                  "Billboard",
+                  "AlwaysOnTop",
+                  "DoubleSided",
+                  "SortOrder",
+                  "Visible"});
             UIWorldComponent c;
+            c.SortingLayer = n["SortingLayer"].as<uint32_t>(0);
+            c.SortingOrder = n["SortingOrder"].as<int>(0);
             c.UI          = Identity(n["UI"]);
             c.WorldSize   = UIVec2(n["WorldSize"], c.WorldSize);
             c.SortOrder   = n["SortOrder"].as<int>(0);
@@ -2931,6 +3011,10 @@ namespace Kans
                 }
                 target["Width"]        = style.Width;
                 target["EndWidth"]     = style.EndWidth;
+                if (style.SortingLayer)
+                    target["SortingLayer"] = style.SortingLayer;
+                if (style.MaskInteraction)
+                    target["MaskInteraction"] = style.MaskInteraction;
                 target["SortingOrder"] = style.SortingOrder;
                 target["TextureMode"]  = style.TextureMode;
                 target["Emitting"]     = style.Emitting;
@@ -2972,11 +3056,21 @@ namespace Kans
                 value["Manual"]      = a.Manual;
                 value["PlayOnStart"] = a.PlayOnStart;
             }
-            if (entity.HasComponent<SpriteRendererComponent>())
+            if (entity.HasComponent<SortingGroupComponent>())
             {
-                const auto& sprite = entity.GetComponent<SpriteRendererComponent>();
-
-                value.reset(node["SpriteRendererComponent"]);
+                const auto& group = entity.GetComponent<SortingGroupComponent>();
+                value.reset(node["SortingGroupComponent"]);
+                value["SortingLayer"] = group.SortingLayer;
+                value["SortingOrder"] = group.SortingOrder;
+            }
+            auto saveSprite = [&](const char* key, const SpriteRendererComponent& sprite) {
+                value.reset(node[key]);
+                if (sprite.SortingLayer)
+                    value["SortingLayer"] = sprite.SortingLayer;
+                if (sprite.MaskInteraction)
+                    value["MaskInteraction"] = sprite.MaskInteraction;
+                if (sprite.SortByCentre)
+                    value["SortByCentre"] = true;
                 if (sprite.RenderCustomDepth)
                     value["RenderCustomDepth"] = true;
                 if (sprite.CustomStencil)
@@ -3012,13 +3106,27 @@ namespace Kans
                 value["FlipX"]        = sprite.FlipX;
                 value["FlipY"]        = sprite.FlipY;
                 value["SortingOrder"] = sprite.SortingOrder;
+                if (sprite.SpriteMask && std::string_view(key) == "SpriteRendererComponent")
+                    value["SpriteMask"] = true;
+                if (sprite.LimitMask)
+                    value["LimitMask"] = true;
+                if (sprite.MaskThreshold != .5f)
+                    value["MaskThreshold"] = sprite.MaskThreshold;
+                if (sprite.MaskFrom)
+                    value["MaskFrom"] = sprite.MaskFrom;
+                if (sprite.MaskTo)
+                    value["MaskTo"] = sprite.MaskTo;
                 if (sprite.DrawMode != SpriteDrawMode::Simple)
                     value["DrawMode"] = sprite.DrawMode == SpriteDrawMode::Sliced ? "Sliced" : "Tiled";
                 if (sprite.Size != glm::vec2(1))
                     value["Size"] = Vector(sprite.Size, 2);
                 if (sprite.Repeat)
                     value["Repeat"] = true;
-            }
+            };
+            if (entity.HasComponent<SpriteRendererComponent>())
+                saveSprite("SpriteRendererComponent", entity.GetComponent<SpriteRendererComponent>());
+            if (entity.HasComponent<SpriteMaskComponent>())
+                saveSprite("SpriteMaskComponent", entity.GetComponent<SpriteMaskComponent>());
             for (const auto& entry : ComponentRegistry::Runtime().Entries())
                 if (entry.Serialize && entry.Has(entity))
                     node["PluginComponents"][entry.Name] = entry.Serialize(entity);
@@ -3490,7 +3598,20 @@ namespace Kans
                     parents.emplace_back(id, UInt(node["Parent"]));
                 Keys(node["TagComponent"], {"Tag"});
                 Keys(node["TransformComponent"],
-                     {"Position", "Rotation", "Scale", "Matrix", "Mobility", "RenderLayers", "CastWhenHidden"});
+                     {"Position",
+                      "Rotation",
+                      "Scale",
+                      "Matrix",
+                      "Mobility",
+                      "RenderLayers",
+                      "CastWhenHidden",
+                      "SortingLayer",
+                      "SortingOrder",
+                      "SortingGroup",
+                      "SortByCentre",
+                      "SortingOverride",
+                      "MaskInteraction",
+                      "SortingAxis"});
                 auto tag       = Text(node["TagComponent"]["Tag"]);
                 context = "Entity " + std::to_string(id) + " (" + tag.substr(0, 128) + ") ";
                 auto textBytes = tag.size();
@@ -4236,6 +4357,8 @@ namespace Kans
                     style.EndColor     = Vec4(src["EndColor"]);
                     style.Width        = Number(src["Width"]);
                     style.EndWidth     = Number(src["EndWidth"]);
+                    style.SortingLayer    = src["SortingLayer"].as<uint32_t>(0);
+                    style.MaskInteraction = src["MaskInteraction"].as<int>(0);
                     style.SortingOrder = src["SortingOrder"].as<int>();
                     style.TextureMode  = src["TextureMode"].as<int>();
                     style.Emitting     = src["Emitting"].as<bool>();
@@ -4252,24 +4375,10 @@ namespace Kans
                 {
                     value.reset(node["LineComponent"]);
                     Keys(value,
-                         {"Material",
-                          "Color",
-                          "EndColor",
-                          "Width",
-                          "EndWidth",
-                          "WidthKeys",
-                          "ColorStops",
-                          "SortingOrder",
-                          "TextureMode",
-                          "Emitting",
-                          "WorldSpace",
-                          "Flat",
-                          "RoundCorners",
-                          "RoundEnds",
-                          "Lit",
-                          "CastShadows",
-                          "Closed",
-                          "Points"});
+                         {"Material",   "Color",        "EndColor",        "Width",        "EndWidth",    "WidthKeys",
+                          "ColorStops", "SortingLayer", "MaskInteraction", "SortingOrder", "TextureMode", "Emitting",
+                          "WorldSpace", "Flat",         "RoundCorners",    "RoundEnds",    "Lit",         "CastShadows",
+                          "Closed",     "Points"});
                     auto& line = entity.AddComponent<LineComponent>();
                     readRibbon(value, line);
                     line.Closed = value["Closed"].as<bool>();
@@ -4281,26 +4390,27 @@ namespace Kans
                 if (node["TrailComponent"])
                 {
                     value.reset(node["TrailComponent"]);
-                    Keys(value,
-                         {"Material",
-                          "Color",
-                          "EndColor",
-                          "Width",
-                          "EndWidth",
-                          "WidthKeys",
-                          "ColorStops",
-                          "SortingOrder",
-                          "TextureMode",
-                          "Emitting",
-                          "WorldSpace",
-                          "Flat",
-                          "RoundCorners",
-                          "RoundEnds",
-                          "Lit",
-                          "CastShadows",
-                          "Lifetime",
-                          "MinimumDistance",
-                          "BreakDistance"});
+                    Keys(value, {"Material",
+                                 "Color",
+                                 "EndColor",
+                                 "Width",
+                                 "EndWidth",
+                                 "WidthKeys",
+                                 "ColorStops",
+                                 "SortingLayer",
+                                 "MaskInteraction",
+                                 "SortingOrder",
+                                 "TextureMode",
+                                 "Emitting",
+                                 "WorldSpace",
+                                 "Flat",
+                                 "RoundCorners",
+                                 "RoundEnds",
+                                 "Lit",
+                                 "CastShadows",
+                                 "Lifetime",
+                                 "MinimumDistance",
+                                 "BreakDistance"});
                     auto& trail = entity.AddComponent<TrailComponent>();
                     readRibbon(value, trail);
                     trail.Lifetime        = Number(value["Lifetime"]);
@@ -4322,15 +4432,50 @@ namespace Kans
                     a.Manual      = value["Manual"].as<bool>();
                     a.PlayOnStart = value["PlayOnStart"].as<bool>();
                 }
-                if (node["SpriteRendererComponent"])
+                if (const YAML::Node group = node["SortingGroupComponent"])
                 {
-                    value.reset(node["SpriteRendererComponent"]);
-                    Keys(value, {"Color",       "TilingFactor", "Texture",        "TextureAsset", "Material",
-                                 "CastShadows", "Billboard",    "BothSides",      "ShadowOnly",   "ShadowFacesLight",
-                                 "FixedNormal", "Normal",       "ReceiveShadows", "Sprite",       "UVRect",
-                                 "FlipX",       "FlipY",        "SortingOrder",   "DrawMode",     "Size",
-                                 "Repeat",      "PixelSnap",    "RenderCustomDepth", "CustomStencil"});
-                    auto& sprite        = entity.AddComponent<SpriteRendererComponent>();
+                    Keys(group, {"SortingLayer", "SortingOrder"});
+                    entity.AddComponent<SortingGroupComponent>(SortingGroupComponent {
+                        group["SortingLayer"].as<uint32_t>(0), group["SortingOrder"].as<int>(0)});
+                }
+                auto loadSprite = [&](const char* key, SpriteRendererComponent& sprite) {
+                    value.reset(node[key]);
+                    Keys(value,
+                         {"Color",
+                          "TilingFactor",
+                          "Texture",
+                          "TextureAsset",
+                          "Material",
+                          "CastShadows",
+                          "Billboard",
+                          "BothSides",
+                          "ShadowOnly",
+                          "ShadowFacesLight",
+                          "FixedNormal",
+                          "Normal",
+                          "ReceiveShadows",
+                          "Sprite",
+                          "UVRect",
+                          "FlipX",
+                          "FlipY",
+                          "SortingOrder",
+                          "SpriteMask",
+                          "LimitMask",
+                          "MaskThreshold",
+                          "MaskFrom",
+                          "MaskTo",
+                          "DrawMode",
+                          "Size",
+                          "Repeat",
+                          "SortingLayer",
+                          "MaskInteraction",
+                          "SortByCentre",
+                          "PixelSnap",
+                          "RenderCustomDepth",
+                          "CustomStencil"});
+                    sprite.SortingLayer    = value["SortingLayer"].as<uint32_t>(0);
+                    sprite.MaskInteraction = value["MaskInteraction"].as<int>(0);
+                    sprite.SortByCentre    = value["SortByCentre"].as<bool>(false);
                     sprite.RenderCustomDepth = value["RenderCustomDepth"].as<bool>(false);
                     sprite.CustomStencil     = value["CustomStencil"].as<uint8_t>(0);
                     if (value["PixelSnap"])
@@ -4367,13 +4512,27 @@ namespace Kans
                     sprite.FlipX        = value["FlipX"].as<bool>(false);
                     sprite.FlipY        = value["FlipY"].as<bool>(false);
                     sprite.SortingOrder = value["SortingOrder"].as<int>(0);
+                    sprite.SpriteMask    = value["SpriteMask"].as<bool>(false);
+                    sprite.LimitMask     = value["LimitMask"].as<bool>(false);
+                    sprite.MaskThreshold = std::clamp(value["MaskThreshold"].as<float>(.5f), 0.f, 1.f);
+                    sprite.MaskFrom      = value["MaskFrom"].as<uint32_t>(0);
+                    sprite.MaskTo        = value["MaskTo"].as<uint32_t>(0);
                     const auto mode     = value["DrawMode"].as<std::string>("Simple");
                     sprite.DrawMode     = mode == "Sliced" ? SpriteDrawMode::Sliced :
                                           mode == "Tiled"  ? SpriteDrawMode::Tiled :
                                                              SpriteDrawMode::Simple;
                     sprite.Size         = glm::abs(UIVec2(value["Size"], sprite.Size));
                     sprite.Repeat       = value["Repeat"].as<bool>(false);
+                };
+                if (node["SpriteRendererComponent"])
+                    loadSprite("SpriteRendererComponent", entity.AddComponent<SpriteRendererComponent>());
+                if (node["SpriteMaskComponent"])
+                {
+                    auto& mask = entity.AddComponent<SpriteMaskComponent>();
+                    loadSprite("SpriteMaskComponent", mask);
+                    mask.SpriteMask = true;
                 }
+                MigrateTransformSorting(entity);
             }
             context.clear();
             for (const auto& node : entities)

@@ -20,6 +20,7 @@ namespace Kans
         PipelineLibrary          Pipelines;
         std::set<std::pair<float, float>> ShadowBiases;
         size_t                   Reused = 0;
+        bool                              SortedSprites = false, SpriteMasks = false;
         std::function<void()>    Checkpoint;
         std::vector<std::string> Warnings;
 

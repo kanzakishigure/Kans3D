@@ -11,6 +11,7 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/Resource/Texture.h"
 #include "Kans3D/Scene/AuthoredPrefab.h"
+#include <charconv>
 #include "Kans3D/Scene/SceneSnapshot.h"
 #include "../CaptureControls.h"
 #include "Components/ScriptList.h"
@@ -228,6 +229,203 @@ namespace Kans
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Copy the entity ID");
         }
+    }
+
+    template<class T, class M>
+    static T* SortingOwnerType(M T::*);
+
+    static void DrawSorting(Entity entity, const ComponentEntry& component, const std::vector<Entity>& selection)
+    {
+        const auto& type     = component.Type;
+        const bool  sprite   = type == typeid(SpriteRendererComponent);
+        const bool  mask     = type == typeid(SpriteMaskComponent);
+        const bool  group    = type == typeid(SortingGroupComponent);
+        const bool  line     = type == typeid(LineComponent) || type == typeid(TrailComponent);
+        const bool  camera   = type == typeid(CameraComponent);
+        const bool  receives = sprite || type == typeid(TextComponent) || type == typeid(ParticleSystemComponent);
+        if (!camera && !mask && !group && !line && !receives && type != typeid(MeshComponent) &&
+            type != typeid(EditableMeshComponent) && type != typeid(UIWorldComponent))
+            return;
+        if (!PropertyGrid::BeginGroup(mask ? "Coverage" : "Sorting"))
+            return;
+        const auto edit = [&](auto member, auto widget) {
+            auto field = [&](Entity item) -> decltype(auto) {
+                using Owner = std::remove_pointer_t<decltype(SortingOwnerType(member))>;
+                if constexpr (std::is_same_v<Owner, SpriteRendererComponent>)
+                    if (mask)
+                        return (item.GetComponent<SpriteMaskComponent>().*member);
+                return (item.GetComponent<Owner>().*member);
+            };
+            auto       value = field(entity);
+            const bool mixed = std::any_of(selection.begin(), selection.end(), [&](Entity item) {
+                return item && component.Has(item) && field(item) != value;
+            });
+            if (widget(value, mixed))
+                for (auto item : selection)
+                    if (item && component.Has(item))
+                    {
+                        using Owner      = std::remove_pointer_t<decltype(SortingOwnerType(member))>;
+                        const auto patch = [&](auto& data) { data.*member = value; };
+                        if constexpr (std::is_same_v<Owner, SpriteRendererComponent>)
+                            if (mask)
+                            {
+                                item.PatchComponent<SpriteMaskComponent>(patch);
+                                continue;
+                            }
+                        item.PatchComponent<Owner>(patch);
+                    }
+        };
+        const auto layer = [](const char* label) {
+            return [label](uint32_t& id, bool mixed) {
+                const auto& settings = KansFileSystem::Sorting();
+                bool        changed  = false;
+                if (PropertyGrid::Row(label) &&
+                    ImGui::BeginCombo((std::string("##") + label).c_str(),
+                                      mixed ? "Mixed" : settings.Layers[settings.Rank(id)].Name.c_str()))
+                {
+                    for (const auto& entry : settings.Layers)
+                        if (ImGui::Selectable(entry.Name.c_str(), !mixed && entry.ID == id))
+                            id = entry.ID, changed = true;
+                    ImGui::EndCombo();
+                }
+                return changed;
+            };
+        };
+        const auto order = [group](int& value, bool mixed) {
+            if (!PropertyGrid::Row(group ? "Group order" : "Order"))
+                return false;
+            if (!mixed)
+                return ImGui::InputInt("##Order", &value);
+            char input[32] {};
+            if (!ImGui::InputTextWithHint("##Order", "Mixed", input, sizeof(input), ImGuiInputTextFlags_CharsDecimal))
+                return false;
+            const auto end    = input + std::strlen(input);
+            const auto parsed = std::from_chars(input, end, value);
+            return parsed.ec == std::errc {} && parsed.ptr == end;
+        };
+        const auto choices = [](const char* label, const char* const* names, int count, int& value, bool mixed) {
+            bool changed = false;
+            if (PropertyGrid::Row(label) &&
+                ImGui::BeginCombo((std::string("##") + label).c_str(),
+                                  !mixed && value >= 0 && value < count ? names[value] : "Mixed"))
+            {
+                for (int i = 0; i < count; ++i)
+                    if (ImGui::Selectable(names[i], !mixed && value == i))
+                    {
+                        value   = i;
+                        changed = true;
+                    }
+                ImGui::EndCombo();
+            }
+            return changed;
+        };
+        const auto interaction = [&](int& value, bool mixed) {
+            const char* options[] = {"None", "Visible inside", "Visible outside"};
+            return choices("Mask", options, 3, value, mixed);
+        };
+        if (camera)
+        {
+            edit(&TransformComponent::SortingOverride, [&](int& mode, bool mixed) {
+                const char* modes[] = {"Project", "Distance", "View depth", "Custom axis"};
+                return choices("Sort by", modes, 4, mode, mixed);
+            });
+            if (entity.GetComponent<TransformComponent>().SortingOverride == 3)
+                edit(&TransformComponent::SortingAxis,
+                     [](auto& axis, bool) { return PropertyGrid::Vec3("Axis", axis, 0, .01f); });
+        }
+        else if (mask)
+        {
+            edit(&SpriteRendererComponent::MaskThreshold, [](float& v, bool mixed) {
+                if (!mixed)
+                    return PropertyGrid::Float("Threshold", v, .01f, 0, 1, "%.2f");
+                char input[32] {};
+                if (!PropertyGrid::Row("Threshold") ||
+                    !ImGui::InputTextWithHint("##Threshold",
+                                              "Mixed",
+                                              input,
+                                              sizeof(input),
+                                              ImGuiInputTextFlags_CharsDecimal | ImGuiInputTextFlags_EnterReturnsTrue))
+                    return false;
+                const auto end    = input + std::strlen(input);
+                const auto parsed = std::from_chars(input, end, v);
+                return parsed.ec == std::errc {} && parsed.ptr == end && v >= 0 && v <= 1;
+            });
+            edit(&SpriteRendererComponent::LimitMask, [](bool& v, bool mixed) {
+                ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed);
+                const bool changed = PropertyGrid::Checkbox("Limit layers", v);
+                ImGui::PopItemFlag();
+                return changed;
+            });
+            if (entity.GetComponent<SpriteMaskComponent>().LimitMask)
+            {
+                edit(&SpriteRendererComponent::MaskFrom, layer("From"));
+                edit(&SpriteRendererComponent::MaskTo, layer("To"));
+            }
+        }
+        else if (group)
+        {
+            edit(&SortingGroupComponent::SortingLayer, layer("Layer"));
+            edit(&SortingGroupComponent::SortingOrder, order);
+        }
+        else if (line)
+        {
+            if (type == typeid(LineComponent))
+            {
+                edit(static_cast<uint32_t LineComponent::*>(&RibbonStyle::SortingLayer), layer("Layer"));
+                edit(static_cast<int LineComponent::*>(&RibbonStyle::SortingOrder), order);
+                edit(static_cast<int LineComponent::*>(&RibbonStyle::MaskInteraction), interaction);
+            }
+            else
+            {
+                edit(static_cast<uint32_t TrailComponent::*>(&RibbonStyle::SortingLayer), layer("Layer"));
+                edit(static_cast<int TrailComponent::*>(&RibbonStyle::SortingOrder), order);
+                edit(static_cast<int TrailComponent::*>(&RibbonStyle::MaskInteraction), interaction);
+            }
+        }
+        else if (type == typeid(MeshComponent))
+        {
+            edit(&MeshComponent::SortingLayer, layer("Layer"));
+            edit(&MeshComponent::SortingOrder, order);
+        }
+        else if (type == typeid(EditableMeshComponent))
+        {
+            edit(&EditableMeshComponent::SortingLayer, layer("Layer"));
+            edit(&EditableMeshComponent::SortingOrder, order);
+        }
+        else if (type == typeid(TextComponent))
+        {
+            edit(&TextComponent::SortingLayer, layer("Layer"));
+            edit(&TextComponent::SortingOrder, order);
+            edit(&TextComponent::MaskInteraction, interaction);
+        }
+        else if (type == typeid(UIWorldComponent))
+        {
+            edit(&UIWorldComponent::SortingLayer, layer("Layer"));
+            edit(&UIWorldComponent::SortingOrder, order);
+        }
+        else if (type == typeid(ParticleSystemComponent))
+        {
+            edit(&ParticleSystemComponent::SortingLayer, layer("Layer"));
+            edit(&ParticleSystemComponent::SortingOrder, order);
+            edit(&ParticleSystemComponent::MaskInteraction, interaction);
+        }
+        else if (sprite)
+        {
+            edit(&SpriteRendererComponent::SortingLayer, layer("Layer"));
+            edit(&SpriteRendererComponent::SortingOrder, order);
+            edit(&SpriteRendererComponent::MaskInteraction, interaction);
+            edit(&SpriteRendererComponent::SortByCentre, [&](bool& v, bool mixed) {
+                if (!mixed)
+                    return PropertyGrid::Checkbox("Use centre", v);
+                const char* options[] = {"Off", "On"};
+                int         index     = int(v);
+                if (!choices("Use centre", options, 2, index, true))
+                    return false;
+                v = index != 0;
+                return true;
+            });
+        }
+        PropertyGrid::EndGroup();
     }
 
     void PropertiesPanel::DrawSection(Entity entity, const ComponentEntry& component)
@@ -448,6 +646,7 @@ namespace Kans
             if (changed)
                 PropertyGrid::SetChangeMenu(menu);
             component.Draw(entity, *this);
+            DrawSorting(entity, component, selection);
             PropertyGrid::SetChangeMenu({});
             m_DrawnComponent = typeid(void);
             ImGui::EndGroup();

@@ -102,6 +102,13 @@ namespace Kans
         // Imported matrices remain exact (including shear) until a TRS field is edited.
         uint32_t                 RenderLayers   = 0; // Zero inherits, roots use Default.
         bool                     CastWhenHidden = false;
+        uint32_t                 SortingLayer    = 0;
+        int                      SortingOrder    = 0;
+        bool                     SortingGroup    = false;
+        bool                     SortByCentre    = false;
+        int                      SortingOverride = 0;
+        int                      MaskInteraction = 0;
+        glm::vec3                SortingAxis {0, 1, 0};
         Mobility                 RenderMobility = Mobility::Movable;
         std::optional<glm::mat4> ImportedMatrix;
         glm::vec3                ImportedPosition {0}, ImportedRotation {0}, ImportedScale {1};
@@ -171,11 +178,14 @@ namespace Kans
         float                   CullScreenSize    = 0;
         MeshDeformation Deformation;
         int PreviewMask = -1;
+        uint32_t                SortingLayer = 0;
+        int                     SortingOrder = 0;
     };
 
     inline bool operator==(const MeshComponent& a, const MeshComponent& b)
     {
-        return a.Visible == b.Visible && a.Mesh == b.Mesh && a.Materials == b.Materials && a.Section == b.Section &&
+        return a.SortingLayer == b.SortingLayer && a.SortingOrder == b.SortingOrder && a.Visible == b.Visible &&
+               a.Mesh == b.Mesh && a.Materials == b.Materials && a.Section == b.Section &&
                a.CastShadows == b.CastShadows && a.ReceiveShadows == b.ReceiveShadows &&
                a.RenderCustomDepth == b.RenderCustomDepth && a.CustomStencil == b.CustomStencil &&
                a.CullScreenSize == b.CullScreenSize && a.Deformation == b.Deformation;
@@ -192,6 +202,8 @@ namespace Kans
         bool                     Visible = true; // Runtime mesh visibility.
         bool                     RenderCustomDepth = false;
         uint8_t                  CustomStencil     = 0;
+        uint32_t                 SortingLayer      = 0;
+        int                      SortingOrder      = 0;
     };
     bool operator==(const EditableMeshComponent& a, const EditableMeshComponent& b);
     // Explicit regeneration only. PatchComponent never interprets Shape changes.
@@ -562,18 +574,42 @@ namespace Kans
         float     TilingFactor = 1;
         bool      FlipX = false, FlipY = false;
         int       SortingOrder    = 0;
+        uint32_t       SortingLayer    = 0;
+        int            MaskInteraction = 0;
+        bool           SortByCentre    = false;
+        bool           SpriteMask = false, LimitMask = false;
+        float          MaskThreshold = .5f;
+        uint32_t       MaskFrom = 0, MaskTo = 0;
         SpriteRendererComponent() = default;
         SpriteRendererComponent(glm::vec4 color, AssetID texture = {}) : Texture(texture), Color(color) {}
     };
     inline bool operator==(const SpriteRendererComponent& a, const SpriteRendererComponent& b)
     {
         return a.RenderCustomDepth == b.RenderCustomDepth && a.CustomStencil == b.CustomStencil &&
-               a.Facing == b.Facing && a.PixelSnap == b.PixelSnap && a.Material == b.Material && a.CastShadows == b.CastShadows &&
+               a.SortingLayer == b.SortingLayer && a.MaskInteraction == b.MaskInteraction &&
+               a.SortByCentre == b.SortByCentre && a.SpriteMask == b.SpriteMask && a.LimitMask == b.LimitMask &&
+               a.MaskThreshold == b.MaskThreshold && a.MaskFrom == b.MaskFrom && a.MaskTo == b.MaskTo &&
+               a.PixelSnap == b.PixelSnap && a.Facing == b.Facing && a.Material == b.Material && a.CastShadows == b.CastShadows &&
                a.ReceiveShadows == b.ReceiveShadows && a.Sprite == b.Sprite && a.Texture == b.Texture &&
                a.Color == b.Color && a.UVRect == b.UVRect && a.TilingFactor == b.TilingFactor && a.FlipX == b.FlipX &&
                a.FlipY == b.FlipY && a.SortingOrder == b.SortingOrder && a.DrawMode == b.DrawMode && a.Size == b.Size &&
                a.Repeat == b.Repeat;
     }
+
+    struct SortingGroupComponent
+    {
+        uint32_t SortingLayer = 0;
+        int      SortingOrder = 0;
+        bool     operator==(const SortingGroupComponent& other) const
+        {
+            return SortingLayer == other.SortingLayer && SortingOrder == other.SortingOrder;
+        }
+    };
+
+    struct SpriteMaskComponent : SpriteRendererComponent
+    {
+        SpriteMaskComponent() { SpriteMask = true; }
+    };
 
     // can't be serialize
     struct NativeScriptComponent
@@ -699,6 +735,8 @@ namespace Kans
                                          LineComponent,
                                          TrailComponent,
                                          SpriteRendererComponent,
+                                         SortingGroupComponent,
+                                         SpriteMaskComponent,
                                          SpriteAnimatorComponent,
                                          NativeScriptComponent,
                                          MeshComponent,

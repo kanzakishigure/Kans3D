@@ -30,6 +30,8 @@ public abstract class Ribbon : Component
     public Vector4 EndColor { get => RenderAccess.Read<Vector4>(this, 2); set => RenderAccess.Write(this, 2, value); }
     public float Width { get => RenderAccess.Read<float>(this, 3); set => RenderAccess.Write(this, 3, value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(value))); }
     public float EndWidth { get => RenderAccess.Read<float>(this, 4); set => RenderAccess.Write(this, 4, value >= 0 ? value : throw new ArgumentOutOfRangeException(nameof(value))); }
+    public uint SortingLayerID { get => RenderAccess.Read<uint>(this, 22); set => RenderAccess.Write(this, 22, value); }
+    public MaskInteraction MaskInteraction { get => RenderAccess.Read<MaskInteraction>(this, 23); set => RenderAccess.Write(this, 23, value); }
     public int SortingOrder { get => RenderAccess.Read<int>(this, 5); set => RenderAccess.Write(this, 5, value); }
     public int TextureMode { get => RenderAccess.Read<int>(this, 6); set => RenderAccess.Write(this, 6, (uint)value <= 2 ? value : throw new ArgumentOutOfRangeException(nameof(value))); }
     public bool Emitting { get => RenderAccess.Read<bool>(this, 7); set => RenderAccess.Write(this, 7, value); }

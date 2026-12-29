@@ -1,3 +1,4 @@
+#include "Kans3D/Scene/SortingOrder.h"
 #include "ViewportPanel.h"
 #include <imgui_internal.h>
 #include <glm/gtc/constants.hpp>
@@ -553,9 +554,7 @@ namespace Kans
         }
         if (icon)
             return m_Scene->GetEntityByUUID(icon);
-        // The framebuffer's origin is its bottom-left corner.
-        const glm::uvec2 pixel(uint32_t(mouse.x - m_Min.x), uint32_t(m_Max.y - mouse.y - 1.0f));
-        const auto       hit  = m_Client->Pick(ViewProjection(), pixel);
+        const auto       hit  = SurfaceAt(mouse, false);
         Entity           part = m_Scene->GetEntityByUUID(hit.EntityID);
         Entity           root = m_Scene->GetEntityByUUID(hit.InstanceRoot);
         // The first click on a model selects the whole instance; clicking again inside
@@ -979,6 +978,18 @@ namespace Kans
         };
         if (m_ShowCameraProbes && m_Scene->GetRenderWorld().DynamicGI)
             drawRealtime(*m_Scene->GetRenderWorld().DynamicGI, UUID(0), 1.f, accent);
+        if (m_Client && m_Client->SortingColours)
+            if (Entity picked = m_Hierarchy.GetSelected(); picked && !hidden.count(picked.GetUUID()))
+            {
+                ImVec2 centre;
+                if (ToScreen(glm::vec3(m_Scene->GetWorldTransform(picked)[3]), centre))
+                {
+                    const auto& sorting = KansFileSystem::Sorting();
+                    const auto  label   = sorting.Layers[sorting.Rank(SortingLayerValue(picked))].Name + "  " +
+                                       std::to_string(ReadSortingOrder(picked));
+                    draw->AddText({centre.x, centre.y - ImGui::GetTextLineHeight()}, IM_COL32_WHITE, label.c_str());
+                }
+            }
         // The selected animated model's skeleton: a line from each joint to its parent.
         if (Entity picked = m_Hierarchy.GetSelected(); m_ShowIcons && picked && !hidden.count(picked.GetUUID()))
         {
@@ -2009,7 +2020,12 @@ namespace Kans
             return;
         Widgets::PushMenuStyle();
         if (m_Client && menu == EditorMenus::ViewportMenu::ViewMode)
-            ImGui::MenuItem("Layers", nullptr, &m_Client->LayerColours);
+        {
+            if (ImGui::MenuItem("Layers", nullptr, &m_Client->LayerColours))
+                m_Client->SortingColours = false;
+            if (ImGui::MenuItem("Sorting", nullptr, &m_Client->SortingColours))
+                m_Client->LayerColours = false;
+        }
         if (m_Client && menu == EditorMenus::ViewportMenu::Show && ImGui::BeginMenu("Render layers"))
         {
             const auto& layers = KansFileSystem::RenderLayers();

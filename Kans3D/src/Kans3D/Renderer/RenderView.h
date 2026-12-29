@@ -18,6 +18,7 @@
 #include "Picture.h"
 #include "RenderSettings.h"
 #include "RenderStatistics.h"
+#include "ViewSorting.h"
 
 namespace Kans
 {
@@ -26,6 +27,15 @@ namespace Kans
     class RenderFeatureSet;
     class RenderWorld;
     struct ShadowResources;
+    namespace Vfx
+    {
+        struct EmitterInstance;
+    }
+    struct ParticlePickSample
+    {
+        const Vfx::EmitterInstance* Emitter;
+        glm::vec3 Centre {0};
+    };
     struct ScenePickHit
     {
         UUID                     EntityID = 0, InstanceRoot = 0;
@@ -163,6 +173,8 @@ namespace Kans
         // Pack tint and value together to leave the pick and velocity words available.
         uint32_t  CustomWord = 0;
         glm::vec4 CustomValue {0};
+        glm::vec3 DisplayCentre {0};
+        SortPart  Part = SortPart::Sprite;
         glm::mat4 InstanceData(glm::vec3 normal) const
         {
             glm::vec4 tint  = Color, emission(0);
@@ -255,6 +267,7 @@ namespace Kans
         uint8_t                               Lod               = 0;
         Ref<const SpriteSurface>              Sprite;
         std::optional<int>                    RibbonOrder;
+        SortPart                              Part = SortPart::Mesh;
         bool                                  RibbonLit = true;
         glm::mat4                             NormalMatrix() const
         {
@@ -290,6 +303,7 @@ namespace Kans
         UUID                             EntityID = 0, InstanceRoot = 0;
         std::shared_ptr<TextLayoutCache> Layout;
         Bounds                           WorldBounds;
+        int                              MaskInteraction = 0;
     };
     struct ViewReadyDraw
     {
@@ -312,6 +326,7 @@ namespace Kans
         AssetID        TextureAsset;
         UUID           EntityID = 0, InstanceRoot = 0;
         bool           Pending = false;
+        SortPart                              Part       = SortPart::Sprite;
         UUID                                LayerOwner = 0;
         std::shared_ptr<const SpriteLayout> Layout;
         AssetID                             Material;
@@ -324,6 +339,17 @@ namespace Kans
         uint8_t                             CustomStencil     = 0;
         bool                                HardPixels() const;
     };
+    struct ViewSpriteMask
+    {
+        ViewSprite Sprite;
+        float      Threshold = .5f;
+        size_t     First = 0, Last = SIZE_MAX;
+        bool       Applies(const ViewSorting& sorting, SortingSubject id) const
+        {
+            const auto& item = sorting.Get(id);
+            return First <= item.Layer && item.Layer <= Last && item.Group == sorting.Get(Sprite.LayerOwner).Group;
+        }
+    };
     struct ViewUI
     {
         std::shared_ptr<UIInstance> Instance;
@@ -334,6 +360,8 @@ namespace Kans
         Bounds                      WorldBounds;
         int                         StackRank = 0;
         int                         CameraRank = 0;
+        std::shared_ptr<const ViewSorting> InputSorting;
+        float                              InputDistance = 0;
         std::optional<glm::mat4>    InputProjection;
         std::optional<glm::vec3>    LayerColour;
         glm::uvec2                  CanvasSize {0};
@@ -540,6 +568,19 @@ namespace Kans
         // Opt-in view intent; never stored in Scene or its persistent render records.
         std::unordered_set<UUID> HiddenEntities;
         uint32_t                                RenderLayers         = UINT32_MAX;
+        ViewSorting                             Sorting;
+        std::vector<ViewSpriteMask>             SpriteMasks;
+        bool                                    SortingColours = false;
+        ParticlePickSample* ParticlePick = nullptr;
+        SortingSubject                          SortingOwner(const ViewReadyDraw& item) const
+        {
+            if (item.Text)
+                return {Texts[item.DrawIndex].EntityID, SortPart::Text};
+            if (item.UI)
+                return {UIs[item.DrawIndex].EntityID, SortPart::UI};
+            const auto& draw = Draws[item.DrawIndex];
+            return {draw.EntityID, draw.Sprite ? draw.Sprite->Part : draw.Part};
+        }
         bool                                    OverrideCameraLayers = false;
         bool                                    LayerColours = false, LayerLights = false;
         std::optional<std::unordered_set<UUID>> ShowOnly;

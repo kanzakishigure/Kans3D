@@ -100,7 +100,16 @@ namespace Kans
                                         const std::shared_ptr<RenderAssetCache>&,
                                         uint64_t frame,
                                         float    time);
-        ScenePickHit      PickSceneSurface(RenderWorld& world, const RenderView& view, glm::uvec2 pixel, bool materialDrop = false);
+        enum class PickMode
+        {
+            Surface,
+            EditorSelection,
+            MaterialDrop
+        };
+        ScenePickHit      PickSceneSurface(RenderWorld&      world,
+                                          const RenderView& view,
+                                          glm::uvec2        pixel,
+                                          PickMode          mode = PickMode::Surface);
         void              AppendEntityDraws(RenderWorld&           world,
                                             const RenderView&      view,
                                             UUID                   entity,

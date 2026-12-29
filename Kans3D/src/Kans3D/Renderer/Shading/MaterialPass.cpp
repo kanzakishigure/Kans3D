@@ -4,6 +4,7 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/RHI/PipelineKey.h"
+#include "Kans3D/Renderer/2D/CanvasPipeline.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
 #include "Kans3D/Renderer/Lighting/Fog.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
@@ -334,6 +335,15 @@ namespace Kans
             desc.DepthStencil.DepthWrite   = false;
             desc.DepthStencil.DepthCompare = CompareOp::LessEqual;
         }
+        if (data.OrderedSprite && data.DepthPrepass && transparent)
+            desc.DepthStencil.DepthWrite = false;
+        if (data.OrderedSprite && !extraPass)
+            desc.DepthStencil.DepthCompare = CompareOp::LessEqual;
+        if (data.PickParticle)
+            desc.DepthStencil.DepthWrite = true;
+        if (data.PickImmediateSprite)
+            desc.DepthStencil.DepthCompare = CompareOp::Always;
+        ConfigureMaskTest(desc, data.MaskInteraction);
         desc.Blends.resize(data.ColorFormats.size(), blend);
         if (data.Scatter)
             for (size_t i = 1; i <= 3; ++i)
@@ -400,6 +410,10 @@ namespace Kans
                         (data.VertexSource == shader.RibbonProgram || data.VertexSource == shader.RibbonVolumeProgram))
                << 32;
         flags |= uint64_t(data.DepthPrepass) << 33;
+        flags |= uint64_t(data.MaskInteraction) << 56;
+        flags |= uint64_t(data.OrderedSprite) << 58;
+        flags |= uint64_t(data.PickParticle) << 59;
+        flags |= uint64_t(data.PickImmediateSprite) << 60;
         flags |= uint64_t(data.ReflectionSurface) << 37;
         flags |= uint64_t(data.PrepassCovered && !extraPass) << 34;
         flags |= uint64_t(data.InvalidatePrepassNormals) << 35;

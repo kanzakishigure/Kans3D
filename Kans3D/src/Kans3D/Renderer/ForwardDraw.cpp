@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Renderer/2D/SpriteBatch.h"
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/2D/UIRenderer.h"
 #include "Kans3D/Renderer/Passes/ExposureBinding.h"
@@ -427,7 +428,8 @@ namespace Kans
                 draw.InstanceProgram  = reinterpret_cast<uintptr_t>(state.Shader->Program.get());
                 // Authored positions may leave the mesh bounds, and display shaders can split the scope.
                 const bool standard  = IsStandardShader(state.Bindings->Shader);
-                draw.InstanceOrdered = !standard || debug || IsTransparentMaterial(draw.Render.AlphaMode);
+                draw.InstanceOrdered = !standard || debug || IsTransparentMaterial(draw.Render.AlphaMode) ||
+                                       (draw.Sprite && View.Sorting.Active());
                 draw.GpuCull         = !draw.Sprite && gpuCamera && standard && !draw.InstanceOrdered &&
                                !state.Bindings->Blocks.empty() && draw.Stencil == ModelStencilMode::Disabled &&
                                (draw.Render.AlphaMode == MaterialAlphaMode::Opaque ||
@@ -831,7 +833,7 @@ namespace Kans
                                                                      draw.LocalBounds.Transformed(draw.Transform));
         };
         DrawPreparationCache::BatchEntry* entry = nullptr;
-        if (!view.LayerLights && !view.LayerColours && cache &&
+        if (!view.LayerLights && !view.LayerColours && !view.Sorting.Masked && cache &&
             (!surfaces || surfaces == &PrepassDraws || surfaces == &VelocitySurfaceDraws))
         {
             KANS_PROFILE_SCOPE("Validate cached material batches");
@@ -940,7 +942,8 @@ namespace Kans
                          uint32_t(draw.Render.ReceiveShadows) << 25 | uint32_t(draw.Render.TemporalResponse) << 26 |
                          (specialize ? uint32_t(material->Features) << 28 : 0u) :
                      0);
-            if (view.LayerLights || view.LayerColours)
+            if (view.LayerLights || view.LayerColours ||
+                (draw.Sprite && view.Sorting.Get({draw.EntityID, draw.Sprite->Part}).Interaction))
             {
                 batches.Add(i);
                 continue;
@@ -1037,7 +1040,9 @@ namespace Kans
         const RenderView*                                                                  suppliedView,
         RenderHardware::Handle<RenderHardware::CommandList>*                               finalPost,
         std::optional<bool>                                                                transparentOnly,
-        GpuMeshCullPass*                                                                   cull)
+        GpuMeshCullPass*                                                                   cull,
+        size_t                                                                             firstOrder,
+        size_t                                                                             endOrder)
     {
         KANS_PROFILE_SCOPE("Record materials, skinning uploads, uniforms and descriptors");
         const auto& view = suppliedView ? *suppliedView : View;
@@ -1107,12 +1112,17 @@ namespace Kans
             return !transparentOnly ||
                    *transparentOnly == (item.Text || item.UI || IsTransparentMaterial(item.Render.AlphaMode));
         };
+        // Ordered instances are consecutive. Split only the runs crossed by a particle.
+        const auto overlapsRange = [&](const MeshInstanceBatches::Batch& batch) {
+            return batch.First < endOrder &&
+                   (batch.First >= firstOrder || (!batch.Rest.empty() && batch.Rest.back() >= firstOrder));
+        };
         size_t                       frameSlots = 0, objectSlots = 0;
         std::optional<SceneViewMode> previousMode;
         for (const auto& batch : batches.Groups)
         {
             const auto& item = ready[batch.First];
-            if (item.Text || item.UI || !inPhase(item))
+            if (!overlapsRange(batch) || item.Text || item.UI || !inPhase(item))
                 continue;
             ++objectSlots;
             const auto mode = view.Draws[item.DrawIndex].ViewMode;
@@ -1141,8 +1151,19 @@ namespace Kans
             return target;
         };
         const bool deferToneMapping = DeferToneMapping || writeTemporalMasks;
-        bool       rendering        = false,
-                   hdr = writeTemporalMasks || ((deferToneMapping || HasBackgroundColor()) && PostProcessHDR);
+        // Keep one colour space through a mixed transparent stack. Resolving and then
+        // undoing the tone map at each sprite both clips highlights and breaks runs.
+        const bool displaySprites = !deferToneMapping && view.Sorting.Active() && !view.LayerColours && !Fog &&
+                                    std::all_of(ready.begin(), ready.end(), [&](const auto& item) {
+                                        if (item.UI || item.Text)
+                                            return true;
+                                        const auto& draw = view.Draws[item.DrawIndex];
+                                        return draw.Sprite && draw.Sprite->Unlit &&
+                                               IsTransparentMaterial(item.Render.AlphaMode) &&
+                                               !view.Sorting.Get({draw.EntityID, draw.Sprite->Part}).Interaction;
+                                    });
+        bool rendering = false,
+             hdr       = writeTemporalMasks || ((deferToneMapping || HasBackgroundColor()) && PostProcessHDR);
         bool invalidatingNormals = false;
         std::unordered_set<const BindlessMaterial*> bindlessTextures;
         auto resolve                = [&](RenderHardware::CommandList& output) {
@@ -1201,13 +1222,23 @@ namespace Kans
         size_t               range = 0, frameRange = 0;
         std::optional<float> uploadedDebugView;
         const auto           litFrame = frame;
-        for (const auto& batch : batches.Groups)
+        MeshInstanceBatches::Batch partial {};
+        for (const auto& group : batches.Groups)
         {
+            if (!overlapsRange(group) || !inPhase(ready[group.First]))
+                continue;
+            const auto* selected = &group;
+            if (group.First < firstOrder || (!group.Rest.empty() && group.Rest.back() >= endOrder))
+            {
+                partial.First = std::max(firstOrder, group.First);
+                partial.Rest.assign(std::upper_bound(group.Rest.begin(), group.Rest.end(), partial.First),
+                                    std::lower_bound(group.Rest.begin(), group.Rest.end(), endOrder));
+                selected = &partial;
+            }
+            const auto& batch = *selected;
             const auto& item = ready[batch.First];
             if (View.EffectiveAA == AntiAliasing::TAA && item.AlwaysOnTop && (item.Text || item.UI))
                 continue; // Overlay text/UI uses the unjittered display-size continuation.
-            if (!inPhase(item))
-                continue;
             if (item.UI)
             {
                 if (!tag.empty())
@@ -1230,6 +1261,13 @@ namespace Kans
                 beginTarget(true);
                 KANS_FRAME_STAT(commands->SetDrawCategory(RenderHardware::DrawCategory::Transparent);)
                 auto text      = view.Texts[item.DrawIndex];
+                text.MaskInteraction = view.Sorting.Get({text.EntityID, SortPart::Text}).Interaction;
+                if (text.MaskInteraction)
+                    Services.GetSpriteBatch().WriteMask(*commands,
+                                                        materialTarget(LoadOp::Load, true),
+                                                        view,
+                                                        {text.EntityID, SortPart::Text},
+                                                        frame.ViewProjection);
                 text.Transform = TextWorldTransform(
                     text.Style, text.Transform, View.Scene.sceneCamera.Position, View.Scene.sceneCamera.viewMatrix);
                 Services.GetTextRenderer().Draw(*commands,
@@ -1260,7 +1298,7 @@ namespace Kans
                 })))
                 continue;
             const auto* prepass = Samples == 1 && tag.empty() && !suppliedView ? PrepassDraws.Get(item.DrawIndex) : nullptr;
-            const auto& render = item.Render;
+            auto        render    = item.Render;
             const float debugView = draw.ViewMode == SceneViewMode::BaseColor      ? 1.0f :
                                     draw.ViewMode == SceneViewMode::Normals        ? 2.0f :
                                     draw.ViewMode == SceneViewMode::Wireframe      ? 3.0f :
@@ -1301,7 +1339,13 @@ namespace Kans
                             frame.AreaRadiance[i] = glm::vec4(0);
                     if (view.LayerColours)
                     {
-                        auto hash = mask * 2654435761u;
+                        auto hash =
+                            (view.SortingColours ?
+                                 uint32_t(view.Sorting.Get({draw.EntityID, draw.Sprite ? draw.Sprite->Part : draw.Part})
+                                              .Layer +
+                                          1) :
+                                 mask) *
+                            2654435761u;
                         hash ^= hash >> 16;
                         frame.DebugView = 8;
                         frame.DirectionalRadiance =
@@ -1418,7 +1462,7 @@ namespace Kans
             pass.Fog                = draw.ViewMode == SceneViewMode::Lit ? Fog : nullptr;
             pass.DeferFog           = pass.Fog && View.HalfResolutionEffects && transparentOnly == false;
             // Debug views, including wireframe's lit shading, retain display output.
-            const bool nextHDR = (shader->OutputSpace == ShaderOutputSpace::LinearHDR || pass.Fog) &&
+            const bool nextHDR = !displaySprites && (shader->OutputSpace == ShaderOutputSpace::LinearHDR || pass.Fog) &&
                                  draw.ViewMode == SceneViewMode::Lit;
             // An uncovered custom surface may replace a covered surface's depth.
             // Invalidate that older normal in the same draw, after its original
@@ -1427,6 +1471,22 @@ namespace Kans
                                     !IsTransparentMaterial(render.AlphaMode) && !prepass;
             pass.Scatter = scatter;
             beginTarget(nextHDR, invalidate, scatter);
+            if ((draw.Sprite || draw.RibbonOrder) && primary)
+            {
+                const SortingSubject owner {draw.EntityID, draw.Sprite ? draw.Sprite->Part : draw.Part};
+                pass.OrderedSprite   = view.Sorting.Active() && !IsTransparentMaterial(render.AlphaMode);
+                pass.MaskInteraction = view.Sorting.Get(owner).Interaction;
+                if (pass.MaskInteraction)
+                {
+                    submissions.Flush();
+                    Services.GetSpriteBatch().WriteMask(*commands,
+                                                        materialTarget(LoadOp::Load, nextHDR, invalidate),
+                                                        view,
+                                                        owner,
+                                                        frame.ViewProjection);
+                    render.TemporalResponse = MaterialTemporalResponse::Composition;
+                }
+            }
             pass.ColorFormats.clear();
             for (const auto& color : materialTarget(LoadOp::Load, nextHDR, invalidate).Colors)
                 pass.ColorFormats.push_back(color.Target->GetDesc().PixelFormat);

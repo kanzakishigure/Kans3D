@@ -306,14 +306,16 @@ namespace Kans
         glm::mat4 LodViewProjection {1};
         float     LodProjectionScale = 0, LodScreenBias = 1;
         bool                                    HasMaterialPass(const RenderView& view, const std::string& tag);
-        void                                               DrawShaderMaterials(
-            RenderHardware::CommandList&                                                       commands,
-            const std::function<void(const RenderHardware::Handle<RenderHardware::Texture>&)>& sampled   = {},
-            const std::string&                                                                 tag       = {},
-            const RenderView*                                                                  view      = nullptr,
-            RenderHardware::Handle<RenderHardware::CommandList>*                               finalPost = nullptr,
-            std::optional<bool>                                                                transparentOnly = {},
-            GpuMeshCullPass*                                                                   cull = nullptr);
+        void                                    DrawShaderMaterials(
+                                               RenderHardware::CommandList&                                                       commands,
+                                               const std::function<void(const RenderHardware::Handle<RenderHardware::Texture>&)>& sampled = {},
+                                               const std::string&                                                                 tag = {},
+                                               const RenderView*                                                                  view = nullptr,
+                                               RenderHardware::Handle<RenderHardware::CommandList>*                               finalPost = nullptr,
+                                               std::optional<bool>                                                                transparentOnly = {},
+                                               GpuMeshCullPass*                                                                   cull = nullptr,
+                                               size_t                                                                             firstOrder = 0,
+                                               size_t                                                                             endOrder = SIZE_MAX);
         void SubmitPrefabPreview(const PrefabPreview& preview);
         void AppendPrefabPreviewDraws(const PrefabPreview& preview, std::vector<MeshDraw>& draws);
         void AppendEntityDraws(UUID entity, uint32_t id, std::vector<MeshDraw>& draws);

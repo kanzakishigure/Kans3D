@@ -2,9 +2,49 @@ using System;
 
 namespace Kans;
 
+public enum MaskInteraction { None, VisibleInside, VisibleOutside }
+
+public sealed unsafe class SortingGroup : Component
+{
+    public int SortingOrder { get => RenderAccess.Read<int>(this, 1); set => RenderAccess.Write(this, 1, value); }
+    public uint SortingLayerID { get => RenderAccess.Read<uint>(this, 2); set => RenderAccess.Write(this, 2, value); }
+}
+
+public sealed unsafe class SpriteMask : Component
+{
+    public SpriteAsset Sprite { get => RenderAccess.Read<SpriteAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
+    public float Threshold { get => RenderAccess.Read<float>(this, 2); set => RenderAccess.Write(this, 2, value); }
+}
+
 public sealed unsafe class Transform : Component
 {
     public uint RenderLayers { get => RenderAccess.Read<uint>(this, 1); set => RenderAccess.Write(this, 1, value); }
+    public string SortingLayer
+    {
+        get
+        {
+            int size = checked((int)Scene.Call(SceneOp.Render, Entity.ID, 60009));
+            byte[] bytes = new byte[size];
+            fixed (byte* data = bytes)
+                Scene.Call(SceneOp.Render, Entity.ID, 60009, data, size);
+            return System.Text.Encoding.UTF8.GetString(bytes);
+        }
+        set
+        {
+            ulong key = Scene.Text(SceneOp.Render, value, arg: 60008);
+            if (key == 0)
+                throw new ArgumentException($"Unknown sorting layer '{value}'.", nameof(value));
+            RenderAccess.Write(this, 4, (uint)(key - 1));
+        }
+    }
+    public int SortingOrder { get => RenderAccess.Read<int>(this, 5); set => RenderAccess.Write(this, 5, value); }
+    public MaskInteraction MaskInteraction
+    {
+        get => RenderAccess.Read<MaskInteraction>(this, 6);
+        set => RenderAccess.Write(this, 6, value);
+    }
+    public bool SortingGroup { get => RenderAccess.Read<bool>(this, 7); set => RenderAccess.Write(this, 7, value); }
+    public bool SortByCentre { get => RenderAccess.Read<bool>(this, 8); set => RenderAccess.Write(this, 8, value); }
     public uint EffectiveRenderLayers => RenderAccess.Read<uint>(this, 3);
     public bool CastWhenHidden { get => RenderAccess.Read<bool>(this, 2); set => RenderAccess.Write(this, 2, value); }
     public bool IsInRenderLayer(string name) => Kans.RenderLayers.Contains(EffectiveRenderLayers, name);

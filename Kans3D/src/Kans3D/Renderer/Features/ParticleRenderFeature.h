@@ -32,6 +32,7 @@ namespace Kans
         {
             return p == RenderExtensionPoint::BeforeOpaque || p == RenderExtensionPoint::AfterTransparent;
         }
+        std::function<void(size_t, size_t)> DrawMaterials;
         void AddPasses(RenderExtensionPoint, const RenderFeatureContext&) override;
 
     private:

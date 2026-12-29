@@ -21,6 +21,8 @@ namespace Kans
         std::vector<RibbonStop> Stops;
         glm::vec4               Color {1}, EndColor {1};
         float                   Width = .1f, EndWidth = .1f;
+        uint32_t                SortingLayer = 0;
+        int                     MaskInteraction = 0;
         int                     SortingOrder = 0, TextureMode = 0;
         bool Emitting = true, WorldSpace = false, Flat = false, RoundCorners = false, RoundEnds = false;
         bool Lit = false, CastShadows = false;
@@ -33,6 +35,8 @@ namespace Kans
                             EndColor,
                             Width,
                             EndWidth,
+                            SortingLayer,
+                            MaskInteraction,
                             SortingOrder,
                             TextureMode,
                             Emitting,

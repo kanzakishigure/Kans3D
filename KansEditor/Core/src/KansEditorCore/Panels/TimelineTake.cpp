@@ -355,7 +355,7 @@ namespace Kans
                             keys.push_back(key);
                         }
                     }
-                    else if (property.IsLayerMask())
+                    else if (property.IsDiscrete())
                     {
                         auto& keys = property.Curve.Keys;
                         auto  bits = blend(time) >= .99999f ? value : *previous;
@@ -413,7 +413,7 @@ namespace Kans
             Reduce(track.Scale, Options.Percent, true);
         }
         for (auto& property : Data.Properties)
-            if (!property.IsLayerMask() && property.Path != "Sprite.Sprite" && property.Path != "Camera.Output")
+            if (!property.IsDiscrete() && property.Path != "Sprite.Sprite" && property.Path != "Camera.Output")
                 Reduce(property.Curve, Options.Percent, true);
     }
 

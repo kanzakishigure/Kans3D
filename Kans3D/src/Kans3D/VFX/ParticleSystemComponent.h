@@ -18,14 +18,18 @@ namespace Kans
         uint32_t                CollisionMask = UINT32_MAX;
         bool                    operator==(const ParticleSystemComponent& b) const
         {
-            return System == b.System && AutoActivate == b.AutoActivate && PreviewInEditMode == b.PreviewInEditMode &&
-                   Loop == b.Loop && Prewarm == b.Prewarm && RandomSeed == b.RandomSeed &&
-                   SeedOverride == b.SeedOverride && UserParameters == b.UserParameters && TimeScale == b.TimeScale &&
-                   KillUnderCover == b.KillUnderCover && FieldLayer == b.FieldLayer && CollisionMask == b.CollisionMask &&
-                   FixedBounds.has_value() == b.FixedBounds.has_value() &&
+            return SortingLayer == b.SortingLayer && SortingOrder == b.SortingOrder &&
+                   MaskInteraction == b.MaskInteraction && System == b.System && AutoActivate == b.AutoActivate &&
+                   PreviewInEditMode == b.PreviewInEditMode && Loop == b.Loop && Prewarm == b.Prewarm &&
+                   RandomSeed == b.RandomSeed && SeedOverride == b.SeedOverride && UserParameters == b.UserParameters &&
+                   TimeScale == b.TimeScale && KillUnderCover == b.KillUnderCover && FieldLayer == b.FieldLayer &&
+                   CollisionMask == b.CollisionMask && FixedBounds.has_value() == b.FixedBounds.has_value() &&
                    (!FixedBounds || (FixedBounds->Min == b.FixedBounds->Min && FixedBounds->Max == b.FixedBounds->Max));
         }
         bool operator!=(const ParticleSystemComponent& b) const { return !(*this == b); }
+        uint32_t SortingLayer    = 0;
+        int      SortingOrder    = 0;
+        int      MaskInteraction = 0;
     };
     YAML::Node              EncodeParticleSystem(const ParticleSystemComponent&);
     ParticleSystemComponent DecodeParticleSystem(const YAML::Node&);

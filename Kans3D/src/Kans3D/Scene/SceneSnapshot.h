@@ -25,6 +25,8 @@ namespace Kans
         std::optional<CameraComponent>         Camera;
         std::optional<LineComponent>           Line;
         std::optional<TrailComponent>          Trail;
+        std::optional<SortingGroupComponent>   SortingGroup;
+        std::optional<SpriteMaskComponent>     SpriteMask;
         std::optional<SpriteRendererComponent> Sprite;
         std::optional<SpriteAnimatorComponent> SpriteAnimator;
         std::optional<MeshComponent>           Model; // Mesh state; name retained for SceneHistory component labels.
@@ -84,6 +86,8 @@ namespace Kans
         visit("SpriteAnimatorComponent", &EntitySnapshot::SpriteAnimator);
         visit("LineComponent", &EntitySnapshot::Line);
         visit("TrailComponent", &EntitySnapshot::Trail);
+        visit("SortingGroupComponent", &EntitySnapshot::SortingGroup);
+        visit("SpriteMaskComponent", &EntitySnapshot::SpriteMask);
         visit("SpriteRendererComponent", &EntitySnapshot::Sprite);
         visit("ActiveComponent", &EntitySnapshot::Active);
         visit("AnimatorComponent", &EntitySnapshot::Animator);

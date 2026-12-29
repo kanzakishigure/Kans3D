@@ -737,6 +737,8 @@ void main() {
             const auto& item     = View.MaterialOrder[batch.First];
             const auto* surface  = surfaces.Get(item.DrawIndex);
             const auto& draw     = View.Draws[item.DrawIndex];
+            if (draw.Sprite && View.Sorting.Get({draw.EntityID, draw.Sprite->Part}).Interaction)
+                continue;
             const auto [mesh, bindings, shader] = [&] {
                 KANS_PROFILE_SCOPE("Resolve velocity draw assets");
                 return GetDrawAssets(View, item.DrawIndex, DrawPreparation.VelocityAssetHits);

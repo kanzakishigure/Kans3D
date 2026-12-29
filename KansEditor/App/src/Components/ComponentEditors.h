@@ -33,6 +33,7 @@ namespace Kans::ComponentEditors
     void                  DrawTrail(Entity entity, ComponentUI& ui);
     void                  DrawSpriteAnimator(Entity entity, ComponentUI& ui);
     void DrawSprite(Entity entity, ComponentUI& ui);
+    void                  DrawSpriteMask(Entity entity, ComponentUI& ui);
     void DrawUIScreen(Entity entity, ComponentUI& ui);
     void DrawUIWorld(Entity entity, ComponentUI& ui);
     void DrawTextComponent(Entity entity, ComponentUI& ui);

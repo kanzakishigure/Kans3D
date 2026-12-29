@@ -1,5 +1,4 @@
 #include "kspch.h"
-#include "CameraWork.h"
 #include "RenderPipeline.h"
 #include <map>
 #include <stdexcept>
@@ -16,6 +15,8 @@
 #include "Kans3D/Renderer/Passes/ExposureBinding.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/VFX/VfxWorld.h"
+#include "CameraWork.h"
 #include "Features/ParticleRenderFeature.h"
 #include "Passes/Fsr3Upscaler.h"
 #include "RayTracing/RayVariants.h"
@@ -53,10 +54,35 @@ namespace Kans
             throw std::invalid_argument("RenderPipeline: factory returned null");
         return pipeline;
     }
+    static bool MixParticles(const RenderFeatureContext& context)
+    {
+        if (!context.View.Sorting.Active() || context.View.MaterialOrder.empty() || !context.Frame)
+            return false;
+        const auto* world = context.Frame->World.GetVfxWorld();
+        return world && !world->Instances().empty();
+    }
+
+    template<typename Record>
+    static void RecordTransparent(const RenderFeatureContext& context, Record record)
+    {
+        size_t cursor = 0;
+        if (MixParticles(context))
+        {
+            ParticleRenderFeature particles;
+            particles.DrawMaterials = [&](size_t first, size_t end) {
+                record(first, end);
+                cursor = end;
+            };
+            particles.AddPasses(RenderExtensionPoint::AfterTransparent, context);
+        }
+        if (cursor < context.View.MaterialOrder.size())
+            record(cursor, context.View.MaterialOrder.size());
+    }
+
     void RenderPipeline::Inject(RenderExtensionPoint point, const RenderFeatureContext& context)
     {
         ParticleRenderFeature particles;
-        if (particles.RunsAt(point))
+        if (particles.RunsAt(point) && !(point == RenderExtensionPoint::AfterTransparent && MixParticles(context)))
             particles.AddPasses(point, context); // Contains failures per emitter.
         DebugDrawFeature debug;
         if (debug.RunsAt(point))
@@ -809,8 +835,8 @@ namespace Kans
                                               &renderer.CameraCullTable,
                                               renderer.UniformStorage);
         };
-        if (renderer.HasSubsurface || view.EffectiveAA == AntiAliasing::TAA || HasSpotBeams(renderer) ||
-            renderer.AmbientOcclusion || contact || renderer.TraceShadows || ssr ||
+        if (MixParticles(featureContext) || renderer.HasSubsurface || view.EffectiveAA == AntiAliasing::TAA ||
+            HasSpotBeams(renderer) || renderer.AmbientOcclusion || contact || renderer.TraceShadows || ssr ||
             (renderer.Fog && view.HalfResolutionEffects) ||
             (view.Features && view.Features->RunsAt(RenderExtensionPoint::AfterOpaque)))
         {
@@ -841,6 +867,9 @@ namespace Kans
             if (auto normal = renderer.Output.GetNormalRoughness())
                 materialUses.push_back(
                     {graph.ImportTexture("SceneNormalRoughness", normal), GraphAccess::ColorReadWrite});
+            for (const auto& mask : view.SpriteMasks)
+                if (mask.Sprite.Texture)
+                    sampled(materialUses, mask.Sprite.Texture->GetResource(), "SpriteMask");
             for (const auto& image : renderer.Services.GetUIRenderer().Textures())
                 sampled(materialUses, image, "UITexture");
             for (const auto& image : renderer.Services.GetTextRenderer().Textures())
@@ -883,32 +912,35 @@ namespace Kans
                 });
             }
             // Prepare Main before planning velocity so only drawn surfaces and retained descriptors contribute.
-            const auto recordMaterials = [&](const char* name, bool transparent) {
-                KANS_PROFILE_SCOPE("Forward build material draws");
-                auto uses = materialUses;
-                uses.reserve(materialUses.size() + 32);
-                if (!transparent && renderer.HasSubsurface)
-                    for (auto id : scatterTargets)
-                        uses.emplace_back(id, GraphAccess::ColorReadWrite);
-                const auto start    = RenderClockMilliseconds();
-                PreparedGraphicsCommands commands;
-                // Carry the actual HDR state across opaque and blend. Resolving here clips
-                // emissive radiance before bloom and forces a lossy display-to-HDR prefill.
-                auto cull                   = prepareCull(transparent);
-                renderer.DrawShaderMaterials(
-                    commands,
-                    [&](const auto& image) { sampled(uses, image, "MaterialTexture"); },
-                    {},
-                    nullptr,
-                    nullptr,
-                    transparent,
-                    !transparent && renderer.CameraCullSource.Index != uint32_t(-1) ? &cull : nullptr);
-                const double recordMilliseconds = RenderClockMilliseconds() - start;
-                scheduleCull(std::move(cull), uses);
-                auto pass = std::move(commands).AddPass(graph, name, std::move(uses), recordMilliseconds);
-                if (pass)
-                    graph.OrderAfter(pass, pass - 1);
-            };
+            const auto recordMaterials =
+                [&](const char* name, bool transparent, size_t first = 0, size_t end = SIZE_MAX) {
+                    KANS_PROFILE_SCOPE("Forward build material draws");
+                    auto uses = materialUses;
+                    uses.reserve(materialUses.size() + 32);
+                    if (!transparent && renderer.HasSubsurface)
+                        for (auto id : scatterTargets)
+                            uses.emplace_back(id, GraphAccess::ColorReadWrite);
+                    const auto               start = RenderClockMilliseconds();
+                    PreparedGraphicsCommands commands;
+                    // Carry the actual HDR state across opaque and blend. Resolving here clips
+                    // emissive radiance before bloom and forces a lossy display-to-HDR prefill.
+                    auto cull = prepareCull(transparent);
+                    renderer.DrawShaderMaterials(
+                        commands,
+                        [&](const auto& image) { sampled(uses, image, "MaterialTexture"); },
+                        {},
+                        nullptr,
+                        nullptr,
+                        transparent,
+                        !transparent && renderer.CameraCullSource.Index != uint32_t(-1) ? &cull : nullptr,
+                        first,
+                        end);
+                    const double recordMilliseconds = RenderClockMilliseconds() - start;
+                    scheduleCull(std::move(cull), uses);
+                    auto pass = std::move(commands).AddPass(graph, name, std::move(uses), recordMilliseconds);
+                    if (pass)
+                        graph.OrderAfter(pass, pass - 1);
+                };
             if (!view.MaterialOrder.empty())
                 recordMaterials("Materials (opaque/mask)", false);
             if (earlyVelocity)
@@ -938,7 +970,9 @@ namespace Kans
                     [hdr, opaqueOnly](auto& c) { c.Commands.CopyTexture(c.Texture(hdr), {}, c.Texture(opaqueOnly)); });
             }
             if (!view.MaterialOrder.empty())
-                recordMaterials("Materials (blend)", true);
+                RecordTransparent(featureContext, [&](size_t first, size_t end) {
+                    recordMaterials("Materials (blend)", true, first, end);
+                });
             if (renderer.VelocityActive && !earlyVelocity)
             {
                 KANS_PROFILE_SCOPE("Forward build Velocity");
@@ -954,6 +988,9 @@ namespace Kans
                 sampled(uses, renderer.Fog->Integrated, "Fog integrated scattering transmittance");
             if (auto normal = renderer.Output.GetNormalRoughness())
                 uses.push_back({graph.ImportTexture("SceneNormalRoughness", normal), GraphAccess::ColorReadWrite});
+            for (const auto& mask : view.SpriteMasks)
+                if (mask.Sprite.Texture)
+                    sampled(uses, mask.Sprite.Texture->GetResource(), "SpriteMask");
             for (const auto& image : renderer.Services.GetUIRenderer().Textures())
                 sampled(uses, image, "UITexture");
             for (const auto& image : renderer.Services.GetTextRenderer().Textures())
@@ -1249,6 +1286,22 @@ namespace Kans
         std::vector<GraphUse> uses {{srgb, GraphAccess::ColorReadWrite}};
         for (auto& image : frame.Services.GetUIRenderer().Textures())
             uses.push_back({graph.ImportTexture("UI image/atlas", image), GraphAccess::SampledRead});
+        GraphTexture overlayDepth = uint32_t(-1);
+        if (overlayText && frame.View.Sorting.Masked)
+        {
+            auto depth   = frame.Output.GetDepth()->GetDesc();
+            depth.Width  = desc.Width;
+            depth.Height = desc.Height;
+            overlayDepth = graph.CreateTexture("Display text masks", depth);
+            uses.push_back({overlayDepth, GraphAccess::DepthWrite});
+            for (const auto& mask : frame.View.SpriteMasks)
+                if (mask.Sprite.Texture)
+                {
+                    auto image = graph.ImportTexture("Display mask", mask.Sprite.Texture->GetResource());
+                    if (std::none_of(uses.begin(), uses.end(), [&](auto use) { return use.Texture == image; }))
+                        uses.push_back({image, GraphAccess::SampledRead});
+                }
+        }
         if (overlayText)
             for (auto& image : frame.Services.GetTextRenderer().Textures())
             {
@@ -1263,7 +1316,9 @@ namespace Kans
             frame.View.Viewport,
             frame.View.UIs.data(),
             frame.View.UIs.size(),
-            [&frame, srgb](auto& c, RenderingDesc& target) {
+            [&frame, srgb, overlayDepth](auto& c, RenderingDesc& target) {
+                if (overlayDepth != uint32_t(-1))
+                    target.Depth.Target = c.Texture(overlayDepth);
                 target.Colors.push_back({c.Texture(srgb)});
                 target.Colors[0].Load = LoadOp::Load;
                 c.Commands.BeginRendering(target);
@@ -1274,9 +1329,17 @@ namespace Kans
                     c.Device.GetCoordinateConventions());
                 if (frame.View.EffectiveAA == AntiAliasing::TAA)
                 {
-                    for (auto text : frame.View.Texts)
-                        if (text.Style.AlwaysOnTop && !text.Style.Text.empty() && frame.View.Highlights.Isolate.empty())
+                    for (const auto& item : frame.View.MaterialOrder)
+                    {
+                        if (!item.AlwaysOnTop)
+                            continue;
+                        if (item.Text)
                         {
+                            auto text            = frame.View.Texts[item.DrawIndex];
+                            text.MaskInteraction = frame.View.Sorting.Get({text.EntityID, SortPart::Text}).Interaction;
+                            if (text.MaskInteraction)
+                                frame.Services.GetSpriteBatch().WriteMask(
+                                    c.Commands, target, frame.View, {text.EntityID, SortPart::Text}, worldProjection);
                             text.Transform = TextWorldTransform(text.Style,
                                                                 text.Transform,
                                                                 frame.View.Scene.sceneCamera.Position,
@@ -1285,9 +1348,10 @@ namespace Kans
                             ++frame.Stats.DrawCalls;
                             frame.Stats.Triangles += text.Layout->Get().Glyphs.size() * 2;
                         }
-                    for (auto& ui : frame.View.UIs)
-                        if (!ui.Screen && ui.AlwaysOnTop)
-                            frame.Services.GetUIRenderer().Draw(c.Commands, ui, worldProjection, target, viewport);
+                        else if (item.UI)
+                            frame.Services.GetUIRenderer().Draw(
+                                c.Commands, frame.View.UIs[item.DrawIndex], worldProjection, target, viewport);
+                    }
                 }
             });
         if (frame.View.Fade.a > 0)
@@ -1562,6 +1626,9 @@ namespace Kans
             }
             if (frame.Fog)
                 sampled(frame.Fog->Integrated);
+            for (const auto& mask : view.SpriteMasks)
+                if (mask.Sprite.Texture)
+                    sampled(mask.Sprite.Texture->GetResource());
             for (const auto& image : frame.Services.GetUIRenderer().Textures())
                 sampled(image);
             for (const auto& image : frame.Services.GetTextRenderer().Textures())
@@ -1583,7 +1650,7 @@ namespace Kans
                 if (const auto* bindings = frame.GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit))
                     for (const auto& image : bindings->Images)
                         sampled(image);
-            if (HasSpotBeams(frame) || (frame.Fog && view.HalfResolutionEffects) ||
+            if (MixParticles(features) || HasSpotBeams(frame) || (frame.Fog && view.HalfResolutionEffects) ||
                 (view.Features && view.Features->RunsAt(RenderExtensionPoint::AfterOpaque)))
             {
                 appendMaterials("Materials MSAA (opaque/mask)", uses, [&frame](auto& c) {
@@ -1592,8 +1659,10 @@ namespace Kans
                 Inject(RenderExtensionPoint::AfterOpaque, features);
                 AddHalfResolutionFog(graph, frame);
                 BuildSpotBeamPasses(graph, frame);
-                appendMaterials("Materials MSAA (blend)", uses, [&frame](auto& c) {
-                    frame.DrawShaderMaterials(c.Commands, {}, {}, nullptr, nullptr, true);
+                RecordTransparent(features, [&](size_t first, size_t end) {
+                    appendMaterials("Materials MSAA (blend)", uses, [&frame, first, end](auto& c) {
+                        frame.DrawShaderMaterials(c.Commands, {}, {}, nullptr, nullptr, true, nullptr, first, end);
+                    });
                 });
             }
             else

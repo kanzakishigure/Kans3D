@@ -1,4 +1,5 @@
 #include "TimelinePanel.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "KansEditorCore/TimelineTiming.h"
 #include "KansEditorCore/TimelineEditing.h"
 #include <imgui_internal.h>
@@ -6281,7 +6282,7 @@ namespace Kans
                         auto&     track = m_Data.Properties[row.Track];
                         glm::vec4 value = track.Sample(t);
                         SetKey(track.Curve, t, value);
-                        if (track.IsLayerMask())
+                        if (track.IsDiscrete())
                             if (auto* key = KeyAt(track.Curve, t))
                                 key->Interpolation = TimelineInterpolation::Constant;
                         if (track.Path == "Camera.Output")
@@ -7316,7 +7317,40 @@ namespace Kans
                             if (const auto* p = GetScene()->FindMaterialParameter(names->first, names->second);
                                 p && p->Type == MaterialParameterType::Scalar)
                                 components = 1;
-                        if (key.Sprite && track.Path == "Camera.Output")
+                        if (track.Path == "Transform.SortingLayer" || track.Path == "Line.SortingLayer" ||
+                            track.Path == "Trail.SortingLayer")
+                        {
+                            const auto& sorting = KansFileSystem::Sorting();
+                            const auto  id      = uint32_t(key.Value.x) | (uint32_t(key.Value.y) << 16);
+                            if (PropertyGrid::Row("Layer") &&
+                                ImGui::BeginCombo("##SortingLayer", sorting.Layers[sorting.Rank(id)].Name.c_str()))
+                            {
+                                for (const auto& layer : sorting.Layers)
+                                    if (ImGui::Selectable(layer.Name.c_str(), layer.ID == id))
+                                    {
+                                        key.Value.x = float(layer.ID & 65535u);
+                                        key.Value.y = float(layer.ID >> 16);
+                                        changed     = true;
+                                    }
+                                ImGui::EndCombo();
+                            }
+                        }
+                        else if (track.Path == "Transform.MaskInteraction" || track.Path == "Line.MaskInteraction" ||
+                                 track.Path == "Trail.MaskInteraction")
+                        {
+                            const char* choices[] = {"None", "Visible inside", "Visible outside"};
+                            int         choice    = int(key.Value.x);
+                            if (PropertyGrid::Combo("Mask", choices, 3, choice))
+                                key.Value.x = float(choice), changed = true;
+                        }
+                        else if (track.Path == "Transform.SortingOrder" || track.Path == "Line.SortingOrder" ||
+                                 track.Path == "Trail.SortingOrder")
+                        {
+                            int order = int(std::clamp(double(key.Value.x), double(INT32_MIN), double(INT32_MAX)));
+                            if (PropertyGrid::Row("Order") && ImGui::InputInt("##Order", &order))
+                                key.Value.x = float(order), changed = true;
+                        }
+                        else if (key.Sprite && track.Path == "Camera.Output")
                             changed |= AssetCombo("Texture", AssetType::Texture, *key.Sprite);
                         else if (key.Sprite)
                             changed |= AssetCombo("Sprite", AssetType::Sprite, *key.Sprite);

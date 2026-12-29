@@ -2,6 +2,7 @@
 #include "ParticleRenderFeature.h"
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Renderer/2D/SpriteBatch.h"
 #include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
@@ -566,6 +567,7 @@ namespace Kans
             const GpuMesh*        Mesh  = nullptr;
             uint32_t              Entry = 0, Section = 0;
             AssetID               Material;
+            UUID                  Owner = 0;
         };
         std::vector<Draw> draws;
         bool              needsCollisionDepth = false;
@@ -589,6 +591,8 @@ namespace Kans
             {
                 if (context.View.HiddenHierarchy.count(id) || !e.Failure.empty())
                     continue;
+                if (context.View.ParticlePick && context.View.ParticlePick->Emitter != &e)
+                    continue;
                 // Collision uses the previous frame, even on the first tick of a delayed burst.
                 if (point == RenderExtensionPoint::AfterTransparent &&
                     e.Compiled->Settings.Target == Vfx::SimTarget::GPU)
@@ -603,8 +607,12 @@ namespace Kans
                         return r.Kind == Vfx::RendererKind::Sprite && r.StretchMode == Vfx::Renderer::Stretch::Velocity;
                     }))
                     continue;
-                float distance = glm::distance(
-                    camera.Position, bounds.IsValid() ? bounds.Center() : glm::vec3(instance->OwnerTransform()[3]));
+                const auto  centre   = bounds.IsValid() ? bounds.Center() : glm::vec3(instance->OwnerTransform()[3]);
+                if (context.View.ParticlePick)
+                    context.View.ParticlePick->Centre = centre;
+                const float distance = point == RenderExtensionPoint::AfterTransparent ?
+                                           context.View.Sorting.Distance(centre - camera.Position) :
+                                           glm::distance(camera.Position, centre);
                 for (const auto& renderer : settings.Renderers)
                 {
                     if (renderer.Kind == Vfx::RendererKind::Sprite)
@@ -617,7 +625,8 @@ namespace Kans
                                              nullptr,
                                              0,
                                              0,
-                                             instance->MaterialFor(renderer.Material)});
+                                             instance->MaterialFor(renderer.Material),
+                                             id});
                     }
 
                     else if (renderer.Kind == Vfx::RendererKind::Mesh)
@@ -636,7 +645,7 @@ namespace Kans
                                                      (point == RenderExtensionPoint::AfterTransparent))
                                     continue;
                                 draws.push_back(
-                                    {instance.get(), &e, &renderer, distance, mesh, entry, section, material});
+                                    {instance.get(), &e, &renderer, distance, mesh, entry, section, material, id});
                             }
                         }
                 }
@@ -659,15 +668,22 @@ namespace Kans
             if (!bindings ||
                 IsTransparentMaterial(bindings->Render.AlphaMode) != (point == RenderExtensionPoint::AfterTransparent))
                 continue;
-            float distance = glm::distance(camera.Position,
-                                           draw.HasWorldBounds ? draw.WorldBounds.Center() :
-                                                                 glm::vec3(instance->OwnerTransform()[3]));
-            draws.push_back({instance, &emitter, &renderers[j], distance, nullptr, 0, 0, draw.Material});
+            if (context.View.HiddenHierarchy.count(draw.EntityID) ||
+                (context.View.ParticlePick && context.View.ParticlePick->Emitter != &emitter))
+                continue;
+            const auto centre =
+                draw.HasWorldBounds ? draw.WorldBounds.Center() : glm::vec3(instance->OwnerTransform()[3]);
+            const float distance = context.View.Sorting.Distance(centre - camera.Position);
+            draws.push_back({instance, &emitter, &renderers[j], distance, nullptr, 0, 0, draw.Material, draw.EntityID});
         }
         if (draws.empty() && !needsCollisionDepth)
             return;
-        std::stable_sort(
-            draws.begin(), draws.end(), [](const auto& a, const auto& b) { return a.Distance > b.Distance; });
+        std::stable_sort(draws.begin(), draws.end(), [&](const Draw& a, const Draw& b) {
+            if (point == RenderExtensionPoint::AfterTransparent && context.View.Sorting.Active())
+                return context.View.Sorting.Before(
+                    {a.Owner, SortPart::Particle}, a.Distance, {b.Owner, SortPart::Particle}, b.Distance);
+            return a.Distance > b.Distance;
+        });
         const bool needsSoftDepth = std::any_of(
             draws.begin(), draws.end(), [](const auto& draw) { return draw.Renderer->DepthFadeDistance > 0; });
         const bool halfSprites =
@@ -792,8 +808,29 @@ namespace Kans
         };
         std::map<std::pair<Vfx::EmitterInstance*, const Vfx::Renderer*>, Handle<RenderHardware::Buffer>>      sorted;
         std::array<std::optional<ParticleLightingVolume>, 2> lightingVolumes;
+        size_t                                               cursor    = 0;
+        const auto&                                          view      = context.View;
+        const auto&                                          materials = view.MaterialOrder;
+        if (DrawMaterials)
+            while (cursor < materials.size() && !IsTransparentMaterial(materials[cursor].Render.AlphaMode))
+                ++cursor;
         for (const auto& draw : draws)
         {
+            if (DrawMaterials)
+            {
+                const auto start = cursor;
+                while (cursor < materials.size() && !view.Sorting.Before({draw.Owner, SortPart::Particle},
+                                                                         draw.Distance,
+                                                                         view.SortingOwner(materials[cursor]),
+                                                                         materials[cursor].DistanceSquared))
+                    ++cursor;
+                if (cursor != start)
+                {
+                    flushHalf();
+                    DrawMaterials(start, cursor);
+                    workingHDR = frame->PostProcessHDR;
+                }
+            }
             auto& emitter = *draw.Emitter;
             if (!emitter.Failure.empty())
                 continue;
@@ -827,8 +864,13 @@ namespace Kans
                     frame->Assets()->WantMaterialTextures(*bindings, pixels * grid, draw.Mesh ? draw.Mesh->UvSpan : 1.f);
                 }
                 const bool materialHDR = shader->OutputSpace == ShaderOutputSpace::LinearHDR || frame->Fog;
-                const bool half        = halfSprites && r.Kind == Vfx::RendererKind::Sprite &&
-                                         IsTransparentMaterial(bindings->Render.AlphaMode);
+                // The picker applies mask coverage after sampling, in the original camera projection.
+                pass.PickParticle = view.ParticlePick != nullptr;
+                pass.MaskInteraction =
+                    pass.PickParticle ? 0 : view.Sorting.Get({draw.Owner, SortPart::Particle}).Interaction;
+                const bool half = !pass.PickParticle && !pass.MaskInteraction && halfSprites &&
+                                  r.Kind == Vfx::RendererKind::Sprite &&
+                                  IsTransparentMaterial(bindings->Render.AlphaMode);
                 if (halfColor != invalid && (!half || halfHDR != materialHDR))
                 {
                     flushHalf();
@@ -946,6 +988,15 @@ namespace Kans
                                           context.View.Environment.SpecularIntensity,
                                           std::cos(environmentAngle),
                                           std::sin(environmentAngle)};
+                if (view.SortingColours)
+                {
+                    auto hash = uint32_t(view.Sorting.Get({draw.Owner, SortPart::Particle}).Layer + 1) * 2654435761u;
+                    hash ^= hash >> 16;
+                    ef.DebugView = 8;
+                    ef.DirectionalRadiance =
+                        glm::vec4(float(hash & 255u), float((hash >> 8) & 255u), float((hash >> 16) & 255u), 255.f) /
+                        255.f;
+                }
                 EngineObjectUniforms object;
                 object.MaterialRender = {float(bindings->Render.AlphaMode),
                                          bindings->Render.AlphaCutoff,
@@ -1081,6 +1132,11 @@ namespace Kans
                 for (auto image : pass.Environment)
                     if (image)
                         use({graph.ImportTexture("VFX environment", image), GraphAccess::SampledRead});
+                if (pass.MaskInteraction)
+                    for (const auto& mask : view.SpriteMasks)
+                        if (mask.Sprite.Texture && mask.Applies(view.Sorting, {draw.Owner, SortPart::Particle}))
+                            use({graph.ImportTexture("SpriteMask", mask.Sprite.Texture->GetResource()),
+                                 GraphAccess::SampledRead});
                 auto a = attributes, al = drawIndices;
                 auto sampler = frame->GetDevice()->CreateSampler({Filter::Nearest,
                                                                   Filter::Nearest,
@@ -1097,6 +1153,7 @@ namespace Kans
                     graph,
                     drawPass,
                     [frame,
+                     owner   = draw.Owner,
                      emitter = draw.Emitter,
                      mesh    = draw.Mesh,
                      shader,
@@ -1164,7 +1221,18 @@ namespace Kans
                                 tone(true);
                             if (!materialHDR)
                                 tone(false);
-                            c.Commands.BeginRendering(frame->MaterialTarget(LoadOp::Load, materialHDR));
+                            const auto target = frame->MaterialTarget(LoadOp::Load, materialHDR);
+                            c.Commands.BeginRendering(target);
+                            if (pass.MaskInteraction)
+                            {
+                                c.Commands.SetScissor({0, 0, frame->View.Viewport.x, frame->View.Viewport.y});
+                                frame->Services.GetSpriteBatch().WriteMask(
+                                    c.Commands,
+                                    target,
+                                    frame->View,
+                                    {owner, SortPart::Particle},
+                                    frame->SceneProjection() * frame->View.Scene.sceneCamera.viewMatrix);
+                            }
                         }
                         KANS_FRAME_STAT(c.Commands.SetDrawCategory(IsTransparentMaterial(pass.Render.AlphaMode) ?
                                                                        DrawCategory::Transparent :

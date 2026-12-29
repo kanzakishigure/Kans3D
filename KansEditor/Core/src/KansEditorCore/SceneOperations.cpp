@@ -25,6 +25,7 @@
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Project/SourceTransaction.h"
 #include "Kans3D/Scene/AuthoredPrefab.h"
+#include "Kans3D/Scene/SortingOrder.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/FogFields.h"
 #include "Kans3D/Scene/LightFields.h"
@@ -309,6 +310,24 @@ namespace Kans
             auto rows = J::parse(ScriptEngine::Fields(0, 0, name), nullptr, false);
             return rows.is_array() ? rows : J::array();
         }
+        bool IsSortingLayer(const std::string& path)
+        {
+            if (path == "MeshComponent.SortingLayer")
+                return true;
+            if (path == "EditableMeshComponent.SortingLayer")
+                return true;
+            if (path == "TextComponent.SortingLayer")
+                return true;
+            if (path == "UIWorldComponent.SortingLayer")
+                return true;
+            if (path == "ParticleSystemComponent.SortingLayer")
+                return true;
+            return path == "TransformComponent.SortingLayer" || path == "SpriteRendererComponent.SortingLayer" ||
+                   path == "SortingGroupComponent.SortingLayer" || path == "LineComponent.SortingLayer" ||
+                   path == "TrailComponent.SortingLayer" || path == "SpriteMaskComponent.MaskFrom" ||
+                   path == "SpriteMaskComponent.MaskTo" || path == "SpriteRendererComponent.MaskFrom" ||
+                   path == "SpriteRendererComponent.MaskTo";
+        }
         J Value(const Node& n, const std::string& path = "")
         {
             if (!n || n.IsNull())
@@ -329,6 +348,11 @@ namespace Kans
                 for (auto item : n)
                     result.push_back(Value(item, path + ".*"));
                 return result;
+            }
+            if (IsSortingLayer(path))
+            {
+                const auto& sorting = KansFileSystem::Sorting();
+                return sorting.Layers[sorting.Rank(n.as<uint32_t>())].Name;
             }
             auto pattern = Pattern(path), kind = Kind(pattern);
             if (auto envelope = ScriptEnvelope(n, pattern); !envelope.is_null())
@@ -409,11 +433,29 @@ namespace Kans
                 if (row[component] && !row[component][key])
                     row[component][key] = value;
             };
+            fill("LineComponent", "SortingLayer", 0);
+            fill("LineComponent", "MaskInteraction", 0);
+            fill("TrailComponent", "SortingLayer", 0);
+            fill("TrailComponent", "MaskInteraction", 0);
+            fill("MeshComponent", "SortingLayer", 0);
+            fill("MeshComponent", "SortingOrder", 0);
+            fill("EditableMeshComponent", "SortingLayer", 0);
+            fill("EditableMeshComponent", "SortingOrder", 0);
+            fill("TextComponent", "SortingLayer", 0);
+            fill("TextComponent", "SortingOrder", 0);
+            fill("TextComponent", "MaskInteraction", 0);
+            fill("UIWorldComponent", "SortingLayer", 0);
+            fill("UIWorldComponent", "SortingOrder", 0);
+            fill("ParticleSystemComponent", "SortingLayer", 0);
+            fill("ParticleSystemComponent", "SortingOrder", 0);
+            fill("ParticleSystemComponent", "MaskInteraction", 0);
+            fill("SpriteRendererComponent", "SortingLayer", 0u);
+            fill("SpriteRendererComponent", "MaskInteraction", 0);
+            fill("SpriteRendererComponent", "SortByCentre", false);
+            fill("SpriteRendererComponent", "SpriteMask", false);
             fill("SpriteRendererComponent", "Material", AssetID {}.ToString());
             fill("SpriteRendererComponent", "CastShadows", true);
             fill("SpriteRendererComponent", "ReceiveShadows", true);
-            fill("SpriteRendererComponent", "Sprite", AssetID {}.ToString());
-            fill("SpriteRendererComponent", "Billboard", "Off");
             if (const auto sprite = row["SpriteRendererComponent"])
                 fill("SpriteRendererComponent",
                      "BothSides",
@@ -422,12 +464,28 @@ namespace Kans
             fill("SpriteRendererComponent", "ShadowFacesLight", false);
             fill("SpriteRendererComponent", "FixedNormal", false);
             fill("SpriteRendererComponent", "Normal", std::vector<float> {0, 1, 0});
-            fill("SpriteRendererComponent", "DrawMode", "Simple");
-            fill("SpriteRendererComponent", "Size", std::vector<float> {1, 1});
-            fill("SpriteRendererComponent", "Repeat", false);
+            for (const char* picture : {"SpriteRendererComponent", "SpriteMaskComponent"})
+            {
+                fill(picture, "Sprite", AssetID {}.ToString());
+                fill(picture, "Billboard", "Off");
+                fill(picture, "DrawMode", "Simple");
+                fill(picture, "Size", std::vector<float> {1, 1});
+                fill(picture, "Repeat", false);
+                fill(picture, "LimitMask", false);
+                fill(picture, "MaskThreshold", .5f);
+                fill(picture, "MaskFrom", 0u);
+                fill(picture, "MaskTo", 0u);
+            }
             fill("TransformComponent", "Mobility", "Movable");
             fill("TransformComponent", "RenderLayers", 0u);
             fill("TransformComponent", "CastWhenHidden", false);
+            fill("TransformComponent", "SortingLayer", 0);
+            fill("TransformComponent", "SortingOrder", 0);
+            fill("TransformComponent", "SortingGroup", false);
+            fill("TransformComponent", "SortByCentre", false);
+            fill("TransformComponent", "SortingOverride", 0);
+            fill("TransformComponent", "SortingAxis", std::vector<float> {0, 1, 0});
+            fill("TransformComponent", "MaskInteraction", 0);
             for (const char* component : {"DirLightComponent",
                                           "SpotLightComponent",
                                           "PointLightComponent",
@@ -646,6 +704,12 @@ namespace Kans
                 result["component"] = pattern.find("JointComponent.") == 0     ? "RigidBodyComponent" :
                                       pattern == "SurfaceAnchorComponent.Mesh" ? "MeshComponent" :
                                                                                  "TransformComponent";
+            if (IsSortingLayer(pattern))
+            {
+                result["type"] = "choice";
+                for (const auto& layer : KansFileSystem::Sorting().Layers)
+                    result["choices"].push_back(layer.Name);
+            }
             if (auto it = SceneFields::Choices.find(pattern); it != SceneFields::Choices.end())
             {
                 result["type"]    = "choice";
@@ -1341,6 +1405,8 @@ namespace Kans
                     {"ShapeKeysComponent", "Set named morph weights on a mesh and bind expressions."},
                     {"SpotLightComponent", "Emit light inside a cone."},
                     {"SpringBoneComponent", "Simulate secondary bone motion."},
+                    {"SortingGroupComponent", "Sort the renderers in this hierarchy as a group."},
+                    {"SpriteMaskComponent", "Clip renderers using the alpha of a sprite."},
                     {"LineComponent", "Draw a line through points."},
                     {"TrailComponent", "Leave a fading trail as the object moves."},
                     {"SpriteAnimatorComponent", "Play named sprite animations."},
@@ -1734,6 +1800,50 @@ namespace Kans
             }
             if (op == "read" || op == "write" || op == "insert" || op == "erase" || op == "reorder")
             {
+                if (e && path == "TransformComponent.SortingGroup" && (op == "read" || op == "write"))
+                {
+                    const bool old =
+                        e.HasComponent<SortingGroupComponent>() || e.GetComponent<TransformComponent>().SortingGroup;
+                    if (op == "read")
+                        return {{"value", old}};
+                    const bool enabled = a.at("value").get<bool>();
+                    if (old != enabled)
+                    {
+                        if (journal)
+                        {
+                            journal->push_back(Component<SortingGroupComponent>().Remember(e));
+                            const auto& t = e.GetComponent<TransformComponent>();
+                            if (t.SortingGroup || (enabled && (t.SortingOrder || t.SortingLayer)))
+                                journal->push_back(Component<TransformComponent>().Remember(e));
+                        }
+                        SetSortingGroup(e, enabled);
+                    }
+                    return {{"old", old}, {"new", enabled}};
+                }
+                if (e && (path == "TransformComponent.SortingLayer" || path == "TransformComponent.SortingOrder" ||
+                          path == "TransformComponent.MaskInteraction" || path == "TransformComponent.SortByCentre"))
+                {
+                    const auto field = path.substr(path.find('.'));
+                    const bool key   = field == ".SortingLayer" || field == ".SortingOrder";
+                    if (key && e.HasComponent<SortingGroupComponent>())
+                        path = "SortingGroupComponent" + field;
+                    else if (e.HasComponent<SpriteRendererComponent>())
+                        path = "SpriteRendererComponent" + field;
+                    else if (key && e.HasComponent<MeshComponent>())
+                        path = "MeshComponent" + field;
+                    else if (key && e.HasComponent<EditableMeshComponent>())
+                        path = "EditableMeshComponent" + field;
+                    else if (field != ".SortByCentre" && e.HasComponent<TextComponent>())
+                        path = "TextComponent" + field;
+                    else if (key && e.HasComponent<UIWorldComponent>())
+                        path = "UIWorldComponent" + field;
+                    else if (field != ".SortByCentre" && e.HasComponent<ParticleSystemComponent>())
+                        path = "ParticleSystemComponent" + field;
+                    else if (field != ".SortByCentre" && e.HasComponent<LineComponent>())
+                        path = "LineComponent" + field;
+                    else if (field != ".SortByCentre" && e.HasComponent<TrailComponent>())
+                        path = "TrailComponent" + field;
+                }
                 auto        row    = e ? Row(e) : Settings(scene);
                 J           codecs = J::object();
                 std::string script, fieldKey;
@@ -1743,7 +1853,7 @@ namespace Kans
                 if (e &&
                     (target == "ScriptComponent.Entries.*.Fields" || target == "ScriptComponent.Entries.*.Fields.*"))
                 {
-                    auto end   = path.find(".Fields", prefix.size());
+                    auto end            = path.find(".Fields", prefix.size());
                     auto entry = Field(row, path.substr(0, end));
                     scriptIndex         = std::stoul(path.substr(prefix.size(), end - prefix.size()));
                     const auto& current = e.GetComponent<ScriptComponent>().Entries.at(scriptIndex);
@@ -2000,11 +2110,19 @@ namespace Kans
                     if (pattern == "MotionColliderComponent.Shape.Type")
                     {
                         auto collider = e.GetComponent<MotionColliderComponent>();
-                        collider.Shape = SceneFields::ChangeColliderType(collider.Shape, ordinal);
+                        collider.Shape    = SceneFields::ChangeColliderType(collider.Shape, ordinal);
                         row[top]["Shape"] = PhysicsYaml::Encode(collider)["Shape"];
                     }
                     else
                         node = ordinal;
+                }
+                else if (IsSortingLayer(pattern))
+                {
+                    Require(next.is_string(), "Choose a sorting layer by name");
+                    const auto  name  = next.get<std::string>();
+                    const auto* layer = KansFileSystem::Sorting().Find(name);
+                    Require(layer != nullptr, "Unknown sorting layer " + name);
+                    node = layer->ID;
                 }
                 else if (pattern == "AudioSourceComponent.LfeSendDb" && next.is_null())
                     row[top].remove("LfeSendDb");
@@ -2114,7 +2232,7 @@ namespace Kans
                         }
                         // A field replay cannot recover regenerated geometry, variant payloads,
                         // material slots or runtime state omitted from the authored representation.
-                        const bool whole = path == "SpriteRendererComponent.CastShadows" ||
+                        const bool whole = IsSortingLayer(path) || path == "SpriteRendererComponent.CastShadows" ||
                                            path == "SpriteRendererComponent.ShadowOnly" ||
                                            path == "SpriteRendererComponent.BothSides" ||
                                            path == "AnimatorComponent.Controller" || top == "ScriptComponent" ||
@@ -2148,6 +2266,13 @@ namespace Kans
                                 transform.RenderMobility = decoded.RenderMobility;
                                 transform.RenderLayers   = decoded.RenderLayers;
                                 transform.CastWhenHidden = decoded.CastWhenHidden;
+                                transform.SortingLayer    = decoded.SortingLayer;
+                                transform.SortingOrder    = decoded.SortingOrder;
+                                transform.SortingGroup    = decoded.SortingGroup;
+                                transform.SortByCentre    = decoded.SortByCentre;
+                                transform.SortingOverride = decoded.SortingOverride;
+                                transform.MaskInteraction = decoded.MaskInteraction;
+                                transform.SortingAxis     = decoded.SortingAxis;
                             });
                         }
                         else if (path == "AnimatorComponent.Parameters" || pattern == "AnimatorComponent.Parameters.*")

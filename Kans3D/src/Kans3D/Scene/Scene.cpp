@@ -1541,6 +1541,8 @@ namespace Kans
         CopyComponent<UIWorldComponent>(source, copy);
         CopyComponent<LineComponent>(source, copy);
         CopyComponent<TrailComponent>(source, copy);
+        CopyComponent<SortingGroupComponent>(source, copy);
+        CopyComponent<SpriteMaskComponent>(source, copy);
         CopyComponent<SpriteRendererComponent>(source, copy);
         CopyComponent<SpriteAnimatorComponent>(source, copy);
         if (copy.HasComponent<SpriteAnimatorComponent>())
@@ -2130,6 +2132,12 @@ namespace Kans
         trail.History.clear();
         trail.Recording = false;
     }
+    template<>
+    void Scene::OnComponentAdd<SortingGroupComponent>(Entity, SortingGroupComponent&)
+    {}
+    template<>
+    void Scene::OnComponentAdd<SpriteMaskComponent>(Entity, SpriteMaskComponent&)
+    {}
     template<>
     void Scene::OnComponentAdd<SpriteAnimatorComponent>(Entity, SpriteAnimatorComponent&)
     {}

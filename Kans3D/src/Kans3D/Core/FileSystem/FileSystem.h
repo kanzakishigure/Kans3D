@@ -1,6 +1,7 @@
 #pragma once
 #include "Kans3D/Renderer/Picture.h"
 #include "Kans3D/Renderer/RenderLayers.h"
+#include "Kans3D/Renderer/Sorting.h"
 
 #include <filesystem>
 #include <functional>
@@ -66,6 +67,7 @@ namespace Kans
         static const MeshLodSettings&       GetProjectMeshLodSettings();
         static PictureSettings&                Picture();
         static RenderLayerSettings&            RenderLayers();
+        static SortingSettings&                Sorting();
         static void                         SetProjectMeshLodSettings(const MeshLodSettings& settings);
         static const TextureStreamingSettings& GetProjectTextureStreamingSettings();
         static void SetProjectTextureStreamingSettings(const TextureStreamingSettings& settings);

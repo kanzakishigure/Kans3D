@@ -255,6 +255,30 @@ namespace Kans
             }
             if (const YAML::Node picture = node["Picture"])
                 project.Picture = DecodePicture(picture);
+            if (const YAML::Node layers = node["SortingLayers"])
+            {
+                auto& settings = project.Sorting;
+                settings.Layers.clear();
+                for (const YAML::Node entry : layers)
+                {
+                    const auto id   = entry["ID"].as<uint32_t>();
+                    const auto name = entry["Name"].as<std::string>();
+                    if (name.empty() || settings.Find(name) || (!id) != (name == "Default") ||
+                        std::any_of(settings.Layers.begin(), settings.Layers.end(), [id](const SortingLayer& layer) {
+                            return layer.ID == id;
+                        }))
+                        return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid sorting layer");
+                    settings.Layers.push_back({id, name});
+                }
+                if (!settings.Find("Default"))
+                    settings.Layers.insert(settings.Layers.begin(), {0, "Default"});
+            }
+            if (const YAML::Node axis = node["SortingAxis"])
+            {
+                project.Sorting.Mode = SortingMode(axis[0].as<int>());
+                for (int i = 0; i < 3; ++i)
+                    project.Sorting.Axis[i] = axis[i + 1].as<float>();
+            }
             if (const YAML::Node layers = node["RenderLayers"])
             {
                 uint32_t seen  = 0;
@@ -351,6 +375,18 @@ namespace Kans
                 << YAML::Key << "HalfRateSpotShadows" << YAML::Value << project.MeshLod.HalfRateSpotShadows << YAML::EndMap;
         if (project.Picture != PictureSettings {})
             out << YAML::Key << "Picture" << YAML::Value << EncodePicture(project.Picture);
+        if (project.Sorting.Layers.size() > 1)
+        {
+            out << YAML::Key << "SortingLayers" << YAML::Value << YAML::BeginSeq;
+            for (const auto& layer : project.Sorting.Layers)
+                out << YAML::BeginMap << YAML::Key << "ID" << YAML::Value << layer.ID << YAML::Key << "Name"
+                    << YAML::Value << layer.Name << YAML::EndMap;
+            out << YAML::EndSeq;
+        }
+        if (project.Sorting.Mode != SortingMode::Distance || project.Sorting.Axis != glm::vec3(0, 1, 0))
+            out << YAML::Key << "SortingAxis" << YAML::Value << YAML::Flow << YAML::BeginSeq
+                << int(project.Sorting.Mode) << project.Sorting.Axis.x << project.Sorting.Axis.y
+                << project.Sorting.Axis.z << YAML::EndSeq;
         if (project.RenderLayers.Known() != 1)
         {
             out << YAML::Key << "RenderLayers" << YAML::Value << YAML::BeginSeq;
@@ -498,6 +534,7 @@ namespace Kans
         config.MeshLod                  = project.MeshLod;
         config.RenderLayers             = project.RenderLayers;
         config.Picture                  = project.Picture;
+        config.Sorting                  = project.Sorting;
         config.TextureStreaming         = project.TextureStreaming;
         config.Name           = project.Name;
         config.RootDirectory  = fs::absolute(root).lexically_normal();

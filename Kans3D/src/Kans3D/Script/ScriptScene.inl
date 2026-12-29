@@ -137,6 +137,20 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
             }
             return path.size();
         }
+        if (op == SceneOp::Render && arg == 60008 && text)
+        {
+            const auto* layer = KansFileSystem::Sorting().Find(text);
+            return layer ? uint64_t(layer->ID) + 1 : 0;
+        }
+        if (op == SceneOp::Render && arg == 60009 && e)
+        {
+            const auto& settings = KansFileSystem::Sorting();
+            const auto  index    = settings.Rank(SortingLayerValue(e));
+            const auto& name     = settings.Layers[index].Name;
+            if (data && capacity >= 0 && size_t(capacity) >= name.size())
+                std::memcpy(data, name.data(), name.size());
+            return name.size();
+        }
         if (op == SceneOp::Render && arg == 60000 && text)
             return KansFileSystem::RenderLayers().Find(text);
         if (op == SceneOp::Render && arg >= 60001 && arg <= 60039)
@@ -384,6 +398,10 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
                         return RemoveNative<TrailComponent>(e);
                     case Scripting::ComponentType::SpriteAnimatorComponent:
                         return RemoveNative<SpriteAnimatorComponent>(e);
+                    case Scripting::ComponentType::SortingGroupComponent:
+                        return RemoveNative<SortingGroupComponent>(e);
+                    case Scripting::ComponentType::SpriteMaskComponent:
+                        return RemoveNative<SpriteMaskComponent>(e);
                     case Scripting::ComponentType::SpriteRendererComponent:
                         return RemoveNative<SpriteRendererComponent>(e);
                     case Scripting::ComponentType::UIScreenComponent:

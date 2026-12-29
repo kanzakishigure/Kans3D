@@ -68,6 +68,9 @@ namespace Kans
         bool                                                           InvalidatePrepassNormals = false;
         bool DeferFog = false, WriteCoverage = false;
         bool                                                           WriteTemporalMasks       = false;
+        int                                                            MaskInteraction          = 0;
+        bool                                                           OrderedSprite            = false;
+        bool PickParticle = false, PickImmediateSprite = false;
         uint8_t                                                        CustomStencil = 0;
         RenderHardware::Handle<RenderHardware::BindGroup>              MaterialGroup;
         RenderHardware::Handle<RenderHardware::BindGroup>              BindlessGroup;

@@ -45,17 +45,22 @@ namespace Kans
         } Shadow;
         TextBillboard Billboard   = TextBillboard::None;
         bool          AlwaysOnTop = false, DoubleSided = true, CastShadows = false;
+        uint32_t      SortingLayer    = 0;
+        int           SortingOrder    = 0;
+        int           MaskInteraction = 0;
     };
     inline bool operator==(const TextComponent& a, const TextComponent& b)
     {
-        return a.Text == b.Text && a.Language == b.Language && a.Font == b.Font && a.Size == b.Size &&
-               a.Color == b.Color && a.Alignment.Horizontal == b.Alignment.Horizontal &&
-               a.Alignment.Vertical == b.Alignment.Vertical && a.WrapWidth == b.WrapWidth &&
-               a.BoxHeight == b.BoxHeight && a.LineSpacing == b.LineSpacing && a.LetterSpacing == b.LetterSpacing &&
-               a.Overflow == b.Overflow && a.Outline.Width == b.Outline.Width && a.Outline.Color == b.Outline.Color &&
-               a.Shadow.Offset == b.Shadow.Offset && a.Shadow.Softness == b.Shadow.Softness &&
-               a.Shadow.Color == b.Shadow.Color && a.Billboard == b.Billboard && a.AlwaysOnTop == b.AlwaysOnTop &&
-               a.DoubleSided == b.DoubleSided && a.CastShadows == b.CastShadows;
+        return a.SortingLayer == b.SortingLayer && a.SortingOrder == b.SortingOrder &&
+               a.MaskInteraction == b.MaskInteraction && a.Text == b.Text && a.Language == b.Language &&
+               a.Font == b.Font && a.Size == b.Size && a.Color == b.Color &&
+               a.Alignment.Horizontal == b.Alignment.Horizontal && a.Alignment.Vertical == b.Alignment.Vertical &&
+               a.WrapWidth == b.WrapWidth && a.BoxHeight == b.BoxHeight && a.LineSpacing == b.LineSpacing &&
+               a.LetterSpacing == b.LetterSpacing && a.Overflow == b.Overflow && a.Outline.Width == b.Outline.Width &&
+               a.Outline.Color == b.Outline.Color && a.Shadow.Offset == b.Shadow.Offset &&
+               a.Shadow.Softness == b.Shadow.Softness && a.Shadow.Color == b.Shadow.Color &&
+               a.Billboard == b.Billboard && a.AlwaysOnTop == b.AlwaysOnTop && a.DoubleSided == b.DoubleSided &&
+               a.CastShadows == b.CastShadows;
     }
     // Runtime cache belongs to a scene entity, never to its serialized component or snapshots.
     class TextLayoutCache

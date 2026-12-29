@@ -1,9 +1,9 @@
 #include "kspch.h"
-#include <numeric>
 #include "Renderer.h"
 #include <cstdlib>
 #include <iostream>
 #include <mutex>
+#include <numeric>
 #include <unordered_map>
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/Asset/Importer/TextureSource.h"
@@ -19,11 +19,14 @@
 #include "Kans3D/Renderer/2D/UIRenderer.h"
 #include "Kans3D/Renderer/Passes/AutoExposurePass.h"
 #include "Kans3D/Renderer/Passes/Fsr3Upscaler.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/FrameUniforms.h"
+#include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
 #include "Kans3D/Renderer/Shading/SceneShaders.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/UI/UIInstance.h"
+#include "Kans3D/VFX/VfxWorld.h"
+#include "CameraWork.h"
 #include "Features/ParticleRenderFeature.h"
 #include "Lighting/ShadowMaps.h"
 #include "MeshLodSettings.h"
@@ -604,8 +607,12 @@ namespace Kans
         }
     }
 
-    static ViewMaterialResources
-    SpriteBindings(const RenderView& view, RenderAssetCache& cache, AssetID material, AssetID page, bool& complete)
+    static ViewMaterialResources SpriteBindings(const RenderView& view,
+                                                RenderAssetCache& cache,
+                                                AssetID           material,
+                                                AssetID           page,
+                                                bool&             complete,
+                                                bool              blended = false)
     {
         auto                       assigned = view.MaterialResources.find(material);
         const GpuMaterialBindings* bindings;
@@ -623,6 +630,7 @@ namespace Kans
             if (!source.IsReady())
             {
                 complete &= source.State != AssetLoadState::Loading;
+                cache.GetAssetManager().RecordLoadIssue(material, MaterialDataAsset::GetStaticType(), source.Error);
                 return {};
             }
             const auto id = source.Asset->GetData().Shader;
@@ -632,6 +640,7 @@ namespace Kans
                 if (!program.IsReady())
                 {
                     complete &= program.State != AssetLoadState::Loading;
+                    cache.GetAssetManager().RecordLoadIssue(id, ShaderDataAsset::GetStaticType(), program.Error);
                     return {};
                 }
             }
@@ -645,6 +654,8 @@ namespace Kans
         copy->Group.reset();
         copy->Images.clear();
         copy->Render = SpriteRenderState(copy->Render);
+        if (blended)
+            copy->Render.AlphaMode = MaterialAlphaMode::Blend;
         for (const auto& stage : shader->Source()->Reflection)
             for (const auto& resource : stage.Bindings)
                 if (resource.Set == 1 && resource.Kind == ShaderBindingKind::CombinedImageSampler &&
@@ -664,7 +675,7 @@ namespace Kans
 
     static void OrientSprite(ViewSprite& sprite, const RenderView& view)
     {
-        if (!sprite.Material.IsValid() || sprite.Facing.Billboard == SpriteBillboard::Off)
+        if (sprite.Facing.Billboard == SpriteBillboard::Off)
             return;
         const auto original = sprite.EntityTransform.value_or(sprite.Transform);
         if (glm::determinant(original) == 0)
@@ -706,7 +717,11 @@ namespace Kans
         return !Pending && Color.a > 0 && (!Texture || Texture->GetSampling().Mag == RenderHardware::Filter::Nearest);
     }
 
-    static void PrepareSpriteSurfaces(RenderView& view, bool& complete, std::vector<ViewShaderDraw>& pixels)
+    static void PrepareSpriteSurfaces(RenderView&                               view,
+                                      bool&                                     complete,
+                                      std::vector<ViewShaderDraw>&              pixels,
+                                      std::unordered_set<const SpriteSurface*>& sharp,
+                                      bool                                      mix)
     {
         if (!view.Assets)
             return;
@@ -718,12 +733,18 @@ namespace Kans
             auto& sprite = view.Sprites[i];
             if (!kept.empty())
                 kept[i] = next;
-            if (sprite.Material.IsValid())
+            const bool plain = !sprite.Material.IsValid();
+            if (!plain || (mix && sprite.EntityID && (sprite.TextureAsset.IsValid() || !sprite.Texture)))
             {
                 auto [page, inserted] = pages.try_emplace({sprite.Material, sprite.TextureAsset});
                 if (inserted)
                 {
-                    auto resources = SpriteBindings(view, *view.Assets, sprite.Material, sprite.TextureAsset, complete);
+                    auto resources = SpriteBindings(view,
+                                                    *view.Assets,
+                                                    plain ? SpriteUnlitMaterialID() : sprite.Material,
+                                                    sprite.TextureAsset,
+                                                    complete,
+                                                    plain);
                     if (resources.Bindings)
                     {
                         // View-local material identity in the reserved engine namespace.
@@ -734,11 +755,14 @@ namespace Kans
                         view.MaterialResources.emplace(page->second, std::move(resources));
                     }
                 }
-                if (kept.empty() && (page->second.IsValid() || sprite.Facing.ShadowOnly))
+                const bool masked = view.Sorting.Get({sprite.EntityID, sprite.Part}).Interaction != 0;
+                if (kept.empty() && (masked || page->second.IsValid() || sprite.Facing.ShadowOnly))
                 {
                     kept.resize(view.Sprites.size() + 1);
                     std::iota(kept.begin(), kept.end(), size_t(0));
                 }
+                if (masked && !page->second.IsValid())
+                    continue;
                 if (page->second.IsValid())
                 {
                     const auto& bindings = *view.MaterialResources.at(page->second).Bindings;
@@ -778,24 +802,32 @@ namespace Kans
                         draw.RenderCustomDepth = sprite.RenderCustomDepth;
                         draw.CustomStencil     = sprite.CustomStencil;
                         draw.InstanceRoot      = sprite.InstanceRoot;
-                        draw.CastShadows       = sprite.CastShadows;
+                        draw.CastShadows       = !plain && sprite.CastShadows;
                         draw.ReceiveShadows    = sprite.ReceiveShadows;
                         draw.Sprite =
                             CreateRef<SpriteSurface>(SpriteSurface {sprite.Color,
                                                                     rect,
                                                                     repeat,
-                                                                    sprite.Material == SpriteUnlitMaterialID(),
+                                                                    plain || sprite.Material == SpriteUnlitMaterialID(),
                                                                     piece++,
                                                                     sprite.EntityTransform.value_or(sprite.Transform),
                                                                     sprite.Facing,
                                                                     sourcePose,
                                                                     packed ? sprite.Parameters : nullptr,
                                                                     packed ? word : 0,
-                                                                    value});
+                                                                    value,
+                                                                    glm::vec3(sprite.Transform[3]),
+                                                                    sprite.Part});
                         if (!packed)
                             draw.Parameters = sprite.Parameters;
                         const bool separate =
                             view.SeparatePixelSprites && sprite.HardPixels() && !sprite.Facing.ShadowOnly;
+                        if (separate && mix)
+                        {
+                            sharp.insert(draw.Sprite.get());
+                            view.Draws.push_back(std::move(draw));
+                            return;
+                        }
                         if (separate && draw.CastShadows)
                         {
                             auto caster                = draw;
@@ -836,12 +868,25 @@ namespace Kans
                                   view.ImmediateOrder.end());
     }
 
-    static void SortSprites(std::vector<ViewSprite>& sprites, const RenderView& view, bool picking = false)
+    static void SortSprites(std::vector<ViewSprite>& sprites,
+                            const RenderView&        view,
+                            const ViewSorting&       sorting,
+                            bool                     picking = false)
     {
         auto first = sprites.begin();
-        if (picking)
+        if (picking && !sorting.Active())
             first = std::stable_partition(first, sprites.end(), [](const auto& s) { return s.Material.IsValid(); });
         std::stable_sort(first, sprites.end(), [&](auto& a, auto& b) {
+            if (sorting.Active())
+            {
+                const auto distance = [&](const ViewSprite& sprite) {
+                    const auto& item = sorting.Get({sprite.EntityID, sprite.Part});
+                    const auto  point =
+                        item.Centre ? sprite.Transform : sprite.EntityTransform.value_or(sprite.Transform);
+                    return sorting.Distance(glm::vec3(point[3]) - view.Scene.sceneCamera.Position);
+                };
+                return sorting.Before({a.EntityID, a.Part}, distance(a), {b.EntityID, b.Part}, distance(b));
+            }
             if (a.SortingOrder != b.SortingOrder)
                 return a.SortingOrder < b.SortingOrder;
             auto da = glm::vec3(a.Transform[3]) - view.Scene.sceneCamera.Position,
@@ -871,6 +916,7 @@ namespace Kans
             result.View = input;
         }
         std::vector<ViewShaderDraw> materialPixels;
+        std::unordered_set<const SpriteSurface*> sharp;
         auto& view = result.View;
         if (view.ClearColour)
             view.DrawEnvironment = false;
@@ -970,8 +1016,13 @@ namespace Kans
                 view.ImmediateOrder.push_back(immediate);
             }
         }
+        view.Sorting = world.CollectSorting(view);
+        for (auto& sprite : view.Sprites)
+            if (view.Sorting.Active() && sprite.LayerOwner)
+                sprite.EntityID = sprite.LayerOwner;
         auto layerColour = [&](UUID id) {
-            auto hash = world.LayersOf(id) * 2654435761u;
+            auto hash =
+                (view.SortingColours ? uint32_t(view.Sorting.Get(id).Layer + 1) : world.LayersOf(id)) * 2654435761u;
             hash ^= hash >> 16;
             return glm::vec3(float(hash & 255u), float((hash >> 8) & 255u), float((hash >> 16) & 255u)) / 255.f;
         };
@@ -1028,10 +1079,22 @@ namespace Kans
                 result.Complete &=
                     GetUIRenderer().Prepare(view.UIs, view.Assets.get(), view.Viewport, nullptr, view.Time);
             }
+            for (auto& mask : view.SpriteMasks)
+            {
+                auto& sprite = mask.Sprite;
+                PlaceSprite(sprite, view);
+                result.Complete &= !sprite.Pending;
+                if (sprite.TextureAsset.IsValid() && view.Assets)
+                {
+                    auto status = view.Assets->GetAssetManager().Request<TextureAsset>(sprite.TextureAsset);
+                    result.Complete &= status.State != AssetLoadState::Loading;
+                    sprite.Texture = view.Assets->GetTexture(sprite.TextureAsset);
+                }
+            }
             bool surfaces = false;
             for (auto& sprite : view.Sprites)
             {
-                if (!sprite.Material.IsValid())
+                if (!sprite.Material.IsValid() && !(view.Sorting.Active() && sprite.EntityID))
                     PlaceSprite(sprite, view);
                 surfaces |= sprite.Material.IsValid();
                 result.Complete &= !sprite.Pending;
@@ -1042,10 +1105,11 @@ namespace Kans
                     sprite.Texture = view.Assets->GetTexture(sprite.TextureAsset);
                 }
             }
-            if (surfaces)
-                PrepareSpriteSurfaces(view, result.Complete, materialPixels);
+            const bool mix = view.Sorting.Active();
+            if (surfaces || mix)
+                PrepareSpriteSurfaces(view, result.Complete, materialPixels, sharp, mix);
             // SortingOrder precedes back-to-front distance; equal distances retain submission order.
-            SortSprites(view.Sprites, view);
+            SortSprites(view.Sprites, view, view.Sorting);
         }
         const auto buildStart = RenderClockMilliseconds();
         {
@@ -1259,7 +1323,57 @@ namespace Kans
                 rendering->PrepareDrawLists();
                 {
                     KANS_PROFILE_SCOPE("Prepare render pipeline");
-                    pipeline->Prepare(rendering->View);
+                    auto& prepared = rendering->View;
+                    pipeline->Prepare(prepared);
+                    if (!sharp.empty())
+                    {
+                        // Only a final run can move to the nearest-sampled layer. Earlier
+                        // pictures must blend underneath later world draws at picture size.
+                        const auto* effects = world.GetVfxWorld();
+                        for (auto it = prepared.MaterialOrder.rbegin(); it != prepared.MaterialOrder.rend(); ++it)
+                        {
+                            if (it->UI || it->Text)
+                                break;
+                            auto& draw = prepared.Draws[it->DrawIndex];
+                            if (!sharp.count(draw.Sprite.get()))
+                                break;
+                            const auto owner   = prepared.SortingOwner(*it);
+                            bool       covered = false;
+                            if (effects)
+                                for (const auto& [id, instance] : effects->Instances())
+                                {
+                                    if (hidden.count(id))
+                                        continue;
+                                    for (const auto& emitter : instance->Emitters())
+                                    {
+                                        const auto bounds = instance->ParticleBounds(emitter);
+                                        const auto centre = bounds.IsValid() ? bounds.Center() :
+                                                                               glm::vec3(instance->OwnerTransform()[3]);
+                                        covered |= prepared.Sorting.Before(
+                                            owner,
+                                            it->DistanceSquared,
+                                            {id, SortPart::Particle},
+                                            prepared.Sorting.Distance(centre - prepared.Scene.sceneCamera.Position));
+                                    }
+                                }
+                            if (covered)
+                                break;
+                            materialPixels.push_back(draw);
+                            if (draw.CastShadows)
+                            {
+                                auto caster               = CreateRef<SpriteSurface>(*draw.Sprite);
+                                caster->Facing.ShadowOnly = true;
+                                draw.Sprite               = std::move(caster);
+                            }
+                            else
+                                draw.Ready = false;
+                        }
+                        if (!materialPixels.empty())
+                        {
+                            std::reverse(materialPixels.begin(), materialPixels.end());
+                            pipeline->Prepare(prepared);
+                        }
+                    }
                     // Resolve the effective environment and visible material receivers before allocating GI.
                     if (view.DebugMode != SceneViewMode::PathTraced)
                         PrepareIrradianceVolumes(*rendering, target, statistics.IrradianceVolumes);
@@ -1590,6 +1704,12 @@ namespace Kans
             pixels.MaterialResources  = view.MaterialResources;
             pixels.MaterialParameters = view.MaterialParameters;
             pixels.Draws              = std::move(materialPixels);
+            pixels.SpriteMasks        = view.SpriteMasks;
+            pixels.SortingColours     = view.SortingColours;
+            pixels.LayerColours       = view.LayerColours;
+            if (auto* effects = world.GetVfxWorld())
+                for (const auto& [id, instance] : effects->Instances())
+                    pixels.HiddenEntities.insert(id);
             pixels.ExtractWorld = pixels.DrawEnvironment = false;
             pixels.ReadOnlyParticles = pixels.PreserveCameraDepth = true;
             pixels.UpdatePrefabs                                  = false;
@@ -1612,6 +1732,7 @@ namespace Kans
     }
     struct SpriteSelection
     {
+        bool                                                         Sorted = false;
         std::shared_ptr<UniformRange>                                Frame = std::make_shared<UniformRange>();
         std::map<std::pair<AssetID, AssetID>, ViewMaterialResources> Pages;
     };
@@ -1622,15 +1743,22 @@ namespace Kans
                                      const ViewSprite&                        sprite,
                                      uint32_t                                 entityIndex,
                                      SpriteSelection&                         context,
-                                     std::vector<MeshDraw>&                   draws)
+                                     std::vector<MeshDraw>&                   draws,
+                                     float                                    threshold = -1)
     {
-        if (cache && sprite.Material.IsValid() && sprite.EntityID != UUID::None)
+        const bool plain = !sprite.Material.IsValid();
+        if (cache && sprite.EntityID != UUID::None)
         {
             auto [page, inserted] = context.Pages.try_emplace({sprite.Material, sprite.TextureAsset});
             if (inserted)
             {
                 bool complete = true;
-                page->second  = SpriteBindings(view, *cache, sprite.Material, sprite.TextureAsset, complete);
+                page->second  = SpriteBindings(view,
+                                              *cache,
+                                              plain ? SpriteUnlitMaterialID() : sprite.Material,
+                                              sprite.TextureAsset,
+                                              complete,
+                                              plain);
             }
             auto bindings = page->second.Bindings;
             if (bindings && sprite.Parameters)
@@ -1656,7 +1784,11 @@ namespace Kans
                                                        glm::mat4(1),
                                                        sprite.Facing}
                                             .Instance(transform);
-                    draw.Coverage = [&renderer,
+                    draw.SortedBlend = context.Sorted && IsTransparentMaterial(bindings->Render.AlphaMode);
+                    draw.Coverage    = [&renderer,
+                                     threshold,
+                                     sorted = context.Sorted,
+                                     plain,
                                      &view,
                                      cache,
                                      shader,
@@ -1684,13 +1816,19 @@ namespace Kans
                         }
                         const auto&          state = material->Render;
                         EngineObjectUniforms object {
-                            transform, normal, {float(state.AlphaMode), state.AlphaCutoff, 1, -1}};
+                            transform,
+                            normal,
+                               {float(state.AlphaMode), threshold >= 0 ? threshold : state.AlphaCutoff, 1, -1}};
                         // Two 16-bit halves preserve every raster ID through float transport.
                         object.NormalMatrix[2].w = float(id & 65535u);
                         object.NormalMatrix[3].z = float(id >> 16);
                         auto o                   = storage->Allocate(*renderer.GetDevice(), sizeof(object));
                         o.Buffer->Write(o.Offset, &object, sizeof(object));
                         MaterialPassData data;
+                        data.PickImmediateSprite =
+                            plain && !sorted && target.ColorFormats.front() == RenderHardware::Format::RGBA8Unorm;
+                        data.OrderedSprite =
+                            sorted && (!IsTransparentMaterial(state.AlphaMode) || !target.DepthStencil.DepthWrite);
                         data.ColorFormats = target.ColorFormats;
                         if (target.ColorFormats.front() == RenderHardware::Format::R8Unorm && target.HasDepthStencil)
                             data.SelectionDepth = target.DepthStencilFormat;
@@ -1770,7 +1908,7 @@ namespace Kans
         }
     }
     ScenePickHit
-    Renderer::PickSceneSurface(RenderWorld& world, const RenderView& view, glm::uvec2 pixel, bool materialDrop)
+    Renderer::PickSceneSurface(RenderWorld& world, const RenderView& view, glm::uvec2 pixel, PickMode mode)
     {
         auto cache = view.Assets;
         if (!cache && world.GetAssetManager())
@@ -1783,8 +1921,118 @@ namespace Kans
         visibility.RenderLayers                   = view.RenderLayers;
         visibility.ShowOnly                       = view.ShowOnly;
         visibility.Scene.sceneCamera.SourceEntity = view.Scene.sceneCamera.SourceEntity;
-        const auto            hidden              = world.ResolveVisibility(visibility);
-        const auto            proxies = world.CollectDraws(0, hidden);
+        const auto               hidden           = world.ResolveVisibility(visibility);
+        auto                     sorting          = world.CollectSorting(view);
+        std::vector<ViewSprite>  coveredSurfaces;
+        std::unordered_set<UUID> topPanels;
+        if (view.Highlights.Isolate.empty() && pixel.x < view.Viewport.x && pixel.y < view.Viewport.y)
+        {
+            // Sample the actual UI and particle shaders around the pointer, including transparent holes.
+            const auto&                 eye        = view.Scene.sceneCamera;
+            const auto                  projection = eye.camera.GetProjectionMatrix() * eye.viewMatrix;
+            std::unique_ptr<ViewTarget> target;
+            std::vector<uint8_t>        empty;
+            const auto sample = [&](UUID owner, const ViewUI* ui, ParticlePickSample* particle, float& depth) {
+                RenderView probe;
+                probe.ParticlePick      = particle;
+                probe.Picture.SnapParticles = view.Picture.SnapParticles;
+                probe.Assets            = cache;
+                probe.MaterialResources = view.MaterialResources;
+                probe.MeshResources     = view.MeshResources;
+                probe.Scene.sceneCamera = eye;
+                probe.AntiAliasing      = AntiAliasing::None;
+                probe.ExtractWorld = probe.UseWorldEnvironment = probe.DrawEnvironment = false;
+                probe.ClearColour                                                      = glm::vec4(0);
+                probe.ShowOnly.emplace();
+                if (ui)
+                    probe.UIs.push_back(*ui);
+                else if (owner)
+                    probe.ShowOnly->insert(owner);
+                probe.Viewport         = {8, 8};
+                const glm::vec2 scale  = glm::vec2(view.Viewport) / 8.f;
+                const glm::vec2 offset = scale - glm::vec2(pixel) / 4.f;
+                auto            crop =
+                    glm::translate(glm::mat4(1), glm::vec3(offset, 0)) * glm::scale(glm::mat4(1), glm::vec3(scale, 1));
+                probe.Scene.sceneCamera.camera.SetProjectionMatirx(crop * eye.camera.GetProjectionMatrix());
+                Render(world, probe, *target);
+                using namespace RenderHardware;
+                const auto row      = DeviceRow(4, 8, m_Device->GetCoordinateConventions());
+                auto       buffer   = m_Device->CreateBuffer({16, BufferUsage::CopyDestination, MemoryUsage::Readback});
+                auto       commands = m_Device->CreateCommandList();
+                commands->CopyTextureTexelToBuffer(target->GetColors()[0], {}, 4, row, buffer);
+                if (particle)
+                    commands->CopyTextureTexelToBuffer(target->GetDepth(), {}, 4, row, buffer, 8);
+                m_Device->Submit(commands);
+                m_Device->WaitIdle();
+                if (particle)
+                {
+                    const auto bytes = buffer->Read(8, 4);
+                    uint32_t   packed;
+                    std::memcpy(&packed, bytes.data(), sizeof(packed));
+                    // D24S8 texel readback carries depth in the low 24 bits.
+                    depth = float(packed & 0xffffffu) / float(0xffffffu);
+                }
+                return buffer->Read(0, 4);
+            };
+            const auto add = [&](UUID owner, const ViewUI* ui, ParticlePickSample* particle) {
+                float depth = 1;
+                if (hidden.count(owner))
+                    return;
+                if (!target)
+                {
+                    target = std::make_unique<ViewTarget>(m_Device);
+                    empty  = sample(0, nullptr, nullptr, depth);
+                }
+                if (sample(owner, ui, particle, depth) == empty)
+                    return;
+                auto& hit      = coveredSurfaces.emplace_back();
+                hit.LayerOwner = hit.EntityID = owner;
+                hit.Part                      = ui ? SortPart::UI : SortPart::Particle;
+                hit.EntityTransform = glm::translate(glm::mat4(1), ui ? ui->WorldBounds.Center() : particle->Centre);
+                if (ui)
+                {
+                    if (ui->AlwaysOnTop)
+                        topPanels.insert(owner);
+                    hit.Transform = ui->Transform *
+                                    glm::scale(glm::mat4(1), glm::vec3(ui->Instance->Data()->ReferenceResolution, 1)) *
+                                    glm::translate(glm::mat4(1), glm::vec3(.5f, .5f, 0));
+                }
+                else
+                {
+                    hit.Transform = glm::inverse(projection) *
+                                    glm::translate(glm::mat4(1), glm::vec3(0, 0, depth * 2.f - 1.f)) *
+                                    glm::scale(glm::mat4(1), glm::vec3(2, 2, 1));
+                }
+            };
+            for (const auto& ui : world.CollectUIs(eye, hidden))
+                if (!ui.Screen && ui.Instance && ui.Instance->Data())
+                    add(ui.EntityID, &ui, nullptr);
+            if (auto* effects = world.GetVfxWorld())
+                for (const auto& [owner, instance] : effects->Instances())
+                    if (instance)
+                        for (const auto& emitter : instance->Emitters())
+                        {
+                            ParticlePickSample samplePoint {&emitter};
+                            add(owner, nullptr, &samplePoint);
+                        }
+        }
+        auto                  proxies   = world.CollectDraws(0, hidden);
+        const size_t          meshCount = proxies.size();
+        std::vector<SortPart> strips;
+        visibility.Scene.sceneCamera = view.Scene.sceneCamera;
+        world.CollectRibbons(visibility, hidden);
+        for (const auto& ribbon : visibility.Ribbons)
+            if (!ribbon.Particle)
+            {
+                const auto& draw  = ribbon.Draw;
+                auto&       proxy = proxies.emplace_back();
+                proxy.EntityID    = draw.EntityID;
+                proxy.Mesh        = draw.Mesh;
+                proxy.Transform   = draw.Transform;
+                proxy.Material    = draw.Material;
+                proxy.WorldBounds = draw.WorldBounds;
+                strips.push_back(draw.Part);
+            }
         std::vector<MeshDraw> draws;
         for (size_t i = 0; i < proxies.size(); ++i)
         {
@@ -1808,7 +2056,18 @@ namespace Kans
                                          RenderHardware::Handle<RenderHardware::Buffer>()});
             }
         }
-        const auto texts = world.CollectTexts(hidden);
+        auto texts = world.CollectTexts(hidden);
+        if (view.Picture.SnapText)
+            for (auto& text : texts)
+                SnapToPicture(text.Transform,
+                              view.Scene.sceneCamera.camera.GetProjectionMatrix() * view.Scene.sceneCamera.viewMatrix,
+                              view.Viewport,
+                              {});
+        if (!texts.empty())
+        {
+            GetTextRenderer().BeginFrame();
+            GetTextRenderer().Upload(texts);
+        }
         for (size_t i = 0; i < texts.size(); ++i)
             if (!texts[i].Style.Text.empty() && view.Highlights.Isolate.empty())
             {
@@ -1816,14 +2075,52 @@ namespace Kans
                     GetTextRenderer().BoundsDraw(texts[i], view.Scene.sceneCamera, uint32_t(proxies.size() + i + 1));
                 draw.IgnoreDepth = texts[i].Style.AlwaysOnTop;
                 draw.DoubleSided = texts[i].Style.DoubleSided;
+                {
+                    auto        text = texts[i];
+                    const auto& eye  = view.Scene.sceneCamera;
+                    text.Transform   = TextWorldTransform(text.Style, text.Transform, eye.Position, eye.viewMatrix);
+                    draw.Coverage    = [this, text](auto&       commands,
+                                                 const auto& storage,
+                                                 const auto& projection,
+                                                 uint32_t    id,
+                                                 const auto& target) {
+                        GetTextRenderer().Draw(commands,
+                                               text,
+                                               projection,
+                                                  {},
+                                               false,
+                                                  {},
+                                               0,
+                                               0,
+                                               false,
+                                               storage,
+                                               id,
+                                               target.DepthStencil.DepthWrite);
+                    };
+                }
                 draws.push_back(draw);
             }
-        std::vector<ViewSprite> sprites;
-        world.CollectSprites(sprites, hidden, view.Assets.get(), materialDrop);
+        std::vector<ViewSprite>     sprites;
+        std::vector<ViewSpriteMask> masks;
+        world.CollectSprites(sprites, hidden, cache.get(), mode == PickMode::MaterialDrop, nullptr, &masks);
+        // The legacy editor leaves texture-only quads to the material drop tool.
+        // Surface queries and sorted stacks need their actual alpha coverage.
+        const bool pickPlain = mode != PickMode::EditorSelection || sorting.Active();
         for (auto& sprite : sprites)
+        {
             PlaceSprite(sprite, view);
-        SortSprites(sprites, view, true);
+            if (pickPlain && sprite.LayerOwner)
+                sprite.EntityID = sprite.LayerOwner;
+        }
+        for (auto& mask : masks)
+        {
+            PlaceSprite(mask.Sprite, view);
+            mask.Sprite.EntityID = mask.Sprite.LayerOwner;
+            mask.Sprite.Material = SpriteUnlitMaterialID();
+        }
+        SortSprites(sprites, view, sorting, true);
         SpriteSelection context;
+        context.Sorted = sorting.Active();
         for (size_t i = 0; i < sprites.size(); ++i)
         {
             const auto& sprite = sprites[i];
@@ -1833,7 +2130,8 @@ namespace Kans
             if (AppendSpriteCoverage(
                     *this, view, cache, sprite, uint32_t(proxies.size() + texts.size() + i + 1), context, draws))
                 continue;
-            if (sprites[i].EntityID == UUID::None || sprites[i].Color.a <= 0)
+            if (sorting.Get({sprite.EntityID, sprite.Part}).Interaction || sprites[i].EntityID == UUID::None ||
+                sprites[i].Color.a <= 0)
                 continue;
             MeshDraw draw {&GetTextRenderer().BoundsQuad(),
                            glm::translate(sprites[i].Transform, glm::vec3(-0.5f, -0.5f, 0)),
@@ -1843,7 +2141,127 @@ namespace Kans
             draw.IgnoreDepth = true;
             draws.push_back(draw);
         }
-        std::stable_partition(draws.begin(), draws.end(), [](const auto& d) { return !d.IgnoreDepth; });
+        for (auto& surface : coveredSurfaces)
+        {
+            sprites.push_back(surface);
+            MeshDraw draw {&GetTextRenderer().BoundsQuad(),
+                           glm::translate(surface.Transform, glm::vec3(-.5f, -.5f, 0)),
+                           uint32_t(proxies.size() + texts.size() + sprites.size()),
+                           0};
+            draw.SortedBlend = true;
+            draw.IgnoreDepth = surface.Part == SortPart::UI && topPanels.count(surface.EntityID);
+            draws.push_back(draw);
+        }
+        {
+            const auto projection =
+                view.Scene.sceneCamera.camera.GetProjectionMatrix() * view.Scene.sceneCamera.viewMatrix;
+            std::map<std::pair<uint64_t, size_t>, bool> coverage;
+            const auto                                  visible = [&](SortingSubject id) {
+                const auto& item = sorting.Get(id);
+                if (!item.Interaction)
+                    return true;
+                auto [entry, inserted] = coverage.try_emplace({item.Group, item.Layer});
+                if (inserted)
+                {
+                    SpriteSelection       selection;
+                    std::vector<MeshDraw> shapes;
+                    for (auto& mask : masks)
+                        if (mask.Applies(sorting, id) && !mask.Sprite.Pending && mask.Sprite.Color.a > 0)
+                        {
+                            AppendSpriteCoverage(*this, view, cache, mask.Sprite, 1, selection, shapes, mask.Threshold);
+                        }
+                    entry->second = m_Picker.Pick(shapes, projection, view.Viewport, pixel) != 0;
+                }
+                return entry->second == (item.Interaction == 1);
+            };
+            struct PickOrder
+            {
+                SortingSubject Owner     = 0;
+                float          Distance  = 0;
+                bool           Blend     = false;
+                bool           Immediate = false;
+            };
+            std::vector<PickOrder> order(proxies.size() + texts.size() + sprites.size() + 1);
+            const auto             distance = [&](glm::vec3 point) {
+                return sorting.Distance(point - view.Scene.sceneCamera.Position);
+            };
+            draws.erase(std::remove_if(draws.begin(),
+                                       draws.end(),
+                                       [&](MeshDraw& draw) {
+                                           auto&  key   = order[draw.ID];
+                                           size_t index = draw.ID - 1;
+                                           if (index < proxies.size())
+                                           {
+                                               const auto& proxy   = proxies[index];
+                                               auto        found   = view.MaterialResources.find(proxy.Material);
+                                               const auto* binding = found != view.MaterialResources.end() ?
+                                                                         found->second.Bindings.get() :
+                                                                     cache && proxy.Material.IsValid() ?
+                                                                         cache->GetMaterialBindings(proxy.Material) :
+                                                                         nullptr;
+                                               const auto  part =
+                                                   index < meshCount ? SortPart::Mesh : strips[index - meshCount];
+                                               key              = {{proxy.EntityID, part},
+                                                                   distance(proxy.WorldBounds.Center()),
+                                                                   binding && IsTransparentMaterial(binding->Render.AlphaMode)};
+                                               draw.SortedBlend = key.Blend;
+                                               draw.DoubleSided = binding && binding->Render.DoubleSided;
+                                               return index >= meshCount && !visible(key.Owner);
+                                           }
+                                           index -= proxies.size();
+                                           if (index < texts.size())
+                                           {
+                                               const auto& text = texts[index];
+                                               draw.SortedBlend = true;
+                                               key              = {{text.EntityID, SortPart::Text},
+                                                                   distance(glm::vec3(draw.Transform * glm::vec4(.5f, .5f, 0, 1))),
+                                                                   true};
+                                           }
+                                           else
+                                           {
+                                               const auto& sprite = sprites[index - texts.size()];
+                                               const auto  pose   = sorting.Get({sprite.EntityID, sprite.Part}).Centre ?
+                                                                        sprite.Transform :
+                                                                        sprite.EntityTransform.value_or(sprite.Transform);
+                                               const bool  immediate = !sorting.Active() &&
+                                                                      sprite.Part == SortPart::Sprite &&
+                                                                      !sprite.Material.IsValid();
+                                               if (!sprite.Material.IsValid() && !immediate)
+                                                   draw.SortedBlend = true;
+                                               key = {{sprite.EntityID, sprite.Part},
+                                                      distance(glm::vec3(pose[3])),
+                                                      draw.SortedBlend,
+                                                      immediate};
+                                           }
+                                           return !visible(key.Owner);
+                                       }),
+                        draws.end());
+            std::stable_sort(draws.begin(), draws.end(), [&](const MeshDraw& a, const MeshDraw& b) {
+                const auto& x = order[a.ID];
+                const auto& y = order[b.ID];
+                if (!sorting.Active())
+                {
+                    // Legacy submission runs immediate pictures, opaque geometry, world blends and then effects.
+                    if (x.Immediate != y.Immediate)
+                        return x.Immediate;
+                    if (x.Blend != y.Blend)
+                        return !x.Blend;
+                    if (!x.Blend)
+                        return false;
+                    const bool fx = x.Owner.Part == SortPart::Particle, fy = y.Owner.Part == SortPart::Particle;
+                    if (fx != fy)
+                        return !fx;
+                    if (a.IgnoreDepth != b.IgnoreDepth)
+                        return !a.IgnoreDepth;
+                    return x.Distance > y.Distance;
+                }
+                if (x.Blend != y.Blend)
+                    return !x.Blend;
+                if (!x.Blend && (a.ID <= proxies.size() || b.ID <= proxies.size()))
+                    return a.ID <= proxies.size() && b.ID > proxies.size();
+                return sorting.Before(x.Owner, x.Distance, y.Owner, y.Distance);
+            });
+        }
         // Picking renders its own unjittered ID/depth target at view.Viewport (display size).
         // No scene-buffer readback occurs here, so display coordinates require no render-size mapping.
         const auto hit = m_Picker.PickSurface(draws,

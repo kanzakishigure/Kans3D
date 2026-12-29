@@ -52,6 +52,12 @@ namespace Kans
         static PictureSettings settings;
         return settings;
     }
+
+    SortingSettings& KansFileSystem::Sorting()
+    {
+        static SortingSettings settings;
+        return settings;
+    }
     RenderLayerSettings& KansFileSystem::RenderLayers()
     {
         static RenderLayerSettings settings;
@@ -76,6 +82,7 @@ namespace Kans
         SetProjectMeshLodSettings(config.MeshLod);
         RenderLayers() = config.RenderLayers;
         Picture()      = config.Picture;
+        Sorting()      = config.Sorting;
         SetProjectTextureStreamingSettings(config.TextureStreaming);
         s_ProjectRoot = std::filesystem::absolute(config.RootDirectory).lexically_normal();
         s_AssetFolder = (s_ProjectRoot / config.AssetDirectory).lexically_normal();

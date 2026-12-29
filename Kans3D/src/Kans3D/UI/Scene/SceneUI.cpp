@@ -156,27 +156,33 @@ namespace Kans
             int                      rank = int(passes.size());
             for (auto it = passes.rbegin(); it != passes.rend(); ++it, --rank)
             {
-                const auto rect  = it->Pixels(size);
-                const auto local = layout.ToPicture(viewport.Map(input.Pointer)) - glm::vec2(rect);
-                if (it->Settings.Output.IsValid() || local.x < 0 || local.y < 0 || local.x >= rect.z ||
-                    local.y >= rect.w)
+                const auto rect = it->Pixels(size);
+                const auto area = CameraLayout(layout, rect);
+                if (it->Settings.Output.IsValid() || !area.Contains(viewport.Map(input.Pointer)))
                     continue;
                 RenderView visible;
                 auto&      eye = visible.Scene.sceneCamera;
-                eye            = it->CameraFor({rect.z, rect.w});
-                PresentedCamera(eye, settings, CameraLayout(layout, rect));
+                eye            = it->CameraFor(area.Size);
+                // Sort from the same snapped camera as rendering. Apply its final
+                // displacement to the input rectangle, without moving the sort origin.
+                const auto shift = settings.SnapCamera && settings.Mode != PictureMode::Window ?
+                                       SnapPictureCamera(eye, area) :
+                                       glm::vec2(0);
                 glm::mat4 placement(1);
-                const auto offset = canvas.Map(viewport.Origin + layout.ToWindow(glm::vec2(rect)) / viewport.Scale);
-                const auto extent = glm::vec2(rect.z, rect.w) * layout.Scale() * canvas.Scale / viewport.Scale;
+                const auto offset  = canvas.Map(viewport.Origin + (glm::vec2(area.Offset) + shift) / viewport.Scale);
+                const auto extent  = glm::vec2(area.Extent) * canvas.Scale / viewport.Scale;
                 const auto pixels = canvas.Pixels();
                 placement[0][0]   = extent.x / pixels.x;
                 placement[1][1]   = extent.y / pixels.y;
                 placement[3][0]   = (2.f * offset.x + extent.x) / pixels.x - 1.f;
                 placement[3][1]   = 1.f - (2.f * offset.y + extent.y) / pixels.y;
+                const auto sorting = std::make_shared<ViewSorting>(world.CollectSorting(visible));
                 for (auto& ui : world.CollectUIs(eye, world.ResolveVisibility(visible)))
                     if (!ui.Screen && seen.insert(ui.EntityID).second)
                     {
                         ui.CameraRank      = rank;
+                        ui.InputSorting    = sorting;
+                        ui.InputDistance   = sorting->Distance(ui.WorldBounds.Center() - eye.Position);
                         ui.InputProjection = placement * eye.camera.GetProjectionMatrix() * eye.viewMatrix;
                         surfaces.push_back(std::move(ui));
                     }

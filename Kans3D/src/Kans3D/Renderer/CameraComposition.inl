@@ -570,7 +570,10 @@ RenderResult Renderer::RenderCameras(RenderWorld& world, const RenderView& input
         world.SetAssetManager(&assets->GetAssetManager());
         world.Synchronize(input.UpdatePrefabs);
         std::vector<ViewSprite> sprites;
-        world.CollectSprites(sprites, {}, assets.get());
+        std::vector<ViewSpriteMask> masks;
+        world.CollectSprites(sprites, {}, assets.get(), false, nullptr, &masks);
+        for (auto& mask : masks)
+            sprites.push_back(std::move(mask.Sprite));
         std::map<AssetID, bool> demand;
         for (const auto& pass : cameras)
             if (pass.Settings.Output.IsValid())
@@ -626,6 +629,8 @@ RenderResult Renderer::RenderCameras(RenderWorld& world, const RenderView& input
                 more                      = true;
                 auto visible              = input;
                 visible.Scene.sceneCamera = pass.CameraFor({rect.z, rect.w});
+                visible.RenderLayers      = pass.Settings.RenderLayers;
+                visible.Viewport          = {rect.z, rect.w};
                 auto        hidden        = world.ResolveVisibility(visible);
                 const auto& eye           = visible.Scene.sceneCamera;
                 auto        vp            = eye.camera.GetProjectionMatrix() * eye.viewMatrix;
@@ -635,14 +640,43 @@ RenderResult Renderer::RenderCameras(RenderWorld& world, const RenderView& input
                 for (const auto& draw : world.CollectDraws(0, hidden))
                     if (!draw.WorldBounds.IsValid() || frustum.Intersects(draw.WorldBounds))
                         material(draw.Material);
-                visible.RenderLayers = pass.Settings.RenderLayers;
                 world.CollectRibbons(visible, hidden);
                 for (const auto& ribbon : visible.Ribbons)
-                    if (!ribbon.Draw.HasWorldBounds || frustum.Intersects(ribbon.Draw.WorldBounds))
-                    {
+                    if (!ribbon.Particle &&
+                        (!ribbon.Draw.HasWorldBounds || frustum.Intersects(ribbon.Draw.WorldBounds)))
                         material(ribbon.Draw.Material);
-                        for (auto picture : ribbon.Pictures)
-                            use(picture);
+                if (auto* effects = world.GetVfxWorld())
+                    for (const auto& [id, instance] : effects->Instances())
+                    {
+                        if (hidden.count(id))
+                            continue;
+                        for (const auto& emitter : instance->Emitters())
+                        {
+                            const auto bounds = instance->ParticleBounds(emitter);
+                            if (!emitter.Failure.empty() || emitter.HiddenByDistance ||
+                                (bounds.IsValid() && !frustum.Intersects(bounds)))
+                                continue;
+                            for (const auto& [name, value] : instance->Parameters())
+                                if (value.Kind == Vfx::Type::Texture)
+                                    use(value.Texture);
+                            for (const auto& renderer : emitter.Compiled->Settings.Renderers)
+                            {
+                                material(instance->MaterialFor(renderer.Material));
+                                for (const auto& entry : renderer.Meshes)
+                                    if (auto mesh = assets->GetMesh(entry.Mesh, false))
+                                        for (const auto& section : mesh->Sections)
+                                        {
+                                            const auto slot  = section.MaterialSlot;
+                                            const auto found = entry.MaterialOverrides.find(slot);
+                                            material(
+                                                instance->MaterialFor(found != entry.MaterialOverrides.end() ?
+                                                                          found->second :
+                                                                      slot < mesh->MaterialSlots.size() ?
+                                                                          mesh->MaterialSlots[slot].DefaultMaterial :
+                                                                          mesh->Material));
+                                        }
+                            }
+                        }
                     }
                 world.CollectLights(visible.Scene, hidden);
                 for (const auto& light : visible.Scene.spotLights)
@@ -655,7 +689,7 @@ RenderResult Renderer::RenderCameras(RenderWorld& world, const RenderView& input
                             widgets(widgets, ui.Instance->Widgets());
                 for (auto sprite : sprites)
                 {
-                    OrientSprite(sprite, visible);
+                    PlaceSprite(sprite, visible);
                     if (hidden.count(sprite.LayerOwner) || sprite.Color.a <= 0)
                         continue;
                     unsigned outside = 63u;

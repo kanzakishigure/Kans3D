@@ -259,6 +259,92 @@ namespace Kans
                         m_RenderPending = m_SavePending = true;
                     PropertyGrid::EndGroup();
                 }
+                if (PropertyGrid::BeginGroup("Sorting layers"))
+                {
+                    auto&       sorting = KansFileSystem::Sorting();
+                    auto&       layers  = sorting.Layers;
+                    const char* modes[] = {"Distance", "View depth", "Custom axis"};
+                    int         mode    = int(sorting.Mode);
+                    if (PropertyGrid::Combo("Sort by", modes, 3, mode))
+                    {
+                        sorting.Mode    = SortingMode(mode);
+                        m_RenderPending = m_SavePending = true;
+                    }
+                    if (mode == 2 && PropertyGrid::Vec3("Axis", sorting.Axis, 0, 0.01f))
+                        m_RenderPending = m_SavePending = true;
+                    size_t from = layers.size(), to = from, removeIndex = from;
+                    for (size_t i = 0; i < layers.size(); ++i)
+                    {
+                        auto& layer = layers[i];
+                        ImGui::PushID(int(layer.ID));
+                        if (PropertyGrid::Row(("Layer " + std::to_string(i + 1)).c_str()))
+                        {
+                            ImGui::SmallButton("=");
+                            if (ImGui::BeginDragDropSource())
+                            {
+                                ImGui::SetDragDropPayload("SortingLayer", &i, sizeof(i));
+                                ImGui::TextUnformatted(layer.Name.c_str());
+                                ImGui::EndDragDropSource();
+                            }
+                            if (ImGui::BeginDragDropTarget())
+                            {
+                                if (const auto* payload = ImGui::AcceptDragDropPayload("SortingLayer"))
+                                {
+                                    from = *static_cast<const size_t*>(payload->Data);
+                                    to   = i;
+                                }
+                                ImGui::EndDragDropTarget();
+                            }
+                            ImGui::SameLine();
+                            if (!layer.ID)
+                                ImGui::TextUnformatted("Default");
+                            else
+                            {
+                                auto name = layer.Name;
+                                ImGui::SetNextItemWidth(-ImGui::GetFrameHeight());
+                                if (ImGui::InputText("##Name", &name, ImGuiInputTextFlags_EnterReturnsTrue) &&
+                                    !name.empty() && !sorting.Find(name))
+                                {
+                                    layer.Name      = name;
+                                    m_RenderPending = m_SavePending = true;
+                                }
+                                ImGui::SameLine();
+                                if (ImGui::SmallButton("-"))
+                                    removeIndex = i;
+                            }
+                        }
+                        ImGui::PopID();
+                    }
+                    if (removeIndex < layers.size())
+                    {
+                        const auto removed = sorting.Remove(removeIndex);
+                        if (!removed.empty() && Log::GetCoreLogger())
+                            CORE_WARN("Removed sorting layer '{}'. Objects and masks using it now use Default.",
+                                      removed);
+                        m_RenderPending = m_SavePending = true;
+                    }
+                    else if (from < layers.size() && from != to)
+                    {
+                        auto layer = layers[from];
+                        layers.erase(layers.begin() + from);
+                        layers.insert(layers.begin() + to, layer);
+                        m_RenderPending = m_SavePending = true;
+                    }
+                    if (PropertyGrid::Row("New layer") && ImGui::SmallButton("Add"))
+                    {
+                        uint32_t id;
+                        do
+                        {
+                            id = uint32_t(uint64_t(UUID()));
+                        } while (layers[sorting.Rank(id)].ID == id);
+                        unsigned index = 1;
+                        while (sorting.Find("Layer " + std::to_string(index)))
+                            ++index;
+                        layers.push_back({id, "Layer " + std::to_string(index)});
+                        m_RenderPending = m_SavePending = true;
+                    }
+                    PropertyGrid::EndGroup();
+                }
                 if (PropertyGrid::BeginGroup("Render layers"))
                 {
                     auto& layers = KansFileSystem::RenderLayers();
@@ -345,6 +431,7 @@ namespace Kans
             KansFileSystem::SetProjectMeshLodSettings(project.MeshLod);
             KansFileSystem::RenderLayers() = project.RenderLayers;
             KansFileSystem::Picture()      = project.Picture;
+            KansFileSystem::Sorting()      = project.Sorting;
             KansFileSystem::SetProjectTextureStreamingSettings(project.TextureStreaming);
         }
         Bind(m_ProjectFile);
@@ -368,6 +455,7 @@ namespace Kans
         project.MeshLod = KansFileSystem::GetProjectMeshLodSettings();
         project.RenderLayers             = KansFileSystem::RenderLayers();
         project.Picture                  = KansFileSystem::Picture();
+        project.Sorting                  = KansFileSystem::Sorting();
         project.TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
         project.GameResolution = m_GameResolution;
         project.WindowMode = GameWindowMode(m_WindowMode);
@@ -404,6 +492,7 @@ namespace Kans
                     project->MeshLod = KansFileSystem::GetProjectMeshLodSettings();
                     project->RenderLayers     = KansFileSystem::RenderLayers();
                     project->Picture          = KansFileSystem::Picture();
+                    project->Sorting          = KansFileSystem::Sorting();
                     project->TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
                 }
                 if (m_ExportPending)

@@ -666,6 +666,12 @@ namespace Kans
                 return a.UI->Screen;
             if (a.UI->CameraRank != b.UI->CameraRank)
                 return a.UI->CameraRank > b.UI->CameraRank;
+            if (!a.UI->Screen && a.UI->InputSorting && a.UI->InputSorting == b.UI->InputSorting &&
+                a.UI->InputSorting->Active())
+                return a.UI->InputSorting->Before({b.UI->EntityID, SortPart::UI},
+                                                  b.UI->InputDistance,
+                                                  {a.UI->EntityID, SortPart::UI},
+                                                  a.UI->InputDistance);
             if (!a.UI->Screen && a.Distance != b.Distance)
                 return a.Distance < b.Distance;
             if (a.UI->SortOrder != b.UI->SortOrder)

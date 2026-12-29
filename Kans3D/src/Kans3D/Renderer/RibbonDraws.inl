@@ -26,9 +26,6 @@ for (auto& [id, instance] : m_Scene->GetVfxWorld().Instances())
             draw.Material       = instance->MaterialFor(renderers[j].Material);
             draw.WorldBounds    = instance->ParticleBounds(emitter);
             draw.HasWorldBounds = draw.WorldBounds.IsValid();
-            for (auto& [name, value] : instance->Parameters())
-                if (value.Kind == Vfx::Type::Texture && value.Texture.IsValid())
-                    submission.Pictures.push_back(value.Texture);
         }
     }
 }
@@ -49,11 +46,14 @@ auto submit = [&](Entity entity, const RibbonStyle& style, std::vector<glm::vec3
         return;
     ViewShaderDraw draw {};
     draw.Transform   = glm::mat4(1);
+    draw.Part        = isTrail ? SortPart::Trail : SortPart::Line;
     draw.RibbonOrder = style.SortingOrder;
     draw.RibbonLit   = style.Lit;
     const bool fade  = style.Color.a < 1 || style.EndColor.a < 1 ||
                        std::any_of(style.Stops.begin(), style.Stops.end(), [](const auto& s) { return s.Color.a < 1; });
-    draw.Material = style.Material.IsValid() ? style.Material : fade ? RibbonBlendMaterialID() : SpriteLitMaterialID();
+    draw.Material = style.Material.IsValid()     ? style.Material :
+                    (fade || !style.CastShadows) ? RibbonBlendMaterialID() :
+                                                   SpriteLitMaterialID();
     // Standard ignores vertex colour by default. Use the same override block
     // for every ribbon, including those using a Standard material instance.
     static const auto tint =
@@ -102,7 +102,3 @@ for (auto h : m_Scene->m_Registry.view<TrailComponent, TransformComponent>())
         points.push_back(glm::vec3(transform * glm::vec4(it->Position, 1)));
     submit(entity, trail, points, false, true);
 }
-// D2b can take over the plain order comparison here for both components.
-std::stable_sort(ribbons.begin(), ribbons.end(), [](const RibbonSubmission& a, const RibbonSubmission& b) {
-    return a.Draw.RibbonOrder.value_or(0) < b.Draw.RibbonOrder.value_or(0);
-});

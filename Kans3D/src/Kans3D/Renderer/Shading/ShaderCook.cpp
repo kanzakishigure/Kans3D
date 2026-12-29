@@ -588,6 +588,36 @@ namespace Kans
                                     UIRenderer::ConfigurePipeline(
                                         desc, mode == 0, mode == 2 || mode == 4, mode >= 3, material);
                                 cook.Pipelines.Add(recipe, cook.Library);
+                                if (cook.SpriteMasks && mode && &family == &Shaders::Text)
+                                    for (int interaction : {1, 2})
+                                    {
+                                        ConfigureMaskTest(desc, interaction);
+                                        cook.Pipelines.Add(recipe, cook.Library);
+                                    }
+                                if (cook.SpriteMasks && mode == 1 && &family == &Shaders::Sprite)
+                                    for (bool invalidate : {false, true})
+                                    {
+                                        if (invalidate && samples > 1)
+                                            continue;
+                                        auto writer = recipe;
+                                        if (invalidate)
+                                            writer.Graphics.ColorFormats.insert(
+                                                writer.Graphics.ColorFormats.begin() + 2, Format::RGBA16Float);
+                                        ConfigureSpritePipeline(writer.Graphics,
+                                                                {false, false, RenderHardware::CompareOp::Always, 0});
+                                        for (uint32_t reference : {0u, 2u})
+                                        {
+                                            ConfigureMaskWrite(writer.Graphics, reference);
+                                            cook.Pipelines.Add(writer, cook.Library);
+                                            if (cook.UsesSharpSprites() && samples == 1 && !invalidate && !masks)
+                                            {
+                                                auto sharp = writer;
+                                                sharp.Graphics.ColorFormats.resize(1);
+                                                sharp.Graphics.Blends.resize(1);
+                                                cook.Pipelines.Add(sharp, cook.Library);
+                                            }
+                                        }
+                                    }
                             }
         }
     } // namespace
@@ -765,6 +795,36 @@ namespace Kans
                                             count > 1 && (render.AlphaMode == MaterialAlphaMode::Mask ||
                                                           render.AlphaMode == MaterialAlphaMode::Dithered);
                                         ConfigureMaterialPipeline(pipeline.Graphics, data, pass);
+                                        const auto addSorting = [&](const PipelineRecipe& source) {
+                                            if (!SortedSprites || scatter || (particle && colors == 1))
+                                                return;
+                                            auto variant = source;
+                                            if (!particle && transparent && !temporal && !fog && !pass &&
+                                                render.AlphaMode == MaterialAlphaMode::Blend)
+                                            {
+                                                auto display                          = source;
+                                                display.Graphics.ColorFormats.front() = Format::RGBA8Unorm;
+                                                Pipelines.Add(display, Library);
+                                                if (SpriteMasks)
+                                                    for (int interaction : {1, 2})
+                                                    {
+                                                        ConfigureMaskTest(display.Graphics, interaction);
+                                                        Pipelines.Add(display, Library);
+                                                    }
+                                            }
+                                            if (!particle && !transparent && !pass)
+                                            {
+                                                variant.Graphics.DepthStencil.DepthCompare = CompareOp::LessEqual;
+                                                Pipelines.Add(variant, Library);
+                                            }
+                                            if (SpriteMasks)
+                                                for (int interaction : {1, 2})
+                                                {
+                                                    ConfigureMaskTest(variant.Graphics, interaction);
+                                                    Pipelines.Add(variant, Library);
+                                                }
+                                        };
+                                        addSorting(pipeline);
                                         if (!particle && (!GameOnly || CameraCoverage || colors == 1))
                                         {
                                             // Composited cameras retain alpha for the next layer.
@@ -773,6 +833,7 @@ namespace Kans
                                             data.WriteCoverage = true;
                                             ConfigureMaterialPipeline(coverage.Graphics, data, pass);
                                             data.WriteCoverage = false;
+                                            addSorting(coverage);
                                             Pipelines.Add(std::move(coverage), Library);
                                         }
                                         Pipelines.Add(std::move(pipeline), Library);
@@ -1150,6 +1211,7 @@ namespace Kans
             throw std::invalid_argument(plan.Errors.empty() ? "Missing export registry" : plan.Errors.front());
         GameOnly = true;
         std::set<uint8_t> stencils;
+        bool              ribbons      = false;
         bool              scripts      = !plan.ScriptDigests.empty();
         bool              aoEnabled    = false;
         bool              fixedPicture = false, filteredAA = false, dynamicMode = false, dynamicFilter = false;
@@ -1211,6 +1273,29 @@ namespace Kans
                     if (const auto component = entity[field];
                         component && component["RenderCustomDepth"].as<bool>(false))
                         stencils.insert(uint8_t(component["CustomStencil"].as<unsigned>(0)));
+                if (const YAML::Node transform = entity["TransformComponent"])
+                {
+                    SortedSprites |= bool(transform["SortingLayer"]) || bool(transform["SortingOrder"]) ||
+                                     bool(transform["SortingGroup"]) || bool(transform["SortingOverride"]) ||
+                                     bool(transform["SortByCentre"]);
+                    SpriteMasks |= bool(transform["MaskInteraction"]);
+                }
+                ribbons |= bool(entity["LineComponent"]) || bool(entity["TrailComponent"]);
+                SortedSprites |= ribbons || bool(entity["SortingGroupComponent"]);
+                SpriteMasks |= bool(entity["SpriteMaskComponent"]);
+                for (const char* name : {"LineComponent",
+                                         "TrailComponent",
+                                         "TextComponent",
+                                         "ParticleSystemComponent",
+                                         "SpriteRendererComponent"})
+                    if (const YAML::Node component = entity[name])
+                        SpriteMasks |= bool(component["MaskInteraction"]);
+                if (const YAML::Node sprite = entity["SpriteRendererComponent"])
+                {
+                    // A project axis or a runtime key can promote any plain sprite to a blended surface.
+                    SortedSprites = true;
+                    SpriteMasks |= sprite["SpriteMask"].as<bool>(false);
+                }
                 if (const YAML::Node mesh = entity["MeshComponent"])
                     if (const YAML::Node deformation = mesh["Deformation"])
                         Post |= bool(deformation["Stack"]);
@@ -1369,6 +1454,21 @@ namespace Kans
             materials.emplace(entry.ID, std::make_pair(shader, material.Render));
             includeState(shader, material.Render);
         }
+        if (ribbons || scripts)
+        {
+            Mesh = true;
+            for (auto id : {RibbonBlendMaterialID(), SpriteLitMaterialID()})
+                includeState(StandardShaderID(), GetSpriteMaterialAsset(id)->GetData().Render);
+        }
+        SpriteMasks |= scripts;
+        SortedSprites |= SpriteMasks;
+        if (SortedSprites)
+        {
+            Mesh = Instances = true;
+            auto state       = GetSpriteMaterialAsset(SpriteUnlitMaterialID())->GetData().Render;
+            state.AlphaMode  = MaterialAlphaMode::Blend;
+            includeState(StandardShaderID(), state);
+        }
         // Products can precede the scene that uses them in the export plan.
         for (auto id : spriteMaterials)
         {
@@ -1382,6 +1482,13 @@ namespace Kans
             else if (auto it = materials.find(id); it != materials.end())
                 includeSprite(it->second.first, it->second.second);
         }
+        if (SpriteMasks)
+            for (auto& [shader, states] : Materials)
+                for (auto state : std::vector<MaterialRenderState>(states))
+                {
+                    state.TemporalResponse = MaterialTemporalResponse::Composition;
+                    includeState(shader, state);
+                }
         if (scripts || dynamicMode || (fixedPicture && dynamicFilter))
             PaddedPicture = SharpSprites = true;
         SharpSprites |= fixedPicture && filteredAA;

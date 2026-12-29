@@ -158,7 +158,7 @@ void main()
             }
             range.Buffer->Write(range.Offset, packed.data(), packed.size());
             Handle<BindGroup>                              group;
-            std::array<std::array<Handle<Pipeline>, 4>, 2> rasterVariants;
+            std::array<std::array<Handle<Pipeline>, 8>, 2> rasterVariants;
             for (size_t i = 0; i < draws.size();)
             {
                 const size_t first = i++;
@@ -168,15 +168,17 @@ void main()
                     continue;
                 if (draw.Coverage)
                 {
-                    draw.Coverage(
-                        commands, storage, projection, pick ? uint32_t(first + 1) : 255u, pipeline->GetDesc());
+                    auto target = pipeline->GetDesc();
+                    if (draw.SortedBlend)
+                        target.DepthStencil.DepthWrite = false;
+                    draw.Coverage(commands, storage, projection, pick ? uint32_t(first + 1) : 255u, target);
                     continue;
                 }
                 const bool skinned = draw.Mesh->Skin && draw.Palette;
                 if (!draw.Mesh->Skin && draw.Mesh->MorphTargets.empty())
                     while (i < draws.size() && draws[i].Mesh == draw.Mesh && draws[i].Section == draw.Section &&
                            !draws[i].Coverage && draws[i].IgnoreDepth == draw.IgnoreDepth &&
-                           draws[i].DoubleSided == draw.DoubleSided)
+                           draws[i].DoubleSided == draw.DoubleSided && draws[i].SortedBlend == draw.SortedBlend)
                         ++i;
                 auto active = pipeline;
                 if (skinned)
@@ -200,13 +202,19 @@ void main()
                     }
                     active = skinnedPipeline;
                 }
-                if (draw.IgnoreDepth || !draw.DoubleSided)
+                if (draw.IgnoreDepth || !draw.DoubleSided || draw.SortedBlend)
                 {
                     auto& variant =
-                        rasterVariants[size_t(skinned)][size_t(draw.IgnoreDepth) * 2 + size_t(draw.DoubleSided)];
+                        rasterVariants[size_t(skinned)][size_t(draw.SortedBlend) * 4 + size_t(draw.IgnoreDepth) * 2 +
+                                                        size_t(draw.DoubleSided)];
                     if (!variant)
                     {
                         auto desc = active->GetDesc();
+                        if (draw.SortedBlend)
+                        {
+                            desc.DepthStencil.DepthWrite   = false;
+                            desc.DepthStencil.DepthCompare = CompareOp::LessEqual;
+                        }
                         if (draw.IgnoreDepth)
                         {
                             desc.DepthStencil.DepthTest    = true;
@@ -343,6 +351,17 @@ void main()
         uint32_t     rasterID = 0;
         std::memcpy(&rasterID, id.data(), 4);
         PickHit hit = ResolveMeshPickHit(draws, rasterID);
+        if (hit.ID && draws[rasterID - 1].SortedBlend)
+        {
+            // Replay only the winner into cleared depth. The first pass needs the opaque depth intact.
+            auto winner = draws[rasterID - 1];
+            // Planar coverage already passed. Replaying the triangle also avoids reusing
+            // a coverage callback's transient uniforms after its recording scope.
+            winner.Coverage    = {};
+            winner.SortedBlend = winner.IgnoreDepth = false;
+            hit.Position                            = PickSurface({winner}, projection, viewport, pixel).Position;
+            return hit;
+        }
         if (hit.ID)
         {
             const auto z = readback->Read(bytes + offset, 4);

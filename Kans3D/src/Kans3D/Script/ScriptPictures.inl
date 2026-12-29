@@ -181,6 +181,12 @@ void RenderWorld::CollectScriptAssets(uint64_t* words, int count)
             live.insert(id);
     };
     auto& registry = m_Scene->m_Registry;
+    for (auto h : registry.view<SpriteMaskComponent>())
+    {
+        const auto& mask = registry.get<SpriteMaskComponent>(h);
+        mark(mask.Texture);
+        mark(mask.Sprite);
+    }
     for (auto h : registry.view<SpriteRendererComponent>())
     {
         auto& c = registry.get<SpriteRendererComponent>(h);
@@ -241,16 +247,24 @@ void RenderWorld::CollectScriptAssets(uint64_t* words, int count)
     for (auto h : registry.view<UIWorldComponent>())
         if (auto ui = GetUIInstance(Entity(h, m_Scene), true))
             widgets(widgets, ui->Widgets());
-    // Dependencies form a DAG (animation -> sprite -> picture, material -> picture).
+    // Only forgotten handles arrive here. A live managed handle or a scene user
+    // keeps its dependencies alive, but a discarded frame must release its atlas too.
+    std::unordered_set<AssetID> forgotten;
+    for (int i = 0; i + 1 < count; i += 2)
+        forgotten.insert(Pictures->Assets->FromHandle(words[i], words[i + 1]));
+    auto retained = [&](AssetID id) { return !forgotten.count(id) || live.count(id); };
+    for (auto& [id, item] : Pictures->Items)
+        if (item.Asset->GetAssetType() == AssetType::SpriteAnimation && retained(id))
+            for (auto& movement : static_cast<SpriteAnimation&>(*item.Asset).Animations)
+                for (auto& frame : movement.Frames)
+                    mark(frame.Sprite);
     for (auto& [id, item] : Pictures->Items)
     {
+        if (!retained(id))
+            continue;
         auto& asset = *item.Asset;
         if (asset.GetAssetType() == AssetType::Sprite)
             mark(static_cast<SpriteAsset&>(asset).Texture);
-        if (asset.GetAssetType() == AssetType::SpriteAnimation)
-            for (auto& movement : static_cast<SpriteAnimation&>(asset).Animations)
-                for (auto& frame : movement.Frames)
-                    mark(frame.Sprite);
         if (asset.GetAssetType() == AssetType::Material)
             for (auto& map : static_cast<MaterialDataAsset&>(asset).GetData().Textures)
                 mark(map.Texture);

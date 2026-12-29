@@ -89,6 +89,7 @@ namespace Kans
         double PathSeconds() const { return m_Target->PathSeconds; }
         uint32_t ShadowMaskSlice = 0;
         bool UseProjectSpotShadows = true;
+        bool               SortingColours        = false;
         bool               LayerColours          = false;
         uint32_t           VisibleRenderLayers   = UINT32_MAX;
         bool               ShowPixels            = false;

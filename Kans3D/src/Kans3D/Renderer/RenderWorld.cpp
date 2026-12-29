@@ -518,6 +518,158 @@ namespace Kans
                 return true;
         return false;
     }
+    static size_t
+    ResolveSortingLayer(const SortingSettings& settings, uint32_t id, std::unordered_set<uint32_t>& reported)
+    {
+        const auto rank = settings.Rank(id);
+        if (settings.Layers[rank].ID != id && !settings.Removed.count(id) && Log::GetCoreLogger() &&
+            reported.insert(id).second)
+            CORE_WARN("Unknown sorting layer {}, using Default", id);
+        return rank;
+    }
+
+    ViewSorting RenderWorld::CollectSorting(const RenderView& view) const
+    {
+        const auto& settings = KansFileSystem::Sorting();
+        ViewSorting result;
+        result.Default.Layer = settings.Rank(0);
+        result.Mode          = settings.Mode;
+        result.Axis          = settings.Axis;
+        if (!m_Scene)
+            return result;
+        const auto& camera = view.Scene.sceneCamera;
+        if (auto source = m_Scene->GetEntityByUUID(camera.SourceEntity))
+        {
+            const auto& transform = source.GetComponent<TransformComponent>();
+            if (transform.SortingOverride >= 1 && transform.SortingOverride <= 3)
+            {
+                result.Mode = SortingMode(transform.SortingOverride - 1);
+                result.Axis = transform.SortingAxis;
+            }
+        }
+        if (result.Mode == SortingMode::ViewDepth)
+            result.Axis = -glm::vec3(glm::transpose(camera.viewMatrix)[2]);
+        if (!(glm::dot(result.Axis, result.Axis) > 0))
+            result.Axis = {0, 1, 0};
+        const auto sortingRank = [&](uint32_t id) { return ResolveSortingLayer(settings, id, ReportedSortingLayers); };
+        bool       grouped     = false;
+        auto&      registry    = m_Scene->m_Registry;
+        const auto objects     = registry.view<TransformComponent, IDComponent>();
+        // Resolve the pools once. Most views have only one or two renderer kinds.
+        const auto& groups   = registry.storage<SortingGroupComponent>();
+        const auto& sprites  = registry.storage<SpriteRendererComponent>();
+        const auto& meshes   = registry.storage<MeshComponent>();
+        const auto& editable = registry.storage<EditableMeshComponent>();
+        const auto& texts    = registry.storage<TextComponent>();
+        const auto& panels   = registry.storage<UIWorldComponent>();
+        const auto& effects  = registry.storage<ParticleSystemComponent>();
+        const auto& lines    = registry.storage<LineComponent>();
+        const auto& trails   = registry.storage<TrailComponent>();
+        for (auto handle : objects)
+        {
+            const auto& t         = objects.get<TransformComponent>(handle);
+            const bool  groupRoot = t.SortingGroup || groups.contains(handle);
+            grouped |= groupRoot;
+            Entity        entity {handle, m_Scene};
+            const auto    id = uint64_t(objects.get<IDComponent>(handle).ID);
+            ObjectSorting common;
+            common.Order       = t.SortingGroup ? 0 : t.SortingOrder;
+            common.Layer       = t.SortingGroup || !t.SortingLayer ? result.Default.Layer : sortingRank(t.SortingLayer);
+            common.Interaction = t.MaskInteraction;
+            common.Centre      = t.SortByCentre;
+            if (groupRoot)
+                common.Pivot = glm::vec3(m_Scene->GetWorldTransform(entity)[3]);
+            ObjectSorting first       = common;
+            unsigned      count       = 0;
+            bool          explicitKey = false;
+            SortPart      firstPart   = SortPart::Entity;
+            const auto    part        = [&](SortPart kind, const auto& pool) {
+                if (pool.empty() || !pool.contains(handle))
+                    return;
+                const auto* renderer = &pool.get(handle);
+                auto value = common;
+                if (renderer->SortingLayer)
+                    value.Layer = sortingRank(renderer->SortingLayer);
+                if (renderer->SortingOrder)
+                    value.Order = renderer->SortingOrder;
+                using T = std::decay_t<decltype(*renderer)>;
+                if constexpr (std::is_same_v<T, SpriteRendererComponent> || std::is_same_v<T, TextComponent> ||
+                              std::is_same_v<T, ParticleSystemComponent> || std::is_base_of_v<RibbonStyle, T>)
+                    if (renderer->MaskInteraction)
+                        value.Interaction = renderer->MaskInteraction;
+                if constexpr (std::is_same_v<T, SpriteRendererComponent>)
+                    value.Centre |= renderer->SortByCentre;
+                explicitKey |= kind == SortPart::Line || kind == SortPart::Trail ||
+                               value.Layer != result.Default.Layer || value.Order || value.Centre || value.Interaction;
+                result.Masked |= value.Interaction != 0;
+                if (!count++)
+                {
+                    firstPart = kind;
+                    first     = value;
+                }
+                else
+                {
+                    auto& parts              = result.Components[id];
+                    parts[size_t(firstPart)] = first;
+                    parts[size_t(kind)]      = value;
+                }
+            };
+            part(SortPart::Sprite, sprites);
+            part(SortPart::Mesh, meshes);
+            part(SortPart::Mesh, editable);
+            part(SortPart::Text, texts);
+            part(SortPart::UI, panels);
+            part(SortPart::Particle, effects);
+            part(SortPart::Line, lines);
+            part(SortPart::Trail, trails);
+            if (explicitKey || first.Layer != result.Default.Layer || first.Order || groupRoot || first.Centre ||
+                first.Interaction || t.SortingLayer)
+            {
+                if (result.Objects.empty())
+                    result.Objects.reserve(objects.size_hint());
+                result.Objects[id] = first;
+            }
+        }
+        if (grouped)
+            for (auto handle : objects)
+            {
+                Entity entity {handle, m_Scene};
+                for (auto parent = entity; parent; parent = m_Scene->GetParent(parent))
+                {
+                    if (!parent.GetComponent<TransformComponent>().SortingGroup &&
+                        !groups.contains(entt::entity(parent)))
+                        continue;
+                    const uint64_t id                                                                = parent.GetUUID();
+                    result.Objects.try_emplace(entity.GetUUID(), result.Default).first->second.Group = id;
+                    if (auto found = result.Components.find(entity.GetUUID()); found != result.Components.end())
+                        for (auto& part : found->second)
+                            part.Group = id;
+                    auto [entry, inserted] = result.Paths.try_emplace(id);
+                    if (inserted)
+                    {
+                        auto& path = entry->second;
+                        for (auto root = parent; root; root = m_Scene->GetParent(root))
+                        {
+                            if (!root.GetComponent<TransformComponent>().SortingGroup &&
+                                !groups.contains(entt::entity(root)))
+                                continue;
+                            const auto& group = result.Get(root.GetUUID());
+                            const auto* external =
+                                m_Scene->m_Registry.try_get<SortingGroupComponent>(entt::entity(root));
+                            const auto& legacy = root.GetComponent<TransformComponent>();
+                            path.push_back({sortingRank(external ? external->SortingLayer : legacy.SortingLayer),
+                                            external ? external->SortingOrder : legacy.SortingOrder,
+                                            result.Distance(group.Pivot - camera.Position),
+                                            uint64_t(root.GetUUID())});
+                        }
+                        std::reverse(path.begin(), path.end());
+                    }
+                    break;
+                }
+            }
+        return result;
+    }
+
     uint32_t RenderWorld::LayersOf(UUID id) const
     {
         return m_Scene ? m_Scene->EffectiveRenderLayers(m_Scene->GetEntityByUUID(id)) : 1u;
@@ -1224,6 +1376,7 @@ namespace Kans
         output.UnresolvedMeshes.clear();
         output.Geometry.clear();
         output.Sprites.clear();
+        output.SpriteMasks.clear();
         output.Grids.clear();
         output.ImmediateOrder.clear();
         const auto showMask = [](auto& preview) {
@@ -1395,7 +1548,7 @@ namespace Kans
         for (auto& ribbon : output.Ribbons)
             if (!ribbon.Particle)
                 output.Draws.push_back(std::move(ribbon.Draw));
-        CollectSprites(output.Sprites, hidden, output.Assets.get(), false, &output.ShadowOnly);
+        CollectSprites(output.Sprites, hidden, output.Assets.get(), false, &output.ShadowOnly, &output.SpriteMasks);
         if (!output.Sprites.empty())
             output.ImmediateOrder.push_back({ViewImmediateKind::Sprites, 0});
         if (state.EnableGridShader)
@@ -1407,27 +1560,41 @@ namespace Kans
                                      const std::unordered_set<UUID>& hidden,
                                      RenderAssetCache*               cache,
                                      bool                            materialDrop,
-                                     const std::unordered_set<UUID>* shadowOnly) const
+                                     const std::unordered_set<UUID>* shadowOnly,
+                                     std::vector<ViewSpriteMask>*    masks) const
     {
-        if (m_SpriteOrder.empty())
+        if (!m_Scene)
             return;
         auto* assets = GetAssetManager();
-        const auto& sprites = m_Scene->m_Registry.storage<SpriteRendererComponent>();
         output.reserve(output.size() + m_SpriteOrder.size());
-        for (auto it = m_SpriteOrder.rbegin(); it != m_SpriteOrder.rend(); ++it)
-        {
-            const auto& record = *it->second.Proxy;
-            const auto& component = sprites.get(it->second.Handle);
+        const auto collect = [&](const Record& record, entt::entity handle, const SpriteRendererComponent& component) {
             const bool  excluded  = hidden.count(record.Sort.EntityID);
             if (excluded && (!shadowOnly || !shadowOnly->count(record.Sort.EntityID) ||
                              !component.Material.IsValid() || !component.CastShadows))
-                continue;
-            auto& draw      = output.emplace_back(*record.Sprite);
+                return;
+            if (component.SpriteMask && (!masks || excluded))
+                return;
+            auto& draw = component.SpriteMask ? masks->emplace_back().Sprite : output.emplace_back();
+            draw       = *record.Sprite;
+            if (component.SpriteMask)
+            {
+                auto& mask     = masks->back();
+                mask.Threshold = component.MaskThreshold;
+                if (component.LimitMask)
+                {
+                    const auto& settings = KansFileSystem::Sorting();
+                    mask.First           = ResolveSortingLayer(settings, component.MaskFrom, ReportedSortingLayers);
+                    mask.Last            = ResolveSortingLayer(settings, component.MaskTo, ReportedSortingLayers);
+                    if (mask.First > mask.Last)
+                        std::swap(mask.First, mask.Last);
+                }
+            }
             draw.LayerOwner = record.Sort.EntityID;
             draw.PixelSnap         = component.PixelSnap;
             draw.RenderCustomDepth = component.RenderCustomDepth;
             draw.CustomStencil     = component.CustomStencil;
-            const auto* animator  = m_Scene->m_Registry.try_get<SpriteAnimatorComponent>(it->second.Handle);
+            const auto* animator =
+                component.SpriteMask ? nullptr : m_Scene->m_Registry.try_get<SpriteAnimatorComponent>(handle);
             const auto  id        = animator ? animator->Current(component.Sprite) : component.Sprite;
             draw.Material         = component.Material;
             draw.Facing           = component.Facing;
@@ -1448,7 +1615,7 @@ namespace Kans
                 if (auto root = m_Scene->GetEntityByUUID(draw.InstanceRoot))
                     draw.Parameters = parameters(entt::entity(root));
             if (!draw.Parameters)
-                draw.Parameters = parameters(it->second.Handle);
+                draw.Parameters = parameters(handle);
             draw.CastShadows      = component.CastShadows;
             draw.ReceiveShadows   = component.ReceiveShadows;
             auto&      displayed = record.DisplayedSprite;
@@ -1516,8 +1683,7 @@ namespace Kans
                             SpriteLayout {component.Size, size, border, tiled || component.Repeat});
                         size = component.Size;
                     }
-                    if (draw.Material.IsValid())
-                        draw.EntityTransform = draw.Transform;
+                    draw.EntityTransform = draw.Transform;
                     draw.Transform    = displayed->Transform(draw.Transform, draw.FlipX, draw.FlipY, size);
                     draw.TextureAsset = displayed->Texture;
                     draw.UVRect       = displayed->UV();
@@ -1532,9 +1698,35 @@ namespace Kans
             // An unavailable picture is distinct from a deliberate white quad or zero
             // tint. Omit it before any colour, shadow or picking lists are built.
             const bool unavailable = id.IsValid() && (!assets || !displayed);
-            if (unavailable && (component.Material.IsValid() || (id.IsRuntime() && !draw.Pending)))
+            if (unavailable && component.SpriteMask)
+                masks->pop_back();
+            else if (unavailable && (component.Material.IsValid() || (id.IsRuntime() && !draw.Pending)))
                 output.pop_back();
-        }
+        };
+        const auto& sprites = m_Scene->m_Registry.storage<SpriteRendererComponent>();
+        for (auto it = m_SpriteOrder.rbegin(); it != m_SpriteOrder.rend(); ++it)
+            collect(*it->second.Proxy, it->second.Handle, sprites.get(it->second.Handle));
+
+        if (masks)
+            for (auto handle : m_Scene->m_Registry.view<SpriteMaskComponent>())
+            {
+                Entity entity {handle, m_Scene};
+                if (!m_Scene->IsEntityActive(entity))
+                    continue;
+                const auto& mask = entity.GetComponent<SpriteMaskComponent>();
+                Record      record {};
+                record.Sort.EntityID = entity.GetUUID();
+                auto& sprite         = record.Sprite.emplace();
+                sprite.EntityID      = record.Sort.EntityID;
+                sprite.Transform     = m_Scene->GetWorldTransform(entity);
+                sprite.Color         = mask.Color;
+                sprite.TilingFactor  = mask.TilingFactor;
+                sprite.TextureAsset  = mask.Texture;
+                sprite.UVRect        = mask.UVRect;
+                sprite.FlipX         = mask.FlipX;
+                sprite.FlipY         = mask.FlipY;
+                collect(record, handle, mask);
+            }
     }
 
     void RenderWorld::CollectRibbons(RenderView& output, const std::unordered_set<UUID>& hidden) const

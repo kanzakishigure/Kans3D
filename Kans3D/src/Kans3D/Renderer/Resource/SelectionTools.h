@@ -26,6 +26,7 @@ namespace Kans
                            uint32_t,
                            const RenderHardware::PipelineDesc&)>
             Coverage;
+        bool SortedBlend = false;
     };
 
     struct PickHit

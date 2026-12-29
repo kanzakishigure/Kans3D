@@ -158,9 +158,13 @@ namespace Kans
                 if (IsTransparentMaterial(draw.Render.AlphaMode))
                 {
                     const auto center = glm::vec3(draw.Transform * glm::vec4(draw.LocalBounds.Center(), 1));
-                    const auto offset = center - view.Scene.sceneCamera.Position;
-                    transparent.push_back({i, draw.Render, glm::dot(offset, offset)});
-                    transparent.back().Order = draw.RibbonOrder.value_or(0);
+                    const auto point  = draw.Sprite && view.Sorting.Active() &&
+                                               !view.Sorting.Get({draw.EntityID, draw.Sprite->Part}).Centre ?
+                                            glm::vec3(draw.Sprite->EntityTransform[3]) :
+                                        draw.Sprite && view.Sorting.Active() ? draw.Sprite->DisplayCentre :
+                                                                               center;
+                    const auto offset = point - view.Scene.sceneCamera.Position;
+                    transparent.push_back({i, draw.Render, view.Sorting.Distance(offset)});
                 }
                 else
                     view.MaterialOrder.push_back({i, draw.Render, 0});
@@ -180,7 +184,7 @@ namespace Kans
                 const auto          offset = center - view.Scene.sceneCamera.Position;
                 MaterialRenderState render;
                 render.AlphaMode = MaterialAlphaMode::Blend;
-                transparent.push_back({i, render, glm::dot(offset, offset), true, text.Style.AlwaysOnTop});
+                transparent.push_back({i, render, view.Sorting.Distance(offset), true, text.Style.AlwaysOnTop});
             }
             for (size_t i = 0; i < view.UIs.size(); ++i)
             {
@@ -190,18 +194,71 @@ namespace Kans
                 auto                offset = ui.WorldBounds.Center() - view.Scene.sceneCamera.Position;
                 MaterialRenderState render;
                 render.AlphaMode = MaterialAlphaMode::Blend;
-                transparent.push_back({i, render, glm::dot(offset, offset), false, ui.AlwaysOnTop, true});
+                transparent.push_back({i, render, view.Sorting.Distance(offset), false, ui.AlwaysOnTop, true});
             }
         }
         KANS_PROFILE_SCOPE("Sort scene draw lists");
-        std::stable_sort(transparent.begin(), transparent.end(), [](const auto& a, const auto& b) {
-            if (a.AlwaysOnTop != b.AlwaysOnTop)
-                return !a.AlwaysOnTop;
-            if (a.Order != b.Order)
-                return a.Order < b.Order;
-            return a.DistanceSquared > b.DistanceSquared;
-        });
-        view.MaterialOrder.insert(view.MaterialOrder.end(), transparent.begin(), transparent.end());
+        if (!view.Sorting.Active())
+            std::stable_sort(transparent.begin(), transparent.end(), [](const auto& a, const auto& b) {
+                if (a.AlwaysOnTop != b.AlwaysOnTop)
+                    return !a.AlwaysOnTop;
+                return a.DistanceSquared > b.DistanceSquared;
+            });
+        else
+        {
+            // Resolve the common case (siblings or disjoint outer groups) once per
+            // submission instead of looking up both owners on every comparison.
+            struct Entry
+            {
+                SortingKey        Key;
+                const SortingKey* Root;
+                size_t            Index;
+            };
+            std::vector<Entry> entries;
+            entries.reserve(transparent.size());
+            for (size_t i = 0; i < transparent.size(); ++i)
+            {
+                const auto  subject = view.SortingOwner(transparent[i]);
+                const auto& data    = view.Sorting.Get(subject);
+                const auto& path    = view.Sorting.Path(data.Group);
+                entries.push_back({{data.Layer, data.Order, transparent[i].DistanceSquared, subject.ID},
+                                   path.empty() ? nullptr : &path.front(),
+                                   i});
+            }
+            std::stable_sort(entries.begin(), entries.end(), [&](const Entry& a, const Entry& b) {
+                if (a.Root == b.Root)
+                    return a.Key < b.Key;
+                if (!a.Root || !b.Root || a.Root->ID != b.Root->ID)
+                    return (a.Root ? *a.Root : a.Key) < (b.Root ? *b.Root : b.Key);
+                return view.Sorting.Before(view.SortingOwner(transparent[a.Index]),
+                                           a.Key.Distance,
+                                           view.SortingOwner(transparent[b.Index]),
+                                           b.Key.Distance);
+            });
+            // Preserve mesh slots, sorting only the depth-writing sprite slots. Depth still resolves separate planes.
+            std::vector<ViewReadyDraw> sprites;
+            for (const auto& item : view.MaterialOrder)
+                if (view.Draws[item.DrawIndex].Sprite)
+                    sprites.push_back(item);
+            std::stable_sort(sprites.begin(), sprites.end(), [&](const auto& a, const auto& b) {
+                const auto distance = [&](const ViewReadyDraw& item) {
+                    const auto& draw  = view.Draws[item.DrawIndex];
+                    auto        point = view.Sorting.Get({draw.EntityID, draw.Sprite->Part}).Centre ?
+                                            draw.Sprite->DisplayCentre :
+                                            glm::vec3(draw.Sprite->EntityTransform[3]);
+                    return view.Sorting.Distance(point - view.Scene.sceneCamera.Position);
+                };
+                return view.Sorting.Before(view.SortingOwner(a), distance(a), view.SortingOwner(b), distance(b));
+            });
+            auto next = sprites.begin();
+            for (auto& item : view.MaterialOrder)
+                if (view.Draws[item.DrawIndex].Sprite)
+                    item = *next++;
+            for (const auto& entry : entries)
+                view.MaterialOrder.push_back(transparent[entry.Index]);
+        }
+        if (!view.Sorting.Active())
+            view.MaterialOrder.insert(view.MaterialOrder.end(), transparent.begin(), transparent.end());
         for (const auto& draw : view.MaterialOrder)
         {
             if (draw.Text || draw.UI)

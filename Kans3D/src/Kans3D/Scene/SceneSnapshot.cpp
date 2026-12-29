@@ -16,8 +16,11 @@ namespace Kans
         bool Same(const TransformComponent& a, const TransformComponent& b)
         {
             return a.RenderLayers == b.RenderLayers && a.CastWhenHidden == b.CastWhenHidden &&
-                   a.RenderMobility == b.RenderMobility && a.Position == b.Position && a.Rotation == b.Rotation &&
-                   a.Scale == b.Scale && a.GetTransform() == b.GetTransform();
+                   a.SortingLayer == b.SortingLayer && a.SortingOrder == b.SortingOrder &&
+                   a.SortingGroup == b.SortingGroup && a.SortByCentre == b.SortByCentre &&
+                   a.SortingOverride == b.SortingOverride && a.MaskInteraction == b.MaskInteraction &&
+                   a.SortingAxis == b.SortingAxis && a.RenderMobility == b.RenderMobility && a.Position == b.Position &&
+                   a.Rotation == b.Rotation && a.Scale == b.Scale && a.GetTransform() == b.GetTransform();
         }
         bool Same(const RelationshipComponent& a, const RelationshipComponent& b)
         {
@@ -46,6 +49,8 @@ namespace Kans
         bool Same(const LineComponent& a, const LineComponent& b) { return a == b; }
         bool Same(const TrailComponent& a, const TrailComponent& b) { return a == b; }
         bool Same(const SpriteAnimatorComponent& a, const SpriteAnimatorComponent& b) { return a == b; }
+        bool Same(const SortingGroupComponent& a, const SortingGroupComponent& b) { return a == b; }
+        bool Same(const SpriteMaskComponent& a, const SpriteMaskComponent& b) { return a == b; }
         bool Same(const SpriteRendererComponent& a, const SpriteRendererComponent& b) { return a == b; }
         bool Same(const ProductModelComponent& a, const ProductModelComponent& b)
         {
@@ -233,6 +238,7 @@ namespace Kans
         return a.PluginComponents == b.PluginComponents && a.ID == b.ID && a.Tag == b.Tag &&
                Same(a.Transform, b.Transform) && Same(a.Relationship, b.Relationship) && Same(a.Camera, b.Camera) &&
                Same(a.Line, b.Line) && Same(a.Trail, b.Trail) && Same(a.SpriteAnimator, b.SpriteAnimator) &&
+               Same(a.SortingGroup, b.SortingGroup) && Same(a.SpriteMask, b.SpriteMask) &&
                Same(a.Sprite, b.Sprite) && Same(a.Text, b.Text) && Same(a.UIScreen, b.UIScreen) &&
                Same(a.UIWorld, b.UIWorld) && Same(a.Model, b.Model) && Same(a.Editable, b.Editable) &&
                Same(a.Prefab, b.Prefab) && Same(a.PrefabParent, b.PrefabParent) && Same(a.Animator, b.Animator) &&
@@ -279,6 +285,8 @@ namespace Kans
             item.Trail->History.clear();
             item.Trail->Recording = false;
         }
+        Kans::Capture(entity, item.SortingGroup);
+        Kans::Capture(entity, item.SpriteMask);
         Kans::Capture(entity, item.Sprite);
         Kans::Capture(entity, item.SpriteAnimator);
         if (item.SpriteAnimator)
@@ -452,6 +460,8 @@ namespace Kans
             Kans::Restore(entity, item.UIWorld);
             Kans::Restore(entity, item.Line);
             Kans::Restore(entity, item.Trail);
+            Kans::Restore(entity, item.SortingGroup);
+            Kans::Restore(entity, item.SpriteMask);
             Kans::Restore(entity, item.Sprite);
             Kans::Restore(entity, item.SpriteAnimator);
             Kans::Restore(entity, item.Model);

@@ -8,6 +8,7 @@
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
+#include "Kans3D/Scene/SortingOrder.h"
 #include "Kans3D/UI/StringTable.h"
 #include "ScriptEngine.h"
 #include "ScriptInput.h"
@@ -242,6 +243,10 @@ namespace Kans::ScriptUI
                         return Add<TrailComponent>(e);
                     case Scripting::ComponentType::SpriteAnimatorComponent:
                         return Add<SpriteAnimatorComponent>(e);
+                    case Scripting::ComponentType::SortingGroupComponent:
+                        return Add<SortingGroupComponent>(e);
+                    case Scripting::ComponentType::SpriteMaskComponent:
+                        return Add<SpriteMaskComponent>(e);
                     case Scripting::ComponentType::SpriteRendererComponent:
                         return Add<SpriteRendererComponent>(e);
                     case Scripting::ComponentType::UIScreenComponent:
@@ -389,6 +394,16 @@ namespace Kans::ScriptUI
                         }
                         return -1;
                     });
+                if (type == uint32_t(Scripting::ComponentType::SpriteRendererComponent) && p == "SortingOrder")
+                {
+                    if (!e.HasComponent<SpriteRendererComponent>())
+                        return 0;
+                    int order = ReadSortingOrder(e);
+                    integer(order);
+                    if (write)
+                        WriteSortingOrder(e, order);
+                    return 1;
+                }
                 if (type == uint32_t(Scripting::ComponentType::SpriteRendererComponent))
                     return Component<SpriteRendererComponent>(e, write, [&](auto& c) {
                         if (p == "Texture")
@@ -401,8 +416,6 @@ namespace Kans::ScriptUI
                             return integer(c.FlipX);
                         if (p == "FlipY")
                             return integer(c.FlipY);
-                        if (p == "SortingOrder")
-                            return integer(c.SortingOrder);
                         return -1;
                     });
                 auto surface = [&](auto& c) {

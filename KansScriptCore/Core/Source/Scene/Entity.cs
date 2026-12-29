@@ -81,6 +81,8 @@ namespace Kans
             static () => new Line { NativeID = ComponentIds.LineComponent },
             static () => new Trail { NativeID = ComponentIds.TrailComponent },
             static () => new SpriteAnimator { NativeID = ComponentIds.SpriteAnimatorComponent },
+            static () => new SortingGroup { NativeID = ComponentIds.SortingGroupComponent },
+            static () => new SpriteMask { NativeID = ComponentIds.SpriteMaskComponent },
             static () => new SpriteRenderer { NativeID = ComponentIds.SpriteRendererComponent },
             static () => new UIScreenComponent { NativeID = ComponentIds.UIScreenComponent },
             static () => new UIWorldComponent { NativeID = ComponentIds.UIWorldComponent },

@@ -20,6 +20,7 @@
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/AuthoredPrefab.h"
+#include "Kans3D/Scene/SortingOrder.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
@@ -167,6 +168,10 @@ namespace Kans
                         return entity.HasComponent<TrailComponent>();
                     case Scripting::ComponentType::SpriteAnimatorComponent:
                         return entity.HasComponent<SpriteAnimatorComponent>();
+                    case Scripting::ComponentType::SortingGroupComponent:
+                        return entity.HasComponent<SortingGroupComponent>();
+                    case Scripting::ComponentType::SpriteMaskComponent:
+                        return entity.HasComponent<SpriteMaskComponent>();
                     case Scripting::ComponentType::SpriteRendererComponent:
                         return entity.HasComponent<SpriteRendererComponent>();
                     case Scripting::ComponentType::UIScreenComponent:

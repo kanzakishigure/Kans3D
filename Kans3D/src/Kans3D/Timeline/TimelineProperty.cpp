@@ -8,6 +8,7 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Plugin/PluginModule.h"
 #include "Kans3D/Scene/Entity.h"
+#include "Kans3D/Scene/SortingOrder.h"
 namespace Kans
 {
     const std::vector<std::string>& TimelinePropertyPaths()
@@ -60,11 +61,17 @@ namespace Kans
                                                      "Line.Width",
                                                      "Line.EndWidth",
                                                      "Line.Emitting",
+                                                     "Line.SortingLayer",
+                                                     "Line.SortingOrder",
+                                                     "Line.MaskInteraction",
                                                      "Trail.Color",
                                                      "Trail.EndColor",
                                                      "Trail.Width",
                                                      "Trail.EndWidth",
                                                      "Trail.Emitting",
+                                                     "Trail.SortingLayer",
+                                                     "Trail.SortingOrder",
+                                                     "Trail.MaskInteraction",
                                                      "Sprite.Sprite",
                                                      "Sprite.Color",
                                                      "Sprite.TilingFactor",
@@ -76,6 +83,9 @@ namespace Kans
                                                      "MultiParentConstraint.Weight",
                                                      "Transform.RenderLayers",
                                                      "Transform.CastWhenHidden",
+                                                     "Transform.SortingLayer",
+                                                     "Transform.SortingOrder",
+                                                     "Transform.MaskInteraction",
                                                      "DirLight.RenderLayers",
                                                      "SpotLight.RenderLayers",
                                                      "PointLight.RenderLayers",
@@ -594,7 +604,7 @@ namespace Kans
         if (field == "MultiParentConstraint.Active")
             return component(MultiParentConstraintComponent {}, &MultiParentConstraintComponent::Active);
         // Two exact 16-bit lanes survive a float curve even when layer 31 is set.
-        auto mask = [&](auto type) {
+        auto mask = [&](auto type, auto member, bool sorting = false) {
             using T = decltype(type);
             if (width)
             {
@@ -603,31 +613,81 @@ namespace Kans
             }
             if (!e.HasComponent<T>())
                 return false;
-            uint32_t  bits = e.GetComponent<T>().RenderLayers;
+            uint32_t  bits = sorting ? SortingLayerValue(e) : e.GetComponent<T>().*member;
             glm::vec2 pair {float(bits & 65535u), float(bits >> 16)};
             if (!access(pair) || !std::isfinite(pair.x) || !std::isfinite(pair.y))
                 return false;
             if (write)
             {
                 pair = glm::round(glm::clamp(pair, 0.f, 65535.f));
-                e.PatchComponent<T>([&](T& c) { c.RenderLayers = uint32_t(pair.x) | (uint32_t(pair.y) << 16); });
+                const uint32_t layer = uint32_t(pair.x) | (uint32_t(pair.y) << 16);
+                if (sorting)
+                    SortingLayerValue(e, &layer);
+                else
+                    e.PatchComponent<T>([&](T& c) { c.*member = layer; });
             }
             return true;
         };
+        if (field == "Line.SortingLayer")
+            return mask(LineComponent {}, &RibbonStyle::SortingLayer);
+        if (field == "Trail.SortingLayer")
+            return mask(TrailComponent {}, &RibbonStyle::SortingLayer);
+        auto ribbonKey = [&](auto* type, bool order) {
+            using T = std::remove_pointer_t<decltype(type)>;
+            if (!width && !e.HasComponent<T>())
+                return false;
+            auto  member = order ? &RibbonStyle::SortingOrder : &RibbonStyle::MaskInteraction;
+            float scalar = width ? 0.f : float(e.GetComponent<T>().*member);
+            if (!access(scalar) || !std::isfinite(scalar))
+                return false;
+            if (!width && write)
+            {
+                const int key = order ?
+                                    int(std::clamp(std::round(double(scalar)), double(INT32_MIN), double(INT32_MAX))) :
+                                    int(std::clamp(std::round(scalar), 0.f, 2.f));
+                SortingValue<T>(e, member, &key);
+            }
+            return true;
+        };
+        if (field == "Line.SortingOrder" || field == "Line.MaskInteraction")
+            return ribbonKey(static_cast<LineComponent*>(nullptr), field == "Line.SortingOrder");
+        if (field == "Trail.SortingOrder" || field == "Trail.MaskInteraction")
+            return ribbonKey(static_cast<TrailComponent*>(nullptr), field == "Trail.SortingOrder");
+        if (field == "Transform.SortingLayer")
+            return mask(TransformComponent {}, &TransformComponent::SortingLayer, true);
+        if (field == "Transform.SortingOrder" || field == "Transform.MaskInteraction")
+        {
+            const bool order  = field == "Transform.SortingOrder";
+            float      scalar = width ? 0.f : float(order ? ReadSortingOrder(e) : SortingInteraction(e));
+            if (!access(scalar) || !std::isfinite(scalar))
+                return false;
+            if (!width && write)
+            {
+                if (order)
+                    WriteSortingOrder(
+                        e, int(std::clamp(std::round(double(scalar)), double(INT32_MIN), double(INT32_MAX))));
+                else
+                {
+                    const int mode = int(std::clamp(std::round(scalar), 0.f, 2.f));
+                    SortingInteraction(e, &mode);
+                }
+            }
+            return true;
+        }
         if (field == "Transform.RenderLayers")
-            return mask(TransformComponent {});
+            return mask(TransformComponent {}, &TransformComponent::RenderLayers);
         if (field == "Transform.CastWhenHidden")
             return component(TransformComponent {}, &TransformComponent::CastWhenHidden);
         if (field == "DirLight.RenderLayers")
-            return mask(DirLightComponent {});
+            return mask(DirLightComponent {}, &DirLightComponent::RenderLayers);
         if (field == "PointLight.RenderLayers")
-            return mask(PointLightComponent {});
+            return mask(PointLightComponent {}, &PointLightComponent::RenderLayers);
         if (field == "SpotLight.RenderLayers")
-            return mask(SpotLightComponent {});
+            return mask(SpotLightComponent {}, &SpotLightComponent::RenderLayers);
         if (field == "AreaLight.RenderLayers")
-            return mask(AreaLightComponent {});
+            return mask(AreaLightComponent {}, &AreaLightComponent::RenderLayers);
         if (field == "Camera.RenderLayers")
-            return mask(CameraComponent {});
+            return mask(CameraComponent {}, &CameraComponent::RenderLayers);
         if (field == "Camera.Rectangle")
             return component(CameraComponent {}, &CameraComponent::Rectangle);
         if (field == "Camera.ClearColour")

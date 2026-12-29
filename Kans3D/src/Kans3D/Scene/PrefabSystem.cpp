@@ -48,7 +48,11 @@ namespace Kans
         bool Same(const TransformComponent& a, const TransformComponent& b)
         {
             return a.RenderLayers == b.RenderLayers && a.CastWhenHidden == b.CastWhenHidden &&
-                   a.RenderMobility == b.RenderMobility && a.GetTransform() == b.GetTransform();
+                   a.SortingLayer == b.SortingLayer && a.SortingOrder == b.SortingOrder &&
+                   a.SortingGroup == b.SortingGroup && a.SortByCentre == b.SortByCentre &&
+                   a.SortingOverride == b.SortingOverride && a.MaskInteraction == b.MaskInteraction &&
+                   a.SortingAxis == b.SortingAxis && a.RenderMobility == b.RenderMobility &&
+                   a.GetTransform() == b.GetTransform();
         }
 
         void PruneEmptyOverrides(std::map<std::string, PrefabNodeOverride>& changes)

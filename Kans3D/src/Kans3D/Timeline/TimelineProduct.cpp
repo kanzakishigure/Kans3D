@@ -205,7 +205,7 @@ namespace Kans
 
     glm::vec4 TimelinePropertyTrack::Sample(double time, glm::vec4 fallback) const
     {
-        if (!IsLayerMask() || Curve.Keys.empty())
+        if (!IsDiscrete() || Curve.Keys.empty())
             return Curve.Sample(time, fallback);
         auto next = std::upper_bound(
             Curve.Keys.begin(), Curve.Keys.end(), time, [](double t, const TimelineKey& key) { return t < key.Time; });

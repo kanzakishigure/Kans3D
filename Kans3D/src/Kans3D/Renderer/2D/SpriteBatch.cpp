@@ -55,6 +55,10 @@ void main() {
     } else {
         Color = V_Color * texture(Image,V_UV * V_Tiling);
     }
+    if (V_Color.a < 0.0) {
+        if ((Color.a / V_Color.a) * V_Color.r < -V_Color.a - 1.0) discard;
+        Color = vec4(0);
+    }
 }
 )";
         glm::mat4   Transform(glm::vec3 position, glm::vec2 size, float rotation = 0)
@@ -80,6 +84,8 @@ void main() {
         glm::mat4                                         ViewProjection {1};
         SpriteBatch::Statistics                           Stats;
         ImmediatePassState                                State;
+        bool                                              InsidePass    = false;
+        uint32_t                                          MaskReference = 0;
         std::shared_ptr<Device>                           TargetDevice;
         RenderingDesc                                     Target;
         std::function<void(ViewSpriteBatch)>              BatchSubmission;
@@ -227,6 +233,44 @@ void main() {
         m_Data->ViewProjection =
             DeviceProjection(camera.GetProjectionMatrix() * view, m_Data->GPU->GetCoordinateConventions());
     }
+    void SpriteBatch::WriteMask(CommandList&         commands,
+                                const RenderingDesc& target,
+                                const RenderView&    view,
+                                SortingSubject       owner,
+                                const glm::mat4&     projection)
+    {
+        // Use the existing sprite program and buffers inside the receiver's rendering scope.
+        // Keep the recorded batch and upload state of other views independent.
+        SpriteBatch writer;
+        auto&       state = *writer.m_Data;
+        state.GPU         = m_Data->GPU;
+        state.Program     = m_Data->Program;
+        state.Layout      = m_Data->Layout;
+        state.Indices     = m_Data->Indices;
+        state.White       = m_Data->White;
+        writer.SetTarget(state.GPU, target);
+        writer.SetCommandList(&commands);
+        state.InsidePass     = true;
+        state.State          = {false, false, CompareOp::Always, 0};
+        state.ViewProjection = glm::mat4(1);
+        writer.DrawQuad(glm::scale(glm::mat4(1), glm::vec3(2)), glm::vec4(1));
+        writer.Flush();
+        state.MaskReference = 2;
+        state.SceneFrame.reset();
+        state.ViewProjection = projection;
+        for (const auto& mask : view.SpriteMasks)
+        {
+            const auto& sprite = mask.Sprite;
+            if (!mask.Applies(view.Sorting, owner) || sprite.Pending || sprite.Color.a <= 0 ||
+                (!sprite.Texture && sprite.TextureAsset.IsValid()))
+                continue;
+            auto shape  = sprite;
+            shape.Color = glm::vec4(sprite.Color.a, 1, 1, -1.f - mask.Threshold);
+            writer.DrawSprite(shape);
+        }
+        writer.EndScene();
+    }
+
     void SpriteBatch::EndScene()
     {
         Flush();
@@ -310,10 +354,13 @@ void main() {
         for (const auto& color : m_Data->Target.Colors)
             desc.ColorFormats.push_back(color.Target->GetDesc().PixelFormat);
         ConfigureSpritePipeline(desc, m_Data->State);
+        if (m_Data->InsidePass)
+            ConfigureMaskWrite(desc, m_Data->MaskReference);
         auto  owned    = m_Data->Recording ? Handle<CommandList> {} : device.CreateCommandList();
         auto* commands = m_Data->Recording ? m_Data->Recording : owned.get();
         commands->Retain(m_Data->Storage);
-        commands->BeginRendering(m_Data->Target);
+        if (!m_Data->InsidePass)
+            commands->BeginRendering(m_Data->Target);
         commands->SetViewport({0, 0, float(m_Data->Width), float(m_Data->Height)});
         auto& pipeline = m_Data->Pipelines[Detail::PipelineKey(desc)];
         if (!pipeline)
@@ -326,7 +373,8 @@ void main() {
         commands->BindVertexBuffers({{0, vertices, 0}});
         commands->BindIndexBuffer(m_Data->Indices, IndexType::Uint32);
         commands->DrawIndexed(uint32_t(m_Data->Vertices.size() / 4) * 6);
-        commands->EndRendering();
+        if (!m_Data->InsidePass)
+            commands->EndRendering();
         if (owned)
         {
             if (m_Data->BatchSubmission)

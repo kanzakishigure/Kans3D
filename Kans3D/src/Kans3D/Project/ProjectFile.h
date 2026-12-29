@@ -4,6 +4,7 @@
 #include "Kans3D/Project/Project.h"
 #include "Kans3D/Renderer/Picture.h"
 #include "Kans3D/Renderer/RenderLayers.h"
+#include "Kans3D/Renderer/Sorting.h"
 
 namespace Kans
 {
@@ -38,6 +39,7 @@ namespace Kans
         MeshLodSettings             MeshLod;
         PictureSettings                Picture;
         RenderLayerSettings            RenderLayers;
+        SortingSettings                Sorting;
         TextureStreamingSettings    TextureStreaming;
         // The shipped game's start-up window (a standalone player reads it; the editor does not).
         bool           RunInBackground = true;

@@ -2,6 +2,7 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Components.h"
@@ -187,8 +188,6 @@ namespace Kans::ComponentEditors
             changed |= ImGui::ColorEdit4("##endColor", &style.EndColor.x);
         if (PropertyGrid::Row("Texture"))
             changed |= ImGui::Combo("##texture", &style.TextureMode, "Stretch\0Repeat\0Per piece\0");
-        if (PropertyGrid::Row("Order"))
-            changed |= ImGui::DragInt("##order", &style.SortingOrder);
         return changed;
     }
 
@@ -263,10 +262,11 @@ namespace Kans::ComponentEditors
             }
         }
     }
-    void DrawSprite(Entity entity, ComponentUI& ui)
+    template<class Picture>
+    static void DrawPicture(Entity entity, ComponentUI& ui)
     {
         static const SpriteRendererComponent defaults;
-        auto                                 c       = entity.GetComponent<SpriteRendererComponent>();
+        auto                                 c       = entity.GetComponent<Picture>();
         bool                                 changed = false;
         if (PropertyGrid::BeginGroup("Sprite"))
         {
@@ -408,8 +408,6 @@ namespace Kans::ComponentEditors
                 if (PropertyGrid::Row("Receive shadows", nullptr, !c.ReceiveShadows))
                     changed |= ImGui::Checkbox("##receive", &c.ReceiveShadows);
             }
-            if (!c.Material.IsValid())
-                changed |= PropertyGrid::Int("Sorting order", c.SortingOrder, -1000, 1000, &defaults.SortingOrder);
             if (c.Material.IsValid())
             {
                 PropertyGrid::End();
@@ -435,6 +433,8 @@ namespace Kans::ComponentEditors
             PropertyGrid::EndGroup();
         }
         if (changed)
-            entity.SetComponent<SpriteRendererComponent>(c);
+            entity.SetComponent<Picture>(c);
     }
+    void DrawSprite(Entity entity, ComponentUI& ui) { DrawPicture<SpriteRendererComponent>(entity, ui); }
+    void DrawSpriteMask(Entity entity, ComponentUI& ui) { DrawPicture<SpriteMaskComponent>(entity, ui); }
 } // namespace Kans::ComponentEditors

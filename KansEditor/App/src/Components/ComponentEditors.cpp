@@ -8,6 +8,7 @@
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/Timeline/Timeline.h"
 #include "Kans3D/UI/UIComponents.h"
+#include <imgui.h>
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 
@@ -183,6 +184,9 @@ namespace Kans
 
         registry.Register<LineComponent>("Line", ICON_FA_WAND_MAGIC_SPARKLES, "Effects").Draw   = DrawLine;
         registry.Register<TrailComponent>("Trail", ICON_FA_WAND_MAGIC_SPARKLES, "Effects").Draw = DrawTrail;
+        registry.Register<SortingGroupComponent>("Sorting Group", ICON_FA_IMAGE, "Rendering").Draw =
+            [](Entity, ComponentUI&) {};
+        registry.Register<SpriteMaskComponent>("Sprite Mask", ICON_FA_IMAGE, "Rendering").Draw     = DrawSpriteMask;
         auto& frames    = registry.Register<SpriteAnimatorComponent>("Sprite Animator", ICON_FA_IMAGE, "Rendering");
         frames.Draw     = DrawSpriteAnimator;
         auto& sprite    = registry.Register<SpriteRendererComponent>("Sprite Renderer", ICON_FA_IMAGE, "Rendering");

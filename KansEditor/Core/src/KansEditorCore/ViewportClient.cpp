@@ -134,7 +134,8 @@ namespace Kans
             view.Scene.sceneCamera.camera     = camera;
             view.Exposure                     = PreviewExposure;
             view.RenderLayers                 = VisibleRenderLayers;
-            view.LayerColours                 = LayerColours;
+            view.LayerColours                 = LayerColours || SortingColours;
+            view.SortingColours               = SortingColours;
             view.DebugMode                    = m_ViewMode;
             view.ShadowMaskSlice = ShadowMaskSlice;
             view.PathTracer = PathTracer;
@@ -416,15 +417,20 @@ namespace Kans
         if ((!m_LastWasEditor || ShowPixels) && !m_CameraPicture)
             view.Picture = m_Scene->GetPicture();
         const auto layout = LayoutPicture(view.Picture, m_Size);
-        const auto center = glm::vec2(pixel) + .5f;
+        // Camera rectangles and presentation shifts use top-left window pixels.
+        // Only the public picker and its ID target use bottom-left coordinates.
+        const glm::vec2 center(float(pixel.x) + .5f, float(m_Size.y) - float(pixel.y) - .5f);
         if (!layout.Contains(center))
             return {};
         auto& world = m_Scene->GetRenderWorld();
         auto  pick  = [&](const PictureLayout& area, glm::vec2 shift) {
             view.Viewport    = area.Size;
-            const auto point = area.ToPicture(center - glm::vec2(shift.x, -shift.y));
-            const auto local = glm::uvec2(glm::clamp(point, glm::vec2(0), glm::vec2(area.Size) - 1.f));
-            return m_Renderer->PickSceneSurface(world, view, local, materialDrop);
+            const auto point = area.ToPicture(center - shift);
+            auto       local = glm::uvec2(glm::clamp(point, glm::vec2(0), glm::vec2(area.Size) - 1.f));
+            local.y          = area.Size.y - 1 - local.y;
+            const auto mode = materialDrop ? Renderer::PickMode::MaterialDrop :
+                              m_LastWasEditor ? Renderer::PickMode::EditorSelection : Renderer::PickMode::Surface;
+            return m_Renderer->PickSceneSurface(world, view, local, mode);
         };
         if (m_LastWasEditor || SoloCamera)
         {
