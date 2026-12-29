@@ -50,6 +50,7 @@ namespace Kans
         bool                                ScannedScripts = false;
         std::set<AntiAliasing>              InstanceCameraModes;
         std::map<std::filesystem::path, SceneRequirements> Instances;
+        std::map<std::filesystem::path, std::set<AssetID>> SceneProducts;
         std::map<std::string, std::string>  ScriptDigests;
         std::set<std::string>               ScriptReferences;
         int                                 ValidatedBackend = -1;

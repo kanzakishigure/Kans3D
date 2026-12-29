@@ -525,7 +525,7 @@ namespace Kans::Player
                 Pipelines.reset();
                 SetPhase("Preparing graphics");
                 Total = Jobs.size();
-                CORE_INFO("Selected {} startup recipes", Total);
+                CORE_INFO("Selected {} startup recipes", Staged ? Selected.size() : Total);
                 // GLFW enumerates controllers on the first query. Let that overlap compilation
                 // instead of blocking the first gameplay update. No input state is consumed.
                 const auto scan = Clock::now();

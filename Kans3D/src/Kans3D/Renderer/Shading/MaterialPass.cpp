@@ -485,16 +485,22 @@ namespace Kans
         if (!pipeline)
         {
             const bool asyncVariant = !data.ShadowDepth && !data.CustomDepth && !data.DepthPrepass;
+            // Loading can retry an incomplete picture. Once play starts, a required draw
+            // must obtain its pipeline now unless it has an exact per-object fallback.
+            const bool fallback = CheckingPackagedPipelines() && data.InstanceData && !data.InstanceData->empty() &&
+                                  !data.IndirectCount && !data.BindlessGroup;
+            const bool immediate = CheckingPackagedPipelines() && !cache.ForceStandardUber && !fallback;
             const size_t passIndex = data.BindlessGroup ? 1 : extraPass ? key.Pass + 1 : 0;
             const auto pendingKey = std::make_pair(passIndex, key);
-            if (asyncVariant)
+            if (asyncVariant && immediate)
+                shader.PendingPipelines.erase(pendingKey);
+            else if (asyncVariant)
                 if (auto job = shader.PendingPipelines.find(pendingKey); job != shader.PendingPipelines.end())
                 {
                     if (cache.AsyncMaterialPipelines() &&
                         job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                     {
-                        pending = !CheckingPackagedPipelines() || !data.InstanceData || data.InstanceData->empty() ||
-                                  data.IndirectCount || data.BindlessGroup;
+                        pending = !fallback;
                         return {};
                     }
                     auto result = std::move(job->second);
@@ -622,7 +628,7 @@ namespace Kans
                 desc.Attributes.clear();
             }
             ConfigureMaterialPipeline(desc, data, extraPass ? &extraPass->State : nullptr);
-            if (cache.AsyncMaterialPipelines() && asyncVariant)
+            if (cache.AsyncMaterialPipelines() && asyncVariant && !immediate)
             {
                 auto ticket = device->CompilePipeline(desc);
                 if (CheckingPackagedPipelines() && ticket.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
@@ -632,8 +638,7 @@ namespace Kans
                     shader.PendingPipelines.emplace(pendingKey, std::move(ticket));
                     // Classic instanced batches can use their exact per-object draws while
                     // the instanced variant is compiling. Indirect draws have no CPU matrices.
-                    pending = !CheckingPackagedPipelines() || !data.InstanceData || data.InstanceData->empty() ||
-                              data.IndirectCount || data.BindlessGroup;
+                    pending = !fallback;
                 }
             }
             else if (data.ShadowDepth || data.CustomDepth)

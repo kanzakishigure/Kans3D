@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "PipelineLibrary.h"
 #include "ShaderFault.h"
+#include "ShaderVariant.h"
 #include <cmath>
 #include <cstring>
 #include <set>
@@ -412,14 +413,25 @@ namespace Kans
             Materials,
             Other
         };
-        for (auto batch : {Batch::Libraries, Batch::Materials, Batch::Other})
-            for (const auto& [key, recipe] : m_Records)
+        auto resolveLayouts = [limit](auto layouts) {
+            for (auto& layout : layouts)
+                for (auto& binding : layout.Entries)
+                {
+                    if (binding.BindlessCount == UINT32_MAX)
+                        binding.BindlessCount = limit;
+                    if (!limit)
+                        binding.PartiallyBound = false;
+                }
+            return layouts;
+        };
+        auto prepare = [&](const auto& records, Batch batch, bool registerOnly) {
+            for (const auto& [key, recipe] : records)
             {
                 const bool dependency = recipe.Kind == PipelineKind::HitLibrary;
                 const bool material   = recipe.Kind == PipelineKind::Graphics && recipe.Layouts.size() > 1;
                 if (batch != (dependency ? Batch::Libraries : material ? Batch::Materials : Batch::Other))
                     continue;
-                if ((recipe.SingleSampleView && !(selected & 1u)) || (recipe.ExtendedStorage && !extended) ||
+                if ((!registerOnly && recipe.SingleSampleView && !(selected & 1u)) || (recipe.ExtendedStorage && !extended) ||
                     (recipe.Fsr && !fsr) || (recipe.Bindless && !limit) || (recipe.RayQuery && !rays.RayQuery))
                     continue;
                 if (recipe.Kind == PipelineKind::Ray || dependency)
@@ -432,7 +444,7 @@ namespace Kans
                 }
                 if (recipe.Kind == PipelineKind::Graphics && recipe.Graphics.Samples > 1)
                 {
-                    if (!(selected & recipe.Graphics.Samples))
+                    if (!registerOnly && !(selected & recipe.Graphics.Samples))
                         continue;
                     TextureDesc target;
                     target.Usage       = TextureUsage::RenderTarget | TextureUsage::Sampled;
@@ -455,18 +467,31 @@ namespace Kans
                         return !libraries.count(id);
                     }))
                     continue;
+                // Compare a first-use draw against the packaged program and value fields
+                // without creating native shaders, layouts or compilation jobs for it.
+                if (registerOnly && (recipe.Kind == PipelineKind::Graphics || recipe.Kind == PipelineKind::Compute))
+                {
+                    auto desc = recipe.Graphics;
+                    desc.PushConstantBytes = recipe.PushBytes;
+                    const auto code = recipe.Kind == PipelineKind::Graphics ? recipe.GraphicsProgram(*shaders)
+                                                                           : *shaders->Find(recipe.Program);
+                    RegisterPlayerRecipe(device, desc, resolveLayouts(recipe.Layouts),
+                                         ShaderVariantKey(code, {ShaderOperation::Original}));
+                    continue;
+                }
                 std::vector<LibraryJob> inputs;
                 for (const auto& id : recipe.Libraries)
                     inputs.push_back(libraries.at(id));
                 auto output = std::make_shared<std::promise<Handle<RayTracingPipeline>>>();
-                if (dependency)
+                if (dependency && !registerOnly)
                     libraries.emplace(key, output->get_future().share());
                 auto done = std::make_shared<std::promise<void>>();
-                jobs.push_back(done->get_future());
-                if (keys)
+                if (!registerOnly)
+                    jobs.push_back(done->get_future());
+                if (keys && !registerOnly)
                     keys->push_back(key);
                 auto compile =
-                    [&device, shaders, record = recipe, id = key, limit, inputs, output, done, cancelled,
+                    [&device, shaders, record = recipe, id = key, resolveLayouts, inputs, output, done, cancelled,
                      stageGraphics, background = deferred != nullptr] {
                         try
                         {
@@ -483,17 +508,8 @@ namespace Kans
                                 return device.CreateShader(data);
                             };
                             std::vector<Handle<BindGroupLayout>> layouts;
-                            for (auto layout : record.Layouts)
-                            {
-                                for (auto& binding : layout.Entries)
-                                {
-                                    if (binding.BindlessCount == UINT32_MAX)
-                                        binding.BindlessCount = limit;
-                                    if (!limit)
-                                        binding.PartiallyBound = false;
-                                }
+                            for (const auto& layout : resolveLayouts(record.Layouts))
                                 layouts.push_back(device.CreateBindGroupLayout(layout));
-                            }
                             if (record.Kind == PipelineKind::Graphics)
                             {
                                 ShaderData data;
@@ -555,11 +571,40 @@ namespace Kans
                             done->set_exception(std::current_exception());
                         }
                     };
-                if (deferred)
+                if (registerOnly)
+                {
+                    auto resolve = [compile = std::move(compile), output] {
+                        compile();
+                        return output->get_future().get();
+                    };
+                    if (dependency)
+                    {
+                        libraries.emplace(key, std::async(std::launch::deferred, std::move(resolve)).share());
+                        continue;
+                    }
+                    auto digest = [&](const std::string& program) {
+                        return ShaderVariantKey(*shaders->Find(program), {ShaderOperation::Original});
+                    };
+                    PlayerTraceLaunch launch {recipe.PushBytes, recipe.Recursion, recipe.PayloadBytes,
+                                              recipe.AttributeBytes, resolveLayouts(recipe.Layouts), digest(recipe.Program)};
+                    for (const auto& miss : recipe.Miss)
+                        launch.Miss.push_back(digest(miss));
+                    for (const auto& call : recipe.Callable)
+                        launch.Callable.push_back(digest(call));
+                    RegisterPlayerTrace(device, std::move(launch), std::move(resolve));
+                }
+                else if (deferred)
                     deferred->emplace_back(std::move(compile));
                 else
                     device.QueueRayCompilation(std::move(compile));
             }
+        };
+        for (auto batch : {Batch::Libraries, Batch::Materials, Batch::Other})
+        {
+            prepare(m_Records, batch, false);
+            if (stageGraphics)
+                prepare(m_OnDemand, batch, true);
+        }
         return jobs;
     }
 
@@ -582,14 +627,16 @@ namespace Kans
     void PipelineLibrary::RecordScene(const std::string& path, const PipelineLibrary& scene)
     {
         auto&                 keys = m_Scenes[path];
+        // Only scenes without their own exact trace need the combined one.
         std::set<std::string> traces;
         for (const auto& [key, recipe] : scene.m_Records)
-            if (recipe.Kind == PipelineKind::Ray)
+            if (recipe.Kind == PipelineKind::Ray && !m_Records.count(key))
                 traces.insert(recipe.Program);
         for (const auto& [key, recipe] : m_Records)
         {
             // Startup surface recipes may still be in the background queue on a scene change.
             if (!m_Later.count(key) && !recipe.StageSurface &&
+                !(m_StartupSamples && (recipe.SingleSampleView || recipe.Graphics.Samples > 1)) &&
                 !(recipe.Kind == PipelineKind::Graphics && DeferPlayerGraphics(recipe.Graphics, recipe.Layouts.size())))
                 continue;
             if (scene.m_Records.count(key) || (recipe.Kind == PipelineKind::Ray && traces.count(recipe.Program)))
@@ -678,9 +725,17 @@ namespace Kans
 
     void PipelineLibrary::Prioritize(const PipelineLibrary& startup)
     {
+        // The same ray-generation program can launch different hit tables. Package
+        // the first scene's exact linked and direct traces alongside the combined ones.
+        for (const auto& [key, recipe] : startup.m_Records)
+            if (recipe.Kind == PipelineKind::Ray || recipe.Kind == PipelineKind::HitLibrary)
+                m_Records.try_emplace(key, recipe);
+        m_StartupSamples = startup.RequestedSamples == RequestedSamples ? 0 : startup.RequestedSamples;
         m_Later.clear();
-        for (const auto& [key, recipe] : m_Records)
-            if (!startup.m_Records.count(key))
+        for (auto& [key, recipe] : m_Records)
+            if (auto it = startup.m_Records.find(key); it != startup.m_Records.end())
+                recipe.StageSurface = it->second.StageSurface;
+            else
                 m_Later.insert(key);
     }
 
@@ -689,14 +744,31 @@ namespace Kans
         PipelineLibrary later;
         later.RequestedSamples = RequestedSamples;
         later.m_Scenes         = std::move(m_Scenes);
+        auto unassigned = m_Later;
+        for (const auto& [path, scene] : later.m_Scenes)
+            for (const auto& key : scene)
+                unassigned.erase(key);
+        // A dynamic call can also select a key shared with a later scene.
+        if (!unassigned.empty())
+            for (const auto& key : m_Later)
+                m_OnDemand.emplace(key, m_Records.at(key));
         for (const auto& key : m_Later)
             later.m_Records.insert(m_Records.extract(key));
         m_Later.clear();
+        if (m_StartupSamples)
+            RequestedSamples = m_StartupSamples;
         if (!later.m_Scenes.empty())
             for (const auto& [key, recipe] : m_Records)
-                if (recipe.StageSurface ||
+                if (recipe.StageSurface || (m_StartupSamples && (recipe.SingleSampleView || recipe.Graphics.Samples > 1)) ||
                     (recipe.Kind == PipelineKind::Graphics && DeferPlayerGraphics(recipe.Graphics, recipe.Layouts.size())))
+                {
                     later.m_Records.emplace(key, recipe);
+                    // The hardware may select this variant only with the broader sample mask.
+                    if (m_StartupSamples && !unassigned.empty() &&
+                        (recipe.SingleSampleView || recipe.Graphics.Samples > 1))
+                        m_OnDemand.emplace(key, recipe);
+                }
+        m_StartupSamples = 0;
         // Both batches must have the libraries their traces link against.
         for (const auto& [key, recipe] : later.m_Records)
             for (const auto& dependency : recipe.Libraries)
@@ -711,16 +783,18 @@ namespace Kans
         writer.Text("KansPipelines");
         const bool staged = std::any_of(m_Records.begin(), m_Records.end(),
                                         [](const auto& item) { return item.second.StageSurface; });
-        const unsigned version = staged ? 7 : (m_Scenes.empty() && m_Later.empty() ? 5 : 6);
+        const unsigned version = m_StartupSamples ? 8 : staged ? 7 : (m_Scenes.empty() && m_Later.empty() ? 5 : 6);
         writer.Word(version);
         writer.Word(RequestedSamples);
+        if (version >= 8)
+            writer.Word(m_StartupSamples);
         writer.Count(m_Records.size());
         for (bool libraries : {true, false})
             for (const auto& [key, recipe] : m_Records)
                 if ((recipe.Kind == PipelineKind::HitLibrary) == libraries)
                 {
                     writer.Text(key);
-                    if (staged)
+                    if (version >= 7)
                         writer.Word(recipe.StageSurface);
                     const auto bytes = Serialize(recipe);
                     writer.Data.insert(writer.Data.end(), bytes.begin(), bytes.end());
@@ -747,13 +821,18 @@ namespace Kans
         Reader reader(bytes);
         Check(reader.Text() == "KansPipelines", "Incompatible pipeline library");
         const auto version = reader.Word();
-        Check(version >= 4 && version <= 7, "Incompatible pipeline library");
+        Check(version >= 4 && version <= 8, "Incompatible pipeline library");
         std::map<std::string, std::string> translated;
         PipelineLibrary result;
         result.RequestedSamples = reader.Word();
         Check(result.RequestedSamples <= 15 && result.RequestedSamples != 0 &&
                   (version != 4 || (result.RequestedSamples & 1u)),
               "Invalid view samples");
+        if (version >= 8)
+        {
+            result.m_StartupSamples = reader.Word();
+            Check(result.m_StartupSamples && result.m_StartupSamples <= 15, "Invalid startup samples");
+        }
         Input           input {reader};
         for (auto count = reader.Count(68); count; --count)
         {

@@ -1924,22 +1924,32 @@ namespace Kans
             Pipelines.Add(std::move(direct), Library);
         }
 
-        // Retain shared products and resolved prefab requirements. A second pass reuses
-        // the compiled programs and isolates variants introduced by later scenes.
+        // Reflection can reach any API, but only the concrete references are known
+        // startup requirements. Keep the conservative inventory above, even for one scene.
         const auto start = std::find_if(plan.Entries.begin(), plan.Entries.end(), [](const ExportEntry& entry) {
             return entry.Kind == "Scene" && entry.Reason == "Start scene";
         });
+        const bool dynamicScripts = scripts && plan.ScriptReferences.count("*");
         if (start != plan.Entries.end() &&
-            std::count_if(plan.Entries.begin(), plan.Entries.end(), [](const ExportEntry& entry) {
+            (dynamicScripts || std::count_if(plan.Entries.begin(), plan.Entries.end(), [](const ExportEntry& entry) {
                 return entry.Kind == "Scene";
-            }) > 1)
+            }) > 1))
         {
             auto prepare = [&](const ExportEntry& level) {
                 auto scene = plan;
+                if (dynamicScripts)
+                {
+                    scene.ScriptReferences.erase("*");
+                    scene.ScannedScripts = true;
+                }
+                const auto products = plan.SceneProducts.find(level.Input);
                 scene.Entries.erase(std::remove_if(scene.Entries.begin(),
                                                    scene.Entries.end(),
                                                    [&](const ExportEntry& entry) {
-                                                       return entry.Kind == "Scene" && entry.Path != level.Path;
+                                                       if (entry.Kind == "Scene")
+                                                           return entry.Path != level.Path;
+                                                       return entry.ID.IsValid() && products != plan.SceneProducts.end() &&
+                                                              !products->second.count(entry.ID);
                                                    }),
                                     scene.Entries.end());
                 ShaderCook batch(&Library);

@@ -127,6 +127,8 @@ namespace Kans
             std::map<AssetID, std::string>                       Reasons;
             std::map<std::pair<AssetID, AssetType>, std::string> Expected;
             std::deque<AssetID>                                  Pending;
+            std::set<AssetID>                                    Shared;
+            std::map<AssetID, std::set<AssetID>>                 Dependencies;
             std::set<Path>                                       Files;
             std::set<SourceAssetID>                              Built;
             std::string                                          Text;
@@ -197,13 +199,23 @@ namespace Kans
                 }
             }
 
-            void Include(AssetID id, const std::string& reason, AssetType type = AssetType::None)
+            void Include(AssetID id, const std::string& reason, AssetType type = AssetType::None,
+                         AssetID parent = {}, const Path& scene = {})
             {
                 if (id.IsRuntime())
                     return;
                 if (type != AssetType::None && id.IsValid())
                     Expected.emplace(std::make_pair(id, type), reason);
-                if (!id.IsValid() || !Reasons.emplace(id, reason).second)
+                if (!id.IsValid())
+                    return;
+                // Keep every edge, including references to products reached by another level first.
+                if (parent.IsValid())
+                    Dependencies[parent].insert(id);
+                else if (!scene.empty())
+                    Plan.SceneProducts[scene].insert(id);
+                else
+                    Shared.insert(id);
+                if (!Reasons.emplace(id, reason).second)
                     return;
                 if (IsBuiltinAsset(id))
                 {
@@ -275,7 +287,11 @@ namespace Kans
                     [&](const SceneReference& ref) {
                         const auto location = reason + " > " + ref.Name + " " + ref.Owner() + " " + ref.Field;
                         Origins[location] = {Origins.at(reason).File, ref.Owner()};
-                        Include(ref.ID, location, ref.Type);
+                        const auto& file = Origins.at(reason).File;
+                        if (file.extension() == ".prefab")
+                            Include(ref.ID, location, ref.Type, AssetID(Sources.at(file), 1));
+                        else
+                            Include(ref.ID, location, ref.Type, {}, file);
                     },
                     Mode);
                 Plan.UsesHrtf |= summary.UsesHrtf;
@@ -378,6 +394,7 @@ namespace Kans
                 Origins[reason] = {file};
                 Attempt(reason, [&] {
                     File(file, "Scene", path, from);
+                    Plan.SceneProducts.try_emplace(file);
                     auto document = Document(file);
                     const bool start    = RequireCamera && from == "Start scene";
                     if (start)
@@ -496,8 +513,8 @@ namespace Kans
                     }
                     if (auto part = parts.find(id); part != parts.end())
                     {
-                        Include(product.Metadata.assetID, reason + " > Model for mesh part");
-                        Include(part->second, reason + " > Mesh for part", AssetType::StaticMesh);
+                        Include(product.Metadata.assetID, reason + " > Model for mesh part", AssetType::None, id);
+                        Include(part->second, reason + " > Mesh for part", AssetType::StaticMesh, id);
                         return true;
                     }
                 }
@@ -603,9 +620,23 @@ namespace Kans
                     for (auto dependency : record->Metadata.Dependencies)
                         Include(dependency,
                                 reason + " > " + path,
-                                type == AssetType::Sprite ? AssetType::Texture : AssetType::None);
+                                type == AssetType::Sprite ? AssetType::Texture : AssetType::None, id);
                     Attempt(reason + " > " + path,
                             [&] { Checked(Cache.Digests.VerifyProduct(Game.GetProductDirectory(), *record)); });
+                }
+                for (auto& [file, products] : Plan.SceneProducts)
+                {
+                    products.insert(Shared.begin(), Shared.end());
+                    std::vector<AssetID> work(products.begin(), products.end());
+                    while (!work.empty())
+                    {
+                        auto found = Dependencies.find(work.back());
+                        work.pop_back();
+                        if (found != Dependencies.end())
+                            for (auto id : found->second)
+                                if (products.insert(id).second)
+                                    work.push_back(id);
+                    }
                 }
                 for (const auto& [key, reason] : Expected)
                 {

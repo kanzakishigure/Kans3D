@@ -61,6 +61,18 @@ namespace Kans::RenderHardware
         return false;
     }
     void                    RegisterPlayerGraphics(Device&, const PipelineDesc&, bool stageSurface = false);
+    void                    RegisterPlayerRecipe(Device&, const PipelineDesc&, std::vector<BindGroupLayoutDesc>,
+                                                 const std::string& program);
+    struct PlayerTraceLaunch
+    {
+        uint32_t PushBytes, Recursion, PayloadBytes, AttributeBytes;
+        std::vector<BindGroupLayoutDesc> Layouts;
+        std::string                      Generation;
+        std::vector<std::string>         Miss, Callable;
+        std::string                      Key();
+    };
+    void RegisterPlayerTrace(Device&, PlayerTraceLaunch, std::function<Handle<RayTracingPipeline>()>);
+    Handle<RayTracingPipeline> ResolvePlayerTrace(Device&, const RayTracingPipelineDesc&);
     std::function<void()>   StartBackgroundGraphics(Device&);
     uint64_t                VulkanPipelineCount(const Device& device);
     // Required pipelines only. Optional material specializations belong to their shader.

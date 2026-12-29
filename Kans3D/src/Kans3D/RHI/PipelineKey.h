@@ -5,7 +5,7 @@ namespace Kans::RenderHardware::Detail
 {
     // Serialize individual fields, never padding. This is also the collision
     // comparison key; a hash collision cannot merge different descriptions.
-    inline std::string PipelineKey(const PipelineDesc& d)
+    inline std::string PipelineKey(const PipelineDesc& d, const std::vector<BindGroupLayoutDesc>* layouts = nullptr)
     {
         std::string key;
         auto        add = [&](const auto& value) { key.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
@@ -38,10 +38,11 @@ namespace Kans::RenderHardware::Detail
         add(d.HasDepthStencil);
         if (d.HasDepthStencil)
             add(d.DepthStencilFormat);
-        add(d.GroupLayouts.size());
-        for (const auto& layout : d.GroupLayouts)
+        const auto count = layouts ? layouts->size() : d.GroupLayouts.size();
+        add(count);
+        for (size_t i = 0; i < count; ++i)
         {
-            const auto& l = layout->GetDesc();
+            const auto& l = layouts ? (*layouts)[i] : d.GroupLayouts[i]->GetDesc();
             add(l.Group);
             add(l.Entries.size());
             for (auto e : l.Entries)

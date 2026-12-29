@@ -868,8 +868,13 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
                 d.Miss.push_back(shader);
         }
         if (library)
-            if (auto trace = library->PreparedTrace(d))
+        {
+            auto trace = library->PreparedTrace(d);
+            if (!trace)
+                trace = RH::ResolvePlayerTrace(*m_Device, d);
+            if (trace)
                 d = trace->GetDesc();
+        }
     }
     auto prepared = m_Prepared && !m_Prepared->Pending.load() ? m_Prepared : nullptr;
     auto add      = [device = m_Device.get(), path, textures, prepared, kind](TraceCache& c, const MaterialHit& row) {

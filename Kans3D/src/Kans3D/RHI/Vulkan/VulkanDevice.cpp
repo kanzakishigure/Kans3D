@@ -3230,6 +3230,7 @@ namespace Kans::RenderHardware
                 if (Player && Log::GetCoreLogger())
                     CORE_INFO("Final native pipelines {} retained, {} total", Retained.size(), Owner->PipelineCreations.load());
                 Background.clear();
+                PackagedTraces.clear();
                 PackagedGraphics.clear();
                 Retained.clear();
                 for (auto& cache : Programs)
@@ -3388,6 +3389,18 @@ namespace Kans::RenderHardware
                 return f.fragmentStoresAndAtomics;
             }
             std::array<PipelineShard<VKComputePipeline>, 64> ComputePipelines;
+            std::set<std::string> DeferredKeys;
+            std::map<std::string, std::shared_future<Handle<RayTracingPipeline>>> PackagedTraces;
+
+            bool IsDeferred(PipelineDesc desc) const
+            {
+                if (DeferredKeys.empty())
+                    return false;
+                const auto program = ShaderVariantKey(*desc.Program->GetProgramCode(), {ShaderOperation::Original});
+                desc.Program.reset();
+                return DeferredKeys.count(program + GraphicsKey(desc));
+            }
+
             Handle<ComputePipeline> CreateComputePipeline(const ComputePipelineDesc& desc) override
             {
                 if (!Player || s_PipelineDevice != Owner.get())
@@ -3395,7 +3408,6 @@ namespace Kans::RenderHardware
                 Require(Cast<VKShader>(desc.Program, Owner)->Compute, "Compute pipeline requires a compute program");
                 for (const auto& layout : desc.GroupLayouts)
                     Cast<VKLayout>(layout, Owner);
-                // Use the same canonical, field-wise key as graphics; padding is never hashed.
                 PipelineDesc keyDesc;
                 keyDesc.Program           = desc.Program;
                 keyDesc.GroupLayouts      = desc.GroupLayouts;
@@ -3403,7 +3415,7 @@ namespace Kans::RenderHardware
                 auto  key                 = Detail::PipelineKey(keyDesc);
                 auto& shard               = ComputePipelines[std::hash<std::string> {}(key) % ComputePipelines.size()];
                 return shard.Get(key, [&] {
-                    if (Player)
+                    if (Player && CheckingPackagedPipelines() && !IsDeferred(keyDesc))
                         ReportPipelineMiss("compute", key, desc.DebugName);
                     const auto start = Clock::now();
                     auto pipeline = std::make_shared<VKComputePipeline>(Owner, desc);
@@ -3612,16 +3624,17 @@ namespace Kans::RenderHardware
             // wait for the first scene's actual draws. The device shard owns all compilation tickets.
             // Scripts can animate light bias and custom stencil. Share the native depth pipeline, keeping the
             // requested values on the draw handle for vkCmdSetDepthBias.
-            std::string GraphicsKey(const PipelineDesc& desc) const
+            std::string GraphicsKey(const PipelineDesc& desc,
+                                    const std::vector<BindGroupLayoutDesc>* layouts = nullptr) const
             {
                 if (Player && desc.ColorFormats.empty() && desc.HasDepthStencil)
                 {
                     auto depth = desc;
                     depth.Rasterizer.DepthBiasConstant = depth.Rasterizer.DepthBiasSlope = 0;
                     depth.DepthStencil.Front.Reference = depth.DepthStencil.Back.Reference = 0;
-                    return Detail::PipelineKey(depth);
+                    return Detail::PipelineKey(depth, layouts);
                 }
-                return Detail::PipelineKey(desc);
+                return Detail::PipelineKey(desc, layouts);
             }
 
             void RegisterGraphics(const PipelineDesc& desc, bool stageSurface)
@@ -3706,7 +3719,7 @@ namespace Kans::RenderHardware
                 const auto began = foreground ? Clock::now() : Clock::time_point {};
                 const bool cold = foreground && !shard.Find(key);
                 auto result = shard.Get(key, [&] {
-                    if (Player && CheckingPackagedPipelines() && !PackagedGraphics.count(key))
+                    if (Player && CheckingPackagedPipelines() && !PackagedGraphics.count(key) && !IsDeferred(desc))
                         ReportPipelineMiss("graphics", key, GraphicsDifference(desc, PackagedGraphics));
                     std::unique_lock compileLock(PipelineMisses, std::defer_lock);
                     if (lane && !Player)
@@ -4576,6 +4589,58 @@ namespace Kans::RenderHardware
     void RegisterPlayerGraphics(Device& device, const PipelineDesc& desc, bool stageSurface)
     {
         dynamic_cast<VKDevice&>(device).RegisterGraphics(desc, stageSurface);
+    }
+    void RegisterPlayerRecipe(Device& device, const PipelineDesc& desc, std::vector<BindGroupLayoutDesc> layouts,
+                              const std::string& program)
+    {
+        auto& native = dynamic_cast<VKDevice&>(device);
+        for (auto& layout : layouts)
+            std::sort(layout.Entries.begin(), layout.Entries.end(), [](auto a, auto b) { return a.Slot < b.Slot; });
+        native.DeferredKeys.insert(program + native.GraphicsKey(desc, &layouts));
+    }
+    std::string PlayerTraceLaunch::Key()
+    {
+        // Match the runtime launch without creating shaders or layouts to obtain their addresses.
+        for (auto& layout : Layouts)
+            std::sort(layout.Entries.begin(), layout.Entries.end(), [](auto a, auto b) { return a.Slot < b.Slot; });
+        PipelineDesc desc;
+        desc.PushConstantBytes = PushBytes;
+        auto key = Detail::PipelineKey(desc, &Layouts);
+        for (auto value : {Recursion, PayloadBytes, AttributeBytes})
+            key.append(reinterpret_cast<const char*>(&value), sizeof(value));
+        key += Generation;
+        for (const auto& digest : Miss)
+            key += digest;
+        key += '/';
+        for (const auto& digest : Callable)
+            key += digest;
+        return key;
+    }
+    void RegisterPlayerTrace(Device& device, PlayerTraceLaunch launch, std::function<Handle<RayTracingPipeline>()> link)
+    {
+        auto& traces = dynamic_cast<VKDevice&>(device).PackagedTraces;
+        traces.emplace(launch.Key(), std::async(std::launch::deferred, std::move(link)));
+    }
+    Handle<RayTracingPipeline> ResolvePlayerTrace(Device& device, const RayTracingPipelineDesc& launch)
+    {
+        auto* native = dynamic_cast<VKDevice*>(&device);
+        if (!native || native->PackagedTraces.empty() || !launch.RayGeneration)
+            return {};
+        auto digest = [](const Handle<Shader>& shader) {
+            return ShaderVariantKey(*shader->GetProgramCode(), {ShaderOperation::Original});
+        };
+        PlayerTraceLaunch key {launch.PushConstantBytes, launch.MaxRecursionDepth, launch.PayloadBytes,
+                               launch.AttributeBytes};
+        key.Generation = digest(launch.RayGeneration);
+        for (const auto& layout : launch.GroupLayouts)
+            key.Layouts.push_back(layout->GetDesc());
+        for (const auto& miss : launch.Miss)
+            key.Miss.push_back(digest(miss));
+        for (const auto& call : launch.Callable)
+            key.Callable.push_back(digest(call));
+        auto& traces = native->PackagedTraces;
+        auto  found  = traces.find(key.Key());
+        return found == traces.end() ? nullptr : found->second.get();
     }
     std::function<void()> StartBackgroundGraphics(Device& device)
     {

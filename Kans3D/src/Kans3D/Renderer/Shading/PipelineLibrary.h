@@ -75,7 +75,10 @@ namespace Kans
         const auto&            Records() const { return m_Records; }
 
     private:
+        uint32_t m_StartupSamples = 0;
         std::map<std::string, PipelineRecipe> m_Records;
+        // Recipes outside every scene's requirements can still be requested by a script.
+        std::map<std::string, PipelineRecipe> m_OnDemand;
         std::set<std::string>                        m_Later;
         std::map<std::string, std::set<std::string>> m_Scenes;
     };
