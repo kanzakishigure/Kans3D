@@ -2063,7 +2063,10 @@ namespace Kans
                               view.Scene.sceneCamera.camera.GetProjectionMatrix() * view.Scene.sceneCamera.viewMatrix,
                               view.Viewport,
                               {});
-        if (!texts.empty())
+        // Editor selection uses the whole text layout, including whitespace between lines.
+        // Surface queries and material drops must still see through gaps in the glyphs.
+        const bool pickGlyphs = mode != PickMode::EditorSelection;
+        if (pickGlyphs && !texts.empty())
         {
             GetTextRenderer().BeginFrame();
             GetTextRenderer().Upload(texts);
@@ -2075,6 +2078,7 @@ namespace Kans
                     GetTextRenderer().BoundsDraw(texts[i], view.Scene.sceneCamera, uint32_t(proxies.size() + i + 1));
                 draw.IgnoreDepth = texts[i].Style.AlwaysOnTop;
                 draw.DoubleSided = texts[i].Style.DoubleSided;
+                if (pickGlyphs)
                 {
                     auto        text = texts[i];
                     const auto& eye  = view.Scene.sceneCamera;
