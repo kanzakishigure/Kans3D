@@ -9,6 +9,7 @@
 #include "AudioChannelRouting.h"
 #include "AudioGainRamp.h"
 #include "AudioHRTF.h"
+#include "AudioPlaybackClock.h"
 #include "AudioProfileCapture.h"
 #include "SteamAudio.h"
 
@@ -2093,10 +2094,8 @@ namespace Kans
             }
             StreamWake.notify_one();
         }
-        std::atomic<uint64_t>           ClockSequence {0}, LastMixedFrame {0}, LastMixedCount {0};
+        AudioPlaybackClock              PlaybackClock;
         std::atomic<uint64_t>           MixEnd {0};
-        std::atomic<int64_t>            LastMixTicks {0};
-        mutable double                  PlaybackFrames = 0;
         uint64_t                        LatencyFrames  = 0;
         bool ContextReady = false, ResourcesReady = false, Ready = false;
         uint64_t                        InstanceID = 0;
@@ -3217,12 +3216,8 @@ namespace Kans
         p.ContextReady = false;
         p.PendingSchedule.store(nullptr);
         p.ScheduleStorage.clear();
-        p.ClockSequence.store(0);
-        p.LastMixedFrame.store(0);
-        p.LastMixedCount.store(0);
-        p.LastMixTicks.store(0);
+        p.PlaybackClock.Reset();
         p.MixEnd.store(0);
-        p.PlaybackFrames = 0;
         p.LatencyFrames  = 0;
         p.Listeners      = {};
         p.ListenerMailbox.Reset();
@@ -3298,11 +3293,7 @@ namespace Kans
             config.pProcessUserData = this;
             config.onProcess        = [](void* user, float*, ma_uint64 frames) {
                 auto& impl = *static_cast<Impl*>(user);
-                ++impl.ClockSequence;
-                impl.LastMixedFrame.store(ma_engine_get_time_in_pcm_frames(&impl.Engine));
-                impl.LastMixedCount.store(frames);
-                impl.LastMixTicks.store(MixClock::now().time_since_epoch().count());
-                ++impl.ClockSequence;
+                impl.PlaybackClock.Publish(ma_engine_get_time_in_pcm_frames(&impl.Engine), frames);
             };
         }
         auto result = ma_engine_init(&config, &Engine);
@@ -3926,23 +3917,7 @@ namespace Kans
         auto& p = *m_Impl;
         if (!IsInitialized() || GetMode() == AudioOutputMode::Offline)
             return static_cast<double>(GetClockFrames());
-        // Read a consistent mix timestamp. The caller is the main thread, so it may retry if
-        // a device callback is publishing concurrently.
-        uint64_t sequence, mixed, count;
-        int64_t  ticks;
-        do
-        {
-            sequence = p.ClockSequence.load();
-            mixed    = p.LastMixedFrame.load();
-            count    = p.LastMixedCount.load();
-            ticks    = p.LastMixTicks.load();
-        } while (sequence % 2 != 0 || sequence != p.ClockSequence.load());
-        const auto   last    = MixClock::time_point(MixClock::duration(ticks));
-        const double elapsed = std::chrono::duration<double>(MixClock::now() - last).count() * GetSampleRate();
-        const auto   heard =
-            static_cast<double>(mixed) - p.LatencyFrames + std::clamp(elapsed, 0.0, static_cast<double>(count));
-        p.PlaybackFrames = std::clamp(heard, p.PlaybackFrames, static_cast<double>(mixed));
-        return p.PlaybackFrames;
+        return p.PlaybackClock.Read(p.LatencyFrames, GetSampleRate());
     }
 
     double AudioEngine::GetPlaybackClockSeconds() const
