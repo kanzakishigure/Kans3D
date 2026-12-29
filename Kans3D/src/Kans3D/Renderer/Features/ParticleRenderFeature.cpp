@@ -11,6 +11,7 @@
 #include "Kans3D/Renderer/Passes/ExposureBinding.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/ShaderFault.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
 #include "Kans3D/Renderer/Shading/MaterialPipeline.h"
 #include "Kans3D/Renderer/Temporal.h"
@@ -158,6 +159,7 @@ namespace Kans
     bool ParticleRenderFeature::PrewarmMaterials(RenderAssetCache&         cache,
                                                  const VfxSystemAsset&     source,
                                                  bool                      fog,
+                                                 bool                      temporal,
                                                  const std::set<uint32_t>& samples,
                                                  std::set<AssetID>&        shaders)
     {
@@ -187,8 +189,30 @@ namespace Kans
                     pass.Render = bindings->Render;
                     pass.DebugName =
                         "VFX/" + source.assetID.ToString() + "/" + emitter.Settings.Name + "/Renderer/" + renderer.Guid;
+                    // The first live particle can appear one tick after the first picture. Queue
+                    // its actual scene target alongside the other startup draws, before it spawns.
+                    if (CheckingPackagedPipelines())
+                    {
+                        pass.Fog = fogLayout;
+                        const bool hdr = shader->OutputSpace == ShaderOutputSpace::LinearHDR || pass.Fog;
+                        const auto prepareView = [&](uint32_t count, bool masks) {
+                            pass.Samples      = count;
+                            pass.ColorFormats = {hdr ? Format::RGBA16Float : Format::RGBA8Unorm, Format::RGBA8Unorm};
+                            pass.WriteTemporalMasks = masks;
+                            if (pass.WriteTemporalMasks)
+                                pass.ColorFormats.push_back(Format::RG8Unorm);
+                            PrepareMaterialDrawPipeline(cache, *shader, mesh, pass);
+                        };
+                        for (auto count : samples)
+                            prepareView(count, false);
+                        if (temporal)
+                            prepareView(1, true);
+                        return;
+                    }
                     // Warm the single-output scene target for each authored sample count and both temporal modes.
-                    for (const auto samplesForView : samples)
+                    auto editorSamples = samples;
+                    editorSamples.insert(1);
+                    for (const auto samplesForView : editorSamples)
                     {
                         pass.Samples = samplesForView;
                         for (const auto& fogVariant : {fogLayout, std::shared_ptr<FogState> {}})

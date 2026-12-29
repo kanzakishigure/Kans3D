@@ -24,7 +24,7 @@ namespace Kans
         std::shared_ptr<const ShaderLibrary> active;
         std::mutex                           faultMutex;
         std::set<std::string>                faults;
-        unsigned                             missingShaders = 0;
+        unsigned                             missingShaders = 0, failedPipelines = 0;
         std::atomic<unsigned>                missingPipelines {0};
         std::string                          display;
         std::atomic<bool>                    checkPipelines {false};
@@ -91,8 +91,9 @@ namespace Kans
     unsigned MissingPipelineCount() { return missingPipelines.load(); }
 
     void CheckPackagedPipelines() { checkPipelines = true; }
+    bool CheckingPackagedPipelines() { return checkPipelines && !cooking; }
 
-    void ReportPipelineMiss(const char* kind, const std::string& key)
+    void ReportPipelineMiss(const char* kind, const std::string& key, const std::string& detail)
     {
         if (!checkPipelines || cooking)
             return;
@@ -103,7 +104,25 @@ namespace Kans
         ++missingPipelines;
         display = std::string("Missing ") + kind + " pipeline (" + digest.substr(0, 8) + ")";
         if (Log::GetCoreLogger())
-            CORE_ERROR("Game package is missing {} pipeline {}", kind, digest);
+            CORE_ERROR("Game package is missing {} pipeline {} draw={} {}", kind, digest,
+                       drawMaterial ? *drawMaterial : "", detail);
+    }
+
+    void ReportPipelineFailure(const std::string& name, const std::string& reason)
+    {
+        const std::lock_guard<std::mutex> lock(faultMutex);
+        if (!faults.insert("Background pipeline " + name).second)
+            return;
+        ++failedPipelines;
+        display = "Background pipeline " + name + " failed: " + reason;
+        if (Log::GetCoreLogger())
+            CORE_ERROR("{}", display);
+    }
+
+    unsigned FailedPipelineCount()
+    {
+        const std::lock_guard<std::mutex> lock(faultMutex);
+        return failedPipelines;
     }
 
     unsigned MissingShaderCount()
@@ -197,6 +216,7 @@ namespace Kans
         faults.clear();
         missingShaders = 0;
         missingPipelines = 0;
+        failedPipelines  = 0;
         display.clear();
         std::atomic_store(&active, std::move(library));
     }

@@ -5,6 +5,10 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json.Nodes;
+#if !KANS_GAME
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+#endif
 
 namespace Kans.Interop;
 
@@ -236,6 +240,45 @@ public static unsafe partial class Host
                 return "ok";
             }
             var query = JsonNode.Parse(request)!.AsObject();
+            if (query["references"] is JsonObject assemblies)
+            {
+                // Scan the published game and its libraries, including generated code. A component
+                // passed to AddComponent<T> is a type reference even without a constructor call.
+                var names = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var file in assemblies)
+                {
+                    using var stream = System.IO.File.OpenRead(file.Value!.GetValue<string>());
+                    using var image = new PEReader(stream);
+                    var metadata = image.GetMetadataReader();
+                    foreach (var handle in metadata.TypeReferences)
+                    {
+                        var type = metadata.GetTypeReference(handle);
+                        var outer = type;
+                        while (outer.ResolutionScope.Kind == HandleKind.TypeReference)
+                            outer = metadata.GetTypeReference((TypeReferenceHandle)outer.ResolutionScope);
+                        var space = metadata.GetString(outer.Namespace);
+                        if ((space.StartsWith("System.Reflection", StringComparison.Ordinal) &&
+                             !metadata.GetString(type.Name).EndsWith("Attribute", StringComparison.Ordinal)) ||
+                            space.StartsWith("Microsoft.CSharp.RuntimeBinder", StringComparison.Ordinal))
+                            names.Add("*");
+                        if (space == "Kans" || space.StartsWith("Kans.", StringComparison.Ordinal))
+                            names.Add(metadata.GetString(type.Name));
+                    }
+                    foreach (var handle in metadata.MemberReferences)
+                    {
+                        var member = metadata.GetMemberReference(handle);
+                        if (member.Parent.Kind != HandleKind.TypeReference) continue;
+                        var type = metadata.GetTypeReference((TypeReferenceHandle)member.Parent);
+                        if (metadata.GetString(type.Namespace) == "System" &&
+                            metadata.GetString(type.Name) == "Type" &&
+                            metadata.GetString(member.Name) is "GetMethod" or "GetProperty" or "GetMember" or "InvokeMember")
+                            names.Add("*");
+                        if (metadata.GetString(type.Namespace) == "Kans")
+                            names.Add(metadata.GetString(member.Name));
+                    }
+                }
+                return new JsonArray(names.Select(n => JsonValue.Create(n)).ToArray()).ToJsonString();
+            }
             if (query["images"] is JsonObject files)
             {
                 if (inspection != null) throw new InvalidOperationException("Another export is using scripts");

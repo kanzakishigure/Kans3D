@@ -997,23 +997,34 @@ namespace Kans::Vfx
         }
 
         using namespace RenderHardware;
-        std::set<uint32_t> samples {1};
+        uint32_t supported = 1;
         if (device->SupportsSampleRateShading())
         {
             TextureDesc target;
             target.Usage       = RenderHardware::TextureUsage::RenderTarget | RenderHardware::TextureUsage::Sampled;
-            auto supported     = device->GetSupportedSampleCounts(target);
+            target.PixelFormat = Format::RGBA8Unorm;
+            supported          = device->GetSupportedSampleCounts(target);
             target.PixelFormat = Format::RGBA16Float;
             supported &= device->GetSupportedSampleCounts(target);
             target.PixelFormat = Format::Depth24Stencil8;
             target.Usage       = RenderHardware::TextureUsage::DepthStencil | RenderHardware::TextureUsage::Sampled;
             supported &= device->GetSupportedSampleCounts(target);
-            for (const auto entity : m_Scene.m_Registry.view<CameraComponent>())
-            {
-                const auto aa = m_Scene.m_Registry.get<CameraComponent>(entity).SceneCamera.GetAntiAliasing();
-                samples.insert(AntiAliasingSamples(EffectiveAntiAliasing(aa, supported)));
-            }
         }
+        bool               temporal = false;
+        std::set<uint32_t> samples;
+        for (const auto entity : m_Scene.m_Registry.view<CameraComponent>())
+        {
+            const auto& camera = m_Scene.m_Registry.get<CameraComponent>(entity);
+            const auto  aa     = EffectiveAntiAliasing(camera.SceneCamera.GetAntiAliasing(), supported);
+            if (aa == AntiAliasing::TAA)
+                temporal = true;
+            else
+                samples.insert(AntiAliasingSamples(aa));
+            if (camera.Output.IsValid() && !camera.FullQuality)
+                samples.insert(1);
+        }
+        if (samples.empty() && !temporal)
+            samples.insert(1);
 
         const auto        system = m_PendingPrewarm.begin();
         const auto        id     = *system;
@@ -1037,7 +1048,7 @@ namespace Kans::Vfx
                 }
                 const bool fog = m_Scene.GetEnvironmentSettings().Fog.Enabled;
                 materialsReady = ParticleRenderFeature::PrewarmMaterials(
-                    *m_PrewarmAssets, *source.Asset, fog, samples, *m_PrewarmedShaders);
+                    *m_PrewarmAssets, *source.Asset, fog, temporal, samples, *m_PrewarmedShaders);
             }
         }
         catch (const std::exception& error)

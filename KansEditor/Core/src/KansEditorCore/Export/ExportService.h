@@ -49,6 +49,8 @@ namespace Kans
         const std::atomic<bool>*           Cancellation() const { return &m_Cancelled; }
         static nlohmann::json
         CheckGame(const std::filesystem::path& folder, unsigned frames, const std::filesystem::path& input, bool trace);
+        static nlohmann::json ReadCheckLog(const std::filesystem::path& program, const std::filesystem::path& log,
+                                           unsigned frames, unsigned code, bool trace, bool timeout);
         static std::filesystem::path PlayerProgram();
         static unsigned
         RunGame(const std::filesystem::path& program, const std::filesystem::path& log = {}, unsigned frames = 0);

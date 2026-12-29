@@ -49,6 +49,19 @@ namespace Kans::RenderHardware
     void                    SubmitVulkanInitialUploads(Device&, const std::vector<InitialUpload>&);
     void                    ConfigurePlayerCache(const std::filesystem::path& directory, const std::string& identity);
     void                    RetainPlayerPipelines(Device& device);
+    // CPU-batched transparent meshes can also fall back to prepared per-object draws.
+    inline bool DeferPlayerGraphics(const PipelineDesc& desc, size_t layouts)
+    {
+        if (layouts < 2 || desc.ColorFormats.empty() || !desc.DepthStencil.DepthTest ||
+            desc.Blends.empty() || !desc.Blends.front().Enabled)
+            return false;
+        for (const auto& binding : desc.VertexBindings)
+            if (binding.Slot == 3 && binding.PerInstance)
+                return true;
+        return false;
+    }
+    void                    RegisterPlayerGraphics(Device&, const PipelineDesc&, bool stageSurface = false);
+    std::function<void()>   StartBackgroundGraphics(Device&);
     uint64_t                VulkanPipelineCount(const Device& device);
     // Required pipelines only. Optional material specializations belong to their shader.
     uint64_t                RetainedPlayerPipelineCount(Device& device);

@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "PipelineLibrary.h"
+#include "ShaderFault.h"
 #include <cmath>
 #include <cstring>
 #include <set>
@@ -10,6 +11,7 @@
 #endif
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/RHI/RayTracing.h"
+#include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "../Passes/AntiAliasing.h"
 #include "../Passes/Fsr3Upscaler.h"
 #include "ShaderArchive.h"
@@ -358,15 +360,19 @@ namespace Kans
                 Check(Serialize(layout) == Serialize(found->second), "Ray library binding layout mismatch");
             }
         }
+        const bool staged = recipe.StageSurface;
         const auto [found, inserted] = m_Records.emplace(key, std::move(recipe));
         Check(inserted || Serialize(found->second) == bytes, "Conflicting pipeline keys");
+        found->second.StageSurface &= staged;
         return key;
     }
 
     std::vector<std::future<void>> PipelineLibrary::Prepare(Device&                                  device,
                                                             std::shared_ptr<const ShaderLibrary>     shaders,
                                                             std::shared_ptr<const std::atomic<bool>> cancelled,
-                                                            std::vector<std::string>*                keys) const
+                                                            std::vector<std::string>*                keys,
+                                                            bool                                     stageGraphics,
+                                                            std::vector<std::function<void()>>*      deferred) const
     {
         uint32_t selected = RequestedSamples & 1u;
         if (RequestedSamples > 1 && device.SupportsSampleRateShading())
@@ -459,8 +465,9 @@ namespace Kans
                 jobs.push_back(done->get_future());
                 if (keys)
                     keys->push_back(key);
-                device.QueueRayCompilation(
-                    [&device, shaders, record = recipe, id = key, limit, inputs, output, done, cancelled] {
+                auto compile =
+                    [&device, shaders, record = recipe, id = key, limit, inputs, output, done, cancelled,
+                     stageGraphics, background = deferred != nullptr] {
                         try
                         {
                             // Explicit preparation jobs are not missing draws, even after play starts.
@@ -497,7 +504,10 @@ namespace Kans
                                 desc.GroupLayouts      = layouts;
                                 desc.PushConstantBytes = record.PushBytes;
                                 desc.DebugName         = id;
-                                device.CreatePipeline(desc);
+                                if (stageGraphics)
+                                    RegisterPlayerGraphics(device, desc, record.StageSurface);
+                                else
+                                    device.CreatePipeline(desc);
                             }
                             else if (record.Kind == PipelineKind::Compute)
                                 device.CreateComputePipeline({program(record.Program), layouts, record.PushBytes, id});
@@ -530,6 +540,8 @@ namespace Kans
                         }
                         catch (const std::exception& error)
                         {
+                            if (background && !(cancelled && cancelled->load()))
+                                ReportPipelineFailure(id, error.what());
                             auto failure =
                                 std::make_exception_ptr(std::runtime_error("Pipeline " + id + ": " + error.what()));
                             output->set_exception(failure);
@@ -537,10 +549,16 @@ namespace Kans
                         }
                         catch (...)
                         {
+                            if (background && !(cancelled && cancelled->load()))
+                                ReportPipelineFailure(id, "Unknown compilation error");
                             output->set_exception(std::current_exception());
                             done->set_exception(std::current_exception());
                         }
-                    });
+                    };
+                if (deferred)
+                    deferred->emplace_back(std::move(compile));
+                else
+                    device.QueueRayCompilation(std::move(compile));
             }
         return jobs;
     }
@@ -550,6 +568,8 @@ namespace Kans
         const auto found = Scenes.find(path);
         if (found == Scenes.end())
             throw std::runtime_error("No prepared scene " + path);
+        if (Prioritize)
+            Prioritize(path);
         bool ready = true;
         for (const auto& ticket : found->second)
             if (ticket.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
@@ -566,15 +586,17 @@ namespace Kans
         for (const auto& [key, recipe] : scene.m_Records)
             if (recipe.Kind == PipelineKind::Ray)
                 traces.insert(recipe.Program);
-        for (const auto& key : m_Later)
+        for (const auto& [key, recipe] : m_Records)
         {
-            const auto& recipe = m_Records.at(key);
+            // Startup surface recipes may still be in the background queue on a scene change.
+            if (!m_Later.count(key) && !recipe.StageSurface &&
+                !(recipe.Kind == PipelineKind::Graphics && DeferPlayerGraphics(recipe.Graphics, recipe.Layouts.size())))
+                continue;
             if (scene.m_Records.count(key) || (recipe.Kind == PipelineKind::Ray && traces.count(recipe.Program)))
             {
                 keys.insert(key);
                 for (const auto& dependency : recipe.Libraries)
-                    if (m_Later.count(dependency))
-                        keys.insert(dependency);
+                    keys.insert(dependency);
             }
         }
     }
@@ -583,12 +605,16 @@ namespace Kans
                                                      std::shared_ptr<const ShaderLibrary>     shaders,
                                                      std::shared_ptr<const std::atomic<bool>> cancelled) const
     {
-        std::vector<std::string>                        keys;
-        auto                                            jobs = Prepare(device, shaders, cancelled, &keys);
+        ScenePipelineJobs result;
+        auto& keys = result.Selected;
+        std::vector<std::function<void()>> work;
+        auto jobs = Prepare(device, shaders, cancelled, &keys, false, &work);
         std::map<std::string, std::shared_future<void>> tickets;
         for (size_t i = 0; i < jobs.size(); ++i)
-            tickets.emplace(keys[i], jobs[i].share());
-        ScenePipelineJobs result;
+        {
+            result.All.push_back(jobs[i].share());
+            tickets.emplace(keys[i], result.All.back());
+        }
         for (const auto& [path, dependencies] : m_Scenes)
         {
             auto& scene = result.Scenes[path];
@@ -596,6 +622,57 @@ namespace Kans
                 if (auto it = tickets.find(key); it != tickets.end())
                     scene.push_back(it->second);
         }
+        // Keep the compiler pool available for imminent draws. A switch promotes the requested
+        // scene between jobs, preserving the ordering of hit libraries before their consumers.
+        struct Priority
+        {
+            std::mutex Mutex;
+            std::string Requested;
+            std::vector<std::function<void()>> Work;
+        };
+        auto priority = std::make_shared<Priority>();
+        priority->Work = std::move(work);
+        result.Prioritize = [priority](const std::string& path) {
+            std::lock_guard lock(priority->Mutex);
+            priority->Requested = path;
+        };
+        // Once the check has rendered its final frame, use the entire pool. Unclaimed jobs
+        // are still in dependency order, with hit libraries before their consumers.
+        result.Drain = [priority, &device] {
+            std::vector<std::function<void()>> pending;
+            {
+                std::lock_guard lock(priority->Mutex);
+                pending.swap(priority->Work);
+            }
+            for (auto& job : pending)
+                if (job)
+                    device.QueueRayCompilation(std::move(job));
+        };
+        device.QueueRayCompilation([priority, scenes = m_Scenes, keys, cancelled] {
+            std::vector<size_t> order;
+            for (size_t i = 0; i < keys.size(); ++i)
+                order.push_back(i);
+            std::string current;
+            for (auto it = order.begin(); it != order.end(); ++it)
+            {
+                if (cancelled && cancelled->load())
+                    return;
+                std::function<void()> job;
+                {
+                    std::lock_guard lock(priority->Mutex);
+                    if (priority->Work.empty())
+                        return;
+                    if (current != priority->Requested)
+                    {
+                        current = priority->Requested;
+                        const auto& wanted = scenes.at(current);
+                        std::stable_partition(it, order.end(), [&](size_t i) { return wanted.count(keys[i]); });
+                    }
+                    job.swap(priority->Work[*it]);
+                }
+                job();
+            }
+        });
         return result;
     }
 
@@ -615,6 +692,11 @@ namespace Kans
         for (const auto& key : m_Later)
             later.m_Records.insert(m_Records.extract(key));
         m_Later.clear();
+        if (!later.m_Scenes.empty())
+            for (const auto& [key, recipe] : m_Records)
+                if (recipe.StageSurface ||
+                    (recipe.Kind == PipelineKind::Graphics && DeferPlayerGraphics(recipe.Graphics, recipe.Layouts.size())))
+                    later.m_Records.emplace(key, recipe);
         // Both batches must have the libraries their traces link against.
         for (const auto& [key, recipe] : later.m_Records)
             for (const auto& dependency : recipe.Libraries)
@@ -627,7 +709,10 @@ namespace Kans
     {
         Writer writer;
         writer.Text("KansPipelines");
-        writer.Word(m_Later.empty() ? 5 : 6);
+        const bool staged = std::any_of(m_Records.begin(), m_Records.end(),
+                                        [](const auto& item) { return item.second.StageSurface; });
+        const unsigned version = staged ? 7 : (m_Scenes.empty() && m_Later.empty() ? 5 : 6);
+        writer.Word(version);
         writer.Word(RequestedSamples);
         writer.Count(m_Records.size());
         for (bool libraries : {true, false})
@@ -635,10 +720,12 @@ namespace Kans
                 if ((recipe.Kind == PipelineKind::HitLibrary) == libraries)
                 {
                     writer.Text(key);
+                    if (staged)
+                        writer.Word(recipe.StageSurface);
                     const auto bytes = Serialize(recipe);
                     writer.Data.insert(writer.Data.end(), bytes.begin(), bytes.end());
                 }
-        if (!m_Later.empty())
+        if (version >= 6)
         {
             writer.Count(m_Later.size());
             for (const auto& key : m_Later)
@@ -660,7 +747,7 @@ namespace Kans
         Reader reader(bytes);
         Check(reader.Text() == "KansPipelines", "Incompatible pipeline library");
         const auto version = reader.Word();
-        Check(version >= 4 && version <= 6, "Incompatible pipeline library");
+        Check(version >= 4 && version <= 7, "Incompatible pipeline library");
         std::map<std::string, std::string> translated;
         PipelineLibrary result;
         result.RequestedSamples = reader.Word();
@@ -672,7 +759,16 @@ namespace Kans
         {
             const auto     key = reader.Text();
             PipelineRecipe recipe;
+            if (version >= 7)
+            {
+                uint32_t staged = 0;
+                input.Field(staged, 1);
+                recipe.StageSurface = staged != 0;
+            }
             Fields(input, recipe, version == 4);
+            Check(!recipe.StageSurface || (recipe.Kind == PipelineKind::Graphics &&
+                                           !recipe.Graphics.ColorFormats.empty() && recipe.Layouts.size() >= 2),
+                  "Invalid staged surface");
             if (version == 4)
             {
                 Output old;
@@ -690,13 +786,13 @@ namespace Kans
             Check(!result.m_Records.count(key) && result.Add(std::move(recipe), shaders) == key,
                   "Invalid pipeline key");
         }
-        if (version == 6)
+        if (version >= 6)
             for (auto count = reader.Count(68); count; --count)
             {
                 const auto key = reader.Text();
                 Check(result.m_Records.count(key) && result.m_Later.insert(key).second, "Invalid later pipeline");
             }
-        if (version == 6)
+        if (version >= 6)
             for (auto count = reader.Count(8); count; --count)
             {
                 const auto path = reader.Text();
@@ -705,7 +801,7 @@ namespace Kans
                 for (auto n = reader.Count(68); n; --n)
                 {
                     auto key = reader.Text();
-                    Check(result.m_Later.count(key) && keys.insert(key).second, "Invalid scene pipeline");
+                    Check(result.m_Records.count(key) && keys.insert(key).second, "Invalid scene pipeline");
                 }
             }
         reader.Finish();

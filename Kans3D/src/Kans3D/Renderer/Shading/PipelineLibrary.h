@@ -29,6 +29,8 @@ namespace Kans
         bool                                             SingleSampleView = false;
         bool                                             Fsr = false, ExtendedStorage = false;
         bool                                             Bindless = false, RayQuery = false, InvocationReorder = false;
+        // Scheduling metadata is separate from the native pipeline key.
+        bool                                             StageSurface = false;
         // Only value fields are encoded. Do not attach live resources.
         RenderHardware::PipelineDesc Graphics;
         struct Hit
@@ -44,6 +46,10 @@ namespace Kans
     {
     public:
         std::map<std::string, std::vector<std::shared_future<void>>> Scenes;
+        std::vector<std::string>                                     Selected;
+        std::vector<std::shared_future<void>>                        All;
+        std::function<void(const std::string&)>                      Prioritize;
+        std::function<void()>                                        Drain;
         bool                                                         Ready(const std::string& path) const;
     };
 
@@ -57,7 +63,9 @@ namespace Kans
         std::vector<std::future<void>> Prepare(RenderHardware::Device&                  device,
                                                std::shared_ptr<const ShaderLibrary>     shaders,
                                                std::shared_ptr<const std::atomic<bool>> cancelled = {},
-                                               std::vector<std::string>*                keys      = nullptr) const;
+                                               std::vector<std::string>*                keys      = nullptr,
+                                               bool                                     stageGraphics = false,
+                                               std::vector<std::function<void()>>*      deferred = nullptr) const;
         void                           Prioritize(const PipelineLibrary& startup);
         void                           RecordScene(const std::string& path, const PipelineLibrary& scene);
         ScenePipelineJobs              PrepareScenes(RenderHardware::Device&                  device,

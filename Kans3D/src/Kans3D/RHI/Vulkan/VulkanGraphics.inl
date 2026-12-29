@@ -128,14 +128,16 @@ struct VKShader final : Shader
                             kinds.insert(module.Stage).second,
                         "Unsupported or duplicate shader stage");
                 const auto*                    digest = module.Words.SourceDigest();
-                std::unique_lock               moduleLock(Memory.Owner->ModuleMutex, std::defer_lock);
+                auto& caches = Memory.Owner->PackagedModules;
+                auto& cache  = caches[digest ? std::hash<std::string> {}(*digest) % caches.size() : 0];
+                std::unique_lock moduleLock(cache.Mutex, std::defer_lock);
                 std::shared_ptr<StageMetadata> info;
                 std::string                    stageKey;
                 if (digest)
                 {
                     moduleLock.lock();
                     stageKey = *digest + "/" + std::to_string(uint32_t(module.Stage)) + "/" + module.EntryPoint;
-                    info     = Memory.Owner->ModuleReflection[stageKey];
+                    info     = cache.Reflection[stageKey];
                 }
                 VkShaderModule native;
                 if (!info)
@@ -321,8 +323,8 @@ struct VKShader final : Shader
                     ++Memory.Owner->ModuleCreations;
                     if (digest)
                     {
-                        Memory.Owner->PackagedModules[stageKey]  = native;
-                        Memory.Owner->ModuleReflection[stageKey] = info;
+                        cache.Modules[stageKey]  = native;
+                        cache.Reflection[stageKey] = info;
                     }
                     else
                         owned.push_back(native);
@@ -332,7 +334,7 @@ struct VKShader final : Shader
                                DebugName + "/" + module.EntryPoint);
                 }
                 else
-                    native = Memory.Owner->PackagedModules.at(stageKey);
+                    native = cache.Modules.at(stageKey);
                 Workgroup = info->Workgroup;
                 if (info->PushBytes)
                 {
@@ -935,7 +937,14 @@ struct VKPipeline final : Pipeline
     VkPipeline       Native = VK_NULL_HANDLE;
     VkPipelineLayout Layout = VK_NULL_HANDLE;
     Handle<VKLayout> EmptyLayout;
-    VKPipeline(std::shared_ptr<State> owner, PipelineDesc desc) : Memory(std::move(owner)), Desc(std::move(desc))
+    bool               DynamicDepth = false;
+    Handle<VKPipeline> Shared;
+    VKPipeline(Handle<VKPipeline> source, const PipelineDesc& desc) :
+        Memory(source->Memory.Owner), Desc(desc), Native(source->Native), Layout(source->Layout),
+        DynamicDepth(true), Shared(std::move(source))
+    {}
+    VKPipeline(std::shared_ptr<State> owner, PipelineDesc desc, bool dynamicDepth = false) :
+        Memory(std::move(owner)), Desc(std::move(desc)), DynamicDepth(dynamicDepth)
     {
         auto                               device = Memory.Owner->Native.Logical;
         auto                               shader = Cast<VKShader>(Desc.Program, Memory.Owner);
@@ -1025,7 +1034,7 @@ struct VKPipeline final : Pipeline
                                                                          VK_CULL_MODE_BACK_BIT;
             raster.frontFace = Desc.Rasterizer.Front == FrontFace::CounterClockwise ? VK_FRONT_FACE_COUNTER_CLOCKWISE :
                                                                                       VK_FRONT_FACE_CLOCKWISE;
-            raster.depthBiasEnable = Desc.Rasterizer.DepthBiasConstant != 0 || Desc.Rasterizer.DepthBiasSlope != 0;
+            raster.depthBiasEnable = DynamicDepth || Desc.Rasterizer.DepthBiasConstant != 0 || Desc.Rasterizer.DepthBiasSlope != 0;
             raster.depthBiasConstantFactor = Desc.Rasterizer.DepthBiasConstant;
             raster.depthBiasSlopeFactor    = Desc.Rasterizer.DepthBiasSlope;
             raster.lineWidth               = 1;
@@ -1065,9 +1074,10 @@ struct VKPipeline final : Pipeline
             VkPipelineColorBlendStateCreateInfo blend {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
             blend.attachmentCount                            = uint32_t(blends.size());
             blend.pAttachments                               = blends.data();
-            VkDynamicState                   dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+            VkDynamicState                   dynamicStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+                                                                  VK_DYNAMIC_STATE_DEPTH_BIAS, VK_DYNAMIC_STATE_STENCIL_REFERENCE};
             VkPipelineDynamicStateCreateInfo dynamic {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-            dynamic.dynamicStateCount = 2;
+            dynamic.dynamicStateCount = DynamicDepth ? 4 : 2;
             dynamic.pDynamicStates    = dynamicStates;
             std::vector<VkFormat> formats;
             for (auto format : Desc.ColorFormats)

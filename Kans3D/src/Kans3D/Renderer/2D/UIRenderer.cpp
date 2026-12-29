@@ -1167,6 +1167,7 @@ void main() {
     void
     UIRenderer::ConfigurePipeline(RH::PipelineDesc& p, bool screen, bool doubleSided, bool alwaysOnTop, bool material)
     {
+        p.DebugName       = screen ? "Screen UI" : "World UI";
         p.VertexBindings  = {{0, sizeof(Vertex), false}};
         p.Attributes      = {{0, 0, offsetof(Vertex, Position), RH::VertexFormat::Float2},
                              {1, 0, offsetof(Vertex, UV), RH::VertexFormat::Float2},

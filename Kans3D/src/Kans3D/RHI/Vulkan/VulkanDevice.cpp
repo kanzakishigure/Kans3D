@@ -105,6 +105,8 @@ namespace Kans::RenderHardware
             std::filesystem::path                                   PipelineCacheFile;
             uint64_t                                                SavedPipelineCreations   = 0;
             size_t                                                  LoadedPipelineCacheBytes = 0;
+            bool                                                    CacheWriteFailed = false;
+            size_t CacheLimit() const { return CacheIdentity.empty() ? PipelineCacheMaximumBytes : 256u << 20; }
             struct Descriptors
             {
                 std::vector<VkDescriptorPool>                         Pools;
@@ -233,7 +235,7 @@ namespace Kans::RenderHardware
                     PipelineCacheFile = directory / "vulkan" /
                                         fmt::format("{:08x}-{:08x}.bin", properties.vendorID, properties.deviceID);
                 VkPipelineCacheCreateInfo cache {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-                const auto                bytes = ReadUserCacheEntry(PipelineCacheFile, PipelineCacheMaximumBytes);
+                const auto                bytes = ReadUserCacheEntry(PipelineCacheFile, CacheLimit());
                 if (bytes && bytes->size() >= prefix + VulkanCacheHeaderBytes &&
                     CacheWord(bytes->data()) == PipelineCacheFormat &&
                     CacheWord(bytes->data() + 4) == properties.driverVersion &&
@@ -255,17 +257,28 @@ namespace Kans::RenderHardware
                 Check(vkCreatePipelineCache(Native.Logical, &cache, nullptr, &PipelineCache));
             }
 
+            void WarnCache(const char* reason)
+            {
+                if (!CacheIdentity.empty() && !std::exchange(CacheWriteFailed, true) && Log::GetCoreLogger())
+                    CORE_WARN("Cannot save pipeline cache {} ({}). Keeping pipelines in memory.",
+                              PipelineCacheFile.u8string(), reason);
+            }
             void SavePipelineCache()
             {
                 CheckThread();
                 const size_t prefix    = PipelineCachePrefixBytes + CacheIdentity.size();
                 const auto creations = PipelineCreations.load();
-                if (PipelineCacheFile.empty() || SavedPipelineCreations == creations)
+                if (PipelineCacheFile.empty() || SavedPipelineCreations == creations || CacheWriteFailed)
                     return;
                 size_t bytes = 0;
                 if (vkGetPipelineCacheData(Native.Logical, PipelineCache, &bytes, nullptr) != VK_SUCCESS ||
-                    bytes < VulkanCacheHeaderBytes || bytes > PipelineCacheMaximumBytes - prefix - 64)
+                    bytes < VulkanCacheHeaderBytes)
                     return;
+                if (bytes > CacheLimit() - prefix - 64)
+                {
+                    WarnCache("size limit exceeded");
+                    return;
+                }
                 std::vector<std::byte> entry(prefix + bytes);
                 if (vkGetPipelineCacheData(Native.Logical, PipelineCache, &bytes, entry.data() + prefix) !=
                         VK_SUCCESS ||
@@ -281,6 +294,8 @@ namespace Kans::RenderHardware
                     std::memcpy(entry.data() + PipelineCachePrefixBytes, CacheIdentity.data(), CacheIdentity.size());
                 if (WriteUserCacheEntry(PipelineCacheFile, entry))
                     SavedPipelineCreations = creations;
+                else
+                    WarnCache("disk full or not writable");
             }
             void CheckThread() const
             {
@@ -405,15 +420,20 @@ namespace Kans::RenderHardware
                     destroy(frame);
                 destroy(Standalone);
             }
-            std::mutex                                            ModuleMutex;
-            std::map<std::string, std::shared_ptr<StageMetadata>> ModuleReflection;
-            std::atomic<uint64_t>                                 ModuleCreations {0}, ModuleValidations {0};
-            std::map<std::string, VkShaderModule>                 PackagedModules;
+            struct ModuleCache
+            {
+                std::mutex                                            Mutex;
+                std::map<std::string, std::shared_ptr<StageMetadata>> Reflection;
+                std::map<std::string, VkShaderModule>                 Modules;
+            };
+            std::array<ModuleCache, 64> PackagedModules;
+            std::atomic<uint64_t>       ModuleCreations {0}, ModuleValidations {0};
             ~State()
             {
                 DestroyFrames();
-                for (const auto& item : PackagedModules)
-                    vkDestroyShaderModule(Native.Logical, item.second, nullptr);
+                for (const auto& cache : PackagedModules)
+                    for (const auto& item : cache.Modules)
+                        vkDestroyShaderModule(Native.Logical, item.second, nullptr);
                 if (UploadPool)
                     vkDestroyCommandPool(Native.Logical, UploadPool, nullptr);
                 if (UploadTimeline)
@@ -2419,6 +2439,15 @@ namespace Kans::RenderHardware
                 if (previous != pipeline)
                 {
                     vkCmdBindPipeline(e.Native, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->Native);
+                    if (pipeline->DynamicDepth)
+                    {
+                        vkCmdSetDepthBias(e.Native, desc.Rasterizer.DepthBiasConstant, 0, desc.Rasterizer.DepthBiasSlope);
+                        if (desc.DepthStencil.StencilTest)
+                        {
+                            vkCmdSetStencilReference(e.Native, VK_STENCIL_FACE_FRONT_BIT, desc.DepthStencil.Front.Reference);
+                            vkCmdSetStencilReference(e.Native, VK_STENCIL_FACE_BACK_BIT, desc.DepthStencil.Back.Reference);
+                        }
+                    }
                     KANS_FRAME_STAT(if (e.Owner->Native.ProfileFrames)++ e.Counters.PipelineBinds;)
                     // Conservatively invalidate all sets when the layout changes.
                     if (!pushCompatible || previous->Desc.GroupLayouts != desc.GroupLayouts)
@@ -3017,6 +3046,94 @@ namespace Kans::RenderHardware
                 ResetCommandPool(Standalone);
             }
         }
+        namespace
+        {
+            // Compare the same state the device keys, using shader content instead of process addresses.
+            using PipelineFields = std::map<std::string, std::string>;
+            PipelineFields DescribeGraphics(const PipelineDesc& d)
+            {
+                PipelineFields fields;
+                auto add = [&](const char* field, auto value) {
+                    fields[field] += std::to_string(value) + " ";
+                };
+                if (auto code = d.Program->GetProgramCode())
+                    for (const auto& module : code->Modules)
+                        fields[module.Stage == ShaderProductStage::Vertex ? "vertex" : "fragment"] =
+                            ShaderVariantKey({{module}}, {ShaderOperation::Original});
+                add("pushBytes", d.PushConstantBytes);
+                add("samples", d.Samples);
+                add("alphaToCoverage", d.AlphaToCoverage);
+                add("constant", d.FragmentConstant);
+                add("topology", unsigned(d.Primitive));
+                add("cull", unsigned(d.Rasterizer.Cull));
+                add("front", unsigned(d.Rasterizer.Front));
+                add("polygon", unsigned(d.Rasterizer.Polygon));
+                add("bias", d.Rasterizer.DepthBiasConstant);
+                add("bias", d.Rasterizer.DepthBiasSlope);
+                add("depthTest", d.DepthStencil.DepthTest);
+                add("depthWrite", d.DepthStencil.DepthWrite);
+                add("depthCompare", unsigned(d.DepthStencil.DepthCompare));
+                add("stencil", d.DepthStencil.StencilTest);
+                for (auto face : {d.DepthStencil.Front, d.DepthStencil.Back})
+                    fields["stencil"] += fmt::format("{}/{}/{}/{}/{}/{}/{} ", unsigned(face.Compare), unsigned(face.Fail),
+                                                     unsigned(face.DepthFail), unsigned(face.Pass), face.Reference,
+                                                     face.ReadMask, face.WriteMask);
+                fields["depthFormat"] = d.HasDepthStencil ? std::to_string(unsigned(d.DepthStencilFormat)) : "none";
+                for (const auto& layout : d.GroupLayouts)
+                {
+                    auto& group = fields["group" + std::to_string(layout->GetDesc().Group)];
+                    for (auto e : layout->GetDesc().Entries)
+                        group += fmt::format("{}/{}/{}/{} ", e.Slot, unsigned(e.Type), e.PartiallyBound, e.BindlessCount);
+                }
+                for (auto b : d.VertexBindings)
+                    fields["bindings"] += fmt::format("{}/{}/{} ", b.Slot, b.Stride, b.PerInstance);
+                for (auto a : d.Attributes)
+                    fields["attributes"] += fmt::format("{}/{}/{}/{} ", a.Location, a.BufferSlot, a.Offset, unsigned(a.Type));
+                for (auto f : d.ColorFormats)
+                    add("colors", unsigned(f));
+                for (auto b : d.Blends)
+                    fields["blend"] += fmt::format("{}/{}/{}/{}/{}/{}/{}/{} ", b.Enabled, unsigned(b.SourceColor),
+                                                    unsigned(b.DestinationColor), unsigned(b.ColorOp), unsigned(b.SourceAlpha),
+                                                    unsigned(b.DestinationAlpha), unsigned(b.AlphaOp), unsigned(b.WriteMask));
+                return fields;
+            }
+
+            std::string GraphicsDifference(const PipelineDesc& draw, const std::map<std::string, PipelineDesc>& records)
+            {
+                const auto actual = DescribeGraphics(draw);
+                size_t score = SIZE_MAX;
+                std::string detail;
+                for (const auto& [key, candidate] : records)
+                {
+                    auto expected = DescribeGraphics(candidate);
+                    size_t difference = candidate.Program == draw.Program ? 0 : 2;
+                    std::string changes;
+                    for (const auto& [name, value] : actual)
+                    {
+                        auto it = expected.find(name);
+                        if (it == expected.end() || it->second != value)
+                        {
+                            changes += fmt::format(" {}=[{}] expected=[{}]", name, value,
+                                                   it == expected.end() ? "absent" : it->second);
+                            ++difference;
+                        }
+                        if (it != expected.end())
+                            expected.erase(it);
+                    }
+                    for (const auto& [name, value] : expected)
+                    {
+                        changes += fmt::format(" {}=absent expected=[{}]", name, value);
+                        ++difference;
+                    }
+                    if (difference < score)
+                    {
+                        score = difference;
+                        detail = " closest=" + candidate.DebugName + changes;
+                    }
+                }
+                return (draw.DebugName.empty() ? draw.Program->DebugName : draw.DebugName) + detail;
+            }
+        } // namespace
         class VKDevice final : public Device
         {
             DeviceDesc             Desc;
@@ -3027,8 +3144,34 @@ namespace Kans::RenderHardware
             std::deque<PipelineJob>  PipelineQueue;
             std::vector<std::thread> PipelineWorkers;
             bool                     StopPipelines = false;
-            std::mutex                                      ProgramMutex, RetainMutex, LayoutMutex;
-            std::unordered_map<std::string, Handle<Shader>> Programs;
+            std::mutex                                      RetainMutex, LayoutMutex;
+            using Clock = std::chrono::steady_clock;
+            struct Timing
+            {
+                std::atomic<uint64_t> Count {0}, Micros {0}, Longest {0};
+                void Record(Clock::time_point start)
+                {
+                    auto us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count());
+                    ++Count;
+                    Micros += us;
+                    auto value = Longest.load();
+                    while (value < us && !Longest.compare_exchange_weak(value, us))
+                    {}
+                }
+                void Report(const char* name)
+                {
+                    if (Count)
+                        CORE_INFO("{}: {} calls, {} ms summed, {} ms longest", name, Count.load(),
+                                  Micros.load() / 1000., Longest.load() / 1000.);
+                }
+            };
+            Timing GraphicsTime, ComputeTime, RayTime, ProgramWait, Foreground;
+            struct ProgramCache
+            {
+                std::mutex                                      Mutex;
+                std::unordered_map<std::string, Handle<Shader>> Entries;
+            };
+            std::array<ProgramCache, 64> Programs;
             std::vector<std::shared_ptr<Resource>>          Retained;
             void                                            Keep(const std::shared_ptr<Resource>& resource)
             {
@@ -3084,8 +3227,13 @@ namespace Kans::RenderHardware
                 PipelineQueued.notify_all();
                 for (auto& worker : PipelineWorkers)
                     worker.join();
+                if (Player && Log::GetCoreLogger())
+                    CORE_INFO("Final native pipelines {} retained, {} total", Retained.size(), Owner->PipelineCreations.load());
+                Background.clear();
+                PackagedGraphics.clear();
                 Retained.clear();
-                Programs.clear();
+                for (auto& cache : Programs)
+                    cache.Entries.clear();
                 try
                 {
                     Owner->SubmitPending();
@@ -3110,11 +3258,23 @@ namespace Kans::RenderHardware
             {
                 try
                 {
+                    const auto start = Clock::now();
                     Owner->SavePipelineCache();
+                    if (Player && Log::GetCoreLogger())
+                    {
+                        CORE_INFO("Pipeline cache: {} bytes loaded, flush {} ms", Owner->LoadedPipelineCacheBytes,
+                                  std::chrono::duration<double, std::milli>(Clock::now() - start).count());
+                        GraphicsTime.Report("Graphics compilation");
+                        ComputeTime.Report("Compute compilation");
+                        RayTime.Report("Ray compilation");
+                        ProgramWait.Report("Shader lock wait");
+                        Foreground.Report("Foreground graphics miss or wait");
+                        CORE_INFO("Native pipelines {} total", Owner->PipelineCreations.load());
+                    }
                 }
                 catch (...)
                 {
-                    // A disk cache is optional even when the filesystem is unavailable.
+                    Owner->WarnCache("filesystem unavailable");
                 }
             }
             const Context&        GetContext() const { return Owner->Native; }
@@ -3244,8 +3404,11 @@ namespace Kans::RenderHardware
                 auto& shard               = ComputePipelines[std::hash<std::string> {}(key) % ComputePipelines.size()];
                 return shard.Get(key, [&] {
                     if (Player)
-                        ReportPipelineMiss("compute", key);
+                        ReportPipelineMiss("compute", key, desc.DebugName);
+                    const auto start = Clock::now();
                     auto pipeline = std::make_shared<VKComputePipeline>(Owner, desc);
+                    if (Player)
+                        ComputeTime.Record(start);
                     Keep(pipeline);
                     return pipeline;
                 });
@@ -3273,8 +3436,11 @@ namespace Kans::RenderHardware
                     key,
                     [&] {
                         if (Player)
-                            ReportPipelineMiss("ray tracing", key);
+                            ReportPipelineMiss("ray tracing", key, d.DebugName);
+                        const auto start = Clock::now();
                         auto created = std::make_shared<VKRayPipeline>(Owner, d);
+                        if (Player)
+                            RayTime.Record(start);
                         Keep(created);
                         return created;
                     },
@@ -3363,8 +3529,11 @@ namespace Kans::RenderHardware
                 if (!Player)
                     return std::make_shared<VKShader>(Owner, data);
                 const auto      key = ShaderVariantKey(data.Code, {ShaderOperation::Original});
-                std::lock_guard lock(ProgramMutex);
-                auto&           shader = Programs[key];
+                auto&           cache = Programs[std::hash<std::string> {}(key) % Programs.size()];
+                const auto      start = Clock::now();
+                std::lock_guard lock(cache.Mutex);
+                ProgramWait.Record(start);
+                auto& shader = cache.Entries[key];
                 if (!shader)
                     shader = std::make_shared<VKShader>(Owner, data);
                 return shader;
@@ -3436,26 +3605,147 @@ namespace Kans::RenderHardware
             std::unordered_map<std::string, std::weak_ptr<VKLayout>> LayoutCache;
             std::array<PipelineShard<VKPipeline>, 64>                GraphicsPipelines;
             std::mutex                    PipelineMisses;
+            std::map<std::string, PipelineDesc> PackagedGraphics;
+            std::vector<const PipelineDesc*>    Background;
+
+            // Resolve shader and layout identity during preparation. Only the expensive surface PSOs
+            // wait for the first scene's actual draws. The device shard owns all compilation tickets.
+            // Scripts can animate light bias and custom stencil. Share the native depth pipeline, keeping the
+            // requested values on the draw handle for vkCmdSetDepthBias.
+            std::string GraphicsKey(const PipelineDesc& desc) const
+            {
+                if (Player && desc.ColorFormats.empty() && desc.HasDepthStencil)
+                {
+                    auto depth = desc;
+                    depth.Rasterizer.DepthBiasConstant = depth.Rasterizer.DepthBiasSlope = 0;
+                    depth.DepthStencil.Front.Reference = depth.DepthStencil.Back.Reference = 0;
+                    return Detail::PipelineKey(depth);
+                }
+                return Detail::PipelineKey(desc);
+            }
+
+            void RegisterGraphics(const PipelineDesc& desc, bool stageSurface)
+            {
+                const bool defer = stageSurface || DeferPlayerGraphics(desc, desc.GroupLayouts.size());
+                {
+                    std::lock_guard lock(RetainMutex);
+                    auto [record, added] = PackagedGraphics.emplace(GraphicsKey(desc), desc);
+                    if (defer && added)
+                        Background.push_back(&record->second);
+                }
+                if (!defer)
+                    CreatePipeline(desc);
+            }
+
+            void CompileBackground(const PipelineDesc& desc)
+            {
+                try
+                {
+                    CreatePipeline(desc);
+                }
+                catch (const std::exception& error)
+                {
+                    ReportPipelineFailure(desc.DebugName, error.what());
+                }
+                catch (...)
+                {
+                    ReportPipelineFailure(desc.DebugName, "Unknown compilation error");
+                }
+            }
+
+            void StartBackground(const std::shared_ptr<std::promise<void>>& finished)
+            {
+                // Keep the compiler pool free for foreground requests while playing.
+                const PipelineDesc* desc;
+                {
+                    std::lock_guard lock(RetainMutex);
+                    if (Background.empty())
+                    {
+                        finished->set_value();
+                        return;
+                    }
+                    desc = Background.back();
+                    Background.pop_back();
+                }
+                PipelineJob job([this, finished, desc] {
+                    CompileBackground(*desc);
+                    StartBackground(finished);
+                    return Handle<Pipeline> {};
+                });
+                EnqueuePipeline(std::move(job));
+            }
+
+            void DrainBackground()
+            {
+                // After the final frame the check can compile unclaimed recipes in parallel.
+                std::vector<const PipelineDesc*> pending;
+                {
+                    std::lock_guard lock(RetainMutex);
+                    pending.swap(Background);
+                }
+                std::vector<std::future<Handle<Pipeline>>> jobs;
+                for (const auto* desc : pending)
+                {
+                    PipelineJob job([this, desc] {
+                        CompileBackground(*desc);
+                        return Handle<Pipeline> {};
+                    });
+                    jobs.push_back(job.get_future());
+                    EnqueuePipeline(std::move(job));
+                }
+                for (auto& job : jobs)
+                    job.get();
+            }
             Handle<Pipeline> CreatePipeline(const PipelineDesc& desc) override
             {
                 const auto lane = Player && s_PipelineDevice == Owner.get() ? 0u : Owner->RecordingLane();
                 ValidatePipeline(Owner, desc);
-                auto  key   = Detail::PipelineKey(desc);
+                auto  key   = GraphicsKey(desc);
                 auto& shard = GraphicsPipelines[std::hash<std::string> {}(key) % GraphicsPipelines.size()];
-                return shard.Get(key, [&] {
-                    if (Player)
-                        ReportPipelineMiss("graphics", key);
+                const bool foreground = Player && s_PipelineDevice != Owner.get() && CheckingPackagedPipelines();
+                const auto began = foreground ? Clock::now() : Clock::time_point {};
+                const bool cold = foreground && !shard.Find(key);
+                auto result = shard.Get(key, [&] {
+                    if (Player && CheckingPackagedPipelines() && !PackagedGraphics.count(key))
+                        ReportPipelineMiss("graphics", key, GraphicsDifference(desc, PackagedGraphics));
                     std::unique_lock compileLock(PipelineMisses, std::defer_lock);
                     if (lane && !Player)
                         compileLock.lock();
-                    auto pipeline = std::make_shared<VKPipeline>(Owner, desc);
+                    const auto start = Clock::now();
+                    const bool dynamicDepth = Player && desc.ColorFormats.empty() && desc.HasDepthStencil;
+                    auto pipeline = std::make_shared<VKPipeline>(Owner, desc, dynamicDepth);
+                    if (Player)
+                        GraphicsTime.Record(start);
                     Keep(pipeline);
                     return pipeline;
                 });
+                if (cold)
+                    Foreground.Record(began);
+                if (result->DynamicDepth &&
+                    (result->Desc.Rasterizer.DepthBiasConstant != desc.Rasterizer.DepthBiasConstant ||
+                     result->Desc.Rasterizer.DepthBiasSlope != desc.Rasterizer.DepthBiasSlope ||
+                     result->Desc.DepthStencil.Front.Reference != desc.DepthStencil.Front.Reference ||
+                     result->Desc.DepthStencil.Back.Reference != desc.DepthStencil.Back.Reference))
+                    return std::make_shared<VKPipeline>(std::move(result), desc);
+                return result;
             }
             std::shared_future<Handle<Pipeline>> CompilePipeline(const PipelineDesc& desc) override
             {
                 Owner->RecordingLane();
+                // A prepared player pipeline is immediately usable even while other keys compile.
+                // Do not enter PipelineShard::Get on the render thread for an unfinished key.
+                if (Player && desc.FragmentConstant == UINT32_MAX && CheckingPackagedPipelines() &&
+                    !desc.ColorFormats.empty())
+                {
+                    const auto key = GraphicsKey(desc);
+                    auto& shard = GraphicsPipelines[std::hash<std::string> {}(key) % GraphicsPipelines.size()];
+                    if (auto pipeline = shard.Find(key))
+                    {
+                        std::promise<Handle<Pipeline>> ready;
+                        ready.set_value(std::move(pipeline));
+                        return ready.get_future().share();
+                    }
+                }
                 PipelineJob job([this, owner = Owner, desc]() -> Handle<Pipeline> {
                     // Optional Standard specializations have a complete prepared fallback.
                     // The material owns them just as in editor Play.
@@ -3465,17 +3755,22 @@ namespace Kans::RenderHardware
                     return std::make_shared<VKPipeline>(owner, desc);
                 });
                 auto result = job.get_future().share();
-                EnqueuePipeline(std::move(job));
+                EnqueuePipeline(std::move(job), Player && desc.FragmentConstant == UINT32_MAX);
                 return result;
             }
-            void EnqueuePipeline(PipelineJob job)
+            void EnqueuePipeline(PipelineJob job, bool urgent = false)
             {
                 {
                     std::lock_guard lock(PipelineQueueMutex);
+                    if (StopPipelines)
+                        return;
                     const auto      workers = Player ? (std::max)(2u, std::thread::hardware_concurrency()) : 2u;
                     while (PipelineWorkers.size() < workers)
                         PipelineWorkers.emplace_back([this] { CompilePipelines(); });
-                    PipelineQueue.push_back(std::move(job));
+                    if (urgent)
+                        PipelineQueue.push_front(std::move(job));
+                    else
+                        PipelineQueue.push_back(std::move(job));
                     ++LoadCounters::Queued;
                     if (OffscreenSession::Current) ++OffscreenSession::Current->Compiling;
                 }
@@ -4278,6 +4573,20 @@ namespace Kans::RenderHardware
         PlayerIdentity  = directory.empty() ? std::string {} : ComputeContentDigest(identity.data(), identity.size());
     }
 
+    void RegisterPlayerGraphics(Device& device, const PipelineDesc& desc, bool stageSurface)
+    {
+        dynamic_cast<VKDevice&>(device).RegisterGraphics(desc, stageSurface);
+    }
+    std::function<void()> StartBackgroundGraphics(Device& device)
+    {
+        auto& native   = dynamic_cast<VKDevice&>(device);
+        auto  finished = std::make_shared<std::promise<void>>();
+        native.StartBackground(finished);
+        return [&native, running = finished->get_future().share()] {
+            native.DrainBackground();
+            running.get();
+        };
+    }
     void RetainPlayerPipelines(Device& device) { dynamic_cast<VKDevice&>(device).Player = true; }
 
     uint64_t VulkanPipelineCount(const Device& device)

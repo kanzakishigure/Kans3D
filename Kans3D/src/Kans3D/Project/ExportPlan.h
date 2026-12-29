@@ -3,6 +3,11 @@
 #include "ProjectFile.h"
 #include "Kans3D/Renderer/Passes/AntiAliasing.h"
 
+namespace YAML
+{
+    class Node;
+}
+
 namespace Kans
 {
     struct PublishedScripts;
@@ -26,6 +31,7 @@ namespace Kans
     class Entity;
     struct SceneRequirements
     {
+        std::shared_ptr<YAML::Node>       Expanded;
         std::set<AntiAliasing>            Cameras;
         std::set<std::pair<float, float>> Biases;
         bool                              CameraCoverage = false;
@@ -40,9 +46,12 @@ namespace Kans
         std::vector<std::string>            Errors, Warnings;
         Ref<const AssetRegistry>            Registry;
         PictureSettings                     Picture;
+        SortingMode                         Sorting = SortingMode::Distance;
+        bool                                ScannedScripts = false;
         std::set<AntiAliasing>              InstanceCameraModes;
         std::map<std::filesystem::path, SceneRequirements> Instances;
         std::map<std::string, std::string>  ScriptDigests;
+        std::set<std::string>               ScriptReferences;
         int                                 ValidatedBackend = -1;
         bool                                UsesHrtf         = false;
         uint64_t                            DigestBytesRead = 0; // Content read for input and product integrity checks.

@@ -1,6 +1,9 @@
 #include "kspch.h"
 #include "ExportService.h"
+#include <chrono>
+#include <deque>
 #include <fstream>
+#include <iostream>
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/WorkCancellation.h"
@@ -163,6 +166,53 @@ namespace Kans
             end = line.find("] [", end + 3);
             return end == std::string::npos ? std::string_view {} : std::string_view(line).substr(end + 1);
         }
+        struct CheckProgress
+        {
+            using Clock = std::chrono::steady_clock;
+            std::string       Phase = "Opening game";
+            Clock::time_point First {};
+            std::streamoff    Offset = 0;
+
+            void Observe(std::string_view record, bool print)
+            {
+                constexpr std::string_view phase    = " [info] Export phase ";
+                constexpr std::string_view progress = " [info] Export progress ";
+                if (record == R"( [info] Export ready {"firstFrame":true})")
+                {
+                    Phase = "Play";
+                    if (First == Clock::time_point {})
+                        First = Clock::now();
+                }
+                else if (record.find(phase) == 0)
+                    Phase = record.substr(phase.size());
+                else if (record.find(progress) == 0)
+                {
+                    const auto detail = record.substr(progress.size());
+                    if (print)
+                        std::cerr << detail << std::endl;
+                    return;
+                }
+                else if (record == " [info] Preparing graphics" || record == " [info] Loading scene")
+                    Phase = record.substr(8);
+                else
+                    return;
+                if (print)
+                    std::cerr << Phase << std::endl;
+            }
+
+            void Poll(const fs::path& path)
+            {
+                std::ifstream input(path, std::ios::binary);
+                input.seekg(Offset);
+                for (std::string line; std::getline(input, line) && !input.eof();)
+                {
+                    Offset = input.tellg();
+                    if (!line.empty() && line.back() == '\r')
+                        line.pop_back();
+                    Observe(LogRecord(line), true);
+                }
+            }
+        };
         fs::path LaunchLog(const std::string& id)
         {
             if (id.empty() || id.find_first_not_of("abcdefABCDEF0123456789-") != std::string::npos)
@@ -172,7 +222,6 @@ namespace Kans
     } // namespace
     nlohmann::json ExportService::CheckGame(const fs::path& folder, unsigned frames, const fs::path& input, bool trace)
     {
-        using Json   = nlohmann::json;
         auto program = ExportDestination::VerifyGame(fs::canonical(folder));
         auto data    = Player::UserDirectory(program.stem().u8string());
         auto id      = SourceAssetID::Generate().ToString();
@@ -180,11 +229,42 @@ namespace Kans
         fs::create_directories(log.parent_path());
         auto                                          process = LaunchPlayer(program, log, frames, input, trace);
         std::unique_ptr<void, decltype(&CloseHandle)> handle(process.hProcess, CloseHandle);
-        DWORD                                         code = 0;
-        if (WaitForSingleObject(handle.get(), INFINITE) != WAIT_OBJECT_0 || !GetExitCodeProcess(handle.get(), &code))
+        CheckProgress progress;
+        DWORD         code = 0;
+        bool          timeout = false;
+        // Preparation depends on the player's driver. Only start the playback deadline at presentation.
+        const auto budget = std::chrono::seconds((std::max)(120u, frames));
+        for (;;)
+        {
+            const auto state = WaitForSingleObject(handle.get(), 250);
+            if (state == WAIT_OBJECT_0)
+                break;
+            if (state != WAIT_TIMEOUT)
+                throw std::system_error(GetLastError(), std::system_category(), "Cannot wait for the game");
+            progress.Poll(log);
+            if (progress.First != CheckProgress::Clock::time_point {} &&
+                CheckProgress::Clock::now() - progress.First >= budget)
+            {
+                timeout = true;
+                if (!TerminateProcess(handle.get(), ERROR_TIMEOUT) ||
+                    WaitForSingleObject(handle.get(), 10000) != WAIT_OBJECT_0)
+                    throw std::runtime_error("Cannot stop timed out game during " + progress.Phase + " " + log.u8string());
+                break;
+            }
+        }
+        if (!GetExitCodeProcess(handle.get(), &code))
             throw std::system_error(GetLastError(), std::system_category(), "Cannot wait for the game");
+        return ReadCheckLog(program, log, frames, code, trace, timeout);
+    }
+
+    nlohmann::json ExportService::ReadCheckLog(const fs::path& program, const fs::path& log,
+                                               unsigned frames, unsigned code, bool trace, bool timeout)
+    {
+        using Json = nlohmann::json;
+        CheckProgress progress;
+        const auto data = log.parent_path().parent_path();
         Json result = {
-            {"log", log.u8string()}, {"exitCode", code}, {"missingShaderVariants", 0}, {"errors", Json::array()}};
+            {"log", log.u8string()}, {"playerExitCode", code}, {"missingShaderVariants", 0}, {"errors", Json::array()}};
         std::string        prefix   = " [info] Player file ";
         const std::string  libraryPrefix  = " [info] Player library ";
         const std::string  assemblyPrefix = " [info] Player assembly ";
@@ -210,11 +290,16 @@ namespace Kans
             result["coverage"]   = "Engine file opens, loaded libraries and .NET assemblies. Files opened directly by "
                                    "scripts through .NET are not covered.";
         }
+        std::deque<std::string> tail;
         std::ifstream stream(log);
         std::string   marker = " [info] Export check ";
         for (std::string line; std::getline(stream, line);)
         {
             auto record = LogRecord(line);
+            progress.Observe(record, false);
+            tail.push_back(line.substr(0, 1024));
+            if (tail.size() > 10)
+                tail.pop_front();
             if (trace)
             {
                 if (record == " [info] Managed file trace required")
@@ -263,6 +348,9 @@ namespace Kans
             if (record.find(marker) == 0)
             {
                 auto stats = Json::parse(std::string(record.substr(marker.size())));
+                result["failedPipelines"] = stats.value("failedPipelines", 0u);
+                if (stats.contains("missingPipelines"))
+                    result["missingPipelines"] = stats.at("missingPipelines");
                 for (auto key : {"frames",
                                  "firstFrameMs",
                                  "frameTimesMs",
@@ -276,13 +364,16 @@ namespace Kans
             if (record.find(" [error] ") == 0 || record.find(" [critical] ") == 0)
                 result["errors"].push_back(line);
         }
-        if (stream.bad() || !stream.eof())
-            throw std::runtime_error("Cannot read " + log.u8string());
+        const bool unreadable = stream.bad() || !stream.eof();
         complete &= !managedRequired || managedComplete;
         std::string failure;
         if (trace)
             result["traceComplete"] = complete;
-        if (trace && !result["foreignFiles"].empty())
+        if (timeout)
+            failure = "Timed out after " + std::to_string((std::max)(120u, frames)) + " seconds of play";
+        else if (unreadable)
+            failure = "Cannot read " + log.u8string();
+        else if (trace && !result["foreignFiles"].empty())
             failure = "Opened a file outside the game: " + result["foreignFiles"].front().get<std::string>();
         else if (trace && !complete)
             failure = result["errors"].empty() ? "Incomplete file trace. Check the player log." :
@@ -290,15 +381,24 @@ namespace Kans
         else if (code)
             failure = "Player exited with code " + std::to_string(code);
         else if (result.value("frames", 0u) != frames)
-            failure = "Game did not finish the requested frames";
+            failure = "Game finished " + std::to_string(result.value("frames", 0u)) + " of " +
+                      std::to_string(frames) + " requested frames";
         else if (result.at("queuedInputEvents") != result.at("inputEvents"))
             failure = "Game ended before all scripted input was delivered";
         else if (!result["errors"].empty())
             failure = result["errors"].front().get<std::string>();
         else if (result["missingShaderVariants"] != 0 || result["shaderCompilerCalls"] != 0)
             failure = "Shader library is incomplete";
+        else if (result.value("failedPipelines", 0u))
+            failure = "Background pipeline compilation failed";
+        else if (result.value("missingPipelines", 0u) || result.value("pipelinesDuringPlay", 0u))
+            failure = "Pipeline library is incomplete";
         if (!failure.empty())
-            result["error"] = {{"code", "check_failed"}, {"stage", "Play"}, {"message", failure}};
+        {
+            result["error"] = {{"code", "check_failed"}, {"stage", progress.Phase},
+                               {"message", failure + " during " + progress.Phase}, {"logTail", tail}};
+        }
+        result["checkExitCode"] = failure.empty() ? 0 : 1;
         result["status"] = failure.empty() ? "succeeded" : "failed";
         return result;
     }

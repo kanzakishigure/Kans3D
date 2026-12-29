@@ -13,8 +13,11 @@ namespace Kans
     std::string ShaderFaultMessage();
     unsigned    MissingShaderCount();
     unsigned    MissingPipelineCount();
+    unsigned    FailedPipelineCount();
+    void        ReportPipelineFailure(const std::string& name, const std::string& reason);
     void        CheckPackagedPipelines();
-    void        ReportPipelineMiss(const char* kind, const std::string& key);
+    bool        CheckingPackagedPipelines();
+    void        ReportPipelineMiss(const char* kind, const std::string& key, const std::string& detail = {});
     class ShaderDrawScope
     {
     public:
