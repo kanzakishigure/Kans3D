@@ -28,7 +28,7 @@ namespace Kans
         // Non-owning; the editor disconnects before destroying them.
         void Bind(EditorAssetImportService* service) { m_Service = service; }
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
-        void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_Choices = std::move(choices); }
+        void SetAssetChoices(AssetChoiceList choices) { m_Choices = std::move(choices); }
         // Renders the live preview; owned by the editor, may be null.
         void SetPreviewRenderer(MaterialPreviewRenderer* preview)
         {
@@ -123,7 +123,7 @@ namespace Kans
         UsageQuery                     m_Usage;
         std::function<void(UUID)>      m_Select;
         AssetManager*                  m_Assets = nullptr;
-        std::vector<EditorAssetChoice> m_Choices;
+        AssetChoiceList                m_Choices;
 
         bool                     m_ParseFailed = false;
         bool                     m_Dirty   = false;

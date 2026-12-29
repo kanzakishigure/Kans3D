@@ -48,7 +48,7 @@ namespace Kans
         void ClearPendingPicks();
         void SetPlaying(bool playing);
         std::map<AssetID, std::string> MissingSprites;
-        void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_AssetChoices = std::move(choices); }
+        void SetAssetChoices(AssetChoiceList choices) { m_AssetChoices = std::move(choices); }
         const std::vector<EditorAssetChoice>& AssetChoices() const { return m_AssetChoices; }
         // Used to show model parts and material names; may be null.
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
@@ -212,7 +212,7 @@ namespace Kans
         std::filesystem::path SourceOf(AssetID asset) const;
 
         HierarchyPanel&                m_Hierarchy;
-        std::vector<EditorAssetChoice> m_AssetChoices;
+        AssetChoiceList                m_AssetChoices;
         AssetManager*                  m_Assets = nullptr;
         EditorAssetImportService*      m_Imports = nullptr;
         std::string                    m_Search;

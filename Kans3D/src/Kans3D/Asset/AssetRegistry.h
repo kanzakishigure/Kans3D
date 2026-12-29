@@ -15,6 +15,14 @@ namespace Kans
         std::optional<ProductRecord> Find(AssetID id, const std::string& target = "default") const;
         Ref<AssetMetadata>           GetAssetMetadata(AssetID id) const;
         std::vector<ProductRecord>   GetAllProducts() const;
+        // Index builders need only one target and do not depend on presentation order.
+        template<class Visit>
+        void ForEachProduct(const std::string& target, Visit visit) const
+        {
+            for (const auto& [id, variants] : m_Products)
+                if (auto found = variants.find(target); found != variants.end())
+                    visit(found->second);
+        }
         [[nodiscard]] std::variant<std::monostate, AssetError>
         ReplaceSourceProducts(SourceAssetID                     source,
                               const std::string&                target,

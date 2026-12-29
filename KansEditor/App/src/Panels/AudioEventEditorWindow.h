@@ -99,7 +99,7 @@ namespace Kans
 
         // The project's import service, the editor's engine and asset manager (any may be null).
         void Bind(EditorAssetImportService* service, AudioEngine* engine, AssetManager* assets);
-        void SetAssetChoices(std::vector<EditorAssetChoice> choices);
+        void SetAssetChoices(AssetChoiceList choices);
         void SetWaveformSource(std::function<const std::vector<uint8_t>*(AssetID)> source);
         // True while the scene plays: no audition.
         void SetPlayModeQuery(std::function<bool()> query);
@@ -143,7 +143,7 @@ namespace Kans
         EditorAssetImportService*                           m_Service = nullptr;
         AudioEngine*                                        m_Engine  = nullptr;
         AssetManager*                                       m_Assets  = nullptr;
-        std::vector<EditorAssetChoice>                      m_Choices;
+        AssetChoiceList                                     m_Choices;
         std::function<const std::vector<uint8_t>*(AssetID)> m_Waveforms;
         std::function<bool()>                               m_PlayMode;
         std::string                                         m_LastError;

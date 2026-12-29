@@ -134,6 +134,7 @@ namespace Kans
         }
         constexpr uint64_t SceneBytes    = 64ull * 1024 * 1024;
         constexpr uint64_t EditableBytes = 32ull * 1024 * 1024;
+        constexpr size_t   EntityLimit   = 262144;
         void               Require(bool valid, const char* message)
         {
             if (!valid)
@@ -147,13 +148,19 @@ namespace Kans
         }
         struct SceneAllocationBudget
         {
-            uint64_t Nodes = 0, TextBytes = 0, MeshBytes = 0;
+            // Ordinary entities have their own count bound. Keep a separate allowance for
+            // allocations driven by mesh attributes, material slots and model overrides.
+            uint64_t ExtraUnits = 0, TextBytes = 0, MeshBytes = 0;
+            void     AddExtra(uint64_t units)
+            {
+                ExtraUnits += units;
+                Require(ExtraUnits <= 1024 * 1024, "Scene mesh and override allocation limit (1048576 units)");
+            }
             void     AddEditable(uint64_t bytes, uint64_t attributes, uint64_t materials)
             {
-                Require(bytes <= EditableBytes - MeshBytes, "Scene editable payload byte limit");
+                Require(bytes <= EditableBytes - MeshBytes, "Scene editable payload limit (32 MiB)");
                 MeshBytes += bytes;
-                Nodes += 16 + attributes * 16 + materials;
-                Require(Nodes <= 1024 * 1024, "Scene exceeds 1048576 allocation units or the scene text limit. Split the scene or simplify edited meshes.");
+                AddExtra(16 + attributes * 16 + materials);
             }
             void AddEditable(const EditableMeshComponent& component, bool generated, size_t materials)
             {
@@ -169,16 +176,15 @@ namespace Kans
             }
             void Add(size_t textBytes, const ProductModelComponent* model)
             {
-                Nodes += 64;
                 TextBytes += textBytes;
+                Require(TextBytes <= SceneBytes, "Scene text limit (64 MiB)");
                 if (model)
                 {
                     auto valid = ValidateProductModelComponent(*model);
                     if (auto error = std::get_if<AssetError>(&valid))
                         throw std::runtime_error(error->Message);
-                    Nodes += model->Overrides.size() * 8;
+                    AddExtra(model->Overrides.size() * 8);
                 }
-                Require(Nodes <= 1024 * 1024 && TextBytes <= SceneBytes, "Scene exceeds 1048576 allocation units or the scene text limit. Split the scene or simplify edited meshes.");
             }
         };
         void Keys(const YAML::Node& node, std::initializer_list<const char*> allowed)
@@ -2660,11 +2666,8 @@ namespace Kans
             Require(name.size() <= 4096 && name.find('\0') == std::string::npos, "Invalid Scene tag");
             node["TagComponent"]["Tag"] = name;
             const auto& transform       = entity.GetComponent<TransformComponent>();
-            auto        value           = node["TransformComponent"];
-            value["Position"]           = Vector(transform.Position, 3);
-            value["Rotation"]           = Vector(transform.Rotation, 3);
-            value["Scale"]              = Vector(transform.Scale, 3);
-            node["TransformComponent"]  = EncodeTransform(transform);
+            YAML::Node  value;
+            node["TransformComponent"] = EncodeTransform(transform);
             if (clipboard && entity.HasComponent<PrefabOwnedComponent>())
             {
                 const auto& owned                        = entity.GetComponent<PrefabOwnedComponent>();
@@ -3238,10 +3241,10 @@ namespace Kans
             if (!includeGenerated && entity.HasComponent<PrefabOwnedComponent>())
                 return;
             auto id = uint64_t(entity.GetComponent<IDComponent>().ID);
-            Require(id && entities.emplace(id, entity).second && (referencesOnly || entities.size() <= 65536),
-                    "Invalid/duplicate Scene identity");
+            Require(id && entities.emplace(id, entity).second, "Invalid/duplicate Scene identity");
             if (referencesOnly)
                 return;
+            Require(entities.size() <= EntityLimit, "Scene entity limit (262144)");
             auto textBytes = entity.GetComponent<TagComponent>().Tag.size();
             if (entity.HasComponent<TextComponent>())
                 textBytes += entity.GetComponent<TextComponent>().Text.size() +
@@ -3296,17 +3299,19 @@ namespace Kans
             if (!m_Scene->m_Registry.view<NativeScriptComponent>().empty())
                 return AssetError {AssetErrorCode::NotImplemented,
                                    "Scenes with native script components cannot be saved"};
-            auto          root = SerializeNode(*m_Scene);
             YAML::Emitter output;
             output.SetFloatPrecision(std::numeric_limits<float>::max_digits10);
             output.SetDoublePrecision(std::numeric_limits<double>::max_digits10);
-            output << root;
-            Require(output.good() && output.size() <= SceneBytes, "Scene serialization exceeds byte limit");
+            // Release the encoding graph before parsing the emitted bytes for validation.
+            output << SerializeNode(*m_Scene);
+            Require(output.good(), "Scene YAML emission failed");
+            Require(output.size() <= SceneBytes, "Scene file size limit (64 MiB)");
             // Check the exact bytes, including scalar quoting, before touching the destination.
-            auto checked = DeserializeNodeChecked(YAML::Load(std::string(output.c_str(), output.size())));
+            std::string text(output.c_str(), output.size());
+            auto        checked = DeserializeNodeChecked(YAML::Load(text));
             if (auto failure = std::get_if<AssetError>(&checked))
                 return *failure;
-            return std::string(output.c_str(), output.size());
+            return text;
         }
         catch (const std::exception& error)
         {
@@ -3376,7 +3381,11 @@ namespace Kans
         KANS_PROFILE_SCOPE("Deserialize scene file");
         auto input = ReadProductFile(path, SceneBytes);
         if (auto error = std::get_if<AssetError>(&input))
+        {
+            if (error->Code == AssetErrorCode::InvalidData)
+                return AssetError {error->Code, path.generic_u8string() + ": Scene file size limit (64 MiB)"};
             return *error;
+        }
         return ReadBytesChecked(path, std::get<std::vector<std::byte>>(input));
     }
     std::variant<std::shared_ptr<const YAML::Node>, AssetError>
@@ -3384,7 +3393,7 @@ namespace Kans
     {
         try
         {
-            Require(bytes.size() <= SceneBytes, "Scene file is too large");
+            Require(bytes.size() <= SceneBytes, "Scene file size limit (64 MiB)");
             Require(!bytes.empty(), "Empty Scene file");
             const std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
             Require(text.find('\0') == std::string::npos, "NUL in Scene file");
@@ -3422,7 +3431,8 @@ namespace Kans
                   "Picture"});
             Require(UInt(root["Version"]) == 1, "Unsupported Scene version");
             auto entities = root["Entities"];
-            Require(entities.IsSequence() && entities.size() <= 65536, "Invalid Scene entities");
+            Require(entities.IsSequence(), "Invalid Scene entities");
+            Require(entities.size() <= EntityLimit, "Scene entity limit (262144)");
             if (!candidate)
                 candidate = CreateRef<Scene>(Text(root["Scene"]));
             Ref<Scene> scratch;

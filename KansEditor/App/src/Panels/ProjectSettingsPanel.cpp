@@ -79,7 +79,7 @@ namespace Kans
         m_Bound = true;
     }
 
-    void ProjectSettingsPanel::SetAssetChoices(const std::vector<EditorAssetChoice>& choices)
+    void ProjectSettingsPanel::SetAssetChoices(const AssetChoiceList& choices)
     {
         m_ExportAssets = choices;
         m_HRTFs.clear();

@@ -691,7 +691,10 @@ namespace Kans
             ImGui::Dummy({0.0f, Px(EditorTheme::Space1)});
             ImGui::PushStyleColor(ImGuiCol_Text, theme.TextDim);
             const std::string step    = m_Startup.CurrentLabel() + "\xE2\x80\xA6";
-            const std::string percent = std::to_string(int(m_Startup.Progress() * 100.0f + 0.5f)) + "%";
+            const std::string percent = m_OpeningProject.valid() ?
+                                            std::to_string(m_ScanProgress.Completed.load()) + " / " +
+                                                std::to_string(m_ScanProgress.Total.load()) :
+                                            std::to_string(int(m_Startup.Progress() * 100.0f + 0.5f)) + "%";
             const ImVec2      row     = ImGui::GetCursorScreenPos();
             ImGui::TextUnformatted(step.c_str());
             ImGui::SameLine();
@@ -727,6 +730,8 @@ namespace Kans
         ImGui::End();
 
         // The next stage runs after this frame is shown, so the label names the work in progress.
+        if (m_OpeningProject.valid() && m_OpeningProject.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return;
         if (m_Startup.Running() && !m_StartupStepQueued)
         {
             m_StartupStepQueued = true;

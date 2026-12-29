@@ -3,6 +3,7 @@
 #include "AssetError.h"
 #include "SourceAssetDatabase.h"
 
+#include <atomic>
 #include <filesystem>
 #include <variant>
 #include <vector>
@@ -17,6 +18,13 @@ namespace Kans
         std::vector<AssetError> Errors;
         // One path per error, in the same order. These files are absent from Database.
         std::vector<AssetPath> Skipped;
+        // Kept separately so the project can retain each identity and issue one warning.
+        std::vector<std::pair<AssetPath, AssetError>> CreationFailures;
+    };
+
+    struct AssetScanProgress
+    {
+        std::atomic<size_t> Completed {0}, Total {0};
     };
 
     class AssetScanner
@@ -26,7 +34,7 @@ namespace Kans
         static std::variant<std::monostate, AssetError>
         SavePictureDefaults(const std::filesystem::path& folder, const SourceImportConfiguration& configuration);
         static bool IsDiscoverablePath(const AssetPath& path);
-        // Synchronous full scan; calls affecting the same root must be serialized.
+        // Synchronous full scan. Concurrent creators load the winning sidecar.
         // Each result owns a fresh database. Errors contains per-file failures;
         // an outer AssetError means directory traversal could not finish.
         // Skips dotfiles, symlinks, .kmeta sidecars and .kmeta.tmp-* files, and
@@ -35,12 +43,14 @@ namespace Kans
         [[nodiscard]] static std::variant<AssetScanResult, AssetError>
         Scan(const std::filesystem::path&              assetRoot,
              bool                                      readOnly = false,
-             const std::vector<std::filesystem::path>& excluded = {});
+             const std::vector<std::filesystem::path>& excluded = {},
+             AssetScanProgress*                        progress = nullptr);
 
     private:
         static std::variant<AssetScanResult, AssetError> ScanNode(const std::filesystem::path&              assetRoot,
                                                                   bool                                      readOnly,
-                                                                  const std::vector<std::filesystem::path>& excluded);
+                                                                  const std::vector<std::filesystem::path>& excluded,
+                                                                  AssetScanProgress*                        progress);
     };
 
 } // namespace Kans

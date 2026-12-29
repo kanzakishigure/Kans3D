@@ -99,14 +99,14 @@ namespace Kans
 #endif
     }
 
-    std::variant<std::monostate, AssetError> WriteProductFile(const std::filesystem::path&  path,
-                                                              const std::vector<std::byte>& bytes)
+    static std::variant<std::monostate, AssetError>
+    WriteExclusive(const std::filesystem::path& path, const std::vector<std::byte>& bytes, bool durable)
     {
 #ifdef _WIN32
         const HANDLE file =
             CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE)
-            return FileError(path, "create Product file", GetLastError());
+            return FileError(path, durable ? "create Product file" : "create temporary sidecar", GetLastError());
         FileTrace::Opened(path);
         IncompleteWrite cleanup {path};
         size_t offset = 0;
@@ -124,16 +124,16 @@ namespace Kans
             }
             offset += written;
         }
-        if (!error && !FlushFileBuffers(file))
+        if (!error && durable && !FlushFileBuffers(file))
             error = GetLastError();
         if (!CloseHandle(file) && !error)
             error = GetLastError();
         if (error)
-            return FileError(path, "write/flush Product file", error);
+            return FileError(path, durable ? "write/flush Product file" : "write temporary sidecar", error);
 #else
         const int file = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0644);
         if (file < 0)
-            return FileError(path, "create Product file", errno);
+            return FileError(path, durable ? "create Product file" : "create temporary sidecar", errno);
         FileTrace::Opened(path);
         IncompleteWrite cleanup {path};
         size_t offset = 0;
@@ -151,15 +151,50 @@ namespace Kans
             }
             offset += static_cast<size_t>(written);
         }
-        if (!error && fsync(file) != 0)
+        if (!error && durable && fsync(file) != 0)
             error = errno;
         if (close(file) != 0 && !error)
             error = errno;
         if (error)
-            return FileError(path, "write/flush Product file", error);
+            return FileError(path, durable ? "write/flush Product file" : "write temporary sidecar", error);
 #endif
         cleanup.Complete = true;
         return std::monostate {};
+    }
+
+    std::variant<std::monostate, AssetError> WriteProductFile(const std::filesystem::path&  path,
+                                                              const std::vector<std::byte>& bytes)
+    {
+        return WriteExclusive(path, bytes, true);
+    }
+
+    std::variant<bool, AssetError> CreateSidecarFile(const std::filesystem::path& path, const std::string& text)
+    {
+        // A short sibling name works even for source names at the component length limit.
+        const auto  temporary = path.parent_path() / (".kmeta.tmp-" + SourceAssetID::Generate().ToString());
+        const auto* data      = reinterpret_cast<const std::byte*>(text.data());
+        auto        written   = WriteExclusive(temporary, {data, data + text.size()}, false);
+        if (auto* error = std::get_if<AssetError>(&written))
+            return AssetError {error->Code, "Cannot create " + path.u8string() + ": " + error->Message};
+        IncompleteWrite cleanup {temporary};
+#ifdef _WIN32
+        if (MoveFileExW(temporary.c_str(), path.c_str(), 0))
+        {
+            cleanup.Complete = true;
+            return true;
+        }
+        const auto code = GetLastError();
+        if (code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS)
+            return false;
+#else
+        // rename(2) would overwrite the winner. link(2) publishes the closed inode atomically.
+        if (link(temporary.c_str(), path.c_str()) == 0)
+            return true;
+        const auto code = errno;
+        if (code == EEXIST)
+            return false;
+#endif
+        return FileError(path, "publish new .kmeta", code);
     }
 
     void RenameWithRetry(const std::filesystem::path& from,

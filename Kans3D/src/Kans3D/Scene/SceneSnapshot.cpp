@@ -389,16 +389,21 @@ namespace Kans
         if (m_HasEnvironmentSettings)
             snapshot.Environment = m_EnvironmentSettings;
         snapshot.RootOrder = m_RootOrder;
+        // Sort lightweight IDs before capturing. Reallocating and sorting full component
+        // snapshots costs several copies of the scene even when most components are absent.
+        std::vector<UUID> ids;
+        ids.reserve(m_EntityMap.size());
         for (const auto& [id, value] : m_EntityMap)
         {
             Entity entity = value;
             if (entity.HasComponent<PrefabOwnedComponent>())
                 continue;
-            snapshot.Entities.push_back(CaptureEntity(*this, id));
+            ids.push_back(id);
         }
-        std::sort(snapshot.Entities.begin(), snapshot.Entities.end(), [](const auto& a, const auto& b) {
-            return a.ID < b.ID;
-        });
+        std::sort(ids.begin(), ids.end());
+        snapshot.Entities.reserve(ids.size());
+        for (UUID id : ids)
+            snapshot.Entities.push_back(CaptureEntity(*this, id));
         return snapshot;
     }
 

@@ -91,7 +91,7 @@ namespace Kans
         bool IsLoaded() const { return m_Loaded; }
         // Why Open failed.
         const std::string& Status() const { return m_Status; }
-        void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_Choices = std::move(choices); }
+        void SetAssetChoices(AssetChoiceList choices) { m_Choices = std::move(choices); }
         void Bind(EditorAssetImportService* service) { m_Service = service; }
 
         // AssetEditorDocument: the file; Save writes it and rebuilds it (false when it could not); Revert reads the
@@ -289,7 +289,7 @@ namespace Kans
         void                   DrawProperties(UIWidget& w);
         bool                   AssetCombo(const char* label, AssetType type, std::string& value, bool reset = false);
 
-        std::vector<EditorAssetChoice> m_Choices;
+        AssetChoiceList                m_Choices;
         EditorAssetImportService*      m_Service = nullptr;
         std::filesystem::path          m_File;
         UIData                         m_Data;

@@ -4,13 +4,14 @@
 #include <future>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/AssetScanner.h"
+#include "Kans3D/Asset/Importer/ImportWorkers.h"
 #include "Kans3D/Asset/Importer/SpriteImport.h"
 #include "Kans3D/Asset/Product/TextureProduct.h"
-#include "Kans3D/Asset/Importer/ImportWorkers.h"
 #include "Kans3D/Asset/SourceAssetDatabaseSerializer.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/PathResolution.h"
+#include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/UI/Import/UIImporter.h"
 #include "ExportCache.h"
 #include "ProjectFile.h"
@@ -339,6 +340,35 @@ namespace Kans
     std::variant<std::unique_ptr<Project>, AssetError> Project::Open(const ProjectConfig&      config,
                                                                      const ProjectOpenOptions& options)
     {
+        auto opened = OpenFiles(config, options);
+        if (auto* project = std::get_if<Scope<Project>>(&opened))
+        {
+            try
+            {
+                (*project)->StartPlugins(options);
+            }
+            catch (const std::exception& error)
+            {
+                return AssetError {AssetErrorCode::IoError, std::string("Cannot open project: ") + error.what()};
+            }
+        }
+        return opened;
+    }
+
+    void Project::StartPlugins(const ProjectOpenOptions& options)
+    {
+        auto modules = CompiledRuntimePluginModules();
+        modules.insert(modules.end(), options.EditorModules.begin(), options.EditorModules.end());
+        if (auto error = m_PluginHost.Start(m_Plugins, modules, options.Editor))
+        {
+            m_PluginStartupError = error->Message;
+            m_AssetWarnings.push_back(*error);
+        }
+    }
+
+    std::variant<std::unique_ptr<Project>, AssetError> Project::OpenFiles(const ProjectConfig&      config,
+                                                                          const ProjectOpenOptions& options)
+    {
         KANS_PROFILE_SCOPE("Open project");
         if (config.Name.empty() || !config.RootDirectory.is_absolute() || config.AssetDirectory.empty() ||
             config.CacheDirectory.empty() ||
@@ -395,9 +425,12 @@ namespace Kans
             for (const auto& warning : project->m_ProductStore->GetWarnings())
                 project->m_AssetWarnings.push_back(warning);
 
-            // Windowed projects keep dispatching input while the scanner creates sidecars.
-            // Plugin startup below must stay on the owner thread.
-            auto scan = [&] { return project->ScanAssets(); };
+            auto scan = [&, cancel = WorkCancellation::Flag()] {
+                std::optional<WorkCancellation> scope;
+                if (cancel)
+                    scope.emplace(*cancel);
+                return project->ScanAssets(options.ScanProgress);
+            };
             auto task = std::async(options.ProcessEvents ? std::launch::async : std::launch::deferred, scan);
             if (options.ProcessEvents)
                 while (task.wait_for(std::chrono::milliseconds(16)) == std::future_status::timeout)
@@ -405,13 +438,6 @@ namespace Kans
             auto scanned = task.get();
             if (auto* error = std::get_if<AssetError>(&scanned))
                 return std::move(*error);
-            auto modules = CompiledRuntimePluginModules();
-            modules.insert(modules.end(), options.EditorModules.begin(), options.EditorModules.end());
-            if (auto error = project->m_PluginHost.Start(project->m_Plugins, modules, options.Editor))
-            {
-                project->m_PluginStartupError = error->Message;
-                project->m_AssetWarnings.push_back(*error);
-            }
             return project;
         }
         catch (const std::exception& error)
@@ -447,20 +473,29 @@ namespace Kans
         }
     }
 
-    std::variant<std::monostate, AssetError> Project::ScanAssets()
+    std::variant<std::monostate, AssetError> Project::ScanAssets(AssetScanProgress* progress)
     {
         KANS_PROFILE_SCOPE("Scan project source assets");
         std::vector<fs::path> excluded;
         auto                  recovered = RecoverInterruptedMove(excluded);
         if (auto* error = std::get_if<AssetError>(&recovered))
             m_AssetWarnings.push_back(*error);
-        auto scanned = AssetScanner::Scan(m_Config.AssetDirectory, false, excluded);
+        auto scanned = AssetScanner::Scan(m_Config.AssetDirectory, false, excluded, progress);
         if (auto* error = std::get_if<AssetError>(&scanned))
             return std::move(*error);
         auto& scan = std::get<AssetScanResult>(scanned);
         // Unreadable or conflicting files are skipped; the rest of the project stays usable.
         m_ScanFailures.clear();
         auto recordFailures = [&](const AssetScanResult& result, const std::string& prefix) {
+            if (!result.CreationFailures.empty())
+            {
+                auto warning = result.CreationFailures.front().second;
+                warning.Message += " (skipped " + std::to_string(result.CreationFailures.size()) +
+                                   " files. Check folder write permissions and free disk space.)";
+                m_AssetWarnings.push_back(std::move(warning));
+                for (const auto& [path, error] : result.CreationFailures)
+                    m_ScanFailures.emplace(prefix + path.ToString(), error);
+            }
             for (size_t i = 0; i < result.Errors.size(); ++i)
             {
                 m_AssetWarnings.push_back(result.Errors[i]);
@@ -485,7 +520,7 @@ namespace Kans
         for (const auto& [prefix, directory] : m_ContentMounts)
         {
             const auto name    = prefix.substr(8);
-            auto       mounted = AssetScanner::Scan(directory, !m_Plugins.Plugins.at(name).ProjectOwned, excluded);
+            auto mounted = AssetScanner::Scan(directory, !m_Plugins.Plugins.at(name).ProjectOwned, excluded, progress);
             if (const auto* error = std::get_if<AssetError>(&mounted))
             {
                 m_AssetWarnings.push_back(*error);
@@ -777,7 +812,8 @@ namespace Kans
                                                             const AssetBuildOptions&          options,
                                                             const ImporterRegistry&           importers,
                                                             BuildReport*                      report,
-                                                            const SourceImportConfiguration*  pictures)
+                                                            const SourceImportConfiguration*  pictures,
+                                                            bool                              batchExistingSettings)
     {
         BuildSession session {importers, options};
         session.Selected.insert(sources.begin(), sources.end());
@@ -806,12 +842,13 @@ namespace Kans
             }
         }
 
-        if (!pictures)
+        const bool pictureBatch = pictures || batchExistingSettings;
+        if (!pictureBatch)
             session.Prepare(*this);
         std::vector<BuildOutcome> results;
         results.reserve(sources.size());
         SourcePublications publications;
-        if (pictures)
+        if (pictureBatch)
             session.Pictures = &publications;
         // Pictures have no product inputs. Build a bounded group against the same snapshot,
         // then commit settings and publish in selection order, including on cancellation.
@@ -836,12 +873,15 @@ namespace Kans
                                                         "Expected an editable picture: " + metadata.Path.ToString()});
                     continue;
                 }
-                auto settings = *pictures;
-                for (const auto& [key, value] : metadata.Import.Settings)
-                    if (key.rfind("sprite_edit.", 0) == 0)
-                        settings.Settings[key] = value;
-                metadata.Import = std::move(settings);
-                edits.emplace(id, metadata);
+                if (pictures)
+                {
+                    auto settings = *pictures;
+                    for (const auto& [key, value] : metadata.Import.Settings)
+                        if (key.rfind("sprite_edit.", 0) == 0)
+                            settings.Settings[key] = value;
+                    metadata.Import = std::move(settings);
+                    edits.emplace(id, metadata);
+                }
                 try
                 {
                     auto [entry, added] = session.Pending.emplace(id, session.Discover(*this, id, &metadata));
@@ -889,7 +929,7 @@ namespace Kans
         {
             const auto source = sources[index];
             session.Order.clear();
-            if (pictures && !(options.CancelRequested && options.CancelRequested()))
+            if (pictureBatch && !(options.CancelRequested && options.CancelRequested()))
             {
                 if (index % ImportWorkerCount == 0)
                     preparePictures(index);
@@ -1009,7 +1049,8 @@ namespace Kans
         return results;
     }
 
-    std::variant<AssetBuildGraphResult, AssetError> Project::BuildPublishedAssets(const AssetBuildOptions& options)
+    std::variant<AssetBuildGraphResult, AssetError> Project::BuildPublishedAssets(const AssetBuildOptions& options,
+                                                                                  bool importNewPictures)
     {
         if (!IsProductTarget(options.Target))
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid build target"};
@@ -1049,8 +1090,14 @@ namespace Kans
         session.Tracked = sources;
         // Preserve last-good dependent publications when a published dependency
         // fails, just as RebuildDependents does for a single-root session.
-        for (auto source : sources)
-            session.Dependents[source] = m_ProductStore->FindDependents(source, options.Target);
+        session.Dependents = m_ProductStore->DependentsBySource(options.Target);
+        // Only a published root can block its consumers. An old edge to a missing optional
+        // input must still allow rediscovery (e.g. falling back to an embedded material).
+        for (auto it = session.Dependents.begin(); it != session.Dependents.end();)
+            if (!sources.count(it->first))
+                it = session.Dependents.erase(it);
+            else
+                ++it;
         session.Prepare(*this);
         result.Root.Disposition = AssetBuildDisposition::UpToDate;
         for (auto source : sources)
@@ -1075,6 +1122,45 @@ namespace Kans
                     "Skipped dependent " + m_SourceAssetDatabase.FindByID(source).Path.ToString() + ": dependency " +
                     m_SourceAssetDatabase.FindByID(ancestor).Path.ToString() +
                     " failed: " + session.Failed.at(ancestor).Message);
+        // A first checkout has no published roots. Batch independent pictures using their own
+        // settings, so each new picture doesn't cause a full catalog rewrite and registry rebuild.
+        if (importNewPictures)
+        {
+            std::vector<SourceAssetID> pictures;
+            const auto&                registry = std::get<ImporterRegistry>(importers);
+            for (const auto& source : m_SourceAssetDatabase.GetAllSources())
+            {
+                const auto id = source.sourceAssetID;
+                if (!source.Exists || session.Tracked.count(id) || IsReadOnly(source.Path) ||
+                    m_ScanFailures.count(source.Path.ToString()))
+                    continue;
+                auto resolved = registry.Resolve(source.Path.GetPath(), source.Import.Importer);
+                if (auto* type = std::get_if<RegisteredImporter>(&resolved); type && type->Name == "TextureImporter")
+                    pictures.push_back(id);
+            }
+            if (!pictures.empty())
+            {
+                auto batch = options;
+                if (options.SourceProgress)
+                    batch.SourceProgress = [&](AssetSourceProgress progress) {
+                        progress.Completed += session.Completed.size();
+                        progress.Total += session.Tracked.size();
+                        options.SourceProgress(progress);
+                    };
+                auto outcomes = BuildAssets(pictures, batch, registry, nullptr, nullptr, true);
+                for (auto& outcome : outcomes)
+                {
+                    if (auto* error = std::get_if<AssetError>(&outcome))
+                    {
+                        if (error->Code == AssetErrorCode::Cancelled || error->Code == AssetErrorCode::IoError)
+                            return *error;
+                        result.Root.Warnings.push_back(error->Message);
+                    }
+                    else
+                        session.Order.push_back(std::move(std::get<AssetBuildGraphResult>(outcome).Root));
+                }
+            }
+        }
         result.CheckedSources = std::move(session.Order);
         result.Root.Registry  = GetRuntimeAssetRegistry();
         for (auto& checked : result.CheckedSources)
@@ -1350,7 +1436,12 @@ namespace Kans
             warning = metadata.Path.ToString() + ": " + warning;
             m_AssetWarnings.push_back({AssetErrorCode::NotFound, warning});
         }
-        if (result.LocalIDs != metadata.LocalIDs || result.SpriteRecords != metadata.SpriteRecords)
+        // A lone texture root is deterministic even for pre-v3 sidecars. Its product
+        // already records the ID. Only persist mappings that need to survive a rebuild.
+        const bool implicitRoot = inputs.Importer.Name == "TextureImporter" && metadata.LocalIDs.empty() &&
+                                  result.LocalIDs.size() == 1 && result.LocalIDs.begin()->first == "texture:root" &&
+                                  result.LocalIDs.begin()->second == 1;
+        if ((!implicitRoot && result.LocalIDs != metadata.LocalIDs) || result.SpriteRecords != metadata.SpriteRecords)
         {
             metadata.SpriteRecords = result.SpriteRecords;
             metadata.LocalIDs    = result.LocalIDs;

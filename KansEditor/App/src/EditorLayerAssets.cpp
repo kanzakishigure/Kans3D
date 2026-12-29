@@ -10,6 +10,7 @@
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/Project/ProjectFile.h"
@@ -224,18 +225,30 @@ namespace Kans
             if (auto error = recent.Save())
                 CORE_WARN("Cannot save recent projects: {}", error->Message);
         }
-        ProjectOpenOptions pluginOptions;
-        pluginOptions.Editor        = true;
-        pluginOptions.EditorModules = CompiledEditorPluginModules();
-        if (!OffscreenSession::Current)
-            pluginOptions.ProcessEvents = [] { Application::Get().GetWindow().ProcessEvents(); };
-        auto opened                 = Project::Open(config, pluginOptions);
+        m_Preferences.Load();
+        m_OpeningProject = std::async(std::launch::async, [this, config] {
+            WorkCancellation   cancel(m_CancelScan);
+            ProjectOpenOptions options;
+            options.ScanProgress = &m_ScanProgress;
+            return Project::OpenFiles(config, options);
+        });
+        return std::nullopt;
+    }
+
+    std::optional<std::string> EditorLayer::FinishOpeningProject()
+    {
+        const auto& config = m_ProjectConfig;
+        auto        opened = m_OpeningProject.get();
         if (const auto* error = std::get_if<AssetError>(&opened))
         {
             CORE_ERROR("Cannot open project: {}", error->Message);
             return "Cannot open the project: " + error->Message;
         }
         auto project = std::move(std::get<std::unique_ptr<Project>>(opened));
+        ProjectOpenOptions pluginOptions;
+        pluginOptions.Editor        = true;
+        pluginOptions.EditorModules = CompiledEditorPluginModules();
+        project->StartPlugins(pluginOptions);
         if (m_Placements && !OffscreenSession::Current)
         {
             m_Autosave = CreateScope<Autosave>(config.RootDirectory);
@@ -549,24 +562,103 @@ namespace Kans
                 DropAssets(file, parent);
         });
         CORE_INFO("Opened project '{}'", m_AssetImports->GetConfig().Name);
-        // Re-import products built by older importers (up-to-date sources are only
-        // checked). Models appear once the sweep's registry is applied in Poll.
-        AssetBuildOptions options;
-        options.Target = EditorAssetTarget;
-        Record(m_AssetImports->StartOutdated(options));
-        m_SceneAssetImports.CollectProject(*m_AssetImports);
+        StartProjectImports();
         return std::nullopt;
     }
 
-    std::variant<std::monostate, AssetError> EditorLayer::RefreshProductAssets(Ref<const AssetRegistry> snapshot)
+    struct EditorLayer::PreparedAssets
+    {
+        Ref<const AssetRegistry> Registry;
+        std::vector<EditorAssetChoice> Choices, Files;
+        ContentBrowserPanel::StartupSources Browser;
+        Scope<SceneAssetImportQueue::StartupIndex> SceneSources;
+        std::unordered_map<SourceAssetID, AssetPath> Models;
+        AssetManager::ScriptPaths Scripts;
+        std::vector<std::filesystem::path> Folders;
+        std::map<AssetID, std::string> MissingSprites;
+        std::vector<AssetError> Errors;
+
+        void Index(const ProjectConfig& config, const std::vector<SourceAssetMetadata>& sources)
+        {
+            Folders = config.ScriptFolders;
+            ScriptPathIndex index(config);
+            std::unordered_map<SourceAssetID, const SourceAssetMetadata*> indexed;
+            for (const auto& source : sources)
+            {
+                if (source.Exists)
+                    indexed.emplace(source.sourceAssetID, &source);
+                if (!Folders.empty())
+                    index.AddScene(source, Scripts);
+                if (source.SpriteRecords.empty())
+                    continue;
+                auto records = ReadSpriteRecords(source.SpriteRecords);
+                if (auto* rows = std::get_if<std::vector<SpriteRegion>>(&records))
+                {
+                    for (const auto& row : *rows)
+                        if (row.Removed)
+                            MissingSprites.emplace(AssetID(source.sourceAssetID, row.Local), row.Name);
+                }
+                else
+                    Errors.push_back(std::get<AssetError>(records));
+            }
+            Registry->ForEachProduct(EditorAssetTarget, [&](const ProductRecord& product) {
+                auto id    = product.Metadata.assetID;
+                auto found = indexed.find(id.GetSourceID());
+                if (found == indexed.end())
+                    return;
+                if (product.Metadata.Type == AssetType::Model || product.Metadata.Type == AssetType::Prefab)
+                    Models.emplace(id.GetSourceID(), found->second->Path);
+                if (!Folders.empty())
+                {
+                    auto path = index.Path(*found->second, product.Metadata);
+                    if (!path.empty())
+                        Scripts.emplace(id, std::move(path));
+                }
+            });
+        }
+    };
+
+    void EditorLayer::StartProjectImports()
+    {
+        // An edit during viewport setup must be compared to the pre-import revision.
+        if (!OffscreenSession::Current)
+            m_AssetFolder.Open(m_AssetImports->GetConfig().AssetDirectory);
+        // Capture only private output. The owner consumes it after the worker future joins.
+        m_StartupProducts = CreateRef<PreparedAssets>();
+        m_AssetImports->PrepareStartupAssets = [output = m_StartupProducts](Project& project) {
+            auto sources = project.GetSourceAssetDatabase().GetAllSources();
+            auto current = project.GetRuntimeAssetRegistry();
+            output->Choices = BuildAssetChoices(project, *current, sources, &output->Files);
+            output->Registry = current;
+            output->Index(project.GetConfig(), sources);
+            output->Browser = ContentBrowserPanel::PrepareSources(project, *current, sources, output->Choices);
+            output->SceneSources = CreateScope<SceneAssetImportQueue::StartupIndex>(*current, sources);
+        };
+        AssetBuildOptions options;
+        options.Target = EditorAssetTarget;
+        Record(m_SceneAssetImports.StartStartupSweep(*m_AssetImports, options, m_Preferences.Get().AutoImportAssets));
+        m_AssetImports->PrepareStartupAssets = {};
+        m_SceneAssetImports.CollectProject(*m_AssetImports);
+    }
+
+    std::variant<std::monostate, AssetError> EditorLayer::RefreshProductAssets(Ref<const AssetRegistry> snapshot,
+                                                                               Ref<PreparedAssets> prepared)
     {
         KANS_PROFILE_SCOPE("Refresh editor product assets");
         if (!m_AssetImports || !m_Viewport)
             return AssetError {AssetErrorCode::NotFound, "Project/scene renderer is unavailable"};
         if (!snapshot)
             snapshot = m_AssetImports->GetRuntimeAssetRegistry();
+        if (!prepared || prepared->Registry != snapshot || prepared->Folders != m_ProjectConfig.ScriptFolders)
+        {
+            prepared = CreateRef<PreparedAssets>();
+            prepared->Registry = snapshot;
+            prepared->Choices  = BuildAssetChoices(*m_AssetImports, *snapshot, &prepared->Files);
+            prepared->Index(m_ProjectConfig, m_AssetImports->GetKnownSources());
+        }
         auto& pickers = AssetChoiceImport::Get();
-        auto  choices = BuildAssetChoices(*m_AssetImports, *snapshot, &pickers.Files);
+        AssetChoiceList choices(std::move(prepared->Choices));
+        pickers.Files = std::move(prepared->Files);
         pickers.Missing.clear();
         for (const auto& choice : choices)
             if (!choice.Imported)
@@ -574,7 +666,13 @@ namespace Kans
         for (auto* tab : m_SpriteEditor.FileDocuments<AssetEditorDocument>())
             if (auto* doc = dynamic_cast<SpriteDocument*>(tab))
                 doc->Refresh();
-        m_ContentBrowserPanel.SetProductNames(choices);
+        if (prepared->SceneSources)
+        {
+            m_ContentBrowserPanel.ApplySources(std::move(prepared->Browser), snapshot);
+            m_SceneAssetImports.PrepareRematch(std::move(prepared->SceneSources));
+        }
+        else
+            m_ContentBrowserPanel.SetProductNames(choices);
         m_MaterialEditor.SetAssetChoices(choices);
         m_RenderTexturePanel.SetAssetChoices(choices);
         m_Controllers.Choices = choices;
@@ -593,46 +691,11 @@ namespace Kans
         m_PropertiesPanel.SetAssetChoices(std::move(choices));
         m_SceneSettingsPanel.InvalidateEnvironmentMaps();
         auto indexModels = [&] {
-            std::unordered_map<SourceAssetID, AssetPath> paths;
-            auto                                         sources = m_AssetImports->GetKnownSources();
-            m_PropertiesPanel.MissingSprites.clear();
-            for (const auto& picture : sources)
-                if (!picture.SpriteRecords.empty())
-                {
-                    auto records = ReadSpriteRecords(picture.SpriteRecords);
-                    if (auto* rows = std::get_if<std::vector<SpriteRegion>>(&records))
-                    {
-                        for (const auto& row : *rows)
-                            if (row.Removed)
-                                m_PropertiesPanel.MissingSprites.emplace(AssetID(picture.sourceAssetID, row.Local),
-                                                                         row.Name);
-                    }
-                    else
-                        Record(std::get<AssetError>(records));
-                }
-            std::unordered_map<SourceAssetID, const SourceAssetMetadata*> indexed;
-            for (const auto& source : sources)
-                if (source.Exists)
-                {
-                    paths.emplace(source.sourceAssetID, source.Path);
-                    indexed.emplace(source.sourceAssetID, &source);
-                }
-            m_Assets->IndexModels(paths);
-            ScriptPathIndex           index(m_ProjectConfig);
-            AssetManager::ScriptPaths scripts;
-            for (const auto& source : sources)
-                index.AddScene(source, scripts);
-            for (const auto& product : m_Assets->GetRegistry()->GetAllProducts())
-            {
-                auto id    = product.Metadata.assetID;
-                auto found = indexed.find(id.GetSourceID());
-                if (found == indexed.end() || product.Target != EditorAssetTarget)
-                    continue;
-                auto path = index.Path(*found->second, product.Metadata);
-                if (!path.empty())
-                    scripts.emplace(id, path);
-            }
-            m_Assets->IndexPaths(std::move(scripts));
+            for (const auto& error : prepared->Errors)
+                Record(error);
+            m_PropertiesPanel.MissingSprites = std::move(prepared->MissingSprites);
+            m_Assets->IndexModels(prepared->Models);
+            m_Assets->IndexPaths(std::move(prepared->Scripts));
         };
         if (m_Assets)
         {

@@ -52,6 +52,8 @@ namespace Kans
         std::filesystem::path CacheDirectory = "Cache";
     };
 
+    struct AssetScanProgress;
+
     class ProjectOpenOptions
     {
     public:
@@ -61,6 +63,7 @@ namespace Kans
         std::filesystem::path SourceAssetCachePath;
         // Called on the opening thread while the source scan runs.
         std::function<void()> ProcessEvents;
+        AssetScanProgress*    ScanProgress = nullptr;
     };
 
     struct AssetBuildGraphResult
@@ -128,6 +131,10 @@ namespace Kans
         // 校验目录并扫描源资产；缓存读写失败与单个文件的错误记录为警告。
         [[nodiscard]] static std::variant<std::unique_ptr<Project>, AssetError>
         Open(const ProjectConfig& config, const ProjectOpenOptions& options = {});
+        // The editor can run the file phase on a worker and start plugins on its owner thread.
+        [[nodiscard]] static std::variant<std::unique_ptr<Project>, AssetError>
+             OpenFiles(const ProjectConfig& config, const ProjectOpenOptions& options);
+        void StartPlugins(const ProjectOpenOptions& options);
 
         // 重新扫描并按 ID 合并；消失的源保留为 Missing，相同 ID 恢复。
         // 路径身份冲突时保留现有数据库及缓存。
@@ -187,13 +194,14 @@ namespace Kans
                                                             const AssetBuildOptions&          options,
                                                             const ImporterRegistry&           importers,
                                                             BuildReport*                      report   = nullptr,
-                                                            const SourceImportConfiguration*  pictures = nullptr);
+                                                            const SourceImportConfiguration*  pictures = nullptr,
+                                                            bool batchExistingSettings                 = false);
 
         // One session over sources with published Products for options.Target.
         // Fingerprints skip current sources; a failed source warns and does not
         // stop other roots. Cancellation stops the session, retaining publications.
         [[nodiscard]] std::variant<AssetBuildGraphResult, AssetError>
-        BuildPublishedAssets(const AssetBuildOptions& options);
+        BuildPublishedAssets(const AssetBuildOptions& options, bool importNewPictures = false);
 
         Ref<const AssetRegistry>     GetRuntimeAssetRegistry() const;
         // Project must outlive the provider. Do not build concurrently through another coordinator.
@@ -227,7 +235,7 @@ namespace Kans
 
         Project() = default;
         void                                       DiscoverPluginMounts();
-        std::variant<std::monostate, AssetError>   ScanAssets();
+        std::variant<std::monostate, AssetError>   ScanAssets(AssetScanProgress* progress = nullptr);
         std::variant<std::monostate, AssetError>   SaveSourceCache() const;
         std::variant<std::monostate, AssetError>   RecoverInterruptedMove(std::vector<std::filesystem::path>& excluded);
         std::variant<AssetBuildResult, AssetError> BuildSource(SourceAssetID id, BuildSession& session);

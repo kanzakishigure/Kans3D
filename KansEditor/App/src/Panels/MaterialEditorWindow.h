@@ -18,7 +18,7 @@ namespace Kans
 
         void Bind(EditorAssetImportService* service);
         void SetAssetManager(AssetManager* assets);
-        void SetAssetChoices(std::vector<EditorAssetChoice> choices);
+        void SetAssetChoices(AssetChoiceList choices);
         void SetPreviewRenderer(MaterialPreviewRenderer* preview);
         void SetUsageQuery(MaterialEditorPanel::UsageQuery query);
         void SetSelectCallback(std::function<void(UUID)> select);
@@ -50,7 +50,7 @@ namespace Kans
         std::map<std::filesystem::path, AssetDocument> m_Background;
         EditorAssetImportService*         m_Service = nullptr;
         AssetManager*                     m_Assets  = nullptr;
-        std::vector<EditorAssetChoice>    m_Choices;
+        AssetChoiceList                   m_Choices;
         MaterialPreviewRenderer*          m_Preview = nullptr;
         MaterialEditorPanel::UsageQuery   m_Usage;
         std::function<void(UUID)>         m_Select;

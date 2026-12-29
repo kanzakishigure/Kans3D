@@ -26,6 +26,9 @@ namespace Kans
 
     [[nodiscard]] std::variant<std::monostate, AssetError> WriteProductFile(const std::filesystem::path&  path,
                                                                             const std::vector<std::byte>& bytes);
+    // Publish complete bytes without replacing a competing writer. False means the destination already exists.
+    [[nodiscard]] std::variant<bool, AssetError> CreateSidecarFile(const std::filesystem::path& path,
+                                                                   const std::string&           text);
     [[nodiscard]] std::variant<std::monostate, AssetError>
     ReplaceProductCatalog(const std::filesystem::path& temporary, const std::filesystem::path& destination);
     [[nodiscard]] std::variant<std::monostate, AssetError> SyncProductDirectory(const std::filesystem::path& directory);

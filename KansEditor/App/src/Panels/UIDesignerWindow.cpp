@@ -98,7 +98,7 @@ namespace Kans
         for (UIDesignerPanel* document : Documents())
             document->Bind(service);
     }
-    void UIDesignerWindow::SetAssetChoices(std::vector<EditorAssetChoice> choices)
+    void UIDesignerWindow::SetAssetChoices(AssetChoiceList choices)
     {
         m_Choices = std::move(choices);
         for (auto* table : m_Tables.FileDocuments<StringTableDocument>())

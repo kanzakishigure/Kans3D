@@ -36,7 +36,7 @@ namespace Kans
             document->Bind(service, engine, assets);
     }
 
-    void AudioEventEditorWindow::SetAssetChoices(std::vector<EditorAssetChoice> choices)
+    void AudioEventEditorWindow::SetAssetChoices(AssetChoiceList choices)
     {
         m_Choices = std::move(choices);
         for (AudioEventDocument* document : Documents())
