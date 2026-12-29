@@ -1512,7 +1512,9 @@ namespace Kans::Vfx
     Entity VfxWorld::Spawn(AssetID asset, glm::vec3 position, glm::quat rotation, bool autoDestroy)
     {
         auto manager = m_Scene.GetAssetManager();
-        auto record  = manager ? manager->GetRegistry()->Find(asset) : std::optional<ProductRecord> {};
+        auto record  = manager ? manager->GetRegistry()->Find(asset, manager->GetTarget()) : std::optional<ProductRecord> {};
+        if (manager && !record)
+            record = manager->GetRegistry()->Find(asset);
         if (!record || record->Metadata.Type != AssetType::VfxSystem)
             throw std::invalid_argument("VFX system asset is unavailable: " + asset.ToString());
         auto                    e = m_Scene.CreateEntity("VFX");
