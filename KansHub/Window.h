@@ -12,6 +12,7 @@ namespace Kans::Hub
         std::filesystem::path Home;
         std::string           PublicKey;
         int                   WorkWidth = 0, WorkHeight = 0;
+        bool                  WaitForEvents = false;
     };
     int  RunWindow(const std::filesystem::path& resources,
                    const FrameObserver&         observe      = {},

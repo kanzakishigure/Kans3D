@@ -1,6 +1,5 @@
 #include "KansEditorCore/Launcher/LauncherModel.h"
 #include "Pages.h"
-#include "UI/EditorIcons.h"
 
 namespace Kans::Hub
 {
@@ -16,13 +15,13 @@ namespace Kans::Hub
         {
             Text(x, 32, "Kans3D is ready", 24, Ink, true);
             Text(x, 89, "Open an existing project or choose a template to start a new one.", 16, Muted);
-            if (Button("open", x, 146, 150, ICON_FA_FOLDER_OPEN "  Open project..."))
+            if (Button("open", x, 146, 150, "Open project...", Icon::Open))
                 BrowseProject();
-            if (Button("openFolder", x + 162, 146, 150, ICON_FA_FOLDER "  Open folder..."))
+            if (Button("openFolder", x + 162, 146, 150, "Open folder...", Icon::Folder))
                 BrowseProject(true);
-            if (Button("create", x + 324, 146, 150, ICON_FA_PLUS "  New project", Blue))
+            if (Button("create", x + 324, 146, 150, "New project", Icon::Add, Blue))
                 NewProject();
-            if (Button("back", x, 222, 150, "Go to projects", 0, 34, Accent))
+            if (Button("back", x, 222, 150, "Go to projects", Icon::None, 0, 34, Accent))
                 Navigate(Page::Projects);
             return;
         }
@@ -53,7 +52,7 @@ namespace Kans::Hub
                  Ink,
                  true);
             Text(x, 140, Offline, 15, Danger, false, Span);
-            if (!LoadingCatalog() && Button("retry", x, 191, 138, "Check again", Blue))
+            if (!LoadingCatalog() && Button("retry", x, 191, 138, "Check again", Icon::None, Blue))
                 CheckUpdates();
             if (Button("cancel", right - 140, 191, 140, "Go to engines"))
                 cancel();
@@ -80,7 +79,7 @@ namespace Kans::Hub
         }
         FolderPath   = DisplayPath(fs::u8path(FolderPath));
         bool changed = Input("##install", x + 250, field, Span - 369, FolderPath);
-        if (Button("browse", right - 110, field, 110, ICON_FA_FOLDER_OPEN "  Browse..."))
+        if (Button("browse", right - 110, field, 110, "Browse...", Icon::Open))
         {
             Folder(FolderPath);
             changed = true;
@@ -109,7 +108,8 @@ namespace Kans::Hub
             uint64_t size = 0;
             for (const auto& part : components.at(key))
                 size += part.at("size").get<uint64_t>();
-            if (Button(key.c_str(), px, py, w, "", on ? IM_COL32(34, 51, 71, 255) : 0, cardHeight) && key != "engine")
+            if (Button(key.c_str(), px, py, w, "", Icon::None, on ? IM_COL32(34, 51, 71, 255) : 0, cardHeight) &&
+                key != "engine")
             {
                 if (on)
                     Components.erase(key);
@@ -120,7 +120,7 @@ namespace Kans::Hub
             Box(px, py, w, cardHeight, 0, 5, on ? IM_COL32(69, 120, 173, 255) : Line);
             Box(px + 13, py + 25, 19, 19, Dark, 3);
             if (on)
-                Text(px + 16, py + 29, ICON_FA_CHECK, 12, key == "engine" ? Muted : Accent);
+                Symbol(px + 16, py + 29, Icon::Check, 12, key == "engine" ? Muted : Accent);
             Text(px + 45, py + 16, ComponentName(key), 15, Ink, true, w - 136);
             auto help = key == "engine"    ? "Required to open and create projects" :
                         key == "symbols"   ? "Debug code and read crash reports" :
@@ -142,7 +142,7 @@ namespace Kans::Hub
         if (Button("cancel", right - 276, y + 17, 72, "Cancel"))
             cancel();
         ImGui::BeginDisabled(!Space.Problem.empty() || Busy());
-        if (Button("install", right - 194, y + 17, 194, ICON_FA_DOWNLOAD "   Download and install", Blue))
+        if (Button("install", right - 194, y + 17, 194, "Download and install", Icon::Download, Blue))
             Command = [this] {
                 Validate();
                 if (!Space.Problem.empty())
@@ -164,7 +164,7 @@ namespace Kans::Hub
         if (Id.empty())
         {
             Text(x, 100, "Add an engine to create a project.", 17, Muted);
-            if (Button("engines", x, 156, 154, "Go to engines", Blue))
+            if (Button("engines", x, 156, 154, "Go to engines", Icon::None, Blue))
                 Navigate(Page::Engines);
             return;
         }
@@ -189,7 +189,7 @@ namespace Kans::Hub
         Text(x, 214, "Project folder", 15, Ink, true);
         Parent = DisplayPath(fs::u8path(Parent));
         Input("##folder", x + 160, 204, Span - 282, Parent);
-        if (Button("browse", right - 110, 204, 110, ICON_FA_FOLDER_OPEN "  Browse..."))
+        if (Button("browse", right - 110, 204, 110, "Browse...", Icon::Open))
             Folder(Parent);
         Text(x, 267, "Template", 17, Ink, true);
         if (Templates.empty())
@@ -204,7 +204,8 @@ namespace Kans::Hub
                        px,
                        py,
                        w,
-                       ICON_FA_CUBE "   " + item.Name,
+                       item.Name,
+                       Icon::Cube,
                        item.Folder == Source ? Selected : Surface,
                        66))
                 Source = item.Folder;
@@ -222,7 +223,7 @@ namespace Kans::Hub
              false,
              Span - 190);
         ImGui::BeginDisabled(bool(problem) || Source.empty() || Working());
-        if (Button("create", right - 170, y, 170, ICON_FA_PLUS "  Create and open", Blue))
+        if (Button("create", right - 170, y, 170, "Create and open", Icon::Add, Blue))
             Command = [this] { Create(); };
         ImGui::EndDisabled();
         EndContent(y + 54);

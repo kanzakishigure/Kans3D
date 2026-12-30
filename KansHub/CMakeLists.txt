@@ -47,9 +47,9 @@ add_executable(KansHubCLI Main.cpp)
 target_link_libraries(KansHubCLI PRIVATE KansHub)
 kans_set_output_dirs(KansHubCLI)
 find_package(OpenGL REQUIRED)
-add_library(KansHubUI STATIC Window.cpp Graphics.cpp Pages.cpp ProjectPage.cpp Engines.cpp Setup.cpp
+add_library(KansHubUI STATIC Window.cpp Graphics.cpp UI/Fonts.cpp Pages.cpp ProjectPage.cpp Engines.cpp Setup.cpp
     PageModel.cpp "${VENDOR_DIR}/imgui/backends/imgui_impl_opengl2.cpp")
-target_include_directories(KansHubUI PRIVATE "${KANSEDITOR_DIR}/App/src" "${KANSEDITOR_DIR}/Core/src")
+target_include_directories(KansHubUI PRIVATE "${KANSEDITOR_DIR}/Core/src")
 target_link_libraries(KansHubUI PUBLIC KansHub ImGuiBackends OpenGL::GL PRIVATE stb_image)
 kans_set_output_dirs(KansHubUI)
 add_executable(KansHubApp WIN32 Desktop.cpp)
@@ -61,7 +61,7 @@ if(WIN32)
     target_sources(KansHubUI PRIVATE "${KANS3D_DIR}/src/Kans3D/Platform/Windows/Win32WindowFrame.cpp"
         "${KANS3D_DIR}/src/Kans3D/Core/WindowGeometry.cpp")
     target_include_directories(KansHubUI PRIVATE "${VULKAN_SDK_DIR}/Include")
-    target_link_libraries(KansHubUI PRIVATE dwmapi)
+    target_link_libraries(KansHubUI PRIVATE dwmapi dwrite)
 else()
     find_package(Vulkan REQUIRED)
     target_include_directories(KansHubUI PRIVATE "${Vulkan_INCLUDE_DIRS}")
@@ -71,7 +71,10 @@ add_custom_command(TARGET KansHubApp POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:KansHubApp>/HubResources"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${hub_resources}/Icon/KanslogoW.png" "$<TARGET_FILE_DIR:KansHubApp>/HubResources" VERBATIM)
-foreach(font Roboto/Roboto-Regular.ttf Roboto/Roboto-Bold.ttf FontAwesome/fa-solid-900.ttf
+add_custom_command(TARGET KansHubApp POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/UI/Fluent"
+        "$<TARGET_FILE_DIR:KansHubApp>/HubResources/Fonts/Fluent" VERBATIM)
+foreach(font Roboto/Roboto-Regular.ttf Roboto/Roboto-Bold.ttf
              NotoSansCJK/NotoSansCJK-Regular.ttc)
     get_filename_component(group "${font}" DIRECTORY)
     add_custom_command(TARGET KansHubApp POST_BUILD

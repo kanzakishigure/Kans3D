@@ -1,7 +1,6 @@
 #include "Kans3D/Core/FileSystem/Picker.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "Pages.h"
-#include "UI/EditorIcons.h"
 
 namespace Kans::Hub
 {
@@ -9,12 +8,12 @@ namespace Kans::Hub
     {
         const float right = Left + Span;
         Text(Left, 31, "Installed versions", 24, Ink, true);
-        if (Button("locate", right - 299, 26, 155, ICON_FA_FOLDER_OPEN "  Locate engine..."))
+        if (Button("locate", right - 299, 26, 155, "Locate engine...", Icon::Open))
         {
             if (auto path = PickPath(fs::u8path(DefaultFolder), "Locate engine", "", Message))
                 LocateEngine(*path);
         }
-        if (Button("add", right - 132, 26, 132, ICON_FA_PLUS "  Add version", Blue))
+        if (Button("add", right - 132, 26, 132, "Add version", Icon::Add, Blue))
             Configure();
         float y     = 86;
         int   cols  = Columns(Span, true);
@@ -30,11 +29,11 @@ namespace Kans::Hub
             ImGui::PushID(&version);
             auto x = Left + (i % cols) * (width + 20), top = y + (i / cols) * 344;
             Box(x, top, width, 322, Surface, 6, Line);
-            Text(x + 22, top + 23, ICON_FA_CUBE, 30, Accent);
+            Symbol(x + 22, top + 23, Icon::Cube, 30, Accent);
             Text(x + 70, top + 30, "Kans3D " + version.Id, 19, Ink, true, width - 125);
             Text(x + 22, top + 66, DisplayPath(version.Folder), 15, Muted, false, width - 44);
             Box(x + 22, top + 101, width - 44, 1, Line);
-            if (Button("options", x + width - 50, top + 21, 38, "· · ·", 0))
+            if (Button("options", x + width - 50, top + 21, 38, "", Icon::More, 0))
                 ImGui::OpenPopup("options");
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14 * Scale, 12 * Scale});
             ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {12 * Scale, 16 * Scale});
@@ -65,7 +64,7 @@ namespace Kans::Hub
                 {
                     bool present = std::find(version.Components.begin(), version.Components.end(), name) !=
                                    version.Components.end();
-                    Text(x + 24, top + 125 + 35 * row, present ? ICON_FA_CHECK : ICON_FA_MINUS, 13, Accent);
+                    Symbol(x + 24, top + 125 + 35 * row, present ? Icon::Check : Icon::Minus, 13, Accent);
                     Text(x + 52, top + 123 + 35 * row, ComponentName(name), 15, present ? Ink : Muted);
                     for (const auto& job : Jobs)
                         if (job.Id == version.Id && !job.Done && !present &&
@@ -151,7 +150,7 @@ namespace Kans::Hub
             const bool  failed = !job.Failure.empty();
             Box(Left, y, Span, 101, Surface);
             Box(Left, y + 100, Span, 1, Line);
-            Text(Left + 23, y + 37, ICON_FA_CUBE, 25, Accent);
+            Symbol(Left + 23, y + 37, Icon::Cube, 25, Accent);
             std::string status  = failed                ? "Download failed" :
                                   job.Done              ? "Installed" :
                                   !job.Running          ? "Paused" :
@@ -190,15 +189,19 @@ namespace Kans::Hub
                      false,
                      0,
                      true);
-            if (!job.Running && Current != Page::Installing && Button("dismiss", right + 128, y + 33, 22, "×", 0))
+            if (!job.Running && Current != Page::Installing &&
+                Button("dismiss", right + 128, y + 33, 22, "", Icon::Close, 0))
                 Command = [this, index] { Dismiss(index); };
             if (!job.Done && Button("action",
                                     right + 16,
                                     y + 33,
                                     108,
-                                    job.Running ? ICON_FA_PAUSE "   Pause" :
+                                    job.Running ? "Pause" :
                                     failed      ? "Retry" :
-                                                  ICON_FA_PLAY "   Resume"))
+                                                  "Resume",
+                                    job.Running ? Icon::Pause :
+                                    failed      ? Icon::None :
+                                                  Icon::Play))
                 Command = [this, index] {
                     if (Jobs[index].Running)
                         Pause();
@@ -218,7 +221,7 @@ namespace Kans::Hub
         if (Samples.empty())
         {
             Text(Left, 102, "Install the Samples component to start with an example project.", 17, Muted);
-            if (Button("manage", Left, 156, 166, "Manage engines", Blue))
+            if (Button("manage", Left, 156, 166, "Manage engines", Icon::None, Blue))
                 Navigate(Page::Engines);
         }
         int   cols = Columns(Span, true), i = 0;
@@ -230,11 +233,11 @@ namespace Kans::Hub
             if (!Picture(sample.Folder / "Cache/Thumbnail.png", x, y, w, 125, 6))
             {
                 Box(x, y, w, 125, Selected, 6);
-                Text(x + w / 2 - 18, y + 44, ICON_FA_TABLE_CELLS_LARGE, 36, Accent);
+                Symbol(x + w / 2 - 18, y + 44, Icon::Board, 36, Accent);
             }
             Text(x + 20, y + 150, sample.Name, 18, Ink, true, w - 155);
             Text(x + 20, y + 181, "Kans3D " + sample.Engine, 14, Muted);
-            if (Button(sample.Folder.u8string().c_str(), x + w - 130, y + 159, 110, "Create copy", Blue))
+            if (Button(sample.Folder.u8string().c_str(), x + w - 130, y + 159, 110, "Create copy", Icon::None, Blue))
                 NewProject(sample);
             ++i;
         }
@@ -244,7 +247,7 @@ namespace Kans::Hub
     void Pages::UpdatesPage()
     {
         Text(Left, 32, "Updates", 24, Ink, true);
-        if (Button("check", Left + Span - 177, 26, 177, ICON_FA_ROTATE "  Check for updates", Blue))
+        if (Button("check", Left + Span - 177, 26, 177, "Check for updates", Icon::Sync, Blue))
             CheckUpdates();
         Text(Left,
              85,
@@ -267,8 +270,11 @@ namespace Kans::Hub
                 Text(Left + 23, y + 21, "Kans3D " + id, 18, Ink, true, Span - 220);
                 Text(Left + 23, y + 57, release.at("notes").get<std::string>(), 15, Muted, false, Span - 220);
                 if (HasRelease(id))
-                    Text(Left + Span - 124, y + 41, ICON_FA_CHECK "  Installed", 15, Accent);
-                else if (Button(id.c_str(), Left + Span - 162, y + 32, 140, "Add version", Blue))
+                {
+                    Symbol(Left + Span - 124, y + 41, Icon::Check, 16, Accent);
+                    Text(Left + Span - 100, y + 41, "Installed", 15, Accent);
+                }
+                else if (Button(id.c_str(), Left + Span - 162, y + 32, 140, "Add version", Icon::None, Blue))
                     Configure(id);
                 y += 114;
             }
@@ -287,7 +293,7 @@ namespace Kans::Hub
             ImGui::PushID(field);
             *field = DisplayPath(fs::u8path(*field));
             Input("##location", x, y, Span - 316, *field);
-            if (Button("browse", right - 110, y, 110, ICON_FA_FOLDER_OPEN "  Browse..."))
+            if (Button("browse", right - 110, y, 110, "Browse...", Icon::Open))
                 Folder(*field);
             ImGui::PopID();
             y += 60;
@@ -295,7 +301,7 @@ namespace Kans::Hub
         Text(Left, y + 9, "Release address", 15, Ink, true);
         Input("##base", x, y, Span - 193, Draft.Url);
         Text(x, y + 50, "The Hub only installs versions you choose.", 15, Muted);
-        if (Button("save", right - 138, y + 105, 138, "Save settings", Blue))
+        if (Button("save", right - 138, y + 105, 138, "Save settings", Icon::None, Blue))
             SaveSettings();
         EndContent(y + 146);
     }

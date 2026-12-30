@@ -43,14 +43,14 @@ namespace Kans::Hub
             throw std::runtime_error("Cannot create the Kans Hub window");
 #ifdef _WIN32
         std::function<TitlebarHit(int, int)> hit = [&](int px, int py) {
-            if (py >= 36 * scale)
+            if (py >= Style::CaptionHeight * scale)
                 return TitlebarHit::Client;
             const float right = (width - px) / scale;
-            if (right <= 48)
+            if (right <= Style::CaptionWidth)
                 return TitlebarHit::Client;
-            if (right <= 96)
+            if (right <= 2 * Style::CaptionWidth)
                 return TitlebarHit::Maximize;
-            if (right <= 144)
+            if (right <= 3 * Style::CaptionWidth)
                 return TitlebarHit::Client;
             return TitlebarHit::Caption;
         };
@@ -104,17 +104,22 @@ namespace Kans::Hub
 #endif
                 lastScale = scale;
             };
-            int settle = 3;
+            bool hover = false, pressed = false;
+            int  settle = 3;
             // Give ImGui a follow-up frame for queued press/release, navigation,
             // layout and popup positioning. Idle windows sleep in GLFW.
             while (!glfwWindowShouldClose(window))
             {
-                if (!observe && settle == 0 && !pages.Redraw)
+                if ((!observe || options.WaitForEvents) && settle == 0 && !pages.Redraw)
                 {
                     if (pages.Busy() || pages.WatchingEditors())
                     {
                         input = false;
                         glfwWaitEventsTimeout(0.08);
+#ifdef _WIN32
+                        const auto buttons = frame.GetButtonState();
+                        input |= buttons.MaximizeHovered != hover || buttons.MaximizePressed != pressed;
+#endif
                         if (!input && !pages.Poll())
                             continue;
                     }
@@ -181,17 +186,17 @@ namespace Kans::Hub
 #endif
                     settle = 3;
                 }
-                bool hover = false;
                 if (scale != lastScale)
                     setMinimum();
 #ifdef _WIN32
-                hover = frame.GetButtonState().MaximizeHovered;
+                hover   = frame.GetButtonState().MaximizeHovered;
+                pressed = frame.GetButtonState().MaximizePressed;
 #endif
                 pages.Redraw = false;
                 ImGui_ImplOpenGL2_NewFrame();
                 ImGui_ImplGlfw_NewFrame();
                 ImGui::NewFrame();
-                pages.Draw(scale, hover);
+                pages.Draw(scale, hover, pressed);
                 ImGui::Render();
                 int fw, fh;
                 glfwGetFramebufferSize(window, &fw, &fh);
