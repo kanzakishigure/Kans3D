@@ -50,6 +50,8 @@ namespace Kans
         std::string           Name;
         uint32_t              FormatVersion = 1;
         std::string             SavedEngineVersion, SavedEngineBuild;
+        // A template may contain explicit empty strings instead of omitting these keys.
+        bool HasEngineVersion = false, HasEngineBuild = false;
         std::filesystem::path StartupScene;
         std::vector<ExportRoot> AlwaysInclude;
         std::string             ExportKeyId;
@@ -62,8 +64,10 @@ namespace Kans
         Legacy,
         Compatible,
         Older,
-        Newer
+        Newer,
+        Unordered
     };
+    ProjectVersion CompareProjectVersion(const std::string& version, const std::string& engine);
     ProjectVersion            CompareProjectVersion(const std::string& version);
     std::optional<AssetError> ProjectVersionProblem(const ProjectFile& project);
     // The caller must explicitly choose whether to preserve a sibling copy.
@@ -90,8 +94,14 @@ namespace Kans
     [[nodiscard]] std::variant<std::filesystem::path, AssetError>
                   FindProjectFile(const std::filesystem::path& directory);
     ProjectConfig MakeProjectConfig(const std::filesystem::path& root, const ProjectFile& project);
+    enum class TemplateVersion
+    {
+        CurrentEngine,
+        Preserve
+    };
     [[nodiscard]] std::variant<std::filesystem::path, AssetError>
     CreateProjectFromTemplate(const std::filesystem::path& templateDir,
                               const std::filesystem::path& parentDir,
-                              const std::string&           name);
+                              const std::string&           name,
+                              TemplateVersion              version = TemplateVersion::CurrentEngine);
 } // namespace Kans

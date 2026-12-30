@@ -1,4 +1,6 @@
-add_executable(KansHubTests HubTests.cpp "${PROJECT_SOURCE_DIR}/test/LauncherTests.cpp")
+add_executable(KansHubTests HubTests.cpp "${PROJECT_SOURCE_DIR}/test/LauncherTests.cpp"
+    "${KANSEDITOR_DIR}/Core/src/KansEditorCore/Launcher/EditorProcess.cpp")
+set_target_properties(KansHubTests PROPERTIES FOLDER "Tests")
 target_include_directories(KansHubTests PRIVATE "${KANSEDITOR_DIR}/Core/src" "${PROJECT_SOURCE_DIR}/test")
 target_compile_definitions(KansHubTests PRIVATE
     KANS_TEST_TEMPLATE_DIR="${KANSEDITOR_DIR}/Templates"

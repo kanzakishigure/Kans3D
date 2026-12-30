@@ -199,6 +199,7 @@ namespace Kans
         artifact("Shaders/Pipelines", std::move(recordsBytes));
         // EngineVersion is the numeric package ABI in existing games.
         manifest["EngineRelease"] = EngineVersion;
+        manifest["EngineBuild"]   = EngineBuildId();
         manifest["EngineVersion"] = GameEngineVersion;
         manifest["ShaderKeyABI"]  = ShaderKeyABI;
         manifest["ShaderLibrary"] = GetEngineShaderDigest();

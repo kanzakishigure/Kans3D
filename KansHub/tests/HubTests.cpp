@@ -454,6 +454,8 @@ namespace Kans::Hub
         ASSERT_EQ(templates.at(0).at("name"), "Blank");
         auto file = client.Create(fs::path(KANS_TEST_TEMPLATE_DIR) / "Blank", Target, u8"游戏");
         ASSERT_TRUE(fs::exists(file));
+        EXPECT_EQ(Read(file).find("EngineVersion"), std::string::npos);
+        EXPECT_EQ(Read(file).find("EngineBuild"), std::string::npos);
         auto root = file.parent_path();
         fs::create_directories(root / "Cache");
         Write(root / "Cache" / "Thumbnail.png", "image");
@@ -471,6 +473,78 @@ namespace Kans::Hub
         client.Add(file);
         fs::remove(file);
         EXPECT_TRUE(client.Projects().at(0).Missing);
+    }
+
+    TEST_F(HubFiles, TemplateKeepsEngineIdentity)
+    {
+        Library    client(Home);
+        const auto source = Root / "Template";
+        fs::create_directory(source);
+        for (const std::string id : {"0.8.3", "9.2.7", "stable", "dev", "1.0", "01.2.3", "1.2.3-beta"})
+        {
+            SCOPED_TRACE(id);
+            Write(source / "Game.kproj", "Name: Game\nEngineVersion: " + id + "\nEngineBuild: original\n");
+            const auto file = client.Create(source, Target, "Game-" + id);
+            EXPECT_EQ(Distribution::ProjectVersion(file), id);
+            EXPECT_NE(Read(file).find("EngineBuild: original"), std::string::npos);
+            client.Add(file);
+        }
+        const auto list = client.Projects();
+        ASSERT_EQ(list.size(), 7u);
+        for (const auto& item : list)
+        {
+            EXPECT_TRUE(item.Problem.empty()) << item.Problem;
+            EXPECT_EQ(item.Name, "Game-" + item.Engine);
+        }
+        Write(source / "Game.kproj", "Name: Game\nEngineVersion: ''\nEngineBuild: ''\n");
+        const auto empty = Read(client.Create(source, Target, "Empty"));
+        EXPECT_NE(empty.find("EngineVersion: \"\""), std::string::npos);
+        EXPECT_NE(empty.find("EngineBuild: \"\""), std::string::npos);
+    }
+
+    TEST_F(HubFiles, SourceAndInstalledRecents)
+    {
+        const auto source = Root / "Source";
+        fs::create_directory(source);
+        const auto file = source / "Game.kproj";
+        Write(file, "Name: Game\n");
+        CreateTestDirectoryLink(source, Root / "Alias");
+        RecentProjects editor(Home / "recent-projects.yaml");
+        RecentProjects older(Home / "0.9.0/recent-projects.yaml");
+        RecentProjects newer(Home / "2.0.0/recent-projects.yaml");
+        editor.Touch(file, "Game", 3);
+        editor.Touch(Root / "Source.kproj", "Source", 4);
+        older.Touch(Root / "Old.kproj", "Old", 8);
+        older.Touch(Root / "Alias/Game.kproj", "Alias", 9);
+        for (int i = 0; i < 25; ++i)
+            newer.Touch(Root / (std::to_string(i) + ".kproj"), "Other", 1);
+        newer.Touch(file, "Game", 5);
+        ASSERT_FALSE(editor.Save());
+        ASSERT_FALSE(older.Save());
+        ASSERT_FALSE(newer.Save());
+        Library client(Home);
+        client.Add(file);
+        auto list = client.Projects();
+        ASSERT_EQ(list.size(), 28u);
+        EXPECT_EQ(list[0].File, file);
+        EXPECT_EQ(list[0].LastOpened, 9);
+        EXPECT_EQ(list[1].Name, "Old");
+        EXPECT_EQ(list[2].Name, "Source");
+        client.Forget(file);
+        EXPECT_EQ(client.Projects().size(), 27u);
+        older.Touch(Root / "Extra.kproj", "Extra", 10);
+        ASSERT_FALSE(older.Save());
+        list = client.Projects();
+        ASSERT_EQ(list.size(), 28u);
+        EXPECT_EQ(list.front().Name, "Extra");
+        EXPECT_TRUE(fs::exists(file));
+        Write(Home / "2.0.0/recent-projects.yaml", "broken");
+        ExpectError(Code::Io, [&] { client.Forget(Root / "Extra.kproj"); });
+        list = client.Projects();
+        ASSERT_EQ(list.size(), 3u);
+        EXPECT_FALSE(list.front().Problem.empty());
+        EXPECT_EQ(list[1].Name, "Old");
+        EXPECT_EQ(list[2].Name, "Source");
     }
 
     TEST_F(HubFiles, TwoHubsAndAStaleEditor)
@@ -538,6 +612,80 @@ namespace Kans::Hub
         else
             EXPECT_EQ(GetLastError(), ERROR_INVALID_PARAMETER);
 #endif
+    }
+
+    TEST_F(HubFiles, OpensLegacyGuidRelease)
+    {
+        const std::string id = "{D66D7B92-5C10-47FB-AB76-63CA2FC5ED09}";
+        Library           client(Home);
+        fs::create_directories(Target / "Resources");
+        Write(Target / "KansEditor.ini", "ini");
+        const auto program = Distribution::Editor(Target);
+        fs::copy_file(Self, program);
+        Write(Target / "version", id + "\r\n");
+        const auto engine = client.Locate(Target);
+        ASSERT_EQ(engine.Id, id);
+        ASSERT_TRUE(engine.Problem.empty()) << engine.Problem;
+
+        const auto file = Root / "Game.kproj";
+        const auto text = "Name: Game\nEngineVersion: '" + id + "'\n";
+        Write(file, text);
+        Write(Root / "stop", "1");
+        ASSERT_EQ(client.Open(file), program);
+        WaitForEditorExit(Root);
+        EXPECT_EQ(client.Projects().at(0).Engine, id);
+        EXPECT_EQ(Read(file), text);
+    }
+
+    TEST_F(HubFiles, RejectsBrokenVersionMetadata)
+    {
+        fs::create_directory(Target);
+        for (const auto* bytes : {"{",
+                                  "{}",
+                                  "{version: 1}",
+                                  R"({"version":})",
+                                  R"({"build":"abc"})",
+                                  R"({"version":""})",
+                                  R"({"version":42})"})
+        {
+            SCOPED_TRACE(bytes);
+            Write(Target / "version", bytes);
+            ExpectError(Code::Invalid, [&] { Distribution::VersionFile(Target); });
+        }
+    }
+
+    TEST_F(HubFiles, OpensWithInstalledRelease)
+    {
+        Library client(Home);
+        fs::create_directories(Target / "Resources");
+        Write(Target / "KansEditor.ini", "ini");
+        const auto program = Distribution::Editor(Target);
+        fs::copy_file(Self, program);
+        Write(Target / "version", "{\n  \"version\": \"3.2.5\",\n  \"build\": \"installed\"\n}");
+        ASSERT_EQ(client.Locate(Target).Id, "3.2.5");
+        for (const std::string id : {"3.2.5", "3.2.9", "3.2", "2.9.0", "3.10.0"})
+        {
+            SCOPED_TRACE(id);
+            const auto root = Root / id;
+            fs::create_directory(root);
+            const auto file = root / "Game.kproj";
+            const auto text = "Name: Game\nEngineVersion: " + id + "\nEngineBuild: original\n";
+            Write(file, text);
+            Write(root / "stop", "1");
+            if (id == "3.10.0")
+            {
+                ExpectError(Code::Invalid, [&] { client.Open(file, "3.2.5"); });
+                EXPECT_FALSE(fs::exists(root / "ready"));
+            }
+            else
+            {
+                EXPECT_EQ(client.Open(root, id == "2.9.0" ? "3.2.5" : ""), program);
+                WaitForEditorExit(root);
+            }
+            EXPECT_EQ(Read(file), text);
+        }
+        Write(Target / "version", "{\"version\":[]}");
+        ExpectError(Code::Invalid, [&] { Distribution::VersionFile(Target); });
     }
 
     TEST_F(HubFiles, LocalBuildsAndOpenWithAnotherVersion)

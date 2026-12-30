@@ -558,6 +558,7 @@ namespace Kans::CLI
                                       {"status",
                                 status == ProjectVersion::Legacy     ? "legacy" :
                                        status == ProjectVersion::Compatible ? "compatible" :
+                                       status == ProjectVersion::Unordered  ? "unknown" :
                                        status == ProjectVersion::Older      ? "older" :
                                                                               "newer"}};
                 if (subcommand == "upgrade" && (status == ProjectVersion::Older || status == ProjectVersion::Legacy))

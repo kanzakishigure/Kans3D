@@ -194,4 +194,6 @@ add_custom_target(KansBuildId
     WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
     BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/KansBuild.h"
     VERBATIM)
-add_dependencies(Kans3D KansBuildId)
+set_target_properties(KansBuildId PROPERTIES FOLDER "Core")
+add_dependencies(KansHubProjects KansBuildId)
+target_include_directories(KansHubProjects PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

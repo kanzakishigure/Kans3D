@@ -1,10 +1,10 @@
 #include "Distribution.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/Project/ProjectSelection.h"
 #ifndef _WIN32
 #include <unistd.h>
 #endif
 #include <fstream>
-#include <yaml-cpp/yaml.h>
 
 namespace Kans::Hub::Distribution
 {
@@ -38,6 +38,21 @@ namespace Kans::Hub::Distribution
             throw Error(Code::Invalid, "Missing or empty version file in " + root.u8string());
         if (!id.empty() && id.back() == '\r')
             id.pop_back();
+        if (const auto first = id.find_first_not_of(" \t"); first != id.npos && id[first] == '{')
+        {
+            // Older releases used a single unquoted token in braces, including Windows GUIDs.
+            // Keep the original spelling for exact project matches, even on a case-sensitive host.
+            const auto last = id.find_last_not_of(" \t");
+            if (last > first + 1 && id[last] == '}' && id.find_first_of("{}[]\":, \t", first + 1) == last)
+                return id;
+
+            input.clear();
+            input.seekg(0);
+            const auto data = Json::parse(input, nullptr, false);
+            if (!data.contains("version") || !data.at("version").is_string())
+                throw Error(Code::Invalid, "Invalid version file in " + root.u8string());
+            id = data.at("version").get<std::string>();
+        }
         if (id.find_first_not_of(" \t") == std::string::npos)
             throw Error(Code::Invalid, "Invalid version in " + root.u8string());
         return id;
@@ -45,10 +60,9 @@ namespace Kans::Hub::Distribution
 
     std::string ProjectVersion(const fs::path& file)
     {
-        std::ifstream input(file);
-        if (!input)
-            throw Error(Code::Io, "Cannot read " + file.u8string());
-        const YAML::Node data = YAML::Load(input);
-        return data["EngineVersion"] ? data["EngineVersion"].as<std::string>() : "";
+        const auto loaded = ReadProject(file, ProjectRead::Version);
+        if (const auto* error = std::get_if<AssetError>(&loaded))
+            throw Error(error->Code == AssetErrorCode::IoError ? Code::Io : Code::Invalid, error->Message);
+        return std::get<ProjectFile>(loaded).SavedEngineVersion;
     }
 } // namespace Kans::Hub::Distribution

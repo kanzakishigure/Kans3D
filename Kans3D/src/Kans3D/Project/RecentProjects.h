@@ -24,7 +24,9 @@ namespace Kans
         void Remove(const std::filesystem::path& kproj);
         const std::vector<RecentProjectEntry>& Entries() const { return m_Entries; }
         static bool                            Exists(const RecentProjectEntry& entry);
+        static std::filesystem::path           StorageDirectory();
         static std::filesystem::path           DefaultStorageFile();
+        static void                            SortAndDeduplicate(std::vector<RecentProjectEntry>& entries);
 
     private:
         std::optional<AssetError> Read();

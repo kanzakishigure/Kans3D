@@ -3,7 +3,7 @@
 set(project_sources
     Project/ProjectFile.cpp Project/ProjectThumbnail.cpp Project/RecentProjects.cpp
     Core/FileSystem/EditorRoot.cpp Core/FileSystem/PathResolution.cpp Core/FileSystem/UserCache.cpp
-    Core/Hash.cpp Core/UUID.cpp Core/Utilities/StringUtils.cpp
+    Core/Engine.cpp Core/Hash.cpp Core/UUID.cpp Core/Utilities/StringUtils.cpp
     Asset/Asset.cpp Asset/Storage/ProductFiles.cpp Asset/Product/ContentDigest.cpp
     Plugin/PluginManifest.cpp Physics/PhysicsSerialization.cpp
     Audio/AudioEvent.cpp Audio/AudioBusLayout.cpp Physics/PhysicsMaterial.cpp Physics/PhysicsSettings.cpp)
@@ -21,6 +21,7 @@ if(WIN32)
     endif()
 endif()
 kans_set_output_dirs(KansHubProjects)
+set_target_properties(KansHubProjects PROPERTIES FOLDER "Hub")
 
 if(NOT KANS_BUILD_HUB)
     return()
@@ -44,3 +45,4 @@ kans_set_output_dirs(KansHubCLI)
 add_executable(KansHubKey EXCLUDE_FROM_ALL Key.cpp)
 target_link_libraries(KansHubKey PRIVATE KansHub)
 kans_set_output_dirs(KansHubKey)
+set_target_properties(KansHub KansHubCLI KansHubKey PROPERTIES FOLDER "Hub")

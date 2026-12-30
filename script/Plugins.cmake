@@ -56,6 +56,7 @@ target_link_libraries(KansEditor PRIVATE KansEditorPlugins)
 set_target_properties(KansEditorPlugins PROPERTIES FOLDER "Plugins")
 # Stage only the runtime files declared by each engine plugin's manifest.
 add_custom_target(KansPlayerPlugins)
+set_target_properties(KansPlayerPlugins PROPERTIES FOLDER "Plugins")
 add_dependencies(KansPlayer KansPlayerPlugins)
 function(kans_stage_player_plugin directory content shaders)
     get_filename_component(folder "${directory}" NAME)

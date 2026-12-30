@@ -353,7 +353,7 @@ endif()
 include("${PROJECT_SOURCE_DIR}/script/Plugins.cmake")
 
 # Keep build-host paths out of redistributable binaries.
-foreach(consumer KansPlayer KansEditor KansCLI Kans3DTests)
+foreach(consumer KansPlayer KansEditor KansCLI Kans3DTests KansHubTests)
     if(TARGET ${consumer})
         file(GENERATE OUTPUT "$<TARGET_FILE_DIR:${consumer}>/KansSource.paths"
              CONTENT "${VENDOR_DIR}\n${KANS_FFMPEG_ROOT}\n${CMAKE_GENERATOR_INSTANCE}\n${KANS_DOTNET_ROOT}\n")

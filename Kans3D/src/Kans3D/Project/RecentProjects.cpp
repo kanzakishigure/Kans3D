@@ -127,16 +127,7 @@ namespace Kans
                 catch (const YAML::Exception&)
                 {}
             }
-            std::stable_sort(m_Entries.begin(), m_Entries.end(), [](const auto& a, const auto& b) {
-                return a.LastOpened > b.LastOpened;
-            });
-            std::unordered_set<std::string> seen;
-            m_Entries.erase(std::remove_if(m_Entries.begin(),
-                                           m_Entries.end(),
-                                           [&](const RecentProjectEntry& entry) {
-                                               return !seen.insert(ProjectKey(entry.ProjectFile)).second;
-                                           }),
-                            m_Entries.end());
+            SortAndDeduplicate(m_Entries);
             if (m_Visible && m_Entries.size() > m_Visible)
                 m_Entries.resize(m_Visible);
             return std::nullopt;
@@ -149,6 +140,19 @@ namespace Kans
         {
             return ProjectYaml::Error(AssetErrorCode::IoError, m_StorageFile, e.what());
         }
+    }
+
+    void RecentProjects::SortAndDeduplicate(std::vector<RecentProjectEntry>& entries)
+    {
+        std::stable_sort(
+            entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.LastOpened > b.LastOpened; });
+        std::unordered_set<std::string> seen;
+        entries.erase(std::remove_if(entries.begin(),
+                                     entries.end(),
+                                     [&](const RecentProjectEntry& entry) {
+                                         return !seen.insert(ProjectKey(entry.ProjectFile)).second;
+                                     }),
+                      entries.end());
     }
 
     std::optional<AssetError> RecentProjects::Save() const
@@ -224,10 +228,15 @@ namespace Kans
 
     fs::path RecentProjects::DefaultStorageFile()
     {
-        fs::path relative = "Kans3D";
+        auto directory = StorageDirectory();
         if (!EngineInstallation().Source)
-            relative /= EngineVersion;
-        relative /= "recent-projects.yaml";
+            directory /= EngineVersion;
+        return directory / "recent-projects.yaml";
+    }
+
+    fs::path RecentProjects::StorageDirectory()
+    {
+        const fs::path relative = "Kans3D";
 #ifdef _WIN32
         if (const auto* appdata = _wgetenv(L"APPDATA"); appdata && *appdata)
             return fs::path(appdata) / relative;
@@ -239,6 +248,6 @@ namespace Kans
         if (const auto* homeDirectory = std::getenv("HOME"); homeDirectory && *homeDirectory)
             return fs::u8path(homeDirectory) / ".config" / relative;
 #endif
-        return fs::path(".config/Kans3D/recent-projects.yaml");
+        return fs::path(".config") / relative;
     }
 } // namespace Kans

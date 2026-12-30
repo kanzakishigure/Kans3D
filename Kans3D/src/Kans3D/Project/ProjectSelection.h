@@ -8,6 +8,7 @@ namespace Kans
     enum class ProjectRead
     {
         Version,
+        Summary,
         Selection,
         Full
     };

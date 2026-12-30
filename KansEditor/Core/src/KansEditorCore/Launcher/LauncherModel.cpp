@@ -8,7 +8,6 @@
 #include <set>
 #include <sstream>
 #include <string_view>
-#include "Kans3D/Project/ProjectSelection.h"
 
 namespace Kans::Launcher
 {
@@ -65,7 +64,7 @@ namespace Kans::Launcher
         }
     } // namespace
 
-    Selection ResolveSelection(const fs::path& path)
+    Selection ResolveSelection(const fs::path& path, ProjectRead mode)
     {
         std::error_code ec;
         if (fs::is_directory(path, ec))
@@ -82,7 +81,7 @@ namespace Kans::Launcher
                 }
                 return *error;
             }
-            return ResolveSelection(std::get<fs::path>(found));
+            return ResolveSelection(std::get<fs::path>(found), mode);
         }
         if (!fs::is_regular_file(path, ec))
             return Error(AssetErrorCode::NotFound, path, "Not found");
@@ -93,7 +92,7 @@ namespace Kans::Launcher
         auto       unique = FindProjectFile(file.parent_path());
         if (auto* error = std::get_if<AssetError>(&unique))
             return *error;
-        auto loaded = ReadProject(path, ProjectRead::Selection);
+        auto loaded = ReadProject(path, mode);
         if (auto* error = std::get_if<AssetError>(&loaded))
             return *error;
         if (auto problem = NestingProblem(file.parent_path()))

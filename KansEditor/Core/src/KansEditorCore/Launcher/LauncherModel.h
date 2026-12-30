@@ -5,7 +5,7 @@
 #include <string>
 #include <variant>
 #include <vector>
-#include "Kans3D/Asset/AssetError.h"
+#include "Kans3D/Project/ProjectSelection.h"
 #include "KansEditorCore/Profiling/BenchmarkOptions.h"
 
 // Project launcher logic without UI, shared by the launcher layer and the editor's File menu.
@@ -26,7 +26,7 @@ namespace Kans::Launcher
     using Selection = std::variant<std::filesystem::path /* .kproj */, MissingProjectFile, AssetError>;
 
     // Resolves a path picked by the user: a valid .kproj, or a folder holding exactly one.
-    Selection ResolveSelection(const std::filesystem::path& path);
+    Selection ResolveSelection(const std::filesystem::path& path, ProjectRead mode = ProjectRead::Selection);
     // Creates <Folder>.kproj in a folder without one (and its asset folder) and returns it.
     std::variant<std::filesystem::path, AssetError> CreateProjectFile(const std::filesystem::path& folder);
 

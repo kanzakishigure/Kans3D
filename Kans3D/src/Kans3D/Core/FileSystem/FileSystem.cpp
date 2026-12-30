@@ -7,9 +7,6 @@
 #include "Kans3D/Project/Project.h"
 #include "Kans3D/UI/UIAsset.h"
 #include "UserCache.h"
-#if defined(_WIN32)
-#include <Windows.h>
-#endif
 namespace Kans
 {
 
@@ -160,21 +157,6 @@ namespace Kans
     {
         return s_Specification ? s_Specification->m_ScriptAssemblyPath :
                                  GetExecutableDirectory() / "Resources/Scripts/ScriptCore.dll";
-    }
-
-    std::filesystem::path KansFileSystem::GetExecutablePath()
-    {
-#if defined(_WIN32)
-        std::vector<wchar_t> executable(32768);
-        const auto length = GetModuleFileNameW(nullptr, executable.data(), DWORD(executable.size()));
-        if (length == 0)
-            throw std::system_error(GetLastError(), std::system_category(), "GetModuleFileNameW failed");
-        if (length >= executable.size())
-            throw std::system_error(ERROR_INSUFFICIENT_BUFFER, std::system_category(), "Executable path is too long");
-        return std::filesystem::path(std::wstring(executable.data(), length));
-#else
-        return std::filesystem::read_symlink("/proc/self/exe");
-#endif
     }
 
     void KansFileSystem::ShutDown()

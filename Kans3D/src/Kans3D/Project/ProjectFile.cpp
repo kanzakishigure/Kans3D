@@ -112,18 +112,48 @@ namespace Kans
                     AssetErrorCode::InvalidData, file, "Project paths must be relative without '..' components");
             return std::nullopt;
         }
+
+        // Old Hub IDs can omit the patch. Compare decimal components without converting
+        // untrusted strings to integers or treating arbitrary labels as version ranges.
+        using Release = std::pair<std::string_view, std::string_view>;
+        std::optional<Release> ParseRelease(std::string_view text)
+        {
+            const auto number = [](std::string_view part) {
+                return !part.empty() && (part.size() == 1 || part.front() != '0') &&
+                       part.find_first_not_of("0123456789") == part.npos;
+            };
+            const auto first = text.find('.');
+            if (first == text.npos)
+                return {};
+            const auto second = text.find('.', first + 1);
+            Release    parts {text.substr(0, first), text.substr(first + 1, second - first - 1)};
+            if (!number(parts.first) || !number(parts.second) ||
+                (second != text.npos && !number(text.substr(second + 1))))
+                return {};
+            return parts;
+        }
     } // namespace
 
-    ProjectVersion CompareProjectVersion(const std::string& version)
+    ProjectVersion CompareProjectVersion(const std::string& version, const std::string& engine)
     {
         if (version.empty())
             return ProjectVersion::Legacy;
-        if (version.find_first_not_of("0123456789.") != version.npos || !IsPluginVersion(version))
-            throw std::invalid_argument("Expected EngineVersion in major.minor.patch form");
-        const std::string current = EngineVersion;
-        if (version.substr(0, version.rfind('.')) == current.substr(0, current.rfind('.')))
+        const auto saved  = ParseRelease(version);
+        const auto target = ParseRelease(engine);
+        if (!saved || !target)
+            return ProjectVersion::Unordered;
+        if (*saved == *target)
             return ProjectVersion::Compatible;
-        return PluginVersionMatches(version, "<" + current) ? ProjectVersion::Older : ProjectVersion::Newer;
+        const bool major = saved->first != target->first;
+        const auto a     = major ? saved->first : saved->second;
+        const auto b     = major ? target->first : target->second;
+        const bool older = a.size() == b.size() ? a < b : a.size() < b.size();
+        return older ? ProjectVersion::Older : ProjectVersion::Newer;
+    }
+
+    ProjectVersion CompareProjectVersion(const std::string& version)
+    {
+        return CompareProjectVersion(version, EngineVersion);
     }
 
     std::optional<AssetError> ProjectVersionProblem(const ProjectFile& project)
@@ -155,7 +185,7 @@ namespace Kans
             const auto status = CompareProjectVersion(expectedVersion);
             if (status == ProjectVersion::Newer)
                 return ProjectVersionProblem(settings);
-            if (status == ProjectVersion::Compatible)
+            if (status == ProjectVersion::Compatible || status == ProjectVersion::Unordered)
                 return std::nullopt;
             if (fs::is_symlink(file) || fs::exists(root / ".kans-source-transaction"))
                 throw std::runtime_error("Resolve the project link or unfinished source transaction before upgrading.");
@@ -303,15 +333,18 @@ namespace Kans
             if (const YAML::Node version = node[package ? "EngineRelease" : "EngineVersion"])
             {
                 project.SavedEngineVersion = version.as<std::string>();
-                if (project.SavedEngineVersion.empty())
-                    throw std::invalid_argument("Empty EngineVersion");
-                CompareProjectVersion(project.SavedEngineVersion);
+                project.HasEngineVersion   = true;
             }
             if (const YAML::Node build = node["EngineBuild"])
+            {
                 project.SavedEngineBuild = build.as<std::string>();
+                project.HasEngineBuild   = true;
+            }
             if (mode == ProjectRead::Version || (mode == ProjectRead::Selection && ProjectVersionProblem(project)))
                 return project;
             project.Name = node["Name"].as<std::string>();
+            if (mode == ProjectRead::Summary && !project.Name.empty())
+                return project;
             if (node["FormatVersion"])
                 project.FormatVersion = node["FormatVersion"].as<uint32_t>();
             if (node["ExportKeyId"])
@@ -510,17 +543,29 @@ namespace Kans
         return extension == ".kproj";
     }
 
-    static void EncodeProject(YAML::Emitter& out, const ProjectFile& project)
+    static void EncodeProject(YAML::Emitter& out, const ProjectFile& project, TemplateVersion version)
     {
         out.SetFloatPrecision(std::numeric_limits<float>::max_digits10);
         out.SetDoublePrecision(std::numeric_limits<double>::max_digits10);
         out << YAML::BeginMap << YAML::Key << "PhysicsSettings" << YAML::Value << PhysicsYaml::Encode(project.Physics)
             << YAML::Key << "Name" << YAML::Value << project.Name << YAML::Key << "FormatVersion" << YAML::Value
-            << project.FormatVersion << YAML::Key << "EngineVersion" << YAML::Value << EngineVersion << YAML::Key
-            << "EngineBuild" << YAML::Value << EngineBuildId() << YAML::Key << "StartupScene" << YAML::Value
-            << project.StartupScene.generic_u8string() << YAML::Key << "AssetDirectory" << YAML::Value
-            << project.AssetDirectory.generic_u8string() << YAML::Key << "CacheDirectory" << YAML::Value
-            << project.CacheDirectory.generic_u8string();
+            << project.FormatVersion;
+        const auto& saved    = project.SavedEngineVersion;
+        const bool  labelled = (project.HasEngineVersion || !saved.empty()) &&
+                              (!ParseRelease(saved) || saved.find('.') == saved.rfind('.'));
+        if (version == TemplateVersion::Preserve || labelled)
+        {
+            if (project.HasEngineVersion || !saved.empty())
+                out << YAML::Key << "EngineVersion" << YAML::Value << saved;
+            if (project.HasEngineBuild || !project.SavedEngineBuild.empty())
+                out << YAML::Key << "EngineBuild" << YAML::Value << project.SavedEngineBuild;
+        }
+        else
+            out << YAML::Key << "EngineVersion" << YAML::Value << EngineVersion << YAML::Key << "EngineBuild"
+                << YAML::Value << EngineBuildId();
+        out << YAML::Key << "StartupScene" << YAML::Value << project.StartupScene.generic_u8string() << YAML::Key
+            << "AssetDirectory" << YAML::Value << project.AssetDirectory.generic_u8string() << YAML::Key
+            << "CacheDirectory" << YAML::Value << project.CacheDirectory.generic_u8string();
         if (!project.ExportKeyId.empty())
             out << YAML::Key << "ExportKeyId" << YAML::Value << project.ExportKeyId;
         if (!project.AlwaysInclude.empty())
@@ -622,26 +667,29 @@ namespace Kans
     std::string ProjectSourceText(const ProjectFile& project)
     {
         YAML::Emitter out;
-        EncodeProject(out, project);
+        EncodeProject(out, project, TemplateVersion::CurrentEngine);
         if (!out.good())
             throw std::runtime_error(out.GetLastError());
         return out.c_str();
     }
 
-    std::optional<AssetError> SaveProjectFile(const fs::path& kproj, const ProjectFile& project, ProjectFileMode mode)
+    static std::optional<AssetError>
+    WriteProject(const fs::path& kproj, const ProjectFile& project, ProjectFileMode mode, TemplateVersion version)
     {
         if (auto error = Validate(kproj, project))
             return error;
-        if (auto error = ProjectVersionProblem(project))
-            return error;
+        if (version == TemplateVersion::CurrentEngine)
+            if (auto error = ProjectVersionProblem(project))
+                return error;
         std::error_code ec;
         if (mode == ProjectFileMode::Save && fs::is_regular_file(kproj, ec))
         {
             const auto existing = LoadProjectFile(kproj);
             if (const auto* error = std::get_if<AssetError>(&existing))
                 return *error;
-            if (auto error = ProjectVersionProblem(std::get<ProjectFile>(existing)))
-                return error;
+            if (version == TemplateVersion::CurrentEngine)
+                if (auto error = ProjectVersionProblem(std::get<ProjectFile>(existing)))
+                    return error;
         }
         try
         {
@@ -652,11 +700,16 @@ namespace Kans
             return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, e.what());
         }
         YAML::Emitter out;
-        EncodeProject(out, project);
+        EncodeProject(out, project, version);
         if (mode == ProjectFileMode::Create)
             if (auto error = EnsureProjectIgnoreRules(kproj.parent_path()))
                 return error;
         return ProjectYaml::Save(kproj, out, mode == ProjectFileMode::Create);
+    }
+
+    std::optional<AssetError> SaveProjectFile(const fs::path& kproj, const ProjectFile& project, ProjectFileMode mode)
+    {
+        return WriteProject(kproj, project, mode, TemplateVersion::CurrentEngine);
     }
 
     std::variant<fs::path, AssetError> FindProjectFile(const fs::path& directory)
@@ -732,8 +785,10 @@ namespace Kans
         return config;
     }
 
-    std::variant<fs::path, AssetError>
-    CreateProjectFromTemplate(const fs::path& templateDir, const fs::path& parentDir, const std::string& name)
+    std::variant<fs::path, AssetError> CreateProjectFromTemplate(const fs::path&    templateDir,
+                                                                 const fs::path&    parentDir,
+                                                                 const std::string& name,
+                                                                 TemplateVersion    version)
     {
         const auto target = parentDir / fs::u8path(name);
         if (!IsValidProjectName(name))
@@ -749,8 +804,9 @@ namespace Kans
             if (auto* error = std::get_if<AssetError>(&loaded))
                 return *error;
             auto       project         = std::get<ProjectFile>(loaded);
-            if (auto error = ProjectVersionProblem(project))
-                return *error;
+            if (version == TemplateVersion::CurrentEngine)
+                if (auto error = ProjectVersionProblem(project))
+                    return *error;
             const auto sourceRoot      = fs::canonical(templateDir);
             const auto destinationRoot = fs::weakly_canonical(fs::absolute(target));
             if (auto error = ProjectAncestorProblem(destinationRoot))
@@ -797,7 +853,7 @@ namespace Kans
             project.ExportKeyId.clear();
             auto error   = EnsureProjectIgnoreRules(target);
             if (!error)
-                error = SaveProjectFile(renamed, project);
+                error = WriteProject(renamed, project, ProjectFileMode::Save, version);
             if (error)
             {
                 if (created)
