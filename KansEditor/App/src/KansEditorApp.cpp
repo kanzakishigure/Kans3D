@@ -20,12 +20,15 @@
 #include "KansEditorCore/Launcher/WindowPlacementFlow.h"
 #include "KansEditorCore/Profiling/BenchmarkProgress.h"
 #include "KansEditorCore/Profiling/BenchmarkRun.h"
-#include "Launcher/LauncherLayer.h"
+#include "Launcher/BenchmarkWindow.h"
+#include "Launcher/ProjectBrowser.h"
+#include "UI/Titlebar.h"
+
 #include "CaptureRunner.inl"
 
 namespace
 {
-    std::optional<int> RunBenchmarkIfRequested(int argc, char** argv)
+    std::optional<int> RunSpecialMode(int argc, char** argv)
     {
         using namespace Kans;
         namespace fs    = std::filesystem;
@@ -45,7 +48,24 @@ namespace
             return CaptureRunner::Run(utf8);
         if (std::none_of(
                 utf8.begin() + 1, utf8.end(), [](const auto& arg) { return arg.rfind("--benchmark", 0) == 0; }))
+        {
+            std::vector<const char*> pointers;
+            for (const auto& arg : utf8)
+                pointers.push_back(arg.c_str());
+            auto args = Launcher::ParseLaunchArguments(int(pointers.size()), pointers.data());
+            if (args.Project.empty() && args.Error.empty())
+            {
+                auto hub = EditorProcess::HubExecutable(KansFileSystem::GetExecutableDirectory());
+                if (!hub.empty())
+                {
+                    if (auto error = EditorProcess::SpawnEditor(hub, std::nullopt))
+                        CORE_ERROR("Cannot open Kans Hub: {}", *error);
+                    else
+                        return 0;
+                }
+            }
             return std::nullopt;
+        }
 
         try
         {
@@ -87,12 +107,148 @@ namespace
     }
 } // namespace
 
-#define KANS_ENTRY_HOOK RunBenchmarkIfRequested
+#define KANS_ENTRY_HOOK RunSpecialMode
 #include <Kans3D/Core/EntryPoint.h>
 #undef KANS_ENTRY_HOOK
 
-// Without a valid --project the process is the project Hub, which starts an editor process
-// for the chosen project and closes; with one it is the editor.
+namespace Kans
+{
+    // A benchmark child needs the project lock. Run the editor's benchmark
+    // window after closing the project and return to it when the window closes.
+    class BenchmarkLayer final : public Layer
+    {
+    public:
+        BenchmarkLayer(const std::filesystem::path& file, std::function<void()> reopen) :
+            Layer("Benchmark"), m_Window(KansFileSystem::GetExecutablePath()), m_Reopen(std::move(reopen))
+        {
+            m_Window.Open(file);
+        }
+        void OnAttach() override
+        {
+            auto& window = Application::Get().GetWindow();
+            window.SetTitle("Kans3D - Benchmark");
+            m_Titlebar.Attach(window);
+        }
+        void OnDetach() override
+        {
+            m_Window.Close();
+            m_Titlebar.Detach();
+            Application::Get().SetEventWait(std::nullopt);
+        }
+        void OnImGuiRender() override
+        {
+            auto&       app    = Application::Get();
+            auto&       window = app.GetWindow();
+            const auto* view   = ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(view->WorkPos);
+            ImGui::SetNextWindowSize(view->WorkSize);
+            ImGui::Begin("##Benchmark",
+                         nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking |
+                             ImGuiWindowFlags_NoSavedSettings);
+            if (m_Titlebar.IsCustom())
+                RunTitlebarButton(DrawWindowTitlebar(
+                    m_Titlebar, "Kans3D - Benchmark", window.IsMaximized(), window.GetTitlebarButtonState()));
+            m_Window.Draw();
+            ImGui::End();
+            if (m_Window.IsRunning() != app.IsWaitingForEvents())
+            {
+                if (m_Window.IsRunning())
+                    app.SetEventWait(EventWait {0.1, [this] { return m_Window.Poll(); }});
+                else
+                    app.SetEventWait(std::nullopt);
+            }
+            if (!m_Window.IsOpen())
+                app.SubmitPostFrame([this, reopen = m_Reopen] {
+                    Application::Get().PopLayer(this);
+                    reopen();
+                });
+        }
+
+    private:
+        BenchmarkWindow       m_Window;
+        Titlebar              m_Titlebar;
+        std::function<void()> m_Reopen;
+    };
+
+    class PortableProjects final : public Layer
+    {
+    public:
+        PortableProjects(const std::filesystem::path&                      templates,
+                         const std::filesystem::path&                      request,
+                         std::shared_ptr<Launcher::WindowPlacementFlow>    placements,
+                         std::function<void(const std::filesystem::path&)> open) :
+            Layer("Portable projects"), m_Chooser(templates), m_Placements(std::move(placements)),
+            m_Open(std::move(open))
+        {
+            if (!request.empty())
+                m_Chooser.Request(request);
+        }
+        void OnAttach() override
+        {
+            auto& window = Application::Get().GetWindow();
+            window.SetTitle("Kans3D - Open or create a project");
+            m_Titlebar.Attach(window);
+        }
+        void OnDetach() override
+        {
+            m_Titlebar.Detach();
+            if (!m_Opening)
+                m_Placements->Remember(Application::Get().GetWindow().GetPlacement());
+        }
+        void OnImGuiRender() override
+        {
+            auto& app    = Application::Get();
+            auto& window = app.GetWindow();
+            auto* view   = ImGui::GetMainViewport();
+            ImGui::SetNextWindowPos(view->WorkPos);
+            ImGui::SetNextWindowSize(view->WorkSize);
+            ImGui::SetNextWindowViewport(view->ID);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+            ImGui::Begin("##Portable",
+                         nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoDocking |
+                             ImGuiWindowFlags_NoSavedSettings);
+            ImGui::PopStyleVar();
+            if (m_Titlebar.IsCustom())
+                RunTitlebarButton(
+                    DrawWindowTitlebar(m_Titlebar, "Kans3D", window.IsMaximized(), window.GetTitlebarButtonState()));
+            auto file = m_Chooser.Draw(true);
+            ImGui::End();
+            if (!file || m_Opening)
+                return;
+            if (EditorProcess::OpensInProcess())
+            {
+                m_Opening = true;
+                m_Placements->Remember(window.GetPlacement());
+                app.SubmitPostFrame([this, open = m_Open, chosen = *file] {
+                    Application::Get().PopLayer(this);
+                    open(chosen);
+                });
+            }
+            else
+            {
+                auto result = Launcher::LaunchFromHub(
+                    *m_Placements, *file, window.GetPlacement(), EditorProcess::LaunchWithProject);
+                if (result.Close)
+                {
+                    m_Opening = true;
+                    app.Close();
+                }
+                else
+                    m_Chooser.SetError(result.Error);
+            }
+        }
+
+    private:
+        ProjectBrowser                                    m_Chooser;
+        Titlebar                                          m_Titlebar;
+        std::shared_ptr<Launcher::WindowPlacementFlow>    m_Placements;
+        std::function<void(const std::filesystem::path&)> m_Open;
+        bool                                              m_Opening = false;
+    };
+} // namespace Kans
+
 class KansEditor : public Kans::Application
 {
 public:
@@ -105,14 +261,14 @@ public:
         Application(spec, Kans::ScriptInitOptions::Editor()), m_EditorRoot(editorRoot),
         m_Placements(std::move(placements))
     {
-        // The Hub has no layout to keep; the editor layer loads the project's own.
+        // The portable chooser has no layout to keep; the editor layer loads the project's own.
         ImGui::GetIO().IniFilename = nullptr;
         // The window was created at this setup's size: this only places (or maximizes) it.
         Kans::Launcher::ApplyWindowSetup(GetWindow(), setup);
         if (!project.empty())
             PushEditor(project);
         else
-            PushHub(request);
+            PushChooser(request);
         PushLayer(new Kans::DebugLayer());
     }
     ~KansEditor() {}
@@ -120,41 +276,36 @@ public:
 private:
     void PushEditor(const std::filesystem::path& project)
     {
-        PushLayer(new Kans::EditorLayer(project, m_Placements, [this](Kans::Layer* editor) { ReturnToHub(editor); }));
+        PushLayer(new Kans::EditorLayer(project, m_Placements, [this, project](Kans::Layer* editor, bool benchmark) {
+            ReturnToChooser(editor, benchmark ? project : std::filesystem::path());
+        }));
     }
 
-    void PushHub(const std::filesystem::path& request)
+    void PushChooser(const std::filesystem::path& request)
     {
-        // Under a debugger the Hub becomes the editor in this process, as `--project` would.
-        auto openInProcess = [this](const std::filesystem::path& chosen) -> std::optional<std::string> {
-            auto  selection = Kans::Launcher::ResolveSelection(chosen);
-            auto* file      = std::get_if<std::filesystem::path>(&selection);
-            if (!file)
-                return "Not a project: " + chosen.u8string();
-            Kans::Launcher::ApplyWindowSetup(GetWindow(), m_Placements->Start(true));
-            PushEditor(*file);
-            return std::nullopt;
-        };
-        auto* hub = new Kans::LauncherLayer(m_EditorRoot / "Templates",
-                                            m_Placements,
-                                            &Kans::EditorProcess::LaunchWithProject,
-                                            std::move(openInProcess));
-        PushLayer(hub);
-        if (!request.empty())
-            hub->Request(request);
+        PushLayer(new Kans::PortableProjects(
+            m_EditorRoot / "Templates", request, m_Placements, [this](const std::filesystem::path& chosen) {
+                Kans::Launcher::ApplyWindowSetup(GetWindow(), m_Placements->Start(true));
+                PushEditor(chosen);
+            }));
     }
 
-    // A project that failed to open in this process: its editor layer makes way for the Hub.
+    // Release the project before showing the portable chooser or running benchmarks.
     // Runs after the frame, as layer changes must.
-    void ReturnToHub(Kans::Layer* editor)
+    void ReturnToChooser(Kans::Layer* editor, std::filesystem::path benchmark)
     {
         PopLayer(editor);
         // The editor had entered the project folder.
         std::error_code ec;
         std::filesystem::current_path(m_EditorRoot, ec);
         ImGui::GetIO().IniFilename = nullptr;
+        if (!benchmark.empty())
+        {
+            PushLayer(new Kans::BenchmarkLayer(benchmark, [this, benchmark] { PushEditor(benchmark); }));
+            return;
+        }
         Kans::Launcher::ApplyWindowSetup(GetWindow(), m_Placements->Start(false));
-        PushHub({});
+        PushChooser({});
     }
 
     std::filesystem::path                                m_EditorRoot;
@@ -184,7 +335,7 @@ Kans::Application* Kans::createApplication(int argc, char** argv)
         CORE_ERROR("{}", arguments.Error);
         std::exit(2);
     }
-    // A valid project opens straight away; anything else goes to the launcher,
+    // A valid project opens straight away; a missing project goes to the chooser,
     // which explains the problem or offers to create the missing project file.
     std::filesystem::path project, request = arguments.Project;
     if (!request.empty())
@@ -203,7 +354,7 @@ Kans::Application* Kans::createApplication(int argc, char** argv)
     const auto absoluteEditorRoot = std::filesystem::absolute(*editorRoot);
     std::filesystem::current_path(absoluteEditorRoot);
 
-    // Each process reopens where it was last left: the Hub at the "Launcher" placement, the
+    // Each process reopens where it was last left: the chooser at the "Launcher" placement, the
     // editor at the "Editor" one, and creates its window at that size.
     auto placements = std::make_shared<Launcher::WindowPlacementFlow>(Launcher::WindowPlacementStore::DefaultStorageFile(),
                                                                       EditorTheme::Scale());
@@ -211,13 +362,13 @@ Kans::Application* Kans::createApplication(int argc, char** argv)
     const auto size  = Launcher::InitialWindowSize(setup);
 
     ApplicationSpecification spec;
-    spec.Name         = "Kans3D-Editor";
-    spec.ConfigPath   = (absoluteEditorRoot / "KansEditor.ini").u8string();
-    spec.Width        = uint32_t(std::max(size.Width, 1));
-    spec.Height       = uint32_t(std::max(size.Height, 1));
-    spec.Fullscreen   = false;
-    // Windows: the Hub and the editor draw a Kans3D titlebar; elsewhere the native one stays.
-    spec.Titlebar     = TitlebarMode::Custom;
+    spec.Name       = "Kans3D-Editor";
+    spec.ConfigPath = (absoluteEditorRoot / "KansEditor.ini").u8string();
+    spec.Width      = uint32_t(std::max(size.Width, 1));
+    spec.Height     = uint32_t(std::max(size.Height, 1));
+    spec.Fullscreen = false;
+    // Windows: the chooser and the editor draw a Kans3D titlebar; elsewhere the native one stays.
+    spec.Titlebar = TitlebarMode::Custom;
 
     return new KansEditor(spec, absoluteEditorRoot, project, request, placements, setup);
 }

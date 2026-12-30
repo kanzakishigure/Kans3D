@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -14,11 +15,15 @@ namespace Kans::EditorProcess
 #if defined(_WIN32)
     std::wstring QuoteArgument(const std::wstring& argument);
 #endif
+    // Poll once per update until the editor exits. Dropping the poller leaves the editor running.
+    using ExitPoll = std::function<std::optional<int>()>;
     std::optional<std::string> SpawnEditor(const std::filesystem::path&                executable,
-                                           const std::optional<std::filesystem::path>& project);
+                                           const std::optional<std::filesystem::path>& project,
+                                           ExitPoll*                                   poll = nullptr);
     // Starts another editor process for `project`; returns an error message on failure.
     std::optional<std::string> LaunchWithProject(const std::filesystem::path& project);
-    // Starts another editor process without a project, which is the project Hub.
+    // A portable editor with no adjacent Hub can open its own project chooser.
+    std::filesystem::path      HubExecutable(const std::filesystem::path& editorDirectory);
     std::optional<std::string> LaunchHub();
     // True when a project chosen in the Hub should open in this process instead of a new one:
     // a debugger is attached (it would not follow a child process), or KANS_EDITOR_IN_PROCESS=1.

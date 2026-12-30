@@ -447,11 +447,13 @@ namespace Kans
                         }
                         ImGui::Separator();
                         if (ImGui::Selectable(ICON_FA_FOLDER_OPEN "  Browse for a file..."))
-                            m_Browser.Open(FolderBrowser::Mode::File,
-                                           m_Settings.Baseline.empty() ? Benchmark::BenchmarksDirectory(m_ProjectRoot) :
-                                                                         m_Settings.Baseline.parent_path(),
-                                           "Choose Baseline",
-                                           ".json");
+                            if (auto file = PickPath(m_Settings.Baseline.empty() ?
+                                                         Benchmark::BenchmarksDirectory(m_ProjectRoot) :
+                                                         m_Settings.Baseline.parent_path(),
+                                                     "Choose baseline",
+                                                     ".json",
+                                                     m_Error))
+                                m_Settings.Baseline = *file;
                         ImGui::EndCombo();
                     }
                 }
@@ -1118,8 +1120,6 @@ namespace Kans
 
     void BenchmarkWindow::DrawDialogs()
     {
-        if (auto chosen = m_Browser.Draw())
-            m_Settings.Baseline = *chosen;
         if (m_AskDelete)
         {
             ImGui::OpenPopup("Delete Result?");

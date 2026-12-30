@@ -58,9 +58,10 @@ Progress goes to stderr. Exit 0 success, 2 usage, 3 invalid data, 4 file error,
                 return Help;
             auto command = words.front();
             words.erase(words.begin());
-            auto        count = words.size();
-            auto        path  = [&](size_t i) { return fs::u8path(words.at(i)); };
-            Library     library(home);
+            auto    count = words.size();
+            auto    path  = [&](size_t i) { return fs::u8path(words.at(i)); };
+            Library library(home);
+            library.Warning = [](const std::string& message) { std::cerr << message << "\n"; };
             CliProgress reporter;
             auto        progress = [&](const Progress& info) {
                 if (!control.empty() && fs::exists(control))

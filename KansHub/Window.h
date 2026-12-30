@@ -1,0 +1,21 @@
+#pragma once
+#include <filesystem>
+#include <functional>
+#include <string>
+struct GLFWwindow;
+namespace Kans::Hub
+{
+    class Pages;
+    using FrameObserver = std::function<void(GLFWwindow*, Pages&)>;
+    struct WindowOptions
+    {
+        std::filesystem::path Home;
+        std::string           PublicKey;
+        int                   WorkWidth = 0, WorkHeight = 0;
+    };
+    int  RunWindow(const std::filesystem::path& resources,
+                   const FrameObserver&         observe      = {},
+                   float                        displayScale = 0,
+                   const WindowOptions&         options      = {});
+    bool EditorSupported();
+} // namespace Kans::Hub

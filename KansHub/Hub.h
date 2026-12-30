@@ -2,9 +2,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 #include <nlohmann/json.hpp>
+#include "Kans3D/Project/RecentProjects.h"
 
 namespace Kans::Hub
 {
@@ -50,6 +53,9 @@ namespace Kans::Hub
         bool        Managed = false;
         std::string Problem;
         fs::path    PreservedFolder;
+        // A second copy of a release has its own registry key.
+        std::string        ReleaseId;
+        const std::string& Release() const { return ReleaseId.empty() ? Id : ReleaseId; }
     };
     struct ProjectInfo
     {
@@ -57,7 +63,17 @@ namespace Kans::Hub
         std::string Name, Engine, Problem;
         int64_t     LastOpened = 0;
         bool        Missing    = false;
+        bool        Pinned     = false;
     };
+
+    struct Plan
+    {
+        uint64_t    Download = 0, Required = 0, Free = 0;
+        std::string Problem;
+    };
+
+    using ProjectHistory = std::vector<std::pair<fs::path, RecentProjectEntry>>;
+    using EditorExit     = std::function<std::optional<int>()>;
 
     class Library
     {
@@ -66,22 +82,32 @@ namespace Kans::Hub
         std::vector<ProjectInfo> Projects() const;
         Json                     Templates(const fs::path& folder) const;
         void                     Add(const fs::path& file) const;
-        void                     Forget(const fs::path& file) const;
+        void                     Restore(const ProjectInfo& item) const;
+        ProjectHistory           Forget(const fs::path& file) const;
+        void                     Restore(const ProjectHistory& history) const;
         fs::path                 Create(const fs::path& source, const fs::path& parent, const std::string& name) const;
-        fs::path                 Open(const fs::path& file, std::string id = {}) const;
+        fs::path                 Open(const fs::path&    file,
+                                      std::string        id        = {},
+                                      EditorExit*        poll      = nullptr,
+                                      const std::string& preferred = {}) const;
         std::vector<Version>     Installed(bool verify = false) const;
         Version                  Locate(const fs::path& folder, std::string sourceId = {}) const;
+        Version                  Discover(const fs::path& folder, std::string fallback = "Local") const;
         fs::path                 Remove(const std::string& id, const Callback& report = {}) const;
         std::string              Base() const;
         void                     SetBase(const std::string& url) const;
         Json                     Available(const Callback& report = {}) const;
-        Version                  Install(const std::string& id,
-                                         const fs::path&    destination,
-                                         Names              components = {},
-                                         const Callback&    report     = {}) const;
+        Plan    Preview(const Json& release, const fs::path& destination, const Names& components) const;
+        Version Install(const std::string& id,
+                        const fs::path&    destination,
+                        Names              components = {},
+                        const Callback&    report     = {}) const;
         Version Repair(const std::string& id, Names components = {}, const Callback& report = {}) const;
 
+        std::function<void(const std::string&)> Warning;
+
     private:
+        Version     Register(const fs::path& folder, std::string sourceId, bool discover) const;
         fs::path    Home;
         std::string PublicKey;
     };

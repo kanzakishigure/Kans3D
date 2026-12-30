@@ -3,7 +3,7 @@
 #include "KansEditorCore/EditorProgress.h"
 #include "KansEditorCore/Export/ExportProtection.h"
 #include "KansEditorCore/Export/ExportService.h"
-#include "UI/FolderBrowser.h"
+#include "Kans3D/Core/FileSystem/Picker.h"
 
 namespace Kans
 {
@@ -51,17 +51,10 @@ namespace Kans
     private:
         bool                              m_Agent = false;
         std::weak_ptr<nlohmann::json>     m_Client;
-        FolderBrowser                     m_Browser;
         EditorProgressID                  m_ID         = 0;
         EditorProgress::Clock::time_point m_Start      = EditorProgress::Clock::now();
         bool                              m_Cancelling = false;
 
-        enum class Pick
-        {
-            Folder,
-            Icon,
-            Scene
-        } m_Pick = Pick::Folder;
         std::string                     m_LoadError, m_SaveError;
         ExportSettings                  m_Saved;
         std::filesystem::file_time_type m_ProjectTime;
@@ -74,7 +67,6 @@ namespace Kans
         ExportProtection::Action           m_KeyAction    = ExportProtection::Action::Inspect;
         bool                               m_OpenQuestion = false;
         std::string                        m_KeyError, m_Backup, m_Password, m_Answer;
-        FolderBrowser                      m_BackupBrowser;
         std::filesystem::path              m_Preview;
         std::array<unsigned, 32 * 32>      m_Pixels {};
         bool                               m_HasIcon = false;

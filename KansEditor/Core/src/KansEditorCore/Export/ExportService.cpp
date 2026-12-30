@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ExportService.h"
+#include "CheckProgress.h"
 #include <chrono>
 #include <deque>
 #include <fstream>
@@ -160,62 +161,6 @@ namespace Kans
 
             return process;
         }
-        // File logger format is [date time] [logger] [level] message.
-        std::string_view LogRecord(const std::string& line)
-        {
-            auto end = line.find("] [", 1);
-            if (end == std::string::npos || line.front() != '[')
-                return {};
-            end = line.find("] [", end + 3);
-            return end == std::string::npos ? std::string_view {} : std::string_view(line).substr(end + 1);
-        }
-        struct CheckProgress
-        {
-            using Clock = std::chrono::steady_clock;
-            std::string       Phase = "Opening game";
-            Clock::time_point First {};
-            std::streamoff    Offset = 0;
-
-            void Observe(std::string_view record, bool print)
-            {
-                constexpr std::string_view phase    = " [info] Export phase ";
-                constexpr std::string_view progress = " [info] Export progress ";
-                if (record == R"( [info] Export ready {"firstFrame":true})")
-                {
-                    Phase = "Play";
-                    if (First == Clock::time_point {})
-                        First = Clock::now();
-                }
-                else if (record.find(phase) == 0)
-                    Phase = record.substr(phase.size());
-                else if (record.find(progress) == 0)
-                {
-                    const auto detail = record.substr(progress.size());
-                    if (print)
-                        std::cerr << detail << std::endl;
-                    return;
-                }
-                else if (record == " [info] Preparing graphics" || record == " [info] Loading scene")
-                    Phase = record.substr(8);
-                else
-                    return;
-                if (print)
-                    std::cerr << Phase << std::endl;
-            }
-
-            void Poll(const fs::path& path)
-            {
-                std::ifstream input(path, std::ios::binary);
-                input.seekg(Offset);
-                for (std::string line; std::getline(input, line) && !input.eof();)
-                {
-                    Offset = input.tellg();
-                    if (!line.empty() && line.back() == '\r')
-                        line.pop_back();
-                    Observe(LogRecord(line), true);
-                }
-            }
-        };
         fs::path LaunchLog(const std::string& id)
         {
             if (id.empty() || id.find_first_not_of("abcdefABCDEF0123456789-") != std::string::npos)
@@ -232,10 +177,10 @@ namespace Kans
         fs::create_directories(log.parent_path());
         auto                                          process = LaunchPlayer(program, log, frames, input, trace);
         std::unique_ptr<void, decltype(&CloseHandle)> handle(process.hProcess, CloseHandle);
-        CheckProgress progress;
-        DWORD         code = 0;
-        bool          timeout = false;
-        // Preparation depends on the player's driver. Only start the playback deadline at presentation.
+        ExportCheck::Progress                         progress;
+        DWORD                                         code    = 0;
+        bool                                          timeout = false;
+        // The driver controls startup. After play, only completed validation work renews the deadline.
         const auto budget = std::chrono::seconds((std::max)(120u, frames));
         for (;;)
         {
@@ -245,8 +190,7 @@ namespace Kans
             if (state != WAIT_TIMEOUT)
                 throw std::system_error(GetLastError(), std::system_category(), "Cannot wait for the game");
             progress.Poll(log);
-            if (progress.First != CheckProgress::Clock::time_point {} &&
-                CheckProgress::Clock::now() - progress.First >= budget)
+            if (progress.TimedOut(budget))
             {
                 timeout = true;
                 if (!TerminateProcess(handle.get(), ERROR_TIMEOUT) ||
@@ -264,7 +208,7 @@ namespace Kans
                                                unsigned frames, unsigned code, bool trace, bool timeout)
     {
         using Json = nlohmann::json;
-        CheckProgress progress;
+        ExportCheck::Progress progress;
         const auto data = log.parent_path().parent_path();
         Json result = {
             {"log", log.u8string()}, {"playerExitCode", code}, {"missingShaderVariants", 0}, {"errors", Json::array()}};
@@ -298,7 +242,7 @@ namespace Kans
         std::string   marker = " [info] Export check ";
         for (std::string line; std::getline(stream, line);)
         {
-            auto record = LogRecord(line);
+            auto record = ExportCheck::LogRecord(line);
             progress.Observe(record, false);
             tail.push_back(line.substr(0, 1024));
             if (tail.size() > 10)
@@ -373,7 +317,7 @@ namespace Kans
         if (trace)
             result["traceComplete"] = complete;
         if (timeout)
-            failure = "Timed out after " + std::to_string((std::max)(120u, frames)) + " seconds of play";
+            failure = "Timed out after " + std::to_string((std::max)(120u, frames)) + " seconds without progress";
         else if (unreadable)
             failure = "Cannot read " + log.u8string();
         else if (trace && !result["foreignFiles"].empty())
@@ -430,7 +374,7 @@ namespace Kans
         std::ifstream input(log);
         bool          ready = false;
         for (std::string line; std::getline(input, line);)
-            if (LogRecord(line) == R"( [info] Export ready {"firstFrame":true})")
+            if (ExportCheck::LogRecord(line) == R"( [info] Export ready {"firstFrame":true})")
             {
                 ready = true;
                 break;

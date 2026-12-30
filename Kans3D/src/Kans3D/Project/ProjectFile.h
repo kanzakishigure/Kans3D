@@ -85,20 +85,21 @@ namespace Kans
         Save,
         Create
     };
-    std::string ProjectSourceText(const ProjectFile& project);
-    std::variant<ProjectFile, AssetError> ReadProjectSource(const std::filesystem::path& kproj, std::istream& input);
-    [[nodiscard]] std::variant<ProjectFile, AssetError> LoadProjectFile(const std::filesystem::path& kproj);
-    [[nodiscard]] std::optional<AssetError>             SaveProjectFile(const std::filesystem::path& kproj,
-                                                                        const ProjectFile&           project,
-                                                                        ProjectFileMode              mode = ProjectFileMode::Save);
-    [[nodiscard]] std::variant<std::filesystem::path, AssetError>
-                  FindProjectFile(const std::filesystem::path& directory);
-    ProjectConfig MakeProjectConfig(const std::filesystem::path& root, const ProjectFile& project);
     enum class TemplateVersion
     {
         CurrentEngine,
         Preserve
     };
+    std::string ProjectSourceText(const ProjectFile& project);
+    std::variant<ProjectFile, AssetError> ReadProjectSource(const std::filesystem::path& kproj, std::istream& input);
+    [[nodiscard]] std::variant<ProjectFile, AssetError> LoadProjectFile(const std::filesystem::path& kproj);
+    [[nodiscard]] std::optional<AssetError>             SaveProjectFile(const std::filesystem::path& kproj,
+                                                                        const ProjectFile&           project,
+                                                                        ProjectFileMode              mode = ProjectFileMode::Save,
+                                                                        TemplateVersion version = TemplateVersion::CurrentEngine);
+    [[nodiscard]] std::variant<std::filesystem::path, AssetError>
+                  FindProjectFile(const std::filesystem::path& directory);
+    ProjectConfig MakeProjectConfig(const std::filesystem::path& root, const ProjectFile& project);
     [[nodiscard]] std::variant<std::filesystem::path, AssetError>
     CreateProjectFromTemplate(const std::filesystem::path& templateDir,
                               const std::filesystem::path& parentDir,

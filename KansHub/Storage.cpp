@@ -1,4 +1,7 @@
 #include <fstream>
+#include <sstream>
+#include <string_view>
+#include "Kans3D/Project/ProjectFile.h"
 #include "Distribution.h"
 #include "Internal.h"
 #include "Paths.h"
@@ -62,12 +65,13 @@ namespace Kans::Hub
         result.Id = id;
         try
         {
+            result.ReleaseId   = row.value("release", id);
             result.Folder      = fs::u8path(row.at("folder").get<std::string>());
             result.Managed     = row.contains("token");
             result.Components  = row.at("components").get<Names>();
             const auto& folder = result.Folder;
             Distribution::ValidateEditor(folder);
-            if (!row.value("source", false) && Distribution::VersionFile(folder) != id)
+            if (!row.value("source", false) && Distribution::VersionFile(folder) != result.Release())
                 throw Error(Code::Invalid, "Version file does not match " + id);
             if (result.Managed)
             {
@@ -100,6 +104,35 @@ namespace Kans::Hub
 
     Version Library::Locate(const fs::path& folder, std::string sourceId) const
     {
+        return Register(folder, std::move(sourceId), false);
+    }
+
+    Version Library::Discover(const fs::path& folder, std::string fallback) const
+    {
+        Distribution::ValidateEditor(folder);
+        if (fs::exists(folder / "version"))
+            fallback.clear();
+        else if (fs::exists(folder / "KansSource.paths"))
+        {
+            // Older path files have no release. Keep the folder label instead of guessing a version.
+            std::istringstream         source(Read(folder / "KansSource.paths"));
+            constexpr std::string_view prefix = "EngineVersion=";
+            for (std::string line; std::getline(source, line);)
+                if (line.compare(0, prefix.size(), prefix) == 0)
+                {
+                    if (line.back() == '\r')
+                        line.pop_back();
+                    fallback = line.substr(prefix.size());
+                    if (fallback.empty())
+                        throw Error(Code::Invalid, "Missing source engine version in " + folder.u8string());
+                    break;
+                }
+        }
+        return Register(folder, std::move(fallback), true);
+    }
+
+    Version Library::Register(const fs::path& folder, std::string sourceId, bool discover) const
+    {
         auto       lock    = Lock(Home / "hub.lock");
         auto       data    = State(Home);
         const auto path    = Absolute(fs::canonical(Absolute(folder)));
@@ -113,13 +146,53 @@ namespace Kans::Hub
         }
         const bool source = !sourceId.empty();
         auto       id     = source ? sourceId : Distribution::VersionFile(path);
-        if (id.empty() || data.at("versions").contains(id))
-            throw Error(Code::Invalid, "Missing or already registered version " + id);
-        for (const auto& [other, record] : data.at("versions").items())
-            if (record.value("folder", "") == path.u8string())
+        if (id.empty())
+            throw Error(Code::Invalid, "Missing engine version");
+        auto&       versions = data.at("versions");
+        std::string obsolete;
+        for (const auto& [other, record] : versions.items())
+        {
+            std::error_code ec;
+            if (!fs::equivalent(fs::u8path(record.value("folder", "")), path, ec))
+                continue;
+            if (!discover)
                 throw Error(Code::Invalid, "Already registered as " + other);
-        auto& row    = data["versions"][id];
-        row          = {{"folder", path.u8string()}, {"components", Names {"engine"}}, {"source", source}};
+            // Older Hubs stored either the folder name or their own numeric release.
+            const auto previous = record.value("release", other);
+            const bool numeric  = CompareProjectVersion(previous, id) != ProjectVersion::Unordered;
+            if (source && record.value("source", false) && !record.contains("token") && previous != id &&
+                (other == path.filename().u8string() || (numeric && record.value("automatic", true))) &&
+                fs::exists(path / "KansSource.paths"))
+                obsolete = other;
+            else
+                return Inspect(other, record, false);
+            break;
+        }
+        if (!obsolete.empty())
+            versions.erase(obsolete);
+
+        const auto release = id;
+        if (versions.contains(id))
+        {
+            const auto& old = versions.at(id);
+            if (old.contains("token") || fs::exists(fs::u8path(old.at("folder").get<std::string>())))
+            {
+                if (!discover)
+                    throw Error(Code::Invalid, "Already registered version " + id);
+                const auto label = release + (source ? " (source)" : " (installed)");
+                id               = label;
+                for (size_t copy = 2; versions.contains(id); ++copy)
+                    id = label + " " + std::to_string(copy);
+            }
+            else
+                Distribution::ValidateEditor(path);
+        }
+        auto& row = versions[id];
+        row       = {{"folder", path.u8string()}, {"components", Names {"engine"}}, {"source", source}};
+        if (source && !discover)
+            row["automatic"] = false;
+        if (id != release)
+            row["release"] = release;
         auto version = Inspect(id, row, false);
         Save(Home, data);
         return version;

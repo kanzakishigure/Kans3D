@@ -28,7 +28,8 @@ namespace Kans::Launcher
     // Resolves a path picked by the user: a valid .kproj, or a folder holding exactly one.
     Selection ResolveSelection(const std::filesystem::path& path, ProjectRead mode = ProjectRead::Selection);
     // Creates <Folder>.kproj in a folder without one (and its asset folder) and returns it.
-    std::variant<std::filesystem::path, AssetError> CreateProjectFile(const std::filesystem::path& folder);
+    std::variant<std::filesystem::path, AssetError>
+    CreateProjectFile(const std::filesystem::path& folder, TemplateVersion version = TemplateVersion::CurrentEngine);
 
     // Subfolders of `templatesDir` holding a .kproj, sorted with Blank first.
     std::vector<ProjectTemplate> ListTemplates(const std::filesystem::path& templatesDir);

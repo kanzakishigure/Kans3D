@@ -100,7 +100,7 @@ namespace Kans::Launcher
         return file;
     }
 
-    std::variant<fs::path, AssetError> CreateProjectFile(const fs::path& folder)
+    std::variant<fs::path, AssetError> CreateProjectFile(const fs::path& folder, TemplateVersion version)
     {
         const auto root = fs::absolute(folder).lexically_normal();
         auto       name = (root.has_filename() ? root.filename() : root.parent_path().filename()).u8string();
@@ -121,7 +121,7 @@ namespace Kans::Launcher
         if (ec)
             return Error(AssetErrorCode::IoError, root / project.AssetDirectory, ec.message());
         const auto file = root / fs::u8path(name + ".kproj");
-        if (auto error = SaveProjectFile(file, project, ProjectFileMode::Create))
+        if (auto error = SaveProjectFile(file, project, ProjectFileMode::Create, version))
             return *error;
         return file;
     }

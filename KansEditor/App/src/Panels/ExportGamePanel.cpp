@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -562,12 +563,11 @@ namespace Kans
             ImGui::SetNextItemWidth(-1);
             ImGui::InputText("##backup", &m_Backup);
             if (ImGui::Button("Browse"))
-                m_BackupBrowser.Open(backup ? FolderBrowser::Mode::Folder : FolderBrowser::Mode::File,
-                                     File.parent_path().parent_path(),
-                                     backup ? "Backup folder" : "Choose backup",
-                                     ".kkey");
-            if (auto path = m_BackupBrowser.Draw())
-                m_Backup = (backup ? *path / fs::u8path(Project.Name + ".kkey") : *path).u8string();
+                if (auto path = PickPath(File.parent_path().parent_path(),
+                                         backup ? "Backup folder" : "Choose backup",
+                                         backup ? "" : ".kkey",
+                                         m_KeyError))
+                    m_Backup = (backup ? *path / fs::u8path(Project.Name + ".kkey") : *path).u8string();
             ImGui::TextUnformatted("Password");
             ImGui::SetNextItemWidth(-1);
             ImGui::InputText("##password", &m_Password, ImGuiInputTextFlags_Password);
@@ -596,7 +596,7 @@ namespace Kans
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Cancel") || close || (!m_BackupBrowser.IsOpen() && ImGui::IsKeyPressed(ImGuiKey_Escape)))
+        if (ImGui::Button("Cancel") || close || ImGui::IsKeyPressed(ImGuiKey_Escape))
         {
             SecureZeroMemory(m_Password.data(), m_Password.size());
             m_Password.clear();
@@ -698,8 +698,8 @@ namespace Kans
                     ImGui::SameLine();
                     if (ImGui::Button("Browse"))
                     {
-                        m_Pick = Pick::Folder;
-                        m_Browser.Open(FolderBrowser::Mode::Folder, root.parent_path(), "Game folder");
+                        if (auto folder = PickPath(root.parent_path(), "Game folder", "", Status))
+                            Folder = folder->u8string();
                     }
                 }
                 if (!m_FolderError.empty())
@@ -733,11 +733,23 @@ namespace Kans
                         Field(display, "Browse");
                         if (ImGui::Button("Browse"))
                         {
-                            m_Pick = icon ? Pick::Icon : Pick::Scene;
-                            m_Browser.Open(FolderBrowser::Mode::File,
-                                           icon ? root : root / Project.AssetDirectory,
-                                           icon ? "Game icon" : "Start scene",
-                                           icon ? ".ico" : ".kans");
+                            if (auto chosen = PickPath(icon ? root : root / Project.AssetDirectory,
+                                                       icon ? "Game icon" : "Start scene",
+                                                       icon ? ".ico" : ".kans",
+                                                       Status))
+                            {
+                                if (icon)
+                                {
+                                    m_Preview.clear();
+                                    m_RefusedIcon.clear();
+                                    m_Watched.clear();
+                                }
+                                auto relative = chosen->lexically_relative(root);
+                                if (relative.empty() || *relative.begin() == "..")
+                                    (icon ? m_RefusedIcon : Status) = "Choose a file inside the project";
+                                else
+                                    path = relative;
+                            }
                         }
                         if (!path.empty())
                         {
@@ -837,25 +849,6 @@ namespace Kans
         }
         ImGui::EndChild();
         DrawKeyPrompt();
-        if (auto path = m_Browser.Draw())
-        {
-            if (m_Pick == Pick::Folder)
-                Folder = path->u8string();
-            else
-            {
-                if (m_Pick == Pick::Icon)
-                {
-                    m_Preview.clear();
-                    m_RefusedIcon.clear();
-                    m_Watched.clear();
-                }
-                auto relative = path->lexically_relative(root);
-                if (relative.empty() || *relative.begin() == "..")
-                    (m_Pick == Pick::Icon ? m_RefusedIcon : Status) = "Choose a file inside the project";
-                else
-                    (m_Pick == Pick::Icon ? Settings.Icon : Settings.StartupScene) = relative;
-            }
-        }
         if (!message.empty())
         {
             const bool info = message == "Settings saved" || message == "Key backed up" || message == "Key replaced" ||

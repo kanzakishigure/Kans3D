@@ -47,6 +47,9 @@ namespace Kans
         m_RecoveredDisk.reset();
         m_Bound = false;
         m_ProjectFile   = projectFile;
+        m_EngineVersion.clear();
+        m_EngineBuild.clear();
+        m_HasEngineBuild = m_HasEngineVersion = false;
         m_SavePending   = false;
         m_ExportPending = false;
         m_RenderPending = false;
@@ -61,11 +64,15 @@ namespace Kans
         auto loaded      = LoadProjectFile(projectFile);
         if (auto* project = std::get_if<ProjectFile>(&loaded))
         {
-            m_UIStyles = project->UIStyles;
-            m_AlwaysInclude  = project->AlwaysInclude;
-            m_ExportKeyId    = project->ExportKeyId;
-            m_AssetFolder    = project->AssetDirectory;
-            m_GameResolution = project->GameResolution;
+            m_UIStyles         = project->UIStyles;
+            m_AlwaysInclude    = project->AlwaysInclude;
+            m_ExportKeyId      = project->ExportKeyId;
+            m_EngineVersion    = project->SavedEngineVersion;
+            m_EngineBuild      = project->SavedEngineBuild;
+            m_HasEngineVersion = project->HasEngineVersion;
+            m_HasEngineBuild   = project->HasEngineBuild;
+            m_AssetFolder      = project->AssetDirectory;
+            m_GameResolution   = project->GameResolution;
             m_WindowMode     = int(project->WindowMode);
         }
         if (auto error = m_Physics.Load(projectFile))
@@ -465,9 +472,13 @@ namespace Kans
         project.DefaultAudioSpatializer = audio.DefaultSpatializer;
         project.DefaultAudioOcclusion = audio.DefaultOcclusion;
         project.MaxOcclusionRaysPerFrame = audio.MaxOcclusionRaysPerFrame;
-        project.OcclusionStaleFrames = audio.OcclusionStaleFrames;
-        project.AlwaysInclude = m_AlwaysInclude;
-        project.ExportKeyId   = m_ExportKeyId;
+        project.OcclusionStaleFrames     = audio.OcclusionStaleFrames;
+        project.AlwaysInclude            = m_AlwaysInclude;
+        project.ExportKeyId              = m_ExportKeyId;
+        project.SavedEngineVersion       = m_EngineVersion;
+        project.SavedEngineBuild         = m_EngineBuild;
+        project.HasEngineVersion         = m_HasEngineVersion;
+        project.HasEngineBuild           = m_HasEngineBuild;
         project.UIStyles = m_UIStyles;
         project.MeshLod = KansFileSystem::GetProjectMeshLodSettings();
         project.RenderLayers             = KansFileSystem::RenderLayers();

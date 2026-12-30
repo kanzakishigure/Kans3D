@@ -18,58 +18,67 @@
 namespace Kans
 {
     namespace fs = std::filesystem;
+    fs::path RecentProjects::Identity(const fs::path& file)
+    {
+        std::error_code ec;
+        auto            path = ResolvePath(file, ec);
+        return Hub::Absolute(ec ? fs::absolute(file).lexically_normal() : path);
+    }
+
+    std::string RecentProjects::ProjectKey(const fs::path& path)
+    {
+#ifdef _WIN32
+        // Preserve filesystem equivalence (case aliases and hard links)
+        // without comparing every pair in a large list.
+        auto handle = CreateFileW(path.c_str(),
+                                  0,
+                                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr,
+                                  OPEN_EXISTING,
+                                  FILE_ATTRIBUTE_NORMAL,
+                                  nullptr);
+        if (handle != INVALID_HANDLE_VALUE)
+        {
+            BY_HANDLE_FILE_INFORMATION info {};
+            auto                       valid = GetFileInformationByHandle(handle, &info);
+            CloseHandle(handle);
+            if (valid && (info.nFileIndexHigh || info.nFileIndexLow))
+                return std::to_string(info.dwVolumeSerialNumber) + ":" + std::to_string(info.nFileIndexHigh) + ":" +
+                       std::to_string(info.nFileIndexLow);
+        }
+#endif
+        return path.u8string();
+    }
+
     namespace
     {
-        fs::path Identity(const fs::path& file)
-        {
-            std::error_code ec;
-            auto            path = ResolvePath(file, ec);
-            return Hub::Absolute(ec ? fs::absolute(file).lexically_normal() : path);
-        }
-
-        std::string ProjectKey(const fs::path& path)
-        {
-#ifdef _WIN32
-            // Preserve filesystem equivalence (case aliases and hard links)
-            // without comparing every pair in a large list.
-            auto handle = CreateFileW(path.c_str(),
-                                      0,
-                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                      nullptr,
-                                      OPEN_EXISTING,
-                                      FILE_ATTRIBUTE_NORMAL,
-                                      nullptr);
-            if (handle != INVALID_HANDLE_VALUE)
-            {
-                BY_HANDLE_FILE_INFORMATION info {};
-                auto                       valid = GetFileInformationByHandle(handle, &info);
-                CloseHandle(handle);
-                if (valid && (info.nFileIndexHigh || info.nFileIndexLow))
-                    return std::to_string(info.dwVolumeSerialNumber) + ":" + std::to_string(info.nFileIndexHigh) + ":" +
-                           std::to_string(info.nFileIndexLow);
-            }
-#endif
-            return path.u8string();
-        }
-
         auto Lock(const fs::path& file)
         {
             auto path = file;
             path += ".lock";
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             for (;;)
             {
                 bool busy   = false;
                 auto result = ProductStoreLock::Acquire(path, &busy);
-                if (!busy)
+                if (!busy || std::chrono::steady_clock::now() >= deadline)
                     return result;
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
             }
         }
     } // namespace
 
-    RecentProjects::RecentProjects(fs::path storageFile, size_t visible) :
-        m_StorageFile(std::move(storageFile)), m_Visible(visible)
-    {}
+    RecentProjects::RecentProjects(fs::path storageFile, size_t visible, fs::path pinDirectory) :
+        m_StorageFile(std::move(storageFile)), m_PinDirectory(std::move(pinDirectory)), m_Visible(visible)
+    {
+        if (m_PinDirectory.empty())
+        {
+            m_PinDirectory = m_StorageFile.parent_path();
+            // An installed editor may be the first writer after an upgrade.
+            if (m_PinDirectory.parent_path() == StorageDirectory())
+                m_PinDirectory = m_PinDirectory.parent_path();
+        }
+    }
 
     std::optional<AssetError> RecentProjects::Load()
     {
@@ -78,7 +87,7 @@ namespace Kans
         return Read();
     }
 
-    std::optional<AssetError> RecentProjects::Read()
+    std::optional<AssetError> RecentProjects::Read(bool* damaged)
     {
         m_Entries.clear();
         try
@@ -95,18 +104,29 @@ namespace Kans
             if (!node.IsSequence())
                 return ProjectYaml::Error(
                     AssetErrorCode::InvalidData, m_StorageFile, "Expected recent projects sequence");
+            const bool                             shared = m_StorageFile.filename() == "recent-projects.yaml";
+            RecentProjects                         legacyPins(m_PinDirectory / "pinned-projects.yaml", 0);
             std::unordered_map<fs::path, fs::path> parents;
             for (const auto& item : node)
             {
                 try
                 {
-                    if (!item.IsMap())
+                    if (!item.IsMap() || !item["ProjectFile"].IsScalar() || !item["Name"].IsScalar() ||
+                        !item["LastOpened"].IsScalar())
+                    {
+                        if (damaged)
+                            *damaged = true;
                         continue;
+                    }
                     RecentProjectEntry entry {fs::u8path(item["ProjectFile"].as<std::string>()),
                                               item["Name"].as<std::string>(),
                                               item["LastOpened"].as<int64_t>()};
                     if (entry.ProjectFile.empty() || entry.Name.empty() || !IsProjectFileName(entry.ProjectFile))
+                    {
+                        if (damaged)
+                            *damaged = true;
                         continue;
+                    }
                     auto& file = entry.ProjectFile;
                     file.make_preferred();
                     // Many projects may share a parent. Resolve that prefix once,
@@ -122,14 +142,34 @@ namespace Kans
                     std::error_code ec;
                     if (!file.is_absolute() || fs::is_symlink(file, ec))
                         file = Identity(file);
+                    if (shared && item["Pinned"].as<bool>(false))
+                        legacyPins.m_Changes.push_back(entry);
                     m_Entries.push_back(std::move(entry));
                 }
                 catch (const YAML::Exception&)
-                {}
+                {
+                    if (damaged)
+                        *damaged = true;
+                }
+                catch (const fs::filesystem_error&)
+                {
+                    if (damaged)
+                        *damaged = true;
+                }
             }
             SortAndDeduplicate(m_Entries);
             if (m_Visible && m_Entries.size() > m_Visible)
                 m_Entries.resize(m_Visible);
+            if (!legacyPins.m_Changes.empty())
+            {
+                // Re-read under the writer lock and retire the legacy flags only
+                // after storing the pins. Otherwise a later load can undo an unpin.
+                if (!damaged)
+                    return Save();
+                // Failure to store pins must never be treated as a damaged recent list.
+                if (auto error = legacyPins.Save())
+                    return ProjectYaml::Error(AssetErrorCode::IoError, legacyPins.m_StorageFile, error->Message);
+            }
             return std::nullopt;
         }
         catch (const YAML::Exception& e)
@@ -155,7 +195,7 @@ namespace Kans
                       entries.end());
     }
 
-    std::optional<AssetError> RecentProjects::Save() const
+    std::optional<AssetError> RecentProjects::Save(std::string* warning) const
     {
         try
         {
@@ -164,9 +204,22 @@ namespace Kans
             auto lock = Lock(m_StorageFile);
             if (auto error = std::get_if<AssetError>(&lock))
                 return *error;
-            RecentProjects current(m_StorageFile, 0);
-            if (auto error = current.Read())
-                return error;
+            RecentProjects current(m_StorageFile, 0, m_PinDirectory);
+            bool           damaged = false;
+            if (auto error = current.Read(&damaged))
+            {
+                if (error->Code != AssetErrorCode::InvalidData)
+                    return error;
+                damaged = true;
+            }
+            if (damaged)
+            {
+                auto backup = m_StorageFile;
+                backup += ".damaged-" + SourceAssetID::Generate().ToString();
+                fs::copy_file(m_StorageFile, backup);
+                if (warning)
+                    *warning = "Saved a copy of the damaged project list at " + backup.u8string();
+            }
             std::unordered_map<std::string, size_t> changed;
             std::vector<RecentProjectEntry>         merged;
             for (auto it = m_Changes.rbegin(); it != m_Changes.rend(); ++it)
@@ -178,8 +231,11 @@ namespace Kans
                 const auto found = changed.find(ProjectKey(entry.ProjectFile));
                 if (found == changed.end())
                     merged.push_back(entry);
-                else if (found->second != SIZE_MAX && merged[found->second].LastOpened < entry.LastOpened)
-                    merged[found->second].LastOpened = entry.LastOpened;
+                else if (found->second != SIZE_MAX)
+                {
+                    auto& update      = merged[found->second];
+                    update.LastOpened = std::max(update.LastOpened, entry.LastOpened);
+                }
             }
             YAML::Emitter out;
             out << YAML::BeginSeq;

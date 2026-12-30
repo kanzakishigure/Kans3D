@@ -511,6 +511,10 @@ namespace Kans
                 throw std::runtime_error(*error);
             panel.m_AlwaysInclude = data.AlwaysInclude;
             panel.m_ExportKeyId   = data.ExportKeyId;
+            panel.m_EngineVersion    = data.SavedEngineVersion;
+            panel.m_EngineBuild      = data.SavedEngineBuild;
+            panel.m_HasEngineVersion = data.HasEngineVersion;
+            panel.m_HasEngineBuild   = data.HasEngineBuild;
             panel.m_ExportPending = true;
             panel.m_UIStyles = data.UIStyles;
             SetProjectUIStyles(data.UIStyles);

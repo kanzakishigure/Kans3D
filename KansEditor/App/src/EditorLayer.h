@@ -116,14 +116,11 @@ namespace Kans
         friend struct ViewportInputTest;
         friend struct StartupFrameTest;
     public:
-        // Replaces `editor` with the project Hub in this process; called after the frame.
-        using InProcessHubOpener = std::function<void(Layer* editor)>;
-        // `placements` (optional) keeps the window's "Editor" placement on exit and project switch.
-        // `openHubInProcess` is how a failed startup returns to the Hub while projects open in
-        // this process (EditorProcess::OpensInProcess); otherwise a Hub process is started.
+        // Replace this editor after the frame, releasing the project lock.
+        using LeaveProject = std::function<void(Layer* editor, bool benchmark)>;
         explicit EditorLayer(std::filesystem::path                          projectFile,
-                             std::shared_ptr<Launcher::WindowPlacementFlow> placements       = nullptr,
-                             InProcessHubOpener                             openHubInProcess = {});
+                             std::shared_ptr<Launcher::WindowPlacementFlow> placements   = nullptr,
+                             LeaveProject                                   leaveProject = {});
         virtual ~EditorLayer() = default;
 
         virtual void OnAttach() override;
@@ -176,7 +173,7 @@ namespace Kans
         EditorStartup                            m_Startup;
         bool                                     m_StartupStepQueued = false;
         std::variant<std::monostate, AssetError> m_StartupAssets;
-        InProcessHubOpener                       m_OpenHubInProcess;
+        LeaveProject                             m_LeaveProject;
         bool                                     m_LeavingStartup = false;
         std::string                              m_BackError;
         // ---- Assets and scenes (EditorLayerAssets.cpp) ----
@@ -212,6 +209,9 @@ namespace Kans
         // Starts an editor for `project` and closes this one.
         void SwitchProject(const std::filesystem::path& project);
         ProjectBrowserWindow  m_ProjectBrowser;
+        std::vector<std::pair<RecentProjectEntry, bool>> m_RecentMenu;
+        std::string                                      m_RecentError;
+        int                                              m_RecentFrame = -2;
         std::shared_ptr<Launcher::WindowPlacementFlow> m_Placements;
         // Project thumbnail: after a scene save the viewport image is read back without
         // waiting, then written on a worker thread.

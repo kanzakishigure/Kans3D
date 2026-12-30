@@ -54,9 +54,10 @@ namespace Kans
 
         bool ContainsIgnoreCase(const std::string& text, const std::string& needle)
         {
-            return std::search(text.begin(), text.end(), needle.begin(), needle.end(), [](unsigned char a, unsigned char b) {
-                       return std::tolower(a) == std::tolower(b);
-                   }) != text.end();
+            return std::search(
+                       text.begin(), text.end(), needle.begin(), needle.end(), [](unsigned char a, unsigned char b) {
+                           return std::tolower(a) == std::tolower(b);
+                       }) != text.end();
         }
 
         const char* TemplateDescription(const std::string& name)
@@ -69,8 +70,8 @@ namespace Kans
         }
     } // namespace
 
-    ProjectBrowser::ProjectBrowser(fs::path templatesDir)
-        : m_TemplatesDir(std::move(templatesDir)), m_Recent(RecentProjects::DefaultStorageFile())
+    ProjectBrowser::ProjectBrowser(fs::path templatesDir) :
+        m_TemplatesDir(std::move(templatesDir)), m_Recent(RecentProjects::DefaultStorageFile())
     {
         Refresh();
     }
@@ -104,13 +105,14 @@ namespace Kans
         m_SelectedTemplate = 0;
     }
 
-    void ProjectBrowser::BrowseForProject()
+    void ProjectBrowser::BrowseForProject(bool directory, const std::function<decltype(PickPath)>& picker)
     {
         const auto& entries = m_Recent.Entries();
-        m_Browser.Open(FolderBrowser::Mode::Project,
-                       entries.empty() ? Launcher::HomeDirectory() : entries.front().ProjectFile.parent_path().parent_path(),
-                       "Open Project");
-        m_BrowseTarget = BrowseTarget::Project;
+        const auto  folder =
+            entries.empty() ? Launcher::HomeDirectory() : entries.front().ProjectFile.parent_path().parent_path();
+        if (auto file =
+                picker(folder, directory ? "Open project folder" : "Open project", directory ? "" : ".kproj", m_Error))
+            Request(*file);
     }
 
     void ProjectBrowser::Request(const fs::path& path)
@@ -130,24 +132,35 @@ namespace Kans
 
     std::string ProjectBrowser::OpenPrompt() const
     {
-        if (m_Browser.IsOpen())
-            return m_Browser.GetTitle();
         if (m_CreatePromptOpen || m_AskCreateProjectFile)
             return "Create Project File?";
         return {};
     }
 
-    std::optional<fs::path> ProjectBrowser::Draw()
+    std::optional<fs::path> ProjectBrowser::Draw(bool portable)
     {
         m_AreaMin = ImGui::GetCursorScreenPos();
         m_AreaMax = {m_AreaMin.x + ImGui::GetContentRegionAvail().x, m_AreaMin.y + ImGui::GetContentRegionAvail().y};
-        const float sidebar = 210.0f;
-        DrawSidebar(sidebar);
-        ImGui::SameLine(0, 0);
+        if (!portable)
+        {
+            DrawSidebar(210.0f);
+            ImGui::SameLine(0, 0);
+        }
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {24.0f, 20.0f});
         if (ImGui::BeginChild("##ProjectBrowserMain", {0, 0}, ImGuiChildFlags_AlwaysUseWindowPadding))
         {
-            if (m_Page == Page::Recent)
+            if (portable)
+            {
+                if (PrimaryButton(ICON_FA_FOLDER_OPEN "  Open project..."))
+                    BrowseForProject();
+                ImGui::SameLine();
+                if (ImGui::Button(ICON_FA_FOLDER "  Open folder..."))
+                    BrowseForProject(true);
+                ImGui::Spacing();
+                ImGui::Separator();
+                DrawNew();
+            }
+            else if (m_Page == Page::Recent)
                 DrawRecent();
             else
                 DrawNew();
@@ -190,9 +203,12 @@ namespace Kans
 
         // Open sits at the bottom, apart from the pages.
         ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(),
-                                      ImGui::GetWindowHeight() - ImGui::GetFrameHeight() - ImGui::GetStyle().WindowPadding.y));
+                                      ImGui::GetWindowHeight() - ImGui::GetFrameHeightWithSpacing() -
+                                          ImGui::GetFrameHeight() - ImGui::GetStyle().WindowPadding.y));
         if (ImGui::Button(ICON_FA_FOLDER_OPEN "  Open Project...", {-FLT_MIN, 0}))
             BrowseForProject();
+        if (ImGui::Button(ICON_FA_FOLDER "  Open Folder...", {-FLT_MIN, 0}))
+            BrowseForProject(true);
         ImGui::EndChild();
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
@@ -207,7 +223,8 @@ namespace Kans
             card.Exists = RecentProjects::Exists(entry);
             if (card.Exists)
                 if (auto loaded = LoadProjectFile(entry.ProjectFile); auto* file = std::get_if<ProjectFile>(&loaded))
-                    if (auto thumbnail = FindProjectThumbnail(MakeProjectConfig(entry.ProjectFile.parent_path(), *file)))
+                    if (auto thumbnail =
+                            FindProjectThumbnail(MakeProjectConfig(entry.ProjectFile.parent_path(), *file)))
                     {
                         std::error_code ec;
                         card.Thumbnail = *thumbnail;
@@ -268,15 +285,16 @@ namespace Kans
             const float gap  = EditorTheme::Px(EditorTheme::Space3);
             const auto  grid = Launcher::ComputeProjectGrid(
                 ImGui::GetContentRegionAvail().x, EditorTheme::Px(220.0f), EditorTheme::Px(260.0f), gap);
-            const float thumbnail = IM_ROUND(grid.CardWidth * 9.0f / 16.0f);
-            const float line      = ImGui::GetTextLineHeight();
-            const float strip     = IM_ROUND(line * 3.0f + EditorTheme::Px(EditorTheme::Space1) * 2.0f +
-                                         EditorTheme::Px(EditorTheme::Space2) * 2.0f);
+            const float  thumbnail = IM_ROUND(grid.CardWidth * 9.0f / 16.0f);
+            const float  line      = ImGui::GetTextLineHeight();
+            const float  strip     = IM_ROUND(line * 3.0f + EditorTheme::Px(EditorTheme::Space1) * 2.0f +
+                                              EditorTheme::Px(EditorTheme::Space2) * 2.0f);
             const ImVec2 card {grid.CardWidth, thumbnail + strip};
 
             // Arrow keys move the selection; typing in the search box keeps them.
-            const bool keys = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive() &&
-                              !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && OpenPrompt().empty();
+            const bool keys = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+                              !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+                              OpenPrompt().empty();
             const std::pair<ImGuiKey, Launcher::GridMove> moves[] = {{ImGuiKey_LeftArrow, Launcher::GridMove::Left},
                                                                      {ImGuiKey_RightArrow, Launcher::GridMove::Right},
                                                                      {ImGuiKey_UpArrow, Launcher::GridMove::Up},
@@ -314,7 +332,7 @@ namespace Kans
         if (remove >= 0)
         {
             m_Recent.Remove(entries[remove].ProjectFile);
-            if (auto error = m_Recent.Save())
+            if (auto error = m_Recent.Save(&m_Error))
                 m_Error = error->Message;
             RefreshCards();
             m_SelectedRecent = std::min(m_SelectedRecent, int(m_Recent.Entries().size()) - 1);
@@ -327,12 +345,13 @@ namespace Kans
             ImGui::NewLine();
         const auto& current = m_Recent.Entries();
         const bool  shown   = std::find(visible.begin(), visible.end(), m_SelectedRecent) != visible.end();
-        const bool  canOpen = remove < 0 && shown && m_SelectedRecent < int(m_Cards.size()) && m_Cards[m_SelectedRecent].Exists;
+        const bool  canOpen =
+            remove < 0 && shown && m_SelectedRecent < int(m_Cards.size()) && m_Cards[m_SelectedRecent].Exists;
         const char* openLabel = ICON_FA_FOLDER_OPEN "  Open";
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ButtonWidth(openLabel));
         if (PrimaryButton(openLabel, canOpen) ||
-            (canOpen && !ImGui::IsAnyItemActive() &&
-             !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && OpenPrompt().empty() &&
+            (canOpen && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+             OpenPrompt().empty() &&
              (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))))
             Request(current[m_SelectedRecent].ProjectFile);
     }
@@ -358,7 +377,7 @@ namespace Kans
             ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
         const bool menuOpen = ImGui::IsPopupOpen("##CardMenu");
         const bool hovered  = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-                             ImGui::IsMouseHoveringRect(min, max);
+                              ImGui::IsMouseHoveringRect(min, max);
 
         // A tone step above the page; lighter under the pointer.
         const auto mix = [](ImVec4 a, ImVec4 b, float t) {
@@ -369,10 +388,9 @@ namespace Kans
 
         // 16:9 thumbnail, or a tinted placeholder with the project icon.
         const ImVec2   thumbMax {max.x, min.y + thumbnailHeight};
-        const float    dim     = info.Exists ? 1.0f : 0.45f;
-        Ref<Texture2D> texture = info.Thumbnail.empty() || !m_Thumbnails ?
-                                     nullptr :
-                                     m_Thumbnails->Get(info.Thumbnail, info.Modified, 512);
+        const float    dim = info.Exists ? 1.0f : 0.45f;
+        Ref<Texture2D> texture =
+            info.Thumbnail.empty() || !m_Thumbnails ? nullptr : m_Thumbnails->Get(info.Thumbnail, info.Modified, 512);
         if (texture && texture->GetWidth() && texture->GetHeight())
         {
             // Fill the frame, cropping the longer side (textures store the bottom row first).
@@ -394,18 +412,27 @@ namespace Kans
         }
         else
         {
-            draw->AddRectFilled(min, thumbMax, ImGui::GetColorU32(mix(body, theme.Accent, 0.10f)), rounding, ImDrawFlags_RoundCornersTop);
+            draw->AddRectFilled(min,
+                                thumbMax,
+                                ImGui::GetColorU32(mix(body, theme.Accent, 0.10f)),
+                                rounding,
+                                ImDrawFlags_RoundCornersTop);
             ImGui::PushFont(nullptr, EditorTheme::Px(40.0f));
             Widgets::CenterGlyph(ICON_FA_CUBE,
                                  min,
                                  thumbMax,
-                                 ImGui::GetColorU32(info.Exists ? ImVec4 {theme.Accent.x, theme.Accent.y, theme.Accent.z, 0.7f} :
-                                                                  theme.TextOff));
+                                 ImGui::GetColorU32(info.Exists ?
+                                                        ImVec4 {theme.Accent.x, theme.Accent.y, theme.Accent.z, 0.7f} :
+                                                        theme.TextOff));
             ImGui::PopFont();
         }
 
         // Darker strip with the name, the path and when it was last opened.
-        draw->AddRectFilled({min.x, thumbMax.y}, max, ImGui::GetColorU32(mix(body, theme.App, 0.45f)), rounding, ImDrawFlags_RoundCornersBottom);
+        draw->AddRectFilled({min.x, thumbMax.y},
+                            max,
+                            ImGui::GetColorU32(mix(body, theme.App, 0.45f)),
+                            rounding,
+                            ImDrawFlags_RoundCornersBottom);
         const float pad   = EditorTheme::Px(EditorTheme::Space3);
         const float line  = ImGui::GetTextLineHeight();
         const float textX = min.x + pad;
@@ -413,7 +440,8 @@ namespace Kans
         float       y     = thumbMax.y + EditorTheme::Px(EditorTheme::Space2);
         ImGui::PushFont(BoldFont(), 0.0f);
         ImGui::PushStyleColor(ImGuiCol_Text, info.Exists ? theme.Text : theme.TextOff);
-        ImGui::RenderTextEllipsis(draw, {textX, y}, {textX + textW, y + line}, textX + textW, entry.Name.c_str(), nullptr, nullptr);
+        ImGui::RenderTextEllipsis(
+            draw, {textX, y}, {textX + textW, y + line}, textX + textW, entry.Name.c_str(), nullptr, nullptr);
         ImGui::PopStyleColor();
         ImGui::PopFont();
         y += line + EditorTheme::Px(EditorTheme::Space1);
@@ -434,8 +462,12 @@ namespace Kans
         {
             const ImVec4 glow {theme.Accent.x, theme.Accent.y, theme.Accent.z, 0.28f};
             const float  o = EditorTheme::Px(1.0f);
-            draw->AddRect({min.x + o * 2.0f, min.y + o * 2.0f}, {max.x - o * 2.0f, max.y - o * 2.0f},
-                          ImGui::GetColorU32(glow), std::max(0.0f, rounding - o * 2.0f), 0, EditorTheme::Px(2.0f));
+            draw->AddRect({min.x + o * 2.0f, min.y + o * 2.0f},
+                          {max.x - o * 2.0f, max.y - o * 2.0f},
+                          ImGui::GetColorU32(glow),
+                          std::max(0.0f, rounding - o * 2.0f),
+                          0,
+                          EditorTheme::Px(2.0f));
             draw->AddRect(min, max, ImGui::GetColorU32(theme.Accent), rounding, 0, EditorTheme::Px(2.0f));
         }
         else
@@ -449,21 +481,26 @@ namespace Kans
         {
             const char*  text  = ICON_FA_TRIANGLE_EXCLAMATION "  Missing";
             const ImVec2 label = ImGui::CalcTextSize(text);
-            const ImVec2 bmin {min.x + EditorTheme::Px(EditorTheme::Space2), min.y + EditorTheme::Px(EditorTheme::Space2)};
+            const ImVec2 bmin {min.x + EditorTheme::Px(EditorTheme::Space2),
+                               min.y + EditorTheme::Px(EditorTheme::Space2)};
             const ImVec2 bmax {bmin.x + label.x + EditorTheme::Px(EditorTheme::Space2) * 2.0f,
                                bmin.y + label.y + EditorTheme::Px(EditorTheme::Space1) * 2.0f};
-            draw->AddRectFilled(bmin, bmax, ImGui::GetColorU32(ImVec4 {theme.Danger.x, theme.Danger.y, theme.Danger.z, 0.9f}),
+            draw->AddRectFilled(bmin,
+                                bmax,
+                                ImGui::GetColorU32(ImVec4 {theme.Danger.x, theme.Danger.y, theme.Danger.z, 0.9f}),
                                 EditorTheme::Px(4.0f));
-            draw->AddText({bmin.x + EditorTheme::Px(EditorTheme::Space2), bmin.y + EditorTheme::Px(EditorTheme::Space1)},
-                          IM_COL32_WHITE,
-                          text);
+            draw->AddText(
+                {bmin.x + EditorTheme::Px(EditorTheme::Space2), bmin.y + EditorTheme::Px(EditorTheme::Space1)},
+                IM_COL32_WHITE,
+                text);
         }
 
         // The card's actions, top right, while the pointer is over it.
         if (hovered || menuOpen)
         {
             const float  button = EditorTheme::Px(26.0f);
-            const ImVec2 at {max.x - button - EditorTheme::Px(EditorTheme::Space2), min.y + EditorTheme::Px(EditorTheme::Space2)};
+            const ImVec2 at {max.x - button - EditorTheme::Px(EditorTheme::Space2),
+                             min.y + EditorTheme::Px(EditorTheme::Space2)};
             ImGui::SetCursorScreenPos(at);
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4 {0, 0, 0, 0.45f});
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4 {0, 0, 0, 0.65f});
@@ -476,15 +513,14 @@ namespace Kans
             }
             ImGui::PopStyleVar();
             ImGui::PopStyleColor(3);
-            Widgets::CenterGlyph(ICON_FA_ELLIPSIS_VERTICAL, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), IM_COL32_WHITE);
+            Widgets::CenterGlyph(
+                ICON_FA_ELLIPSIS_VERTICAL, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), IM_COL32_WHITE);
         }
         if (ImGui::BeginPopup("##CardMenu"))
         {
             Widgets::PushMenuStyle();
             if (Widgets::IconMenuItem(ICON_FA_FOLDER_OPEN, "Open", nullptr, false, info.Exists))
                 Request(entry.ProjectFile);
-            if (m_Benchmark && Widgets::IconMenuItem(ICON_FA_GAUGE_HIGH, "Benchmark...", nullptr, false, info.Exists))
-                m_Benchmark(entry.ProjectFile);
             if (Widgets::IconMenuItem(ICON_FA_XMARK, "Remove from List"))
                 remove = index;
             Widgets::PopMenuStyle();
@@ -500,7 +536,8 @@ namespace Kans
         ImGui::Dummy({0, 8.0f});
 
         if (m_Templates.empty())
-            ImGui::TextColored(ErrorText, ICON_FA_TRIANGLE_EXCLAMATION "  No templates found in %s",
+            ImGui::TextColored(ErrorText,
+                               ICON_FA_TRIANGLE_EXCLAMATION "  No templates found in %s",
                                m_TemplatesDir.u8string().c_str());
         // Template cards.
         const float cardWidth  = 220.0f;
@@ -514,10 +551,14 @@ namespace Kans
             const auto top      = ImGui::GetCursorScreenPos();
             if (ImGui::InvisibleButton("##Template", {cardWidth, cardHeight}))
                 m_SelectedTemplate = i;
-            auto*       draw    = ImGui::GetWindowDrawList();
-            const bool  hovered = ImGui::IsItemHovered();
+            auto*        draw    = ImGui::GetWindowDrawList();
+            const bool   hovered = ImGui::IsItemHovered();
             const ImVec2 bottom {top.x + cardWidth, top.y + cardHeight};
-            draw->AddRectFilled(top, bottom, ImGui::GetColorU32(hovered ? EditorTheme::Colors().Hover : EditorTheme::Colors().Raised), 6.0f);
+            draw->AddRectFilled(
+                top,
+                bottom,
+                ImGui::GetColorU32(hovered ? EditorTheme::Colors().Hover : EditorTheme::Colors().Raised),
+                6.0f);
             if (selected)
                 draw->AddRect(top, bottom, ImGui::GetColorU32(Accent), 6.0f, 0, 2.0f);
             ImGui::PushFont(nullptr, 28.0f);
@@ -526,7 +567,8 @@ namespace Kans
                           m_Templates[i].Name == "Blank" ? ICON_FA_FILE : ICON_FA_SHAPES);
             ImGui::PopFont();
             ImGui::PushFont(BoldFont(), 0.0f);
-            draw->AddText({top.x + 14.0f, top.y + 56.0f}, ImGui::GetColorU32(ImGuiCol_Text), m_Templates[i].Name.c_str());
+            draw->AddText(
+                {top.x + 14.0f, top.y + 56.0f}, ImGui::GetColorU32(ImGuiCol_Text), m_Templates[i].Name.c_str());
             ImGui::PopFont();
             draw->AddText(nullptr,
                           0.0f,
@@ -557,8 +599,8 @@ namespace Kans
         ImGui::SameLine();
         if (ImGui::Button(browse))
         {
-            m_Browser.Open(FolderBrowser::Mode::Folder, fs::u8path(m_Location), "Choose Location");
-            m_BrowseTarget = BrowseTarget::Location;
+            if (auto folder = PickPath(fs::u8path(m_Location), "Project folder", "", m_Error))
+                m_Location = folder->u8string();
         }
 
         const auto location = fs::u8path(m_Location);
@@ -568,7 +610,8 @@ namespace Kans
         if (problem)
             ImGui::TextColored(ErrorText, ICON_FA_TRIANGLE_EXCLAMATION "  %s", problem->c_str());
         else
-            ImGui::TextDisabled("Creates %s", (location / fs::u8path(m_Name) / fs::u8path(m_Name + ".kproj")).u8string().c_str());
+            ImGui::TextDisabled("Creates %s",
+                                (location / fs::u8path(m_Name) / fs::u8path(m_Name + ".kproj")).u8string().c_str());
         if (!m_Error.empty())
         {
             ImGui::SetCursorPosX(labelWidth);
@@ -595,15 +638,6 @@ namespace Kans
     {
         // Prompts block only the window the browser is in (its content dimmed and not clickable): the editor
         // behind the browser's window stays usable.
-        if (auto chosen = m_Browser.DrawInWindow(m_AreaMin, m_AreaMax))
-        {
-            if (m_BrowseTarget == BrowseTarget::Project)
-                Request(*chosen);
-            else if (m_BrowseTarget == BrowseTarget::Location)
-                m_Location = chosen->u8string();
-            m_BrowseTarget = BrowseTarget::None;
-        }
-
         const bool appearing = std::exchange(m_AskCreateProjectFile, false);
         m_CreatePromptOpen   = m_CreatePromptOpen || appearing;
         if (!m_CreatePromptOpen)

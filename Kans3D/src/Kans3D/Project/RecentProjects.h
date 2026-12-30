@@ -17,11 +17,15 @@ namespace Kans
     class RecentProjects
     {
     public:
-        explicit RecentProjects(std::filesystem::path storageFile, size_t visible = 20);
+        explicit RecentProjects(std::filesystem::path storageFile,
+                                size_t                visible      = 20,
+                                std::filesystem::path pinDirectory = {});
         [[nodiscard]] std::optional<AssetError> Load();
-        [[nodiscard]] std::optional<AssetError> Save() const;
-        void Touch(const std::filesystem::path& kproj, const std::string& name, int64_t now);
-        void Remove(const std::filesystem::path& kproj);
+        [[nodiscard]] std::optional<AssetError> Save(std::string* warning = nullptr) const;
+        void                         Touch(const std::filesystem::path& kproj, const std::string& name, int64_t now);
+        static std::filesystem::path Identity(const std::filesystem::path& file);
+        static std::string           ProjectKey(const std::filesystem::path& resolved);
+        void                         Remove(const std::filesystem::path& kproj);
         const std::vector<RecentProjectEntry>& Entries() const { return m_Entries; }
         static bool                            Exists(const RecentProjectEntry& entry);
         static std::filesystem::path           StorageDirectory();
@@ -29,8 +33,8 @@ namespace Kans
         static void                            SortAndDeduplicate(std::vector<RecentProjectEntry>& entries);
 
     private:
-        std::optional<AssetError> Read();
-        std::filesystem::path     m_StorageFile;
+        std::optional<AssetError> Read(bool* damaged = nullptr);
+        std::filesystem::path     m_StorageFile, m_PinDirectory;
         size_t                    m_Visible;
         // Only replay this client's edits. An empty name denotes removal.
         mutable std::vector<RecentProjectEntry> m_Changes;

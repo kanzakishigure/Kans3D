@@ -222,11 +222,12 @@ namespace Kans
         if (!OffscreenSession::Current)
         {
             RecentProjects recent(RecentProjects::DefaultStorageFile());
-            if (auto error = recent.Load())
-                CORE_WARN("Recent projects: {}", error->Message);
             recent.Touch(m_ProjectFile, file.Name, static_cast<int64_t>(std::time(nullptr)));
-            if (auto error = recent.Save())
+            std::string warning;
+            if (auto error = recent.Save(&warning))
                 CORE_WARN("Cannot save recent projects: {}", error->Message);
+            else if (!warning.empty())
+                CORE_WARN("{}", warning);
         }
         m_Preferences.Load();
         m_OpeningProject = std::async(std::launch::async, [this, config] {

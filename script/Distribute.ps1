@@ -1,4 +1,4 @@
-# Run after building KansEditor, KansCLI and KansPlayer in Release.
+# Run after building KansEditor, KansHubApp, KansCLI and KansPlayer in Release.
 # .\script\Distribute.ps1 -Destination 'D:\Engine' -Components 'D:\dist-deps' -SdkVersion <10.0.x> -RuntimeVersion <10.0.x> -VCVersion <14.x.x.x>
 # Or pass -Dotnet and -VCRedist directly. Supply -VCLicense if it is separate from the DLLs.
 # -EngineOnly makes a preview without script compilation. -RuntimeGame can supply runtime files.
@@ -76,6 +76,8 @@ foreach ($dll in Get-ChildItem -LiteralPath $editor -Filter '*.dll') {
         Copy-EngineFile $dll.FullName $dll.Name
     }
 }
+Copy-EngineFile "$editor\KansHub.exe" 'KansHub.exe'
+Copy-EngineTree "$editor\HubResources" 'HubResources'
 Copy-EngineFile "$editor\KansEditor.ini" 'KansEditor.ini'
 foreach ($name in @('Resources','Templates','Plugins')) { Copy-EngineTree "$editor\$name" $name }
 Copy-EngineTree "$buildRoot\KansScriptCore\Release" 'Resources\Scripts'
@@ -139,7 +141,7 @@ $sizes = [ordered]@{}
 function Add-EngineRecord([string]$name) {
     $file = "$destination\$name"
     $bytes = [IO.File]::ReadAllBytes($file)
-    if ($name -match '^(Kans(Editor|Player|CLI)\.exe|Resources/Scripts/.*\.dll)$') {
+    if ($name -match '^(Kans(Editor|Hub|Player|CLI)\.exe|Resources/Scripts/.*\.dll)$') {
         # MSVC profiling strings have explicit lengths. Preserve byte counts, PE offsets and PDB identifiers.
         $text = $binary.GetString($bytes)
         foreach ($spelling in @($root,$root.Replace('\','/'))) {

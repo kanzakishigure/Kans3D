@@ -4,11 +4,11 @@
 #include <string>
 #include <vector>
 #include "KansEditorCore/Launcher/BenchmarkSession.h"
-#include "UI/FolderBrowser.h"
+#include "Kans3D/Core/FileSystem/Picker.h"
 
 namespace Kans
 {
-    // The project Hub's Benchmark window, a modal over the launcher for one project: setup
+    // The editor benchmark window, a modal for one project: setup
     // (scene, resolution, frames, repeats, baseline and threshold, remembered per project), the
     // run in progress, the combined result with its comparison, and the project's history.
     // The runs are separate editor processes (BenchmarkSession); this window only watches them.
@@ -29,7 +29,7 @@ namespace Kans
         void Open(const std::filesystem::path& projectFile);
         void Close();
         bool IsOpen() const { return m_Open; }
-        // Call every frame from the launcher's window while it is open.
+        // Call every frame from the benchmark layer while it is open.
         void Draw();
         bool IsRunning() const { return m_Session.IsRunning(); }
         // Polls the run between frames; true when the window needs a new frame.
@@ -83,6 +83,5 @@ namespace Kans
         bool                                 m_Ascending = false, m_CustomResolution = false;
         std::filesystem::path                m_PendingDelete;
         bool                                 m_AskDelete = false;
-        FolderBrowser                        m_Browser;
     };
 } // namespace Kans

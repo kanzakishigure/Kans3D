@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <ctime>
+#include <unordered_set>
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Project/ProjectThumbnail.h"
 #include "Kans3D/Project/RecentProjects.h"
@@ -29,12 +31,41 @@ namespace Kans::Hub
             return std::get<T>(std::move(result));
         }
 
-        void Record(const fs::path& home, const fs::path& file, int64_t opened)
+        void SaveList(const Library& client, const RecentProjects& recent)
         {
-            const auto     project = Checked(ReadProject(file, ProjectRead::Summary));
-            RecentProjects recent(home / "recent-projects.yaml", 0);
-            recent.Touch(file, project.Name, opened);
-            Check(recent.Save());
+            std::string warning;
+            Check(recent.Save(&warning));
+            if (!warning.empty() && client.Warning)
+                client.Warning(warning);
+        }
+
+        // The editor owns the three-field recent list. Keep pins separately
+        // using the same alias resolution, locking and atomic replacement.
+        void SetPin(const Library& client, const fs::path& home, const ProjectInfo& item)
+        {
+            RecentProjects pins(home / "pinned-projects.yaml", 0);
+            if (item.Pinned)
+                pins.Touch(item.File, item.Name, item.LastOpened);
+            else
+                pins.Remove(item.File);
+            SaveList(client, pins);
+        }
+
+        void Record(const Library& client, const fs::path& home, const fs::path& file, int64_t opened)
+        {
+            try
+            {
+                const auto     project = Checked(ReadProject(file, ProjectRead::Summary));
+                RecentProjects recent(home / "recent-projects.yaml", 0);
+                recent.Touch(file, project.Name, opened);
+                SaveList(client, recent);
+            }
+            catch (const std::exception& error)
+            {
+                if (!opened || !client.Warning)
+                    throw;
+                client.Warning(std::string("Project opened. Cannot update recent projects. ") + error.what());
+            }
         }
 
         std::vector<fs::path> RecentFiles(const fs::path& home)
@@ -42,12 +73,16 @@ namespace Kans::Hub
             std::vector<fs::path> files {home / "recent-projects.yaml"};
             if (fs::exists(home))
                 for (const auto& entry : fs::directory_iterator(home))
-                    if (fs::is_directory(entry.symlink_status()))
-                    {
-                        const auto file = entry.path() / "recent-projects.yaml";
-                        if (fs::is_regular_file(fs::symlink_status(file)))
-                            files.push_back(file);
-                    }
+                {
+                    std::error_code ec;
+                    if (!entry.is_directory(ec) && !ec)
+                        continue;
+                    const auto file = entry.path() / "recent-projects.yaml";
+                    // Leave inaccessible files to Load so their error stays with
+                    // that list and does not hide healthy engine versions.
+                    if (fs::is_regular_file(file, ec) || (ec && ec != std::errc::no_such_file_or_directory))
+                        files.push_back(file);
+                }
             return files;
         }
     } // namespace
@@ -59,12 +94,12 @@ namespace Kans::Hub
 
     std::vector<ProjectInfo> Library::Projects() const
     {
-        std::vector<ProjectInfo> result;
+        std::vector<ProjectInfo>        result;
         std::vector<RecentProjectEntry> entries;
         const auto                      files = RecentFiles(Home);
         for (const auto& file : files)
         {
-            RecentProjects list(file, 0);
+            RecentProjects list(file, 0, Home);
             if (auto error = list.Load())
             {
                 auto& item   = result.emplace_back();
@@ -76,6 +111,17 @@ namespace Kans::Hub
         }
         if (files.size() > 1)
             RecentProjects::SortAndDeduplicate(entries);
+        RecentProjects                  pins(Home / "pinned-projects.yaml", 0);
+        std::unordered_set<std::string> pinned;
+        if (auto error = pins.Load())
+        {
+            auto& item   = result.emplace_back();
+            item.File    = Home / "pinned-projects.yaml";
+            item.Problem = error->Message;
+        }
+        else
+            for (const auto& entry : pins.Entries())
+                pinned.insert(RecentProjects::ProjectKey(entry.ProjectFile));
         for (const auto& entry : entries)
         {
             result.emplace_back();
@@ -83,6 +129,7 @@ namespace Kans::Hub
             item.File       = entry.ProjectFile;
             item.Name       = entry.Name;
             item.LastOpened = entry.LastOpened;
+            item.Pinned     = !pinned.empty() && pinned.count(RecentProjects::ProjectKey(item.File)) != 0;
             item.Missing    = !RecentProjects::Exists(entry);
             if (item.Missing)
                 continue;
@@ -91,7 +138,11 @@ namespace Kans::Hub
                 const auto summary = Checked(ReadProject(item.File, ProjectRead::Summary));
                 item.Name          = summary.Name;
                 item.Engine        = summary.SavedEngineVersion;
-                const auto project = Checked(LoadProjectFile(item.File));
+                auto loaded        = LoadProjectFile(item.File);
+                if (const auto* error = std::get_if<AssetError>(&loaded);
+                    error && error->Code == AssetErrorCode::UnsupportedVersion)
+                    continue;
+                const auto project = Checked(std::move(loaded));
                 if (auto image = FindProjectThumbnail(MakeProjectConfig(item.File.parent_path(), project)))
                     item.Picture = *image;
             }
@@ -115,28 +166,61 @@ namespace Kans::Hub
 
     void Library::Add(const fs::path& file) const
     {
-        Record(Home, Checked(Launcher::ResolveSelection(Absolute(file), ProjectRead::Summary)), 0);
+        Record(*this, Home, Checked(Launcher::ResolveSelection(Absolute(file), ProjectRead::Summary)), 0);
     }
 
-    void Library::Forget(const fs::path& file) const
+    ProjectHistory Library::Forget(const fs::path& file) const
     {
+        ProjectHistory removed;
+        const auto     project = RecentProjects::Identity(file);
+        const auto     key     = RecentProjects::ProjectKey(project);
+        auto           files   = RecentFiles(Home);
+        const auto     pins    = Home / "pinned-projects.yaml";
+        files.push_back(pins);
         std::string problems;
-        for (const auto& path : RecentFiles(Home))
+        for (const auto& path : files)
         {
-            RecentProjects list(path, 0);
+            RecentProjects list(path, 0, Home);
+            if (path == pins && !problems.empty())
+                throw Error(Code::Io, problems);
             if (auto error = list.Load())
             {
                 problems += error->Message + "\n";
                 continue;
             }
-            const auto count = list.Entries().size();
-            list.Remove(Absolute(file));
-            if (list.Entries().size() != count)
+            const auto& entries = list.Entries();
+            const auto  found   = std::find_if(entries.begin(), entries.end(), [&](const RecentProjectEntry& entry) {
+                return RecentProjects::ProjectKey(entry.ProjectFile) == key;
+            });
+            if (found != entries.end())
+            {
+                removed.emplace_back(path, *found);
+                list.Remove(project);
                 if (auto error = list.Save())
                     problems += error->Message + "\n";
+            }
         }
         if (!problems.empty())
             throw Error(Code::Io, problems);
+        return removed;
+    }
+
+    void Library::Restore(const ProjectHistory& history) const
+    {
+        for (const auto& [path, entry] : history)
+        {
+            RecentProjects list(path, 0, Home);
+            list.Touch(entry.ProjectFile, entry.Name, entry.LastOpened);
+            SaveList(*this, list);
+        }
+    }
+
+    void Library::Restore(const ProjectInfo& item) const
+    {
+        RecentProjects list(Home / "recent-projects.yaml", 0);
+        list.Touch(item.File, item.Name, item.LastOpened);
+        SaveList(*this, list);
+        SetPin(*this, Home, item);
     }
 
     fs::path Library::Create(const fs::path& source, const fs::path& parent, const std::string& name) const
@@ -146,26 +230,30 @@ namespace Kans::Hub
             throw Error(Code::Invalid, *error);
         fs::create_directories(location);
         auto file = Checked(CreateProjectFromTemplate(Absolute(source), location, name, TemplateVersion::Preserve));
-        Record(Home, file, 0);
+        Record(*this, Home, file, 0);
         return file;
     }
 
-    fs::path Library::Open(const fs::path& file, std::string id) const
+    fs::path Library::Open(const fs::path& file, std::string id, EditorExit* poll, const std::string& preferred) const
     {
         const auto  path      = Checked(Launcher::ResolveSelection(Absolute(file), ProjectRead::Summary));
         const auto  saved     = Distribution::ProjectVersion(path);
-        auto       launching = Lock(Home / "launch.lock");
-        const auto state     = State(Home);
+        auto        launching = Lock(Home / "launch.lock");
+        const auto  state     = State(Home);
         const auto& versions  = state.at("versions");
+        if (id.empty() && !preferred.empty() && versions.contains(preferred) &&
+            versions.at(preferred).value("release", preferred) == saved)
+            id = preferred;
         if (id.empty() && versions.contains(saved))
             id = saved;
-        fs::path   program;
+        fs::path program;
         for (const auto& [candidate, row] : versions.items())
         {
             if (!id.empty() && candidate != id)
                 continue;
-            const auto status = CompareProjectVersion(saved, candidate);
-            if (id.empty() && !saved.empty() && status != ProjectVersion::Compatible)
+            const auto release = row.value("release", candidate);
+            const auto status  = CompareProjectVersion(saved, release);
+            if (id.empty() && !saved.empty() && saved != release && status != ProjectVersion::Compatible)
                 continue;
             if (status == ProjectVersion::Newer)
                 throw Error(Code::Invalid, "This project needs engine " + saved + " or later.");
@@ -183,11 +271,16 @@ namespace Kans::Hub
                 throw Error(Code::Invalid, "Damaged editor " + program.u8string());
         }
         if (program.empty())
+        {
+            const auto& required = id.empty() ? saved : id;
             throw Error(Code::Invalid,
-                        "No usable engine found for " + path.u8string() + " " + (id.empty() ? saved : id));
-        if (auto error = EditorProcess::SpawnEditor(program, path))
+                        required.empty() ?
+                            "Install an engine to open this project." :
+                            "Install Kans3D " + required + " or choose another version in the project menu.");
+        }
+        if (auto error = EditorProcess::SpawnEditor(program, path, poll))
             throw Error(Code::Io, *error);
-        Record(Home, path, std::time(nullptr));
+        Record(*this, Home, path, std::time(nullptr));
         return program;
     }
 } // namespace Kans::Hub

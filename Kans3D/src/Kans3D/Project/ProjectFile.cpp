@@ -347,6 +347,8 @@ namespace Kans
                 return project;
             if (node["FormatVersion"])
                 project.FormatVersion = node["FormatVersion"].as<uint32_t>();
+            if (project.FormatVersion > 1 && !project.Name.empty())
+                return ProjectYaml::Error(AssetErrorCode::UnsupportedVersion, kproj, "Unsupported FormatVersion");
             if (node["ExportKeyId"])
             {
                 project.ExportKeyId = node["ExportKeyId"].as<std::string>();
@@ -673,8 +675,8 @@ namespace Kans
         return out.c_str();
     }
 
-    static std::optional<AssetError>
-    WriteProject(const fs::path& kproj, const ProjectFile& project, ProjectFileMode mode, TemplateVersion version)
+    std::optional<AssetError>
+    SaveProjectFile(const fs::path& kproj, const ProjectFile& project, ProjectFileMode mode, TemplateVersion version)
     {
         if (auto error = Validate(kproj, project))
             return error;
@@ -705,11 +707,6 @@ namespace Kans
             if (auto error = EnsureProjectIgnoreRules(kproj.parent_path()))
                 return error;
         return ProjectYaml::Save(kproj, out, mode == ProjectFileMode::Create);
-    }
-
-    std::optional<AssetError> SaveProjectFile(const fs::path& kproj, const ProjectFile& project, ProjectFileMode mode)
-    {
-        return WriteProject(kproj, project, mode, TemplateVersion::CurrentEngine);
     }
 
     std::variant<fs::path, AssetError> FindProjectFile(const fs::path& directory)
@@ -853,7 +850,7 @@ namespace Kans
             project.ExportKeyId.clear();
             auto error   = EnsureProjectIgnoreRules(target);
             if (!error)
-                error = WriteProject(renamed, project, ProjectFileMode::Save, version);
+                error = SaveProjectFile(renamed, project, ProjectFileMode::Save, version);
             if (error)
             {
                 if (created)

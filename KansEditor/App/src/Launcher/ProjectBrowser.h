@@ -9,12 +9,11 @@
 #include "Kans3D/Project/RecentProjects.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
 #include "KansEditorCore/Panels/ContentBrowser/ThumbnailCache.h"
-#include "UI/FolderBrowser.h"
+#include "Kans3D/Core/FileSystem/Picker.h"
 
 namespace Kans
 {
-    // Recent projects (a grid of thumbnail cards), New Project (from a template) and
-    // Open Project. Drawn full-window by the launcher and in a window of its own by the editor.
+    // Project chooser shared by the File menu and portable editor.
     class ProjectBrowser
     {
     public:
@@ -30,25 +29,18 @@ namespace Kans
         void SetPage(Page page);
         Page GetPage() const { return m_Page; }
         // Starts the Open Project browser.
-        void BrowseForProject();
+        void BrowseForProject(bool folder = false, const std::function<decltype(PickPath)>& picker = PickPath);
         // Opens `path` (a .kproj or a folder): returned by the next Draw, or explained there.
         void Request(const std::filesystem::path& path);
         // Fills the current window's remaining area. Returns the .kproj to open, once.
-        std::optional<std::filesystem::path> Draw();
+        std::optional<std::filesystem::path> Draw(bool portable = false);
         // Index into the recent list of the selected card, or -1.
         int GetSelectedRecent() const { return m_SelectedRecent; }
         // The message shown under the list (a failed open or save), empty when none.
         const std::string& GetError() const { return m_Error; }
         // Shows `error` there (the Hub's failed editor launch).
-        void SetError(std::string error) { m_Error = std::move(error); }
-        // The title of the prompt open over the browser ("Open Project", "Choose Location", "Create Project File?"),
-        // empty when none. A prompt blocks only the window the browser is in.
+        void        SetError(std::string error) { m_Error = std::move(error); }
         std::string OpenPrompt() const;
-        // Adds "Benchmark..." to the recent cards' menus (the Hub only): `action` gets the .kproj.
-        void SetBenchmarkAction(std::function<void(const std::filesystem::path&)> action)
-        {
-            m_Benchmark = std::move(action);
-        }
 
     private:
         // What a recent entry shows besides its name: the project's thumbnail, if any.
@@ -67,30 +59,22 @@ namespace Kans
         void DrawDialogs();
         void ResetNewProject();
 
-        std::filesystem::path                 m_TemplatesDir;
-        RecentProjects                        m_Recent;
+        std::filesystem::path                  m_TemplatesDir;
+        RecentProjects                         m_Recent;
         std::vector<Launcher::ProjectTemplate> m_Templates;
-        Page                                  m_Page = Page::Recent;
-        int                                   m_SelectedRecent = -1, m_SelectedTemplate = 0;
-        std::string                           m_Search, m_Name, m_Location, m_Error;
-        std::optional<std::filesystem::path>  m_Result;
+        Page                                   m_Page           = Page::Recent;
+        int                                    m_SelectedRecent = -1, m_SelectedTemplate = 0;
+        std::string                            m_Search, m_Name, m_Location, m_Error;
+        std::optional<std::filesystem::path>   m_Result;
         // A folder chosen in Open Project that has no .kproj yet.
-        std::filesystem::path                 m_MissingProjectFolder;
-        bool                                  m_AskCreateProjectFile = false;
-        bool                                  m_CreatePromptOpen     = false;
+        std::filesystem::path m_MissingProjectFolder;
+        bool                  m_AskCreateProjectFile = false;
+        bool                  m_CreatePromptOpen     = false;
         // The content Draw fills (screen pixels): what a prompt dims and blocks.
-        ImVec2                                m_AreaMin {}, m_AreaMax {};
-        FolderBrowser                         m_Browser;
-        std::vector<Card>                     m_Cards; // Parallel to m_Recent.Entries().
+        ImVec2            m_AreaMin {}, m_AreaMax {};
+        std::vector<Card> m_Cards; // Parallel to m_Recent.Entries().
         // Thumbnail textures load when first drawn and go with the browser.
         std::unique_ptr<Browser::ThumbnailCache> m_Thumbnails;
-        bool                                  m_ScrollToSelection = false;
-        std::function<void(const std::filesystem::path&)> m_Benchmark;
-        enum class BrowseTarget
-        {
-            None,
-            Project,
-            Location
-        } m_BrowseTarget = BrowseTarget::None;
+        bool                                     m_ScrollToSelection = false;
     };
 } // namespace Kans

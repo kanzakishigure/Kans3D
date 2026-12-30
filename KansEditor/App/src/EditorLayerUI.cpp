@@ -1025,11 +1025,12 @@ namespace Kans
         if (m_LeavingStartup)
             return;
         auto& app = Application::Get();
-        if (m_OpenHubInProcess && EditorProcess::OpensInProcess())
+        if (m_LeaveProject && EditorProcess::OpensInProcess() &&
+            EditorProcess::HubExecutable(KansFileSystem::GetExecutableDirectory()).empty())
         {
             // After the frame: replacing this layer deletes it.
             m_LeavingStartup = true;
-            app.SubmitPostFrame([open = m_OpenHubInProcess, this] { open(this); });
+            app.SubmitPostFrame([open = m_LeaveProject, this] { open(this, false); });
             return;
         }
         if (auto error = EditorProcess::LaunchHub())
@@ -1797,22 +1798,36 @@ namespace Kans
         };
         if (!Widgets::BeginIconMenu(entry.Icon, entry.Label))
             return;
-        RecentProjects recent(RecentProjects::DefaultStorageFile());
-        (void)recent.Load(); // A broken list just shows fewer entries.
-        const auto current = std::filesystem::weakly_canonical(m_ProjectFile);
-        int        shown   = 0;
-        for (const auto& project : recent.Entries())
+        const int frame = ImGui::GetFrameCount();
+        if (m_RecentFrame + 1 != frame)
         {
-            if (project.ProjectFile == current || shown == 10)
-                continue;
-            ++shown;
-            const bool exists = RecentProjects::Exists(project);
+            m_RecentMenu.clear();
+            m_RecentError.clear();
+            RecentProjects recent(RecentProjects::DefaultStorageFile());
+            if (auto error = recent.Load())
+                m_RecentError = error->Message;
+            std::error_code ec;
+            const auto      current = std::filesystem::weakly_canonical(m_ProjectFile, ec);
+            for (const auto& project : recent.Entries())
+            {
+                if (project.ProjectFile == current)
+                    continue;
+                m_RecentMenu.emplace_back(project, RecentProjects::Exists(project));
+                if (m_RecentMenu.size() == 10)
+                    break;
+            }
+        }
+        m_RecentFrame = frame;
+        for (const auto& [project, exists] : m_RecentMenu)
+        {
             if (ImGui::MenuItem(project.Name.c_str(), nullptr, false, exists))
                 SwitchProject(project.ProjectFile);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip("%s%s", project.ProjectFile.u8string().c_str(), exists ? "" : "\n(missing)");
         }
-        if (shown == 0)
+        if (!m_RecentError.empty())
+            ImGui::TextDisabled("%s", m_RecentError.c_str());
+        else if (m_RecentMenu.empty())
             ImGui::TextDisabled("No other recent projects");
         ImGui::Separator();
         if (ImGui::MenuItem("Show All..."))
@@ -1881,6 +1896,16 @@ namespace Kans
             case Item::OpenProject:
                 if (DrawItem(entry))
                     openBrowser(ProjectBrowser::Page::Recent).BrowseForProject();
+                break;
+            case Item::Benchmark:
+                if (DrawItem(entry, false, m_LeaveProject && !m_Play.IsActive()))
+                {
+                    auto benchmark = [this] {
+                        Application::Get().SubmitPostFrame([leave = m_LeaveProject, this] { leave(this, true); });
+                    };
+                    if (RequestClose("running a benchmark", benchmark))
+                        benchmark();
+                }
                 break;
             case Item::RecentProjects:
                 DrawRecentProjects(entry);

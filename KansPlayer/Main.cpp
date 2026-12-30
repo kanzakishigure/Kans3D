@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <future>
 #include <iostream>
 #include <thread>
 #include <GLFW/glfw3.h>
@@ -862,12 +863,33 @@ namespace Kans::Player
                 if (ReportFrames)
                 {
                     // Validate even recipes for scenes the check never entered. Keep this wait outside frame timing.
+                    // Drain on the device owner. On failure the promise wakes the reporter before we join it.
+                    std::future<void>  reporter;
+                    std::promise<void> done;
+                    reporter =
+                        std::async(std::launch::async,
+                                   [stop = done.get_future(), before = RenderHardware::LoadCounters::Finished.load()] {
+                                       uint64_t reported = 0;
+                                       while (stop.wait_for(std::chrono::seconds(2)) == std::future_status::timeout)
+                                       {
+                                           const auto completed =
+                                               RenderHardware::LoadCounters::Finished.load() - before;
+                                           if (completed > reported)
+                                           {
+                                               reported = completed;
+                                               CORE_INFO("Export progress Checking pipelines {}", completed);
+                                               Log::Flush();
+                                           }
+                                       }
+                                   });
                     if (DrainGraphics)
                         DrainGraphics();
                     if (LaterJobs.Drain)
                         LaterJobs.Drain();
                     for (const auto& ticket : LaterJobs.All)
                         ticket.wait();
+                    done.set_value();
+                    reporter.get();
                     auto stats = nlohmann::json {
                         {"frames", Frames},
                         {"firstFrameMs", std::chrono::duration<double, std::milli>(First - Start).count()},

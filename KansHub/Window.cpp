@@ -1,0 +1,223 @@
+#include "Window.h"
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_opengl2.h>
+#include "Pages.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
+#include <GL/gl.h>
+#include <GLFW/glfw3.h>
+#ifdef _WIN32
+#include "Kans3D/Platform/Windows/Win32WindowFrame.h"
+#endif
+
+namespace Kans::Hub
+{
+    int
+    RunWindow(const fs::path& resources, const FrameObserver& observe, float displayScale, const WindowOptions& options)
+    {
+        if (!glfwInit())
+            throw std::runtime_error("Cannot start the window system");
+        struct Session
+        {
+            ~Session() { glfwTerminate(); }
+        } session;
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        float scale = 1, sy = 1;
+        auto  monitor = glfwGetPrimaryMonitor();
+        glfwGetMonitorContentScale(monitor, &scale, &sy);
+        if (displayScale > 0)
+            scale = displayScale;
+        int  x = 0, y = 0, w = 0, h = 0;
+        auto workArea = [&] {
+            glfwGetMonitorWorkarea(monitor, &x, &y, &w, &h);
+            if (options.WorkWidth > 0)
+                w = std::min(w, options.WorkWidth);
+            if (options.WorkHeight > 0)
+                h = std::min(h, options.WorkHeight);
+        };
+        workArea();
+        int  width = std::min(int(1440 * scale), w), height = std::min(int(900 * scale), h);
+        auto window = glfwCreateWindow(width, height, "Kans Hub", nullptr, nullptr);
+        if (!window)
+            throw std::runtime_error("Cannot create the Kans Hub window");
+#ifdef _WIN32
+        std::function<TitlebarHit(int, int)> hit = [&](int px, int py) {
+            if (py >= 36 * scale)
+                return TitlebarHit::Client;
+            const float right = (width - px) / scale;
+            if (right <= 48)
+                return TitlebarHit::Client;
+            if (right <= 96)
+                return TitlebarHit::Maximize;
+            if (right <= 144)
+                return TitlebarHit::Client;
+            return TitlebarHit::Caption;
+        };
+        Win32WindowFrame frame(window, hit);
+        frame.SetSize(width, height);
+        frame.SetPosition(x + (w - width) / 2, y + (h - height) / 2);
+#else
+        glfwSetWindowPos(window, x + (w - width) / 2, y + (h - height) / 2);
+#endif
+        glfwMakeContextCurrent(window);
+        glfwSwapInterval(1);
+        ImGui::CreateContext();
+        auto& io       = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        io.ConfigInputTextCursorBlink = false;
+        // The backend chains the GLFW callbacks. A timeout used to collect a
+        // worker result is not itself a reason to render a frame.
+        bool input = false;
+        glfwSetWindowUserPointer(window, &input);
+        auto invalidate = [](GLFWwindow* w) { *static_cast<bool*>(glfwGetWindowUserPointer(w)) = true; };
+        glfwSetWindowRefreshCallback(window, invalidate);
+        glfwSetWindowFocusCallback(window,
+                                   [](GLFWwindow* w, int) { *static_cast<bool*>(glfwGetWindowUserPointer(w)) = true; });
+        glfwSetKeyCallback(
+            window, [](GLFWwindow* w, int, int, int, int) { *static_cast<bool*>(glfwGetWindowUserPointer(w)) = true; });
+        glfwSetCharCallback(window,
+                            [](GLFWwindow* w, unsigned) { *static_cast<bool*>(glfwGetWindowUserPointer(w)) = true; });
+        glfwSetCursorPosCallback(
+            window, [](GLFWwindow* w, double, double) { *static_cast<bool*>(glfwGetWindowUserPointer(w)) = true; });
+        glfwSetMouseButtonCallback(
+            window, [](GLFWwindow* w, int, int, int) { *static_cast<bool*>(glfwGetWindowUserPointer(w)) = true; });
+        glfwSetScrollCallback(
+            window, [](GLFWwindow* w, double, double) { *static_cast<bool*>(glfwGetWindowUserPointer(w)) = true; });
+        glfwSetCursorEnterCallback(window,
+                                   [](GLFWwindow* w, int) { *static_cast<bool*>(glfwGetWindowUserPointer(w)) = true; });
+        ImGui_ImplGlfw_InitForOpenGL(window, true);
+        ImGui_ImplOpenGL2_Init();
+        {
+            Pages pages(window, resources, options.Home, options.PublicKey);
+            bool  first = true, compact = false;
+            int   previousWidth = width, previousHeight = height, previousX = x, previousY = y;
+            float lastScale  = 0;
+            auto  setMinimum = [&] {
+                const int minWidth = std::min(int(800 * scale), w), minHeight = std::min(int(540 * scale), h);
+#ifdef _WIN32
+                frame.SetMinimumSize({minWidth, minHeight});
+#else
+                glfwSetWindowSizeLimits(window, minWidth, minHeight, GLFW_DONT_CARE, GLFW_DONT_CARE);
+#endif
+                lastScale = scale;
+            };
+            int settle = 3;
+            // Give ImGui a follow-up frame for queued press/release, navigation,
+            // layout and popup positioning. Idle windows sleep in GLFW.
+            while (!glfwWindowShouldClose(window))
+            {
+                if (!observe && settle == 0 && !pages.Redraw)
+                {
+                    if (pages.Busy() || pages.WatchingEditors())
+                    {
+                        input = false;
+                        glfwWaitEventsTimeout(0.08);
+                        if (!input && !pages.Poll())
+                            continue;
+                    }
+                    else
+                        glfwWaitEvents();
+                    settle = 2;
+                }
+                else
+                    glfwPollEvents();
+                if (glfwWindowShouldClose(window))
+                    break;
+                glfwGetWindowSize(window, &width, &height);
+                if (width <= 0 || height <= 0 || glfwGetWindowAttrib(window, GLFW_ICONIFIED))
+                {
+                    if (pages.Busy() || pages.WatchingEditors())
+                    {
+                        glfwWaitEventsTimeout(0.08);
+                        pages.Poll();
+                    }
+                    else
+                        glfwWaitEvents();
+                    continue;
+                }
+                if (displayScale <= 0)
+                    glfwGetWindowContentScale(window, &scale, &sy);
+                if (compact != pages.FirstStart && !glfwGetWindowAttrib(window, GLFW_MAXIMIZED))
+                {
+                    int wx, wy, count;
+                    glfwGetWindowPos(window, &wx, &wy);
+                    auto monitors = glfwGetMonitors(&count);
+                    int  best     = -1;
+                    for (int i = 0; i < count; ++i)
+                    {
+                        int mx, my, mw, mh;
+                        glfwGetMonitorWorkarea(monitors[i], &mx, &my, &mw, &mh);
+                        int overlap = std::max(0, std::min(wx + width, mx + mw) - std::max(wx, mx)) *
+                                      std::max(0, std::min(wy + height, my + mh) - std::max(wy, my));
+                        if (overlap > best)
+                        {
+                            monitor = monitors[i];
+                            best    = overlap;
+                        }
+                    }
+                    workArea();
+                    compact = pages.FirstStart;
+                    if (compact)
+                    {
+                        previousWidth  = width;
+                        previousHeight = height;
+                        previousX      = wx;
+                        previousY      = wy;
+                    }
+                    width    = std::min(compact ? int(946 * scale) : previousWidth, w);
+                    height   = std::min(compact ? int(590 * scale) : previousHeight, h);
+                    int left = std::clamp(previousX + (previousWidth - width) / 2, x, x + w - width);
+                    int top  = std::clamp(previousY + (previousHeight - height) / 2, y, y + h - height);
+                    setMinimum();
+#ifdef _WIN32
+                    frame.SetSize(width, height);
+                    frame.SetPosition(left, top);
+#else
+                    glfwSetWindowSize(window, width, height);
+                    glfwSetWindowPos(window, left, top);
+#endif
+                    settle = 3;
+                }
+                bool hover = false;
+                if (scale != lastScale)
+                    setMinimum();
+#ifdef _WIN32
+                hover = frame.GetButtonState().MaximizeHovered;
+#endif
+                pages.Redraw = false;
+                ImGui_ImplOpenGL2_NewFrame();
+                ImGui_ImplGlfw_NewFrame();
+                ImGui::NewFrame();
+                pages.Draw(scale, hover);
+                ImGui::Render();
+                int fw, fh;
+                glfwGetFramebufferSize(window, &fw, &fh);
+                glViewport(0, 0, fw, fh);
+                glClear(GL_COLOR_BUFFER_BIT);
+                ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+                if (observe)
+                    observe(window, pages);
+                glfwSwapBuffers(window);
+                if (first)
+                {
+                    glfwShowWindow(window);
+                    first            = false;
+                    pages.Compatible = EditorSupported();
+                    pages.Start(resources.parent_path());
+                }
+                if (settle > 0)
+                    --settle;
+                if (io.MouseDelta.x != 0 || io.MouseDelta.y != 0 || io.MouseWheel != 0 || ImGui::IsMouseClicked(0) ||
+                    ImGui::IsMouseReleased(0) || ImGui::IsMouseClicked(1) || ImGui::IsMouseReleased(1))
+                    settle = 2;
+            }
+        }
+        ImGui_ImplOpenGL2_Shutdown();
+        ImGui_ImplGlfw_Shutdown();
+        ImGui::DestroyContext();
+        return 0;
+    }
+} // namespace Kans::Hub

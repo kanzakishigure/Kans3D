@@ -1,3 +1,4 @@
+#include <cerrno>
 #include <cstring>
 #include <future>
 #include <thread>
@@ -46,7 +47,8 @@ namespace Kans::EditorProcess
     }
 #endif
     std::optional<std::string> SpawnEditor(const std::filesystem::path&                executable,
-                                           const std::optional<std::filesystem::path>& project)
+                                           const std::optional<std::filesystem::path>& project,
+                                           ExitPoll*                                   poll)
     {
 #if defined(_WIN32)
         std::wstring command = QuoteArgument(executable.wstring());
@@ -74,7 +76,18 @@ namespace Kans::EditorProcess
         // This process closes right after: let the new window come to the front.
         AllowSetForegroundWindow(process.dwProcessId);
         CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
+        if (poll)
+        {
+            std::shared_ptr<void> handle(process.hProcess, CloseHandle);
+            *poll = [handle]() -> std::optional<int> {
+                if (WaitForSingleObject(handle.get(), 0) == WAIT_TIMEOUT)
+                    return std::nullopt;
+                DWORD code;
+                return GetExitCodeProcess(handle.get(), &code) ? int(code) : -1;
+            };
+        }
+        else
+            CloseHandle(process.hProcess);
 #else
         const auto  program = executable.string();
         const auto  path    = project ? project->string() : std::string();
@@ -97,6 +110,16 @@ namespace Kans::EditorProcess
         posix_spawn_file_actions_destroy(&streams);
         if (status)
             return "Cannot start the editor: " + std::string(std::strerror(status));
+        if (poll)
+            *poll = [child]() -> std::optional<int> {
+                int  exitStatus = 0;
+                auto result     = waitpid(child, &exitStatus, WNOHANG);
+                if (!result || (result < 0 && errno == EINTR))
+                    return std::nullopt;
+                if (result < 0)
+                    return -1;
+                return WIFEXITED(exitStatus) ? WEXITSTATUS(exitStatus) : 128 + WTERMSIG(exitStatus);
+            };
 #endif
         return std::nullopt;
     }

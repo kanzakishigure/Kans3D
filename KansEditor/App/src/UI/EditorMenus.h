@@ -21,6 +21,7 @@ namespace Kans::EditorMenus
         NewProject,
         OpenProject,
         RecentProjects,
+        Benchmark,
 #ifdef _WIN32
         ExportGame,
 #endif

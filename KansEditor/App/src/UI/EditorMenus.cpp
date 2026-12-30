@@ -29,6 +29,7 @@ namespace Kans::EditorMenus
 #ifdef _WIN32
                 {Item::ExportGame, "Export Game...", ICON_FA_FILE_EXPORT, nullptr, {}, "ExportGame"},
 #endif
+                {Item::Benchmark, "Benchmark...", ICON_FA_GAUGE_HIGH},
                 {Item::RecentProjects, "Recent Projects", ICON_FA_CLOCK_ROTATE_LEFT}}},
               {nullptr, {{Item::Exit, "Exit", ICON_FA_XMARK}}}}},
             {"Edit",

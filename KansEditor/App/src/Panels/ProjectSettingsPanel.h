@@ -85,7 +85,8 @@ namespace Kans
         };
         std::vector<ExportChoice>      m_Choices;
         std::vector<int>               m_Matches;
-        std::string                    m_PickerError, m_ExportKeyId;
+        std::string                    m_PickerError, m_ExportKeyId, m_EngineVersion, m_EngineBuild;
+        bool                           m_HasEngineVersion = false, m_HasEngineBuild = false;
         std::filesystem::path          m_AssetFolder;
         bool                           m_ExportPending = false;
 

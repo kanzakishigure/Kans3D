@@ -26,9 +26,9 @@ namespace Kans
 {
     EditorLayer::EditorLayer(std::filesystem::path                          projectFile,
                              std::shared_ptr<Launcher::WindowPlacementFlow> placements,
-                             InProcessHubOpener                             openHubInProcess) :
+                             LeaveProject                                   leaveProject) :
         Layer("EditorLayer"), m_ProjectFile(std::move(projectFile)), m_Placements(std::move(placements)),
-        m_OpenHubInProcess(std::move(openHubInProcess))
+        m_LeaveProject(std::move(leaveProject))
     {
         m_HierarchyPanel.TransformCaptured = [this] { return m_ViewportPanel.Capture().Active(); };
         m_HierarchyPanel.DrawAlignment = [this] {

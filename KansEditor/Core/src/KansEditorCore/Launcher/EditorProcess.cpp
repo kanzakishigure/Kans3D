@@ -77,7 +77,22 @@ namespace Kans::EditorProcess
         return Spawn(project);
     }
 
-    std::optional<std::string> LaunchHub() { return Spawn(std::nullopt); }
+    std::filesystem::path HubExecutable(const std::filesystem::path& editorDirectory)
+    {
+#ifdef _WIN32
+        auto hub = editorDirectory / "KansHub.exe";
+#else
+        auto hub = editorDirectory / "KansHub";
+#endif
+        std::error_code ec;
+        return std::filesystem::is_regular_file(hub, ec) ? hub : std::filesystem::path();
+    }
+
+    std::optional<std::string> LaunchHub()
+    {
+        const auto hub = HubExecutable(KansFileSystem::GetExecutableDirectory());
+        return hub.empty() ? Spawn(std::nullopt) : SpawnEditor(hub, std::nullopt);
+    }
 
     namespace
     {

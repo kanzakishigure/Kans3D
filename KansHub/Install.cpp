@@ -106,7 +106,7 @@ namespace Kans::Hub
                 return;
             const auto path = fs::u8path(row.at("folder").get<std::string>());
             CheckProgram(Distribution::Editor(path));
-            for (const auto& name : {"KansPlayer", "KansCLI"})
+            for (const auto& name : {"KansPlayer", "KansCLI", "KansHub"})
                 CheckProgram(path / (std::string(name) + Distribution::Editor(path).extension().u8string()));
         }
 
@@ -218,6 +218,47 @@ namespace Kans::Hub
             throw Error(Code::Invalid, "Version is not available: " + id);
         }
 
+        Json CheckSpace(const Json&     release,
+                        const fs::path& parent,
+                        const fs::path& cache,
+                        const Names&    components,
+                        Plan&           plan)
+        {
+            std::set<std::string> selected(components.begin(), components.end());
+            selected.insert("engine");
+            auto existing = [](fs::path folder) {
+                while (!folder.empty() && !fs::exists(folder) && folder != folder.parent_path())
+                    folder = folder.parent_path();
+                if (!fs::is_directory(folder))
+                    throw Error(Code::Io, "Choose an existing drive and a folder.");
+                return folder;
+            };
+            auto disk = existing(parent), cacheDisk = existing(cache);
+            plan.Free      = fs::space(disk).available;
+            auto available = plan.Free, downloads = fs::space(cacheDisk).available;
+            bool shared = SameVolume(disk, cacheDisk);
+            Json parts  = Json::array();
+            for (const auto& name : selected)
+            {
+                if (!release.at("components").contains(name))
+                    throw Error(Code::Invalid, "Unknown component " + name);
+                for (const auto& part : release.at("components").at(name))
+                {
+                    auto path     = cache / part.at("sha256").get<std::string>();
+                    auto total    = part.at("size").get<uint64_t>();
+                    auto have     = fs::exists(path) ? fs::file_size(path) : 0;
+                    auto needed   = have <= total ? total - have : total;
+                    auto unpacked = part.at("unpacked").get<uint64_t>();
+                    Charge(shared ? available : downloads, needed, cache);
+                    Charge(available, unpacked, parent);
+                    plan.Download += needed;
+                    plan.Required += unpacked + (shared ? needed : 0);
+                    parts.push_back(part);
+                }
+            }
+            return parts;
+        }
+
         Version Deploy(const Library&     library,
                        const fs::path&    home,
                        const std::string& id,
@@ -264,26 +305,8 @@ namespace Kans::Hub
             auto cache = home / "Downloads";
             fs::create_directories(cache);
             Notify(report, {"space", parent.u8string()});
-            auto capacity      = fs::space(parent);
-            auto available     = capacity.available;
-            auto downloadSpace = fs::space(cache);
-            // On a shared volume count both the archives and the staged files.
-            bool shared = SameVolume(parent, cache);
-            Json parts  = Json::array();
-            for (const auto& name : selected)
-            {
-                if (!release.at("components").contains(name))
-                    throw Error(Code::Invalid, "Unknown component " + name);
-                for (const auto& part : release.at("components").at(name))
-                {
-                    auto path  = cache / part.at("sha256").get<std::string>();
-                    auto total = part.at("size").get<uint64_t>();
-                    auto have  = fs::exists(path) ? fs::file_size(path) : 0;
-                    Charge(shared ? available : downloadSpace.available, have <= total ? total - have : total, cache);
-                    Charge(available, part.at("unpacked").get<uint64_t>(), parent);
-                    parts.push_back(part);
-                }
-            }
+            Plan plan;
+            auto parts  = CheckSpace(release, parent, cache, components, plan);
             auto token  = SourceAssetID::Generate().ToString();
             auto folder = Absolute(parent / ("Kans-" + token));
             auto stage  = folder;
@@ -296,11 +319,25 @@ namespace Kans::Hub
             };
             try
             {
+                uint64_t downloadTotal = 0, unpackTotal = 0;
                 for (const auto& part : parts)
+                {
+                    downloadTotal += part.at("size").get<uint64_t>();
+                    unpackTotal += part.at("unpacked").get<uint64_t>();
+                }
+                uint64_t downloaded = 0;
+                for (const auto& part : parts)
+                {
                     Download(part,
                              Address(base, part.at("url").get<std::string>()),
                              cache / part.at("sha256").get<std::string>(),
-                             report);
+                             [&](Progress progress) {
+                                 progress.Bytes += downloaded;
+                                 progress.Total = downloadTotal;
+                                 return report ? report(progress) : Action::Continue;
+                             });
+                    downloaded += part.at("size").get<uint64_t>();
+                }
                 if (fs::exists(folder) || fs::exists(stage))
                     throw Error(Code::Io, "Installation folder is occupied: " + folder.u8string());
                 Journal(home, id, old, next);
@@ -308,12 +345,20 @@ namespace Kans::Hub
                     throw Error(Code::Io, "Cannot stage in " + stage.u8string());
                 Write(stage / ".kans-hub", token, false);
                 Notify(report, {"stage", stage.u8string()});
+                uint64_t extracted = 0, entryStart = 0;
                 for (const auto& part : parts)
                     Extract(cache / part.at("sha256").get<std::string>(),
                             stage,
                             part.at("unpacked").get<uint64_t>(),
                             next["files"],
-                            report);
+                            [&](Progress progress) {
+                                if (!progress.Bytes)
+                                    entryStart = extracted;
+                                extracted      = entryStart + progress.Bytes;
+                                progress.Bytes = extracted;
+                                progress.Total = unpackTotal;
+                                return report ? report(progress) : Action::Continue;
+                            });
                 Distribution::ValidateEditor(stage);
                 if (Distribution::VersionFile(stage) != id)
                     throw Error(Code::Invalid, "Missing editor or incorrect version for " + id);
@@ -345,6 +390,36 @@ namespace Kans::Hub
             return result;
         }
     } // namespace
+
+    Plan Library::Preview(const Json& release, const fs::path& destination, const Names& components) const
+    {
+        Plan plan;
+        try
+        {
+            if (!destination.is_absolute())
+                throw Error(Code::Invalid, "Choose a full folder path.");
+            CheckPlatform(release);
+            auto parent = Absolute(destination);
+            CheckSpace(release, parent, Home / "Downloads", components, plan);
+            // Test real create permission without leaving a project or installation behind.
+            for (auto folder : {parent, Home / "Downloads"})
+            {
+                while (!fs::exists(folder) && folder != folder.parent_path())
+                    folder = folder.parent_path();
+                if (!fs::is_directory(folder))
+                    throw Error(Code::Io, "Cannot write to " + folder.u8string());
+                auto probe = folder / (".kans-write-" + SourceAssetID::Generate().ToString());
+                if (!fs::create_directory(probe))
+                    throw Error(Code::Io, "Cannot write to " + folder.u8string());
+                fs::remove(probe);
+            }
+        }
+        catch (const std::exception& error)
+        {
+            plan.Problem = error.what();
+        }
+        return plan;
+    }
 
     Version
     Library::Install(const std::string& id, const fs::path& destination, Names components, const Callback& report) const
