@@ -1,7 +1,7 @@
 #pragma once
 #include <nlohmann/json.hpp>
 #include "Kans3D/Audio/AudioEngine.h"
-#include "Kans3D/Audio/OfflineBusCapture.h"
+#include "Kans3D/Audio/Mixer/OfflineBusCapture.h"
 
 namespace Kans
 {

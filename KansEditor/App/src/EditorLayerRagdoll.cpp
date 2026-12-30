@@ -1,8 +1,8 @@
 #include <functional>
 #include "Kans3D/Animation/AnimatorComponent.h"
-#include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
-#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
 #include "EditorLayer.h"
 #include "KansEditorCore/Physics/RagdollEditing.h"
 #include "KansEditorCore/UI/SourceBuild.h"

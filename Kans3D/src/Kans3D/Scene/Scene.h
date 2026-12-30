@@ -11,17 +11,17 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include "Kans3D/Asset/Manager/AssetManager.h"
-#include "Kans3D/Audio/AudioClipRegistry.h"
+#include "Kans3D/Audio/Playback/AudioClipRegistry.h"
 #include "Kans3D/Audio/AudioEvent.h"
 #include "Kans3D/Core/Math/Bounds.h"
 #include "Kans3D/Core/TimeStep.h"
 #include "Kans3D/Core/UUID.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
 #include "Kans3D/Renderer/Passes/PostProcessSettings.h"
-#include "Kans3D/Renderer/Picture.h"
+#include "Kans3D/Renderer/Camera/Picture.h"
 #include "Kans3D/UI/UIContext.h"
 #include "Kans3D/Video/VideoPlayer.h"
-#include "EnvironmentSettings.h"
+#include "Environment/EnvironmentSettings.h"
 
 namespace Kans
 {

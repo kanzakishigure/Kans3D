@@ -2,7 +2,7 @@
 #include <algorithm>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Scene/Scene.h"
-#include "KansEditorCore/EntityCreation.h"
+#include "KansEditorCore/Scene/EntityCreation.h"
 
 namespace Kans::ParticleSystemEditing
 {

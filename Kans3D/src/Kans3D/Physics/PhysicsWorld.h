@@ -7,11 +7,11 @@
 #include <glm/gtc/quaternion.hpp>
 #include "Kans3D/Asset/Asset.h"
 #include "Kans3D/Core/UUID.h"
-#include "ForceFields.h"
+#include "Motion/ForceFields.h"
 #include "PhysicsSettings.h"
-#include "RagdollComponent.h"
+#include "Ragdoll/RagdollComponent.h"
 #include "Shapes.h"
-#include "VehicleComponent.h"
+#include "Scene/VehicleComponent.h"
 namespace Kans
 {
     class Scene;

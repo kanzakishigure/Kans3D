@@ -7,8 +7,8 @@
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Runtime/EngineShaderEnvironment.h"
 #include "Kans3D/Asset/Storage/ExportKeys.h"
-#include "Kans3D/Renderer/Shading/ShaderCook.h"
-#include "Kans3D/Renderer/Shading/ShaderVariant.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderCook.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderVariant.h"
 #include "PlayerAssets.h"
 namespace Kans
 {

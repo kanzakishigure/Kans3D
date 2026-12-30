@@ -3,10 +3,10 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "KansEditorCore/Audio/AudioAttenuationEditing.h"
-#include "KansEditorCore/EntityCreation.h"
+#include "KansEditorCore/Scene/EntityCreation.h"
 
 namespace Kans::AudioEditing
 {

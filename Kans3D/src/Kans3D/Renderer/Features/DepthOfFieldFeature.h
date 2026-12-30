@@ -1,6 +1,6 @@
 #pragma once
 #include <array>
-#include "Kans3D/Renderer/RenderFeature.h"
+#include "Kans3D/Renderer/Features/RenderFeature.h"
 namespace Kans
 {
     class DepthOfFieldFeature final : public RenderFeature

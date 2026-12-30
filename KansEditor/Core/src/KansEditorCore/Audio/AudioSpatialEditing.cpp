@@ -5,7 +5,7 @@
 #include <cstdio>
 #include "Kans3D/Audio/AudioEngine.h"
 #include "Kans3D/Project/ProjectFile.h"
-#include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
 
 namespace Kans::AudioSpatialEditing
 {

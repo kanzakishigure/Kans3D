@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Kans3D/Audio/AudioClipRegistry.h"
+#include "Kans3D/Audio/Playback/AudioClipRegistry.h"
 #include "Timeline.h"
 
 namespace Kans

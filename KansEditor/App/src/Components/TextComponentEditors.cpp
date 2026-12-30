@@ -1,9 +1,9 @@
-#include "Kans3D/Scene/SceneFields.h"
+#include "Kans3D/Scene/Serialization/SceneFields.h"
 #include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "ComponentEditors.h"
-#include "UI/PropertyGrid.h"
+#include "UI/Fields/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {

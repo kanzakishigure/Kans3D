@@ -4,7 +4,7 @@
 #include "Kans3D/Core/Debug/FatalError.h"
 #include "Kans3D/Core/Debug/Profiler.h"
 #include "Kans3D/RHI/Backend.h"
-#include "Kans3D/Scene/ScenePlaySession.h"
+#include "Kans3D/Scene/Runtime/ScenePlaySession.h"
 
 extern Kans::Application* Kans::createApplication(int argc, char** argv);
 

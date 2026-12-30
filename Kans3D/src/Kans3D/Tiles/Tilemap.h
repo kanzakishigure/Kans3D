@@ -5,7 +5,7 @@
 #include <vector>
 #include <glm/glm.hpp>
 #include "Kans3D/Asset/Asset.h"
-#include "Kans3D/Scene/Light2D.h"
+#include "Kans3D/Scene/Components/Light2D.h"
 
 namespace Kans
 {

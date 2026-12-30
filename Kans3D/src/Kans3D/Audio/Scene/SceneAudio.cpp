@@ -1,8 +1,8 @@
 #include "kspch.h"
 #include <cmath>
 #include "Kans3D/Asset/Manager/AssetManager.h"
-#include "Kans3D/Audio/AudioEventPlayer.h"
-#include "Kans3D/Audio/MusicSetPlayer.h"
+#include "Kans3D/Audio/Playback/AudioEventPlayer.h"
+#include "Kans3D/Audio/Playback/MusicSetPlayer.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/Timeline/TimelineAudioPlayer.h"

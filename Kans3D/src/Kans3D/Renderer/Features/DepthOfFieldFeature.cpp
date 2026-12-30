@@ -1,8 +1,8 @@
 #include "kspch.h"
 #include "DepthOfFieldFeature.h"
 #include "Kans3D/Renderer/RenderFrame.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
 namespace Kans
 {
     void DepthOfFieldFeature::Prepare(RenderView& view, RenderFrame& frame)

@@ -1,7 +1,7 @@
 #include <fstream>
 #include "Kans3D/Asset/Runtime/EngineShaderEnvironment.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
 #include <iomanip>
 #include <iostream>
 #include "Kans3D/Project/PlayerAssets.h"

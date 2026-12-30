@@ -7,7 +7,7 @@
 #include <variant>
 #include <vector>
 #include <glm/vec2.hpp>
-#include "Kans3D/Audio/AudioAttenuation.h"
+#include "Kans3D/Audio/Spatial/AudioAttenuation.h"
 
 // The attenuation editor's model, without ImGui: key edits that keep a curve's distances strictly
 // increasing, the curve view's mapping (distance on X, value on Y, log-Hz for air absorption),

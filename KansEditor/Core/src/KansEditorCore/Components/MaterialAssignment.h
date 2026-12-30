@@ -2,7 +2,7 @@
 #include <string>
 #include <vector>
 #include "Kans3D/Asset/Asset.h"
-#include "Kans3D/Renderer/ViewSorting.h"
+#include "Kans3D/Renderer/View/ViewSorting.h"
 #include "Kans3D/Scene/Entity.h"
 
 namespace Kans

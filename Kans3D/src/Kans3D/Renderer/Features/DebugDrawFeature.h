@@ -1,6 +1,6 @@
 #pragma once
-#include "Kans3D/Renderer/DebugDraw.h"
-#include "Kans3D/Renderer/RenderFeature.h"
+#include "Kans3D/Renderer/Drawing/DebugDraw.h"
+#include "Kans3D/Renderer/Features/RenderFeature.h"
 namespace Kans
 {
     class Renderer;

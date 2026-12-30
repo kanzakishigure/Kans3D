@@ -2,13 +2,13 @@
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/RHI/ProfileSubmission.h"
-#include "Kans3D/Renderer/OcclusionMap.h"
+#include "Kans3D/Renderer/Geometry/OcclusionMap.h"
 #include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
 #include "Kans3D/Renderer/RenderFrame.h"
-#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
 #include "Kans3D/VFX/VfxWorld.h"
 #include "DynamicGI.h"
 

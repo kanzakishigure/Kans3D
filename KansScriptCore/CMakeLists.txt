@@ -20,7 +20,7 @@ add_custom_command(OUTPUT ${KANS_MANAGED_FILES}
         "${KANS_MANAGED_OUTPUT}/Game/Aot"
     DEPENDS ${KANS_MANAGED_SOURCES} Aot/KansScriptAot.csproj Aot/Entry.cs
         Core/KansScriptCore.csproj Generators/KansScriptCore.Generators.csproj Directory.Build.props
-        "${KANS3D_DIR}/src/Kans3D/Script/ComponentTypes.def"
+        "${KANS3D_DIR}/src/Kans3D/Script/Interop/ComponentTypes.def"
     VERBATIM)
 add_custom_target(KansScriptCore ALL DEPENDS ${KANS_MANAGED_FILES})
 set_target_properties(KansScriptCore PROPERTIES FOLDER "Core")

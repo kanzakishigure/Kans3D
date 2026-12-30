@@ -2,7 +2,7 @@
 #include "RagdollImporter.h"
 #include "Kans3D/Animation/AnimationProduct.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
-#include "Kans3D/Physics/RagdollAsset.h"
+#include "Kans3D/Physics/Ragdoll/RagdollAsset.h"
 namespace Kans
 {
     namespace

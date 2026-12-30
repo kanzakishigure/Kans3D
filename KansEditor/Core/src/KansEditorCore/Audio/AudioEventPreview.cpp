@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include "Kans3D/Asset/Manager/AssetManager.h"
-#include "Kans3D/Audio/AudioEventPlayer.h"
+#include "Kans3D/Audio/Playback/AudioEventPlayer.h"
 
 namespace Kans
 {

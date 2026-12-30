@@ -3,7 +3,7 @@
 #include <cstring>
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/RHI/ProfileSubmission.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
 namespace Kans
 {
     namespace

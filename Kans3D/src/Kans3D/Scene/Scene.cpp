@@ -4,9 +4,9 @@
 #include "Kans3D/Animation/SpriteRig.h"
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
-#include "Kans3D/Physics/ClothSolver.h"
-#include "Kans3D/Physics/GeometryCache.h"
-#include "Kans3D/Script/ScriptReferences.h"
+#include "Kans3D/Physics/Cloth/ClothSolver.h"
+#include "Kans3D/Physics/Motion/GeometryCache.h"
+#include "Kans3D/Script/Scene/ScriptReferences.h"
 
 #include <set>
 #include <glm/glm.hpp>
@@ -15,22 +15,22 @@
 #include "Kans3D/Physics/PhysicsWorld.h"
 #include "Kans3D/Physics/TwoD/PhysicsWorld2D.h"
 #include "Kans3D/RHI/Backend.h"
-#include "Kans3D/Renderer/DebugDraw.h"
-#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/Drawing/DebugDraw.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
 #include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/VFX/VfxWorld.h"
-#include "ComponentRegistry.h"
-#include "PrefabReferences.h"
-#include "SceneSnapshot.h"
-#include "Components.h"
+#include "Components/ComponentRegistry.h"
+#include "Prefab/PrefabReferences.h"
+#include "Serialization/SceneSnapshot.h"
+#include "Components/Components.h"
 #include "Entity.h"
 #include "Scene.h"
-#include "SceneAssetReferences.h"
+#include "Serialization/SceneAssetReferences.h"
 
-#include "Kans3D/Scene/ScriptableEntity.h"
+#include "Kans3D/Scene/Runtime/ScriptableEntity.h"
 #include "Kans3D/Script/ScriptEngine.h"
-#include "Kans3D/Script/ScriptInput.h"
+#include "Kans3D/Script/Bindings/ScriptInput.h"
 
 namespace Kans
 {

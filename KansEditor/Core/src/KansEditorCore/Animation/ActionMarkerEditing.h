@@ -6,7 +6,7 @@
 #include <variant>
 #include <vector>
 #include "Kans3D/Animation/AnimationData.h"
-#include "KansEditorCore/EditorAssetChoice.h"
+#include "KansEditorCore/Assets/EditorAssetChoice.h"
 
 // The Action Markers window's model, without ImGui: an action's markers (its animation events),
 // the Audio marker's payload check, the .action text and the document with its undo history.

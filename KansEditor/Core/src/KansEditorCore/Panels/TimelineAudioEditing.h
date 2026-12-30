@@ -7,7 +7,7 @@
 #include <variant>
 #include <vector>
 #include "Kans3D/Timeline/Timeline.h"
-#include "KansEditorCore/AssetDocuments.h"
+#include "KansEditorCore/Assets/AssetDocuments.h"
 
 // Editing the audio tracks of a timeline in the Timeline window, and its undo history. No UI.
 namespace Kans::TimelineAudioEditing

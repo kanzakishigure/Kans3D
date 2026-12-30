@@ -5,7 +5,7 @@
 #include <string_view>
 #include <vector>
 #include "Kans3D/Audio/AudioBusLayout.h"
-#include "Kans3D/Audio/AudioProfile.h"
+#include "Kans3D/Audio/Profiling/AudioProfile.h"
 
 namespace Kans
 {

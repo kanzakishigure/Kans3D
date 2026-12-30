@@ -1,8 +1,8 @@
 #include "HierarchyVisibility.h"
 #include <algorithm>
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Scene.h"
-#include "KansEditorCore/EditorVisibilityStore.h"
+#include "KansEditorCore/Workspace/EditorVisibilityStore.h"
 
 namespace Kans::HierarchyVisibility
 {

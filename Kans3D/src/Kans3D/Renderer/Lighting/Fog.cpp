@@ -1,5 +1,5 @@
 #include "kspch.h"
-#include "Kans3D/Renderer/Shading/MaterialPipeline.h"
+#include "Kans3D/Renderer/Shading/Material/MaterialPipeline.h"
 #include "Fog.h"
 #include <unordered_map>
 #include <unordered_set>
@@ -10,10 +10,10 @@
 #include "Kans3D/Core/Hash.h"
 #include "Kans3D/Renderer/Passes/ExposureBinding.h"
 #include "Kans3D/Renderer/RenderFrame.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
-#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/Library/VulkanGlslCompiler.h"
 #include "AreaLights.h"
 #include "BeamSelection.h"
 #include "BeamShaders.h"
@@ -23,7 +23,7 @@
 #include "FogShaders.h"
 #include "ShadowMaps.h"
 
-#include "../Shading/ViewPipeline.h"
+#include "../Shading/Pipeline/ViewPipeline.h"
 namespace Kans
 {
     using namespace RenderHardware;

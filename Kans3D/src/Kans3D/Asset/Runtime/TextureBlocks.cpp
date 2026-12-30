@@ -4,7 +4,7 @@
 #include <bc7decomp.h>
 #include <bc7enc.h>
 #include <rgbcx.h>
-#include "Kans3D/Asset/Importer/ImportWorkers.h"
+#include "Kans3D/Asset/Importer/Build/ImportWorkers.h"
 #include "Kans3D/RHI/RHI.h"
 
 namespace Kans

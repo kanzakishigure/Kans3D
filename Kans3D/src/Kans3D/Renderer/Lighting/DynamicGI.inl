@@ -1,6 +1,6 @@
 #include <random>
 #include <glm/gtc/matrix_transform.hpp>
-#include "Kans3D/Renderer/OcclusionMap.h"
+#include "Kans3D/Renderer/Geometry/OcclusionMap.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "../RayTracing/RayVariants.h"
 #include "../Resource/FrameUploads.h"

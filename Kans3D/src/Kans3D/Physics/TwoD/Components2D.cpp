@@ -3,7 +3,7 @@
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/Renderer/2D/SpriteLayout.h"
-#include "Kans3D/Scene/ComponentRegistry.h"
+#include "Kans3D/Scene/Components/ComponentRegistry.h"
 #include "ShapeGeometry2D.h"
 namespace Kans
 {

@@ -1,17 +1,17 @@
 #include <imgui.h>
-#include "Panels/PanelFocus.h"
+#include "UI/Docking/PanelFocus.h"
 #include <algorithm>
 #include <cmath>
 #include "ComponentEditors.h"
 #include "Kans3D/ImGui/EditorTheme.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Scene.h"
-#include "Kans3D/Scene/ComponentRegistry.h"
-#include "KansEditorCore/EntityNames.h"
-#include "KansEditorCore/ScriptTools.h"
-#include "UI/EditorIcons.h"
-#include "UI/Picker.h"
-#include "UI/PropertyGrid.h"
+#include "Kans3D/Scene/Components/ComponentRegistry.h"
+#include "KansEditorCore/Scene/EntityNames.h"
+#include "KansEditorCore/Script/ScriptTools.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/Picker.h"
+#include "UI/Fields/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {

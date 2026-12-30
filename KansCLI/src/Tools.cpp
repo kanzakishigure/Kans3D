@@ -15,9 +15,9 @@
 #include "Kans3D/Core/FileSystem/ToolOutput.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/Scene.h"
-#include "KansEditorCore/EditorAssetImportService.h"
-#include "KansEditorCore/Autosave.h"
-#include "KansEditorCore/SceneQueries.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
+#include "KansEditorCore/Workspace/Autosave.h"
+#include "KansEditorCore/Scene/SceneQueries.h"
 
 namespace Kans::CLI
 {

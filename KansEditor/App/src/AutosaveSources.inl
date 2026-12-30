@@ -1,10 +1,10 @@
 #include "Kans3D/Animation/AnimationProduct.h"
-#include "Kans3D/Physics/ClothAsset.h"
+#include "Kans3D/Physics/Cloth/ClothAsset.h"
 #include "Kans3D/Physics/PhysicsMaterial.h"
 #include "Kans3D/Timeline/Import/TimelineImporter.h"
 #include "Kans3D/UI/UIAsset.h"
-#include "Panels/StringTableDocument.h"
-#include "Panels/UIStyleDocument.h"
+#include "Panels/UIDesigner/StringTableDocument.h"
+#include "Panels/UIDesigner/UIStyleDocument.h"
 
 namespace Kans
 {

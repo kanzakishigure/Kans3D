@@ -10,9 +10,9 @@
 #include "Kans3D/Renderer/Passes/AntiAliasingPass.h"
 #include "Kans3D/Renderer/Passes/ToneMappingPass.h"
 #include "Graph/RenderGraph.h"
-#include "RenderView.h"
+#include "View/RenderView.h"
 #include "Resource/SelectionTools.h"
-#include "Shading/FrameUniforms.h"
+#include "Shading/Pipeline/FrameUniforms.h"
 
 namespace Kans
 {

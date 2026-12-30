@@ -1,7 +1,7 @@
 #pragma once
 #include <functional>
-#include "Kans3D/Renderer/ImmediatePassState.h"
-#include "Kans3D/Renderer/RenderView.h"
+#include "Kans3D/Renderer/Passes/ImmediatePassState.h"
+#include "Kans3D/Renderer/View/RenderView.h"
 
 #include "Kans3D/RHI/RHI.h"
 #include "Kans3D/Renderer/Camera/Camera.h"

@@ -5,8 +5,8 @@
 #include <string>
 #include <vector>
 #include <glm/glm.hpp>
-#include "Kans3D/Audio/AudioAttenuation.h"
-#include "Kans3D/Audio/AudioComponents.h"
+#include "Kans3D/Audio/Spatial/AudioAttenuation.h"
+#include "Kans3D/Audio/Scene/AudioComponents.h"
 #include "Kans3D/Scene/Entity.h"
 
 // Editing helpers of the audio components shared by the Inspector cards, the viewport and the

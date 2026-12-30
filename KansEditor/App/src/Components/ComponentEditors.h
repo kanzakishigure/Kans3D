@@ -4,7 +4,7 @@
 #include <filesystem>
 #include <functional>
 #include "Kans3D/Geometry/Shapes.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "ComponentRegistry.h"
 
 namespace Kans

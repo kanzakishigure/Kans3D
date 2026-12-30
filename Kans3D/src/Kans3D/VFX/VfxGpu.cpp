@@ -1,10 +1,10 @@
 #include "kspch.h"
 #include "VfxGpu.h"
 #include <cstring>
-#include "Kans3D/Renderer/ComputeUtils.h"
-#include "Kans3D/Renderer/Shading/ShaderArchive.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Resource/ComputeUtils.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderArchive.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
 #include "RibbonComponents.h"
 
 namespace

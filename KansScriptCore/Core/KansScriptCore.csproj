@@ -15,6 +15,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Generators/KansScriptCore.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;RuntimeIdentifier;SelfContained" />
-    <AdditionalFiles Include="../../Kans3D/src/Kans3D/Script/ComponentTypes.def" />
+    <AdditionalFiles Include="../../Kans3D/src/Kans3D/Script/Interop/ComponentTypes.def" />
   </ItemGroup>
 </Project>

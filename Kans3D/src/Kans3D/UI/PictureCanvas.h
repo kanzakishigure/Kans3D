@@ -1,6 +1,6 @@
 #pragma once
 #include <ostream>
-#include "Kans3D/Renderer/Picture.h"
+#include "Kans3D/Renderer/Camera/Picture.h"
 #include "UIInput.h"
 
 namespace Kans

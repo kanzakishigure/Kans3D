@@ -1,7 +1,7 @@
 #include "KansEditorCore/Profiling/BenchmarkScene.h"
 #include <cmath>
 #include <random>
-#include "Kans3D/Asset/Importer/MaterialSource.h"
+#include "Kans3D/Asset/Importer/Material/MaterialSource.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Product/MeshProduct.h"

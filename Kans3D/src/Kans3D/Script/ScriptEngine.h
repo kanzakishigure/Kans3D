@@ -6,7 +6,7 @@
 #include <vector>
 #include "Kans3D/Core/TimeStep.h"
 #include "Kans3D/Core/UUID.h"
-#include "ScriptInterop.h"
+#include "Interop/ScriptInterop.h"
 
 namespace Kans
 {

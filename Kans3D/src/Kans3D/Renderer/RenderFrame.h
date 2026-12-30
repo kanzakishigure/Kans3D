@@ -1,10 +1,10 @@
 #pragma once
-#include "RenderView.h"
-#include "RenderWorld.h"
+#include "View/RenderView.h"
+#include "View/RenderWorld.h"
 #include "Renderer.h"
-#include "Shading/GpuMeshCulling.h"
-#include "Temporal.h"
-#include "ViewTarget.h"
+#include "Shading/Culling/GpuMeshCulling.h"
+#include "Passes/Temporal.h"
+#include "View/ViewTarget.h"
 
 namespace Kans
 {

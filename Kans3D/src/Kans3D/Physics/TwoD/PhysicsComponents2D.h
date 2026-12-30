@@ -1,6 +1,6 @@
 #pragma once
 #include <vector>
-#include "Kans3D/Physics/PhysicsComponents.h"
+#include "Kans3D/Physics/Scene/PhysicsComponents.h"
 #include "Kans3D/Physics/PhysicsSettings.h"
 #include "PhysicsSettings2D.h"
 namespace Kans

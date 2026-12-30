@@ -1,7 +1,7 @@
 #pragma once
 #include <vector>
 #include "KansEditorCore/Gizmo/TransformGizmo.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Entity.h"
 
 namespace Kans

@@ -11,9 +11,9 @@
 #include <glm/glm.hpp>
 #include "Kans3D/Asset/AssetError.h"
 #include "Kans3D/Asset/Product/ProductRecord.h"
-#include "Kans3D/Physics/RagdollAsset.h"
+#include "Kans3D/Physics/Ragdoll/RagdollAsset.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
-#include "KansEditorCore/UnsavedChanges.h"
+#include "KansEditorCore/Workspace/UnsavedChanges.h"
 
 namespace Kans
 {

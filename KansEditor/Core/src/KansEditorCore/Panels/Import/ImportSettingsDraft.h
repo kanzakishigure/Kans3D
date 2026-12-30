@@ -3,7 +3,7 @@
 #include <optional>
 #include <string>
 #include <vector>
-#include "Kans3D/Asset/Importer/ImportSettingsSchema.h"
+#include "Kans3D/Asset/Importer/Settings/ImportSettingsSchema.h"
 
 namespace Kans
 {

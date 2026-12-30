@@ -7,9 +7,9 @@
 #include <fstream>
 #include <sstream>
 #include "Kans3D/Asset/Manager/AssetManager.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Scene.h"
-#include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 
 namespace Kans::VideoEditing

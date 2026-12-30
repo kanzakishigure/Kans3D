@@ -5,7 +5,7 @@
 #include <set>
 #include "Kans3D/Renderer/2D/GpuFontAtlas.h"
 #include "Kans3D/Renderer/Graph/RenderGraph.h"
-#include "Kans3D/Renderer/RenderView.h"
+#include "Kans3D/Renderer/View/RenderView.h"
 namespace Kans
 {
     class Renderer;

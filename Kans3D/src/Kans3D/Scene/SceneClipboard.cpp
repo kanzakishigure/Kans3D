@@ -1,15 +1,15 @@
 #include "kspch.h"
 #include "SceneClipboard.h"
-#include "Kans3D/Script/ScriptReferences.h"
+#include "Kans3D/Script/Scene/ScriptReferences.h"
 #include <algorithm>
 #include <functional>
 #include <set>
 #include <yaml-cpp/yaml.h>
-#include "SceneSerializer.h"
-#include "ComponentRegistry.h"
-#include "PrefabReferences.h"
-#include "AuthoredPrefab.h"
-#include "SceneAssetReferences.h"
+#include "Serialization/SceneSerializer.h"
+#include "Components/ComponentRegistry.h"
+#include "Prefab/PrefabReferences.h"
+#include "Prefab/AuthoredPrefab.h"
+#include "Serialization/SceneAssetReferences.h"
 
 namespace Kans
 {

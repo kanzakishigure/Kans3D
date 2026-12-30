@@ -1,9 +1,9 @@
 #include "kspch.h"
 #include "DebugDrawFeature.h"
 #include "Kans3D/Renderer/RenderFrame.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
-#include "Kans3D/Renderer/Shading/ViewPipeline.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Pipeline/ViewPipeline.h"
 namespace Kans
 {
     namespace

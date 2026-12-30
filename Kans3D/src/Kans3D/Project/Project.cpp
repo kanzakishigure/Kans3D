@@ -4,8 +4,8 @@
 #include <future>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/AssetScanner.h"
-#include "Kans3D/Asset/Importer/ImportWorkers.h"
-#include "Kans3D/Asset/Importer/SpriteImport.h"
+#include "Kans3D/Asset/Importer/Build/ImportWorkers.h"
+#include "Kans3D/Asset/Importer/Sprite/SpriteImport.h"
 #include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/SourceAssetDatabaseSerializer.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"

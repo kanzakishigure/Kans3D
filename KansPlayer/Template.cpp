@@ -1,5 +1,5 @@
 #ifdef _WIN32
-#include "Kans3D/Script/ScriptInterop.h"
+#include "Kans3D/Script/Interop/ScriptInterop.h"
 
 // Read as data by the exporter, without running player startup.
 extern "C" __declspec(dllexport) const uint32_t KansPlayerTemplate[] = {1,

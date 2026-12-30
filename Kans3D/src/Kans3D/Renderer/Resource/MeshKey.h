@@ -1,5 +1,5 @@
 #pragma once
-#include "Kans3D/Renderer/Shading/Deformer.h"
+#include "Kans3D/Renderer/Shading/Deformation/Deformer.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 
 namespace Kans

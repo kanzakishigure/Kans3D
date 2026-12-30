@@ -1,5 +1,5 @@
-#include "KansEditorCore/EntityNames.h"
-#include "KansEditorCore/ColliderFields.h"
+#include "KansEditorCore/Scene/EntityNames.h"
+#include "KansEditorCore/Physics/ColliderFields.h"
 #include <imgui.h>
 #include <cfloat>
 #include <functional>
@@ -9,12 +9,12 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/PhysicsMaterial.h"
 #include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
-#include "UI/EditorIcons.h"
-#include "UI/PropertyGrid.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {

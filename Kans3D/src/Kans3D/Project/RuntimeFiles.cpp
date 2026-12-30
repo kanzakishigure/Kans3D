@@ -6,7 +6,7 @@
 #include <Windows.h>
 #include <fstream>
 #include <sstream>
-#include "Kans3D/Script/ScriptInterop.h"
+#include "Kans3D/Script/Interop/ScriptInterop.h"
 #include "../../../vendor/json/single_include/nlohmann/json.hpp"
 
 namespace Kans

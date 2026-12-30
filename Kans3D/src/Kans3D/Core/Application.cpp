@@ -15,7 +15,7 @@
 #include "Kans3D/ImGui/ImGuiRecovery.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Script/ScriptEngine.h"
-#include "Kans3D/Script/ScriptInput.h"
+#include "Kans3D/Script/Bindings/ScriptInput.h"
 
 #include <cstdlib>
 #include <filesystem>

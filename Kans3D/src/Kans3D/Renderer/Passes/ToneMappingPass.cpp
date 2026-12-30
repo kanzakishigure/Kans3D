@@ -1,8 +1,8 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Passes/ToneMappingPass.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
-#include "Kans3D/Renderer/Shading/ViewPipeline.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Pipeline/ViewPipeline.h"
 namespace Kans
 {
     float ToneMappingPass::EffectiveExposure(float exposure)

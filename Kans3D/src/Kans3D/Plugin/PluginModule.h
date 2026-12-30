@@ -2,8 +2,8 @@
 #include <functional>
 #include <memory>
 #include "Kans3D/Asset/Importer/ImporterRegistry.h"
-#include "Kans3D/Renderer/RenderFeature.h"
-#include "Kans3D/Scene/ComponentRegistry.h"
+#include "Kans3D/Renderer/Features/RenderFeature.h"
+#include "Kans3D/Scene/Components/ComponentRegistry.h"
 #include "PluginManifest.h"
 
 namespace Kans

@@ -11,7 +11,7 @@
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Runtime/ShaderCompileCounter.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/Math/SurfaceSample.h"
 #include "Kans3D/Core/Utilities/YamlFields.h"

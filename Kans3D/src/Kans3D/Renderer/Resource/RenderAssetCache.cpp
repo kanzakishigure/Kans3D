@@ -11,11 +11,11 @@
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Renderer/Resource/GpuBuildError.h"
-#include "Kans3D/Renderer/Shading/MeshInstances.h"
-#include "Kans3D/Renderer/Shading/PostSkin.h"
-#include "Kans3D/Renderer/Shading/ShaderFault.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
-#include "Kans3D/Scene/AuthoredPrefab.h"
+#include "Kans3D/Renderer/Shading/Pipeline/MeshInstances.h"
+#include "Kans3D/Renderer/Shading/Deformation/PostSkin.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFault.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
+#include "Kans3D/Scene/Prefab/AuthoredPrefab.h"
 #include "Kans3D/Scene/Entity.h"
 
 namespace Kans

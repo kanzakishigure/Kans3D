@@ -1,11 +1,11 @@
 #include <imgui.h>
 #include "Kans3D/ImGui/OffscreenSession.h"
-#include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Components/ComponentEditors.h"
 #include "EditorLayer.h"
 #include "KansEditorCore/Physics/SecondaryMotionEditing.h"
-#include "UI/EditorIcons.h"
+#include "UI/Widgets/EditorIcons.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 
 namespace Kans

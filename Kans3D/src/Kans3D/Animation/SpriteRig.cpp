@@ -3,7 +3,7 @@
 #include <map>
 #include <set>
 #include <glm/gtc/matrix_transform.hpp>
-#include "Kans3D/Asset/Importer/SpriteImport.h"
+#include "Kans3D/Asset/Importer/Sprite/SpriteImport.h"
 
 namespace Kans
 {

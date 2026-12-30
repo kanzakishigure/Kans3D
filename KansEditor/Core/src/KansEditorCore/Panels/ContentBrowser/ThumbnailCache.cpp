@@ -4,8 +4,8 @@
 #include <cstring>
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
-#include "Kans3D/Asset/Importer/SpriteImport.h"
-#include "Kans3D/Asset/Importer/TextureSource.h"
+#include "Kans3D/Asset/Importer/Sprite/SpriteImport.h"
+#include "Kans3D/Asset/Importer/Texture/TextureSource.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 

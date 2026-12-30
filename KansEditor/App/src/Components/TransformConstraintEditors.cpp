@@ -2,11 +2,11 @@
 #include <algorithm>
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/ImGui/EditorTheme.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "ComponentEditors.h"
-#include "KansEditorCore/EntityNames.h"
-#include "UI/EditorIcons.h"
-#include "UI/PropertyGrid.h"
+#include "KansEditorCore/Scene/EntityNames.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {

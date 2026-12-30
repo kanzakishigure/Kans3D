@@ -2,8 +2,8 @@
 
 #include <functional>
 #include <nlohmann/json.hpp>
-#include "KansEditorCore/HeadlessSession.h"
-#include "KansEditorCore/SceneOperations.h"
+#include "KansEditorCore/Agent/HeadlessSession.h"
+#include "KansEditorCore/Scene/SceneOperations.h"
 
 namespace Kans
 {

@@ -2,7 +2,7 @@
 #include <new>
 #include "Kans3D/Asset/AssetError.h"
 #include "Kans3D/RHI/DeviceLost.h"
-#include "Kans3D/Renderer/Shading/ShaderFault.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFault.h"
 
 namespace Kans
 {

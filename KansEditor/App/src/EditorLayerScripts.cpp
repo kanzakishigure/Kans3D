@@ -1,6 +1,6 @@
 #include <fstream>
 #include "EditorLayer.h"
-#include "KansEditorCore/SceneOperations.h"
+#include "KansEditorCore/Scene/SceneOperations.h"
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -10,8 +10,8 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/Script/ScriptEngine.h"
-#include "UI/EditorIcons.h"
-#include "UI/Widgets.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Widgets/Widgets.h"
 
 namespace Kans
 {

@@ -10,8 +10,8 @@
 #include "Kans3D/Timeline/Timeline.h"
 #include "ComponentEditors.h"
 #include "KansEditorCore/Video/VideoEditing.h"
-#include "UI/EditorIcons.h"
-#include "UI/PropertyGrid.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {

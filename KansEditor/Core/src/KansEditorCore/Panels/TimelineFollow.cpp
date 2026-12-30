@@ -2,7 +2,7 @@
 #include "TimelineFollow.h"
 #include <algorithm>
 #include <limits>
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
 

@@ -3,7 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <glm/glm.hpp>
-#include "Kans3D/Physics/ForceFields.h"
+#include "Kans3D/Physics/Motion/ForceFields.h"
 
 namespace Kans
 {

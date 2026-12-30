@@ -6,7 +6,7 @@
 #include "Kans3D/Physics/TwoD/ShapeGeometry2D.h"
 #include "Kans3D/Renderer/2D/SpriteDeformation.h"
 #include "Kans3D/Renderer/2D/SpriteLayout.h"
-#include "Kans3D/Renderer/RenderView.h"
+#include "Kans3D/Renderer/View/RenderView.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Tiles/TileCollision.h"

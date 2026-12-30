@@ -10,8 +10,8 @@
 #include <glm/vec3.hpp>
 #include "Kans3D/Asset/Asset.h"
 #include "Kans3D/Asset/AssetError.h"
-#include "Kans3D/Audio/AudioOcclusion.h"
-#include "Kans3D/Audio/AudioSpatializer.h"
+#include "Kans3D/Audio/Spatial/AudioOcclusion.h"
+#include "Kans3D/Audio/Spatial/AudioSpatializer.h"
 #include "Kans3D/Physics/AcousticMaterial.h"
 
 namespace Kans

@@ -1,6 +1,6 @@
 #include "kspch.h"
 #include "RayTracingScene.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
 #include "RayVariants.h"
 
 #include <regex>
@@ -9,13 +9,13 @@
 #include "Kans3D/RHI/RayTracing.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Renderer/Lighting/DynamicGI.h"
-#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
-#include "Kans3D/Renderer/Shading/FrameDeformation.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/ViewTarget.h"
-#include "../Shading/PipelineLibrary.h"
-#include "../Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/Deformation/FrameDeformation.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/View/ViewTarget.h"
+#include "../Shading/Pipeline/PipelineLibrary.h"
+#include "../Shading/Library/ShaderLibrary.h"
 #include "RayAO.h"
 #include "RayShadowShaders.h"
 

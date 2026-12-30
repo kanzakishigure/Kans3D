@@ -8,7 +8,7 @@
 #include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
-#include "Kans3D/Renderer/PictureYaml.h"
+#include "Kans3D/Renderer/Camera/PictureYaml.h"
 #include "ProjectYaml.h"
 
 namespace Kans

@@ -1,5 +1,5 @@
 #include "KansEditorCore/Physics/PhysicsEditing.h"
-#include "KansEditorCore/AssetDocuments.h"
+#include "KansEditorCore/Assets/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>
@@ -12,11 +12,11 @@
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
-#include "Kans3D/Physics/PhysicsEquality.h"
+#include "Kans3D/Physics/Scene/PhysicsEquality.h"
 #include "Kans3D/Physics/PhysicsMaterial.h"
 #include "Kans3D/Project/ProjectFile.h"
-#include "Kans3D/Renderer/DebugDraw.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Renderer/Drawing/DebugDraw.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Scene.h"
 
 namespace Kans::PhysicsEditing

@@ -1,5 +1,5 @@
 #pragma once
-#include "Kans3D/Renderer/RenderView.h"
+#include "Kans3D/Renderer/View/RenderView.h"
 namespace Kans
 {
     struct HitLight

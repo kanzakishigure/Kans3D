@@ -2,13 +2,13 @@
 #include <map>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
 #include "KansEditorCore/Components/MaterialAssignment.h"
-#include "UI/EditorIcons.h"
-#include "UI/MaterialSlotRow.h"
-#include "UI/PropertyGrid.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/MaterialSlotRow.h"
+#include "UI/Fields/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {

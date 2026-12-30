@@ -1,11 +1,11 @@
-#include "Kans3D/Scene/SceneFields.h"
+#include "Kans3D/Scene/Serialization/SceneFields.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include "Kans3D/Asset/Manager/AssetManager.h"
-#include "Kans3D/Audio/AudioEventPlayer.h"
-#include "Kans3D/Audio/MusicSetPlayer.h"
+#include "Kans3D/Audio/Playback/AudioEventPlayer.h"
+#include "Kans3D/Audio/Playback/MusicSetPlayer.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/Scene.h"
@@ -18,8 +18,8 @@
 #include "KansEditorCore/Audio/AudioSpatialEditing.h"
 #include "KansEditorCore/Audio/MusicSetEditing.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
-#include "UI/EditorIcons.h"
-#include "UI/PropertyGrid.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {

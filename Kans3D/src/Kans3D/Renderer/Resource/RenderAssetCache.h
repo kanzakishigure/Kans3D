@@ -10,7 +10,7 @@
 #include "Kans3D/Core/Math/Bounds.h"
 #include "Kans3D/Renderer/Resource/TextureStreaming.h"
 #include "Kans3D/Renderer/Shading/GpuShader.h"
-#include "Kans3D/Renderer/Shading/Skinning.h"
+#include "Kans3D/Renderer/Shading/Deformation/Skinning.h"
 #include "MeshKey.h"
 
 namespace Kans

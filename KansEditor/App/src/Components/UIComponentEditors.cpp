@@ -4,13 +4,13 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
-#include "Kans3D/Renderer/RenderWorld.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/UI/UIComponents.h"
 #include "ComponentEditors.h"
-#include "UI/EditorIcons.h"
-#include "UI/PropertyGrid.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {

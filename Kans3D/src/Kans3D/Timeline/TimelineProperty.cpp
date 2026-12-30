@@ -2,13 +2,13 @@
 #include "TimelineProperty.h"
 #include <charconv>
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
-#include "Kans3D/Asset/Importer/ShaderProgramSource.h"
+#include "Kans3D/Asset/Importer/Material/ShaderProgramSource.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Plugin/PluginModule.h"
 #include "Kans3D/Scene/Entity.h"
-#include "Kans3D/Scene/SortingOrder.h"
+#include "Kans3D/Scene/Components/SortingOrder.h"
 namespace Kans
 {
     const std::vector<std::string>& TimelinePropertyPaths()

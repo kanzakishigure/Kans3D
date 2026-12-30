@@ -35,7 +35,7 @@ set(KANS_FSR_FILES
 if(NOT DEFINED OUTPUT)
     return()
 endif()
-set(code "// Generated from FidelityFX SDK sources. Do not edit.\n#include \"Kans3D/Renderer/Shading/FsrShaderSources.h\"\nnamespace Kans {\nnamespace {\n")
+set(code "// Generated from FidelityFX SDK sources. Do not edit.\n#include \"Kans3D/Renderer/Shading/Sources/FsrShaderSources.h\"\nnamespace Kans {\nnamespace {\n")
 set(items "")
 set(index 0)
 foreach(relative IN LISTS KANS_FSR_FILES)

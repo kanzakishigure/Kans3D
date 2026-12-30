@@ -1,8 +1,8 @@
 #include <iomanip>
 #include <sstream>
-#include "KansEditorCore/ControllerEditing.h"
-#include "KansEditorCore/TimelineEditing.h"
-#include "Panels/SpriteDocument.h"
+#include "KansEditorCore/Animation/ControllerEditing.h"
+#include "KansEditorCore/Timeline/TimelineEditing.h"
+#include "Panels/Sprite/SpriteDocument.h"
 
 namespace Kans
 {

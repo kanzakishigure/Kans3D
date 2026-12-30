@@ -1,6 +1,6 @@
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Core/Utilities/StringUtils.h"
-#include "Importer/SpriteImport.h"
+#include "Importer/Sprite/SpriteImport.h"
 #include "SourceImportConfigurationYaml.h"
 #include "Storage/ProductFiles.h"
 

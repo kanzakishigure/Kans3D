@@ -8,10 +8,10 @@
 #include <vector>
 #include <glm/glm.hpp>
 #include "Kans3D/Asset/AssetError.h"
-#include "Kans3D/Physics/ClothAsset.h"
-#include "Kans3D/Physics/ClothComponent.h"
-#include "Kans3D/Physics/ClothSolver.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Physics/Cloth/ClothAsset.h"
+#include "Kans3D/Physics/Cloth/ClothComponent.h"
+#include "Kans3D/Physics/Cloth/ClothSolver.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Entity.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
 

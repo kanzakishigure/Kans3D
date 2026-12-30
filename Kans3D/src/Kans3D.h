@@ -12,10 +12,10 @@
 
 #include "Kans3D/Core/Input/Input.h"
 //------Entity/Scene---------------
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
-#include "Kans3D/Scene/SceneSerializer.h"
+#include "Kans3D/Scene/Serialization/SceneSerializer.h"
 //------UI---------------
 #include "Kans3D/ImGui/KansUI.h"
 //------Renderer---------------
@@ -29,7 +29,7 @@
 #include "Kans3D/Renderer/Resource/Texture.h"
 
 //-----script---------------
-#include "Kans3D/Scene/ScriptableEntity.h"
+#include "Kans3D/Scene/Runtime/ScriptableEntity.h"
 
 //------渲染效果---------------
 #include "Kans3D/VFX/VfxWorld.h"
@@ -42,4 +42,4 @@
 
 #include "Kans3D/Geometry/MeshOperations.h"
 
-#include "Kans3D/Scene/SceneAssetReferences.h"
+#include "Kans3D/Scene/Serialization/SceneAssetReferences.h"

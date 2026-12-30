@@ -3,8 +3,8 @@
 #include <memory>
 #include <string>
 #include "Graph/RenderGraph.h"
-#include "RenderFeature.h"
-#include "RenderView.h"
+#include "Features/RenderFeature.h"
+#include "View/RenderView.h"
 
 namespace Kans
 {

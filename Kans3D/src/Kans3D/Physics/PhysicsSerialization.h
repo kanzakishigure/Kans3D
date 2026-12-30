@@ -1,10 +1,10 @@
 #pragma once
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Animation/SpringBoneComponent.h"
-#include "ClothComponent.h"
-#include "PhysicsComponents.h"
-#include "RagdollComponent.h"
-#include "VehicleComponent.h"
+#include "Cloth/ClothComponent.h"
+#include "Scene/PhysicsComponents.h"
+#include "Ragdoll/RagdollComponent.h"
+#include "Scene/VehicleComponent.h"
 namespace Kans::PhysicsYaml
 {
     YAML::Node Encode(const VehicleComponent&);

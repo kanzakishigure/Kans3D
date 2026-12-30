@@ -1,7 +1,7 @@
 #include "kspch.h"
 #include "VfxWorld.h"
-#include "Kans3D/Renderer/OcclusionMap.h"
-#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/Geometry/OcclusionMap.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
 #include <glm/gtx/matrix_decompose.hpp>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/Log/Log.h"
@@ -9,7 +9,7 @@
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Renderer/Features/ParticleRenderFeature.h"
 #include "Kans3D/Renderer/Renderer.h"
-#include "Kans3D/Renderer/Shading/Skinning.h"
+#include "Kans3D/Renderer/Shading/Deformation/Skinning.h"
 #include "Kans3D/Scene/Entity.h"
 #include "VfxGpu.h"
 namespace Kans::Vfx

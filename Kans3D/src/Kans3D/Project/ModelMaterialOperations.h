@@ -1,6 +1,6 @@
 #pragma once
 #include <filesystem>
-#include "Kans3D/Asset/Importer/MaterialSource.h"
+#include "Kans3D/Asset/Importer/Material/MaterialSource.h"
 
 namespace Kans
 {

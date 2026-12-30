@@ -8,7 +8,7 @@
 #include <vector>
 #include <glm/glm.hpp>
 #include "Kans3D/Asset/AssetError.h"
-#include "Kans3D/Physics/PhysicsComponents.h"
+#include "Kans3D/Physics/Scene/PhysicsComponents.h"
 #include "Kans3D/Physics/PhysicsSettings.h"
 #include "Kans3D/Physics/TwoD/PhysicsSettings2D.h"
 #include "Kans3D/Scene/Entity.h"

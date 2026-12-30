@@ -1,6 +1,6 @@
 #include "kspch.h"
-#include "Kans3D/Renderer/RenderView.h"
-#include "Kans3D/Renderer/Shading/Skinning.h"
+#include "Kans3D/Renderer/View/RenderView.h"
+#include "Kans3D/Renderer/Shading/Deformation/Skinning.h"
 #include "SpriteDeformation.h"
 
 namespace Kans

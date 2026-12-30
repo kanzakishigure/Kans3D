@@ -1,7 +1,7 @@
 #pragma once
-#include "Kans3D/Renderer/Picture.h"
-#include "Kans3D/Renderer/RenderLayers.h"
-#include "Kans3D/Renderer/Sorting.h"
+#include "Kans3D/Renderer/Camera/Picture.h"
+#include "Kans3D/Renderer/View/RenderLayers.h"
+#include "Kans3D/Renderer/View/Sorting.h"
 
 #include <filesystem>
 #include <functional>

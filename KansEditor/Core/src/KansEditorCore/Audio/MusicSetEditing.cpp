@@ -1,5 +1,5 @@
 #include "MusicSetEditing.h"
-#include "KansEditorCore/AssetDocuments.h"
+#include "KansEditorCore/Assets/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>

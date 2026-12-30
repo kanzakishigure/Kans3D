@@ -6,11 +6,11 @@
 #include <box2d/box2d.h>
 #include <box2d/constants.h>
 #include <box2d/math_functions.h>
-#include "Kans3D/Asset/Importer/ImportWorkers.h"
+#include "Kans3D/Asset/Importer/Build/ImportWorkers.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
-#include "Kans3D/Renderer/DebugDraw.h"
+#include "Kans3D/Renderer/Drawing/DebugDraw.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "PhysicsComponents2D.h"

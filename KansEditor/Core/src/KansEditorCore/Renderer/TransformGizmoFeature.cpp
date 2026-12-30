@@ -2,7 +2,7 @@
 #include "KansEditorCore/Renderer/TransformGizmoFeature.h"
 #include <glm/gtc/constants.hpp>
 #include "Kans3D/Renderer/RenderFrame.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
 
 namespace Kans
 {

@@ -1,6 +1,6 @@
 #include "kspch.h"
 #include "DeformationComponents.h"
-#include "Kans3D/Renderer/DebugDraw.h"
+#include "Kans3D/Renderer/Drawing/DebugDraw.h"
 #include "FootPlacement.h"
 namespace Kans
 {

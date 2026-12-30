@@ -19,7 +19,7 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Physics/PhysicsMaterial.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
-#include "Kans3D/Renderer/DebugDraw.h"
+#include "Kans3D/Renderer/Drawing/DebugDraw.h"
 #include "Kans3D/Renderer/Resource/MeshKey.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Script/ScriptEngine.h"

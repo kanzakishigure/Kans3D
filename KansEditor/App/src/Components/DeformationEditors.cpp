@@ -6,17 +6,17 @@
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Animation/DeformationComponents.h"
-#include "Kans3D/Asset/Importer/MaterialSource.h"
+#include "Kans3D/Asset/Importer/Material/MaterialSource.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/ImGui/EditorTheme.h"
-#include "Kans3D/Renderer/DebugDraw.h"
-#include "Kans3D/Renderer/Shading/DeformerContract.h"
-#include "Kans3D/Renderer/Shading/Skinning.h"
+#include "Kans3D/Renderer/Drawing/DebugDraw.h"
+#include "Kans3D/Renderer/Shading/Deformation/DeformerContract.h"
+#include "Kans3D/Renderer/Shading/Deformation/Skinning.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
-#include "Panels/RetargetEditor.inl"
-#include "UI/EditorIcons.h"
-#include "UI/PropertyGrid.h"
+#include "Panels/Animation/RetargetEditor.inl"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {

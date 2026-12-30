@@ -1,8 +1,8 @@
 #include "kspch.h"
 #include "BloomFeature.h"
 #include "Kans3D/Renderer/RenderFrame.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
 namespace Kans
 {
     std::vector<glm::uvec2> BloomFeature::Levels(glm::uvec2 viewport, uint32_t mipLimit)

@@ -3,7 +3,7 @@
 #include <thread>
 #include "Kans3D/Core/Math/Bounds.h"
 #include "TextLayout.h"
-#include "Kans3D/Scene/Light2D.h"
+#include "Kans3D/Scene/Components/Light2D.h"
 
 namespace Kans
 {

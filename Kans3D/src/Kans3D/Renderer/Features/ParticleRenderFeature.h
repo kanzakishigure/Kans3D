@@ -1,7 +1,7 @@
 #pragma once
 #include <set>
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
-#include "Kans3D/Renderer/RenderFeature.h"
+#include "Kans3D/Renderer/Features/RenderFeature.h"
 namespace Kans
 {
     struct Bounds;

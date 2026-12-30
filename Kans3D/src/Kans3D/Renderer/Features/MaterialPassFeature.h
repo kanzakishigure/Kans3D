@@ -1,5 +1,5 @@
 #pragma once
-#include "Kans3D/Renderer/RenderFeature.h"
+#include "Kans3D/Renderer/Features/RenderFeature.h"
 namespace Kans
 {
     // Draws tagged passes of the pipeline's prepared, visible material draw list.

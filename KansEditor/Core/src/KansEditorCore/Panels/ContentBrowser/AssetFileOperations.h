@@ -4,7 +4,7 @@
 #include <set>
 #include <variant>
 #include <vector>
-#include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
 
 namespace Kans::Browser
 {

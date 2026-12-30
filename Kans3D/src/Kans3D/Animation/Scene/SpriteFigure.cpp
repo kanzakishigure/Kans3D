@@ -2,7 +2,7 @@
 #include "SpriteFigure.h"
 #include <set>
 #include "Kans3D/Animation/SpriteRig.h"
-#include "Kans3D/Asset/Importer/SpriteRigImport.h"
+#include "Kans3D/Asset/Importer/Sprite/SpriteRigImport.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Scene/Scene.h"
 

@@ -1,5 +1,5 @@
 #pragma once
-#include "Kans3D/Asset/Importer/SpriteImport.h"
+#include "Kans3D/Asset/Importer/Sprite/SpriteImport.h"
 #include "Project.h"
 
 namespace Kans

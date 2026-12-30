@@ -1,5 +1,5 @@
 #include <imgui.h>
-#include "Panels/PanelFocus.h"
+#include "UI/Docking/PanelFocus.h"
 #include <cfloat>
 #include <cstring>
 #include <sstream>
@@ -8,17 +8,17 @@
 #include <glm/gtc/quaternion.hpp>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/ImGui/EditorTheme.h"
-#include "Kans3D/Physics/ClothAsset.h"
-#include "Kans3D/Physics/GeometryCache.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Physics/Cloth/ClothAsset.h"
+#include "Kans3D/Physics/Motion/GeometryCache.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
-#include "KansEditorCore/ColliderFields.h"
-#include "KansEditorCore/EntityNames.h"
+#include "KansEditorCore/Physics/ColliderFields.h"
+#include "KansEditorCore/Scene/EntityNames.h"
 #include "KansEditorCore/Physics/SecondaryMotionEditing.h"
-#include "UI/CurveEditor.h"
-#include "UI/EditorIcons.h"
-#include "UI/PropertyGrid.h"
+#include "UI/Widgets/CurveEditor.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {

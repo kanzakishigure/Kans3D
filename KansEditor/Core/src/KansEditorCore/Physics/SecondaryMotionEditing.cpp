@@ -11,9 +11,9 @@
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
-#include "Kans3D/Renderer/DebugDraw.h"
+#include "Kans3D/Renderer/Drawing/DebugDraw.h"
 #include "Kans3D/Scene/Scene.h"
-#include "KansEditorCore/AssetDocuments.h"
+#include "KansEditorCore/Assets/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 
 namespace Kans::SecondaryMotionEditing

@@ -1,13 +1,13 @@
 #include "kspch.h"
 #include "Renderer.h"
-#include "SpritePlacement.h"
+#include "2D/SpritePlacement.h"
 #include <cstdlib>
 #include <iostream>
 #include <mutex>
 #include <numeric>
 #include <unordered_map>
 #include <glm/gtc/packing.hpp>
-#include "Kans3D/Asset/Importer/TextureSource.h"
+#include "Kans3D/Asset/Importer/Texture/TextureSource.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -21,26 +21,26 @@
 #include "Kans3D/Renderer/2D/UIRenderer.h"
 #include "Kans3D/Renderer/Passes/AutoExposurePass.h"
 #include "Kans3D/Renderer/Passes/Fsr3Upscaler.h"
-#include "Kans3D/Renderer/Shading/FrameUniforms.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/MaterialPass.h"
-#include "Kans3D/Renderer/Shading/SceneShaders.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Pipeline/FrameUniforms.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Material/MaterialPass.h"
+#include "Kans3D/Renderer/Shading/Sources/SceneShaders.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
 #include "Kans3D/UI/UIInstance.h"
 #include "Kans3D/VFX/VfxGpu.h"
 #include "Kans3D/VFX/VfxWorld.h"
-#include "CameraWork.h"
+#include "Camera/CameraWork.h"
 #include "Features/ParticleRenderFeature.h"
 #include "Lighting/PlaneLighting.h"
 #include "Lighting/ShadowMaps.h"
-#include "MeshLodSettings.h"
-#include "PictureCamera.h"
+#include "Geometry/MeshLodSettings.h"
+#include "Camera/PictureCamera.h"
 #include "RayTracing/RayTracingScene.h"
-#include "RenderFeature.h"
+#include "Features/RenderFeature.h"
 #include "RenderFrame.h"
 #include "RenderPipeline.h"
 #include "Resource/MeshFactory.h"
-#include "Shading/ViewPipeline.h"
+#include "Shading/Pipeline/ViewPipeline.h"
 namespace Kans
 {
     namespace
@@ -998,7 +998,7 @@ namespace Kans
         });
     }
 
-#include "CameraComposition.inl"
+#include "Camera/CameraComposition.inl"
 
     RenderResult Renderer::RenderSingle(RenderWorld& world, const RenderView& input, ViewTarget& target)
     {

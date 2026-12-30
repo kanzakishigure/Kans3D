@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include "Asset.h"
-#include "Importer/LocalIDMap.h"
+#include "Importer/Build/LocalIDMap.h"
 #include "SourceImportConfiguration.h"
 
 namespace Kans

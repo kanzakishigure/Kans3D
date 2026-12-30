@@ -1,12 +1,12 @@
 #include "kspch.h"
-#include "Kans3D/Renderer/Shading/MaterialVariants.h"
+#include "Kans3D/Renderer/Shading/Material/MaterialVariants.h"
 #include "StandardShader.h"
 #include <stdexcept>
-#include "Kans3D/Asset/Importer/MaterialSource.h"
-#include "Kans3D/Asset/Importer/ShaderImporter.h"
+#include "Kans3D/Asset/Importer/Material/MaterialSource.h"
+#include "Kans3D/Asset/Importer/Material/ShaderImporter.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
-#include "../Importer/ImportedModelData.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
+#include "../Importer/Model/ImportedModelData.h"
 #include "MaterialShaderInterface.h"
 
 namespace Kans

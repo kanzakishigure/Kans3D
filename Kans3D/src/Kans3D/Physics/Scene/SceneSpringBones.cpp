@@ -1,12 +1,12 @@
 #include "kspch.h"
 #include "Kans3D/Animation/FootPlacement.h"
 #include "Kans3D/Animation/SpringBoneComponent.h"
-#include "Kans3D/Physics/ClothSolver.h"
-#include "Kans3D/Physics/ForceFields.h"
-#include "Kans3D/Renderer/RenderWorld.h"
-#include "Kans3D/Renderer/Shading/Skinning.h"
+#include "Kans3D/Physics/Cloth/ClothSolver.h"
+#include "Kans3D/Physics/Motion/ForceFields.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
+#include "Kans3D/Renderer/Shading/Deformation/Skinning.h"
 #include "Kans3D/Scene/Entity.h"
-#include "Kans3D/Scene/MotionUpdateCache.h"
+#include "Kans3D/Scene/Runtime/MotionUpdateCache.h"
 #include "Kans3D/Scene/Scene.h"
 namespace Kans
 {

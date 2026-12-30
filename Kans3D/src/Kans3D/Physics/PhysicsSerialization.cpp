@@ -4,9 +4,9 @@
 #include <stdexcept>
 #include <type_traits>
 #include "Kans3D/Physics/PhysicsMaterial.h"
-#include "ClothFields.h"
-#include "PhysicsMechanismFields.h"
-#include "VehicleFields.h"
+#include "Cloth/ClothFields.h"
+#include "Scene/PhysicsMechanismFields.h"
+#include "Scene/VehicleFields.h"
 namespace Kans::PhysicsYaml
 {
     namespace

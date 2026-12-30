@@ -3,7 +3,7 @@
 #include "Kans3D/Core/UUID.h"
 #include "Kans3D/RHI/RHI.h"
 #include "Kans3D/Renderer/Lighting/ShadowSettings.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 namespace Kans
 {
     enum class ScalabilityTier : uint8_t

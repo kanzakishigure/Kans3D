@@ -1,7 +1,7 @@
 #include "kspch.h"
 #include "EngineShaderEnvironment.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
-#include "Kans3D/Renderer/Shading/SkinningSource.h"
+#include "Kans3D/Renderer/Shading/Deformation/SkinningSource.h"
 #include "Kans3D/VFX/VfxAsset.h"
 #include "EngineShaderText.h"
 #include "MaterialShaderInterface.h"

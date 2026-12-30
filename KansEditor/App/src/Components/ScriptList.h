@@ -1,9 +1,9 @@
 #pragma once
 #include <imgui.h>
-#include "KansEditorCore/ScriptTools.h"
-#include "Panels/PropertiesPanel.h"
-#include "UI/EditorIcons.h"
-#include "UI/Picker.h"
+#include "KansEditorCore/Script/ScriptTools.h"
+#include "Panels/Scene/PropertiesPanel.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/Picker.h"
 
 namespace Kans
 {

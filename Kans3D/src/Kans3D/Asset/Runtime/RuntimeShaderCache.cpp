@@ -3,7 +3,7 @@
 #include <cstring>
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Runtime/ShaderCompileCounter.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/FileSystem/UserCache.h"
 #include "EngineShaderEnvironment.h"

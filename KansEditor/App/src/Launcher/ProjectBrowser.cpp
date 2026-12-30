@@ -10,8 +10,8 @@
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Project/ProjectThumbnail.h"
 #include "KansEditorCore/Launcher/ProjectGrid.h"
-#include "UI/EditorIcons.h"
-#include "UI/Widgets.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Widgets/Widgets.h"
 
 namespace Kans
 {

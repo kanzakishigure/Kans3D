@@ -5,8 +5,8 @@
 #include <unordered_set>
 #include <vector>
 #include <glm/glm.hpp>
-#include "Kans3D/Physics/ForceFields.h"
-#include "Kans3D/Physics/VehicleComponent.h"
+#include "Kans3D/Physics/Motion/ForceFields.h"
+#include "Kans3D/Physics/Scene/VehicleComponent.h"
 #include "Kans3D/Scene/Entity.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
 

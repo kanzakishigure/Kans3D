@@ -1,7 +1,7 @@
 #pragma once
 
 #include <array>
-#include "Kans3D/Script/ScriptEntry.h"
+#include "Kans3D/Script/Scene/ScriptEntry.h"
 #include <optional>
 #include <variant>
 #include <vector>

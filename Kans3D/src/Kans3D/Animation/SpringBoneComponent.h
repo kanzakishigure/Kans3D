@@ -1,6 +1,6 @@
 #pragma once
 #include <functional>
-#include "Kans3D/Physics/MotionColliderComponent.h"
+#include "Kans3D/Physics/Motion/MotionColliderComponent.h"
 #include "Kans3D/Timeline/Timeline.h"
 namespace Kans
 {

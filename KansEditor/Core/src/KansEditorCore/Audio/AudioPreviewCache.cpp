@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <fstream>
 #include "Kans3D/Asset/Product/AudioProduct.h"
-#include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
 
 namespace Kans
 {

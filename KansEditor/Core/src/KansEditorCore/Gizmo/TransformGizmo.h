@@ -5,7 +5,7 @@
 #include <vector>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
-#include "Kans3D/Renderer/GizmoDraw.h"
+#include "Kans3D/Renderer/Drawing/GizmoDraw.h"
 
 namespace Kans
 {

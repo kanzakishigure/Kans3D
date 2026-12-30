@@ -8,10 +8,10 @@
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
-#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
-#include "CaptureControls.h"
-#include "CaptureScript.h"
+#include "Debug/CaptureControls.h"
+#include "Debug/CaptureScript.h"
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "../../../Kans3D/vendor/GLFW/deps/stb_image_write.h"

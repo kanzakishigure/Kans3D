@@ -1,5 +1,5 @@
 #include "KansEditorCore/Physics/RagdollEditing.h"
-#include "KansEditorCore/AssetDocuments.h"
+#include "KansEditorCore/Assets/AssetDocuments.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include <algorithm>
 #include <cmath>
@@ -14,11 +14,11 @@
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/TimeStep.h"
-#include "Kans3D/Physics/PhysicsEquality.h"
+#include "Kans3D/Physics/Scene/PhysicsEquality.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
-#include "Kans3D/Renderer/DebugDraw.h"
-#include "Kans3D/Renderer/RenderWorld.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Renderer/Drawing/DebugDraw.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Scene.h"
 
 namespace Kans::RagdollEditing

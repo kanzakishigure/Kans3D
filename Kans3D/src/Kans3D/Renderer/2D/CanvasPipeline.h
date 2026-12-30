@@ -1,5 +1,5 @@
 #pragma once
-#include "Kans3D/Renderer/ImmediatePassState.h"
+#include "Kans3D/Renderer/Passes/ImmediatePassState.h"
 
 namespace Kans
 {

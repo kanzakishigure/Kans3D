@@ -1,10 +1,10 @@
 #include "kspch.h"
 #include "Fsr3Upscaler.h"
 #include <glm/gtc/packing.hpp>
-#include "Kans3D/Renderer/Shading/FsrShaderSources.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
-#include "Kans3D/Renderer/Temporal.h"
+#include "Kans3D/Renderer/Shading/Sources/FsrShaderSources.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
+#include "Kans3D/Renderer/Passes/Temporal.h"
 
 namespace Kans
 {

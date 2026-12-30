@@ -6,7 +6,7 @@
 #include <vector>
 #include "Kans3D/Asset/Asset.h"
 #include "Kans3D/Asset/AssetError.h"
-#include "AudioBusEffect.h"
+#include "Mixer/AudioBusEffect.h"
 
 namespace Kans
 {

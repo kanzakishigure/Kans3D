@@ -5,7 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <yaml-cpp/yaml.h>
-#include "Kans3D/Physics/RigidBake.h"
+#include "Kans3D/Physics/Motion/RigidBake.h"
 #include "Kans3D/Timeline/Import/TimelineImporter.h"
 #include "Kans3D/Timeline/TimelineProperty.h"
 

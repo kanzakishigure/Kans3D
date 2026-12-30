@@ -4,11 +4,11 @@
 #include "Kans3D/Animation/Retarget.h"
 #include "Kans3D/Animation/SpriteRig.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
-#include "Kans3D/Renderer/RenderWorld.h"
-#include "Kans3D/Renderer/Shading/Skinning.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
+#include "Kans3D/Renderer/Shading/Deformation/Skinning.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
-#include "Kans3D/Script/ScriptAnimation.h"
+#include "Kans3D/Script/Bindings/ScriptAnimation.h"
 #include "Kans3D/Script/ScriptEngine.h"
 namespace Kans
 {

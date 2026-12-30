@@ -36,9 +36,9 @@ if(NOT KANS_PLAYER_PROJECT)
     # Only the translation units containing authoring calls differ from the engine archive.
     foreach(unit Asset/Importer/ImporterRegistry Asset/Runtime/StandardShader Asset/Runtime/EngineShaderEnvironment
                  Project/GamePackage RHI/Vulkan/VulkanDevice
-                 Renderer/Shading/ShaderVariant Renderer/Shading/Skinning Renderer/Shading/InternalShader
-                 Renderer/Shading/RenderTextureShader Renderer/Shading/DepthNormals
-                 Renderer/Particles/ParticleSprite VFX/VfxCompiler Renderer/Shading/ShaderLibrary)
+                 Renderer/Shading/Library/ShaderVariant Renderer/Shading/Deformation/Skinning Renderer/Shading/Library/InternalShader
+                 Renderer/Shading/RenderTextureShader Renderer/Shading/Material/DepthNormals
+                 Renderer/Particles/ParticleSprite VFX/VfxCompiler Renderer/Shading/Library/ShaderLibrary)
         target_sources(KansPlayer PRIVATE "${KANS3D_DIR}/src/Kans3D/${unit}.cpp")
     endforeach()
     if(MSVC)

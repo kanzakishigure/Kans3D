@@ -1,7 +1,7 @@
 #include "kspch.h"
 #include "ColorGradingPass.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
 namespace Kans
 {
     RenderHardware::Handle<RenderHardware::Texture>

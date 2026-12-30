@@ -7,7 +7,7 @@
 #include <glm/glm.hpp>
 #include "Kans3D/RHI/RHI.h"
 #include "Kans3D/Renderer/Passes/AntiAliasing.h"
-#include "TextureStreamingSettings.h"
+#include "Resource/TextureStreamingSettings.h"
 
 namespace Kans
 {

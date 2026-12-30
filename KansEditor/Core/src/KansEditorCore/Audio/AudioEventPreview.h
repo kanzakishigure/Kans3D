@@ -1,7 +1,7 @@
 #pragma once
 #include <optional>
 #include <vector>
-#include "Kans3D/Audio/AudioClipRegistry.h"
+#include "Kans3D/Audio/Playback/AudioClipRegistry.h"
 #include "Kans3D/Audio/AudioEvent.h"
 
 namespace Kans

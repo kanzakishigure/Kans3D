@@ -4,7 +4,7 @@
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
-#include "ShaderLibrary.h"
+#include "Library/ShaderLibrary.h"
 namespace Kans
 {
     std::variant<ShaderData, AssetError> RenderTextureProgram(const ShaderData& source)

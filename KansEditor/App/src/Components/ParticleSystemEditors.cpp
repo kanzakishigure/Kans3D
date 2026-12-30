@@ -5,12 +5,12 @@
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
 #include "KansEditorCore/Components/ParticleSystemEditing.h"
-#include "Panels/VfxGizmos.h"
+#include "Panels/VFX/VfxGizmos.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
-#include "UI/EditorIcons.h"
-#include "UI/NumberField.h"
-#include "UI/PropertyGrid.h"
-#include "UI/VfxChoice.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/NumberField.h"
+#include "UI/Fields/PropertyGrid.h"
+#include "UI/Fields/VfxChoice.h"
 
 namespace Kans
 {

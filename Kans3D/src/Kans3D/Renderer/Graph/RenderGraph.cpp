@@ -9,7 +9,7 @@
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/ParallelFor.h"
 #include "Kans3D/RHI/ProfileSubmission.h"
-#include "Kans3D/Renderer/Shading/ShaderFault.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFault.h"
 #include "GraphCapture.h"
 
 namespace Kans

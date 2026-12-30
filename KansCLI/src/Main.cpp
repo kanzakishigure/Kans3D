@@ -1,7 +1,7 @@
 #include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Project/ProjectFile.h"
-#include "KansEditorCore/EditorLink.h"
+#include "KansEditorCore/Agent/EditorLink.h"
 #include "Tools.h"
 
 #include <algorithm>
@@ -16,7 +16,7 @@
 #include "KansEditorCore/Launcher/LauncherModel.h"
 #include "KansEditorCore/Profiling/BenchmarkProgress.h"
 #include "KansEditorCore/Profiling/BenchmarkRun.h"
-#include "KansEditorCore/SceneQueries.h"
+#include "KansEditorCore/Scene/SceneQueries.h"
 
 #ifdef _WIN32
 #include <io.h>

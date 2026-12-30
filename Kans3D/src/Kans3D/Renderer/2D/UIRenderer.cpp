@@ -5,8 +5,8 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Renderer/Renderer.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
 #include "Kans3D/UI/StringTable.h"
 #include "Kans3D/UI/UICaret.h"
 namespace Kans

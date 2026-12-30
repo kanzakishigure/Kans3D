@@ -1,7 +1,7 @@
 #pragma once
 #include <optional>
 #include "Kans3D/Asset/Asset.h"
-#include "Kans3D/Audio/AudioClipRegistry.h"
+#include "Kans3D/Audio/Playback/AudioClipRegistry.h"
 
 namespace Kans
 {

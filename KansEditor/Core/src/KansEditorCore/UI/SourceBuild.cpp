@@ -1,6 +1,6 @@
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
-#include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
 
 namespace Kans
 {

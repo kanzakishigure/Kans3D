@@ -2,11 +2,11 @@
 #include <thread>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
-#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
-#include "Kans3D/Scene/SceneSerializer.h"
-#include "KansEditorCore/EditorAssetImportService.h"
-#include "KansEditorCore/SceneQueries.h"
+#include "Kans3D/Scene/Serialization/SceneSerializer.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
+#include "KansEditorCore/Scene/SceneQueries.h"
 #include "Tools.h"
 namespace Kans::CLI
 {

@@ -1,6 +1,6 @@
 #pragma once
 #include "VfxAsset.h"
-#include "Kans3D/Scene/Light2D.h"
+#include "Kans3D/Scene/Components/Light2D.h"
 namespace Kans
 {
     struct ParticleSystemComponent

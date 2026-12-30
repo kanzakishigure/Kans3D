@@ -1,6 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Renderer.h"
-#include "Kans3D/Renderer/Shading/MaterialPass.h"
+#include "Kans3D/Renderer/Shading/Material/MaterialPass.h"
 #include "Kans3D/Renderer/Shading/RenderTextureShader.h"
 #include "RenderAssetCache.h"
 namespace Kans

@@ -2,8 +2,8 @@
 #include "SelectionTools.h"
 #include <cstring>
 #include <iostream>
-#include "Kans3D/Renderer/Shading/FrameUniforms.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Pipeline/FrameUniforms.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
 
 namespace Kans
 {

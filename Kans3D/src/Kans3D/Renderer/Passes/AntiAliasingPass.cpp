@@ -1,7 +1,7 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Passes/AntiAliasingPass.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
 namespace Kans
 {
     void ScatteringFilter::Prepare(RenderHardware::Device& device)

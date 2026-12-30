@@ -3,7 +3,7 @@
 #include <set>
 #include <vector>
 #include "Kans3D/Asset/Asset.h"
-#include "LocalIDMap.h"
+#include "Build/LocalIDMap.h"
 
 namespace Kans
 {

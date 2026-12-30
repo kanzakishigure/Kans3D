@@ -1,18 +1,18 @@
 #pragma once
 #include "Kans3D/Physics/TwoD/PhysicsSettings2D.h"
-#include "Kans3D/Renderer/Picture.h"
-#include "Kans3D/Renderer/RenderLayers.h"
-#include "Kans3D/Renderer/Sorting.h"
+#include "Kans3D/Renderer/Camera/Picture.h"
+#include "Kans3D/Renderer/View/RenderLayers.h"
+#include "Kans3D/Renderer/View/Sorting.h"
 
 #include "Kans3D/Asset/AssetError.h"
-#include "Kans3D/Asset/Importer/AssetBuildService.h"
+#include "Kans3D/Asset/Importer/Build/AssetBuildService.h"
 #include "Kans3D/Asset/SourceAssetDatabase.h"
 #include "Kans3D/Asset/Storage/AssetProvider.h"
-#include "Kans3D/Audio/AudioOcclusion.h"
-#include "Kans3D/Audio/AudioSpatializer.h"
+#include "Kans3D/Audio/Spatial/AudioOcclusion.h"
+#include "Kans3D/Audio/Spatial/AudioSpatializer.h"
 #include "Kans3D/Physics/PhysicsSettings.h"
-#include "Kans3D/Renderer/MeshLodSettings.h"
-#include "Kans3D/Renderer/TextureStreamingSettings.h"
+#include "Kans3D/Renderer/Geometry/MeshLodSettings.h"
+#include "Kans3D/Renderer/Resource/TextureStreamingSettings.h"
 
 #include <filesystem>
 #include <functional>

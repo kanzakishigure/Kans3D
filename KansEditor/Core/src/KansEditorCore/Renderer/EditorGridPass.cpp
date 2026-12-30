@@ -1,7 +1,7 @@
 #include "kspch.h"
 #include "KansEditorCore/Renderer/EditorGridPass.h"
 #include "Kans3D/Renderer/Renderer.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
 
 namespace Kans
 {

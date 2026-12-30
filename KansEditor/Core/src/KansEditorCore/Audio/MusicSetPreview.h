@@ -3,8 +3,8 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include "Kans3D/Audio/AudioClipRegistry.h"
-#include "Kans3D/Audio/MusicSetPlayer.h"
+#include "Kans3D/Audio/Playback/AudioClipRegistry.h"
+#include "Kans3D/Audio/Playback/MusicSetPlayer.h"
 
 namespace Kans
 {

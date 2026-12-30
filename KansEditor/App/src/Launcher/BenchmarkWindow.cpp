@@ -10,9 +10,9 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Project/ProjectSelection.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
-#include "UI/EditorIcons.h"
-#include "UI/PropertyGrid.h"
-#include "UI/Widgets.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/PropertyGrid.h"
+#include "UI/Widgets/Widgets.h"
 
 namespace Kans
 {

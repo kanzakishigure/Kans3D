@@ -3,10 +3,10 @@
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Renderer/Particles/ParticleSprite.h"
 #include "Kans3D/Renderer/Resource/GpuBuildError.h"
-#include "Kans3D/Renderer/Shading/DepthNormals.h"
-#include "Kans3D/Renderer/Shading/Skinning.h"
-#include "ShaderFault.h"
-#include "ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/Material/DepthNormals.h"
+#include "Kans3D/Renderer/Shading/Deformation/Skinning.h"
+#include "Library/ShaderFault.h"
+#include "Library/ShaderLibrary.h"
 namespace Kans
 {
     GpuUniformBuffer::GpuUniformBuffer(size_t bytes, const void* data, std::shared_ptr<RenderHardware::Device> device)

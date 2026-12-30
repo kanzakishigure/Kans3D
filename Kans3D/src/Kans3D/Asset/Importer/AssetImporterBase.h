@@ -5,8 +5,8 @@
 #include "Kans3D/Asset/AssetError.h"
 #include "Kans3D/Asset/AssetType.h"
 #include "ImportContext.h"
-#include "ImportSettingsSchema.h"
-#include "SourceInventory.h"
+#include "Settings/ImportSettingsSchema.h"
+#include "Model/SourceInventory.h"
 
 namespace Kans
 {

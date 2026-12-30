@@ -14,7 +14,7 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Debug/DebugLayer.h"
 #include "EditorLayer.h"
-#include "KansEditorCore/HeadlessSession.h"
+#include "KansEditorCore/Agent/HeadlessSession.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
 #include "KansEditorCore/Launcher/WindowPlacementFlow.h"
@@ -22,7 +22,7 @@
 #include "KansEditorCore/Profiling/BenchmarkRun.h"
 #include "Launcher/BenchmarkWindow.h"
 #include "Launcher/ProjectBrowser.h"
-#include "UI/Titlebar.h"
+#include "UI/Windows/Titlebar.h"
 
 #include "CaptureRunner.inl"
 

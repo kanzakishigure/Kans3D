@@ -1,8 +1,8 @@
 #include "AssetScanner.h"
 #include "Kans3D/Core/WorkCancellation.h"
-#include "Importer/ImportWorkers.h"
+#include "Importer/Build/ImportWorkers.h"
 #include "Importer/ImporterRegistry.h"
-#include "Importer/TextureImportSettings.h"
+#include "Importer/Texture/TextureImportSettings.h"
 #include "SourceAssetMetaSerializer.h"
 #include "Storage/ProductFiles.h"
 

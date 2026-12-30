@@ -3,7 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
-#include "Kans3D/Audio/AudioBusEffectFields.h"
+#include "Kans3D/Audio/Mixer/AudioBusEffectFields.h"
 #include "Kans3D/Audio/AudioEngine.h"
 
 namespace Kans::AudioMixerEditing

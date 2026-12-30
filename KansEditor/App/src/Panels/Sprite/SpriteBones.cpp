@@ -1,6 +1,6 @@
-#include "Kans3D/Asset/Importer/SpriteRigImport.h"
-#include "Kans3D/Renderer/Shading/Skinning.h"
-#include "Panels/SpriteDocument.h"
+#include "Kans3D/Asset/Importer/Sprite/SpriteRigImport.h"
+#include "Kans3D/Renderer/Shading/Deformation/Skinning.h"
+#include "Panels/Sprite/SpriteDocument.h"
 
 namespace Kans
 {

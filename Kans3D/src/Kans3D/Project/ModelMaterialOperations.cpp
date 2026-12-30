@@ -4,8 +4,8 @@
 #include <cstring>
 #include <set>
 #include "Kans3D/Asset/AssetScanner.h"
-#include "Kans3D/Asset/Importer/MaterialImporter.h"
-#include "Kans3D/Asset/Importer/ModelImporter.h"
+#include "Kans3D/Asset/Importer/Material/MaterialImporter.h"
+#include "Kans3D/Asset/Importer/Model/ModelImporter.h"
 #include "Kans3D/Asset/Product/ModelProduct.h"
 #include "Kans3D/Asset/Product/ShaderProduct.h"
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"

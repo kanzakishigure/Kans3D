@@ -2,7 +2,7 @@
 #include <chrono>
 #include <optional>
 #include <string>
-#include "KansEditorCore/EditorProgress.h"
+#include "KansEditorCore/Workspace/EditorProgress.h"
 
 // What the progress popup shows and when, without UI: the text of a task row, the short
 // status-bar line, when the popup is open, and where it sits.

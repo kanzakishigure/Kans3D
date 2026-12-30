@@ -2,8 +2,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include "Kans3D/Physics/PhysicsComponents.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Physics/Scene/PhysicsComponents.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/VFX/VfxGpu.h"
 
 namespace Kans::VfxPreview

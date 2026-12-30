@@ -11,9 +11,9 @@
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/VFX/VfxWorld.h"
 #include "ComponentEditors.h"
-#include "KansEditorCore/ControllerEditing.h"
-#include "UI/EditorIcons.h"
-#include "UI/PropertyGrid.h"
+#include "KansEditorCore/Animation/ControllerEditing.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Fields/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {

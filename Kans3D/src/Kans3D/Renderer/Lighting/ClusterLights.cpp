@@ -1,9 +1,9 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Lighting/ClusterLights.h"
 #include "Kans3D/Renderer/RenderFrame.h"
-#include "Kans3D/Renderer/CameraWork.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Camera/CameraWork.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
 
 namespace Kans
 {

@@ -6,8 +6,8 @@
 #include "Kans3D/Animation/AnimationProduct.h"
 #include "Kans3D/Asset/Loader/Loader.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
-#include "Kans3D/Physics/ClothAsset.h"
-#include "Kans3D/Physics/GeometryCache.h"
+#include "Kans3D/Physics/Cloth/ClothAsset.h"
+#include "Kans3D/Physics/Motion/GeometryCache.h"
 namespace Kans
 {
     namespace

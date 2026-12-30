@@ -12,10 +12,10 @@
 #include <vector>
 #include <glm/vec3.hpp>
 #include "Kans3D/Audio/AudioBusLayout.h"
-#include "AudioAttenuation.h"
-#include "AudioEmitterShape.h"
-#include "AudioOcclusion.h"
-#include "AudioProfile.h"
+#include "Spatial/AudioAttenuation.h"
+#include "Spatial/AudioEmitterShape.h"
+#include "Spatial/AudioOcclusion.h"
+#include "Profiling/AudioProfile.h"
 #include "AudioUserSettings.h"
 
 namespace Kans

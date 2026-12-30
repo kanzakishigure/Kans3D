@@ -1,12 +1,12 @@
 #include "kspch.h"
 #include "Kans3D/Core/ParallelFor.h"
-#include "Kans3D/Physics/ClothSolver.h"
-#include "Kans3D/Physics/GeometryCache.h"
+#include "Kans3D/Physics/Cloth/ClothSolver.h"
+#include "Kans3D/Physics/Motion/GeometryCache.h"
 #include "Kans3D/Physics/PhysicsSettings.h"
-#include "Kans3D/Renderer/RenderWorld.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
 #include "Kans3D/Scene/Entity.h"
-#include "Kans3D/Scene/MotionUpdateCache.h"
+#include "Kans3D/Scene/Runtime/MotionUpdateCache.h"
 #include "Kans3D/Scene/Scene.h"
 namespace Kans
 {

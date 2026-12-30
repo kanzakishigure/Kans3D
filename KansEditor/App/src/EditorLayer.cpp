@@ -6,10 +6,10 @@
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Core/Engine.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
-#include "CaptureControls.h"
+#include "Debug/CaptureControls.h"
 #include "KansEditorCore/Components/MaterialAssignment.h"
-#include "Panels/FileDropTargets.h"
-#include "UI/MainWindowCommands.h"
+#include "Panels/ContentBrowser/FileDropTargets.h"
+#include "UI/Windows/MainWindowCommands.h"
 
 // TestInclude
 #include "Kans3D/Audio/AudioSystem.h"
@@ -17,7 +17,7 @@
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/ImGui/PlatformWindowFrames.h"
-#include "UI/FloatingWindows.h"
+#include "UI/Docking/FloatingWindows.h"
 #include <Kans3D/Core/Hash.h>
 #include <Kans3D/Core/UUID.h>
 #include "KansEditorCore/Renderer/EditorRenderFeatures.h"

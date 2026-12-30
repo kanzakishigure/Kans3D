@@ -1,7 +1,7 @@
 #include "kspch.h"
 #include <charconv>
 #include <yaml-cpp/yaml.h>
-#include "Kans3D/Scene/ComponentRegistry.h"
+#include "Kans3D/Scene/Components/ComponentRegistry.h"
 #include "TileSet.h"
 namespace Kans
 {

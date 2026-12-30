@@ -8,8 +8,8 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include "Kans3D/Asset/Runtime/MeshData.h"
-#include "Kans3D/Renderer/DebugDraw.h"
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Renderer/Drawing/DebugDraw.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "KansEditorCore/Physics/SecondaryMotionEditing.h"
 

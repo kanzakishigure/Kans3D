@@ -131,7 +131,7 @@ set_target_properties(kans_texture_codec PROPERTIES POSITION_INDEPENDENT_CODE ON
 target_include_directories(kans_texture_codec PUBLIC vendor/bc7enc_rdo)
 target_link_libraries(Kans3D PRIVATE kans_texture_codec)
 kans_configure_ffmpeg(Kans3D "${KANS3D_SRC}/Kans3D/Video/VideoDecoder.cpp")
-kans_configure_steam_audio(Kans3D "${KANS3D_SRC}/Kans3D/Audio/SteamAudio.cpp")
+kans_configure_steam_audio(Kans3D "${KANS3D_SRC}/Kans3D/Audio/Spatial/SteamAudio.cpp")
 
 # Vulkan SDK (shaderc, spirv-cross, vulkan loader)
 if(VULKAN_SDK_DIR)

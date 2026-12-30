@@ -6,7 +6,7 @@
 #include <string>
 #include <variant>
 #include <vector>
-#include "Kans3D/Audio/MusicSet.h"
+#include "Kans3D/Audio/Playback/MusicSet.h"
 
 // The Music Set editor's model, without ImGui: naming and reference-keeping edits (renaming a
 // state renames its rules), the segment's tempo grid (ruler ticks, cue snapping to beats and bars,

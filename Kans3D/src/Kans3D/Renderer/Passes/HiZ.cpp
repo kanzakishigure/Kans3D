@@ -1,7 +1,7 @@
 #include "kspch.h"
 #include "HiZ.h"
-#include "Kans3D/Renderer/Shading/InternalShader.h"
-#include "Kans3D/Renderer/Shading/ShaderFamily.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderFamily.h"
 namespace Kans
 {
     std::vector<glm::uvec2> HiZMipSizes(glm::uvec2 size)

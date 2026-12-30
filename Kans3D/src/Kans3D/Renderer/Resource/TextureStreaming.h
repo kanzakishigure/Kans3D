@@ -5,7 +5,7 @@
 #include <deque>
 #include <future>
 #include <map>
-#include "Kans3D/Renderer/TextureStreamingSettings.h"
+#include "Kans3D/Renderer/Resource/TextureStreamingSettings.h"
 #include "Texture.h"
 
 namespace Kans

@@ -1,15 +1,15 @@
 #include "kspch.h"
-#include "Kans3D/Renderer/Shading/MaterialVariants.h"
-#include "Kans3D/Renderer/Shading/MaterialPipeline.h"
+#include "Kans3D/Renderer/Shading/Material/MaterialVariants.h"
+#include "Kans3D/Renderer/Shading/Material/MaterialPipeline.h"
 #include "Kans3D/Renderer/Particles/ParticleSprite.h"
 #include <shaderc/shaderc.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
-#include "Kans3D/Renderer/Shading/DepthNormals.h"
-#include "Kans3D/Renderer/Shading/ShaderLibrary.h"
-#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
+#include "Kans3D/Renderer/Shading/Material/DepthNormals.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
+#include "Kans3D/Renderer/Shading/Library/VulkanGlslCompiler.h"
 namespace Kans
 {
     namespace

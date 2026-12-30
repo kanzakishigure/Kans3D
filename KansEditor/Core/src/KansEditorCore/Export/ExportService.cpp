@@ -13,9 +13,9 @@
 #include "ExportDestination.h"
 #include "ExportProtection.h"
 #include "ExportReport.h"
-#include "KansEditorCore/EditorAssetImportService.h"
-#include "KansEditorCore/HeadlessSession.h"
-#include "KansEditorCore/ScriptSession.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
+#include "KansEditorCore/Agent/HeadlessSession.h"
+#include "KansEditorCore/Script/ScriptSession.h"
 #include "PlayerResources.h"
 #ifdef _WIN32
 #include <ShlObj.h>
@@ -23,7 +23,7 @@
 #include "Kans3D/Asset/Storage/ExportKeys.h"
 #include "Kans3D/Project/GamePackage.h"
 #include "Kans3D/Project/PlayerAssets.h"
-#include "Kans3D/Renderer/Shading/ShaderCook.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderCook.h"
 namespace Kans
 {
     namespace fs = std::filesystem;
