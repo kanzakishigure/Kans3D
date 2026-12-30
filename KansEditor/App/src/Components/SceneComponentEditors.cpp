@@ -901,8 +901,8 @@ namespace Kans::ComponentEditors
             return;
         auto        caster   = entity.GetComponent<ShadowCaster2DComponent>();
         int         shape    = int(caster.Shape);
-        const char* shapes[] = {"Sprite outline", "Polygon"};
-        if (PropertyGrid::Combo("Shape", shapes, 2, shape))
+        const char* shapes[] = {"Sprite outline", "Polygon", "2D colliders"};
+        if (PropertyGrid::Combo("Shape", shapes, 3, shape))
             caster.Shape = ShadowShape2D(shape);
         PropertyGrid::Checkbox("Self shadow", caster.SelfShadow);
         if (caster.Shape == ShadowShape2D::Polygon)

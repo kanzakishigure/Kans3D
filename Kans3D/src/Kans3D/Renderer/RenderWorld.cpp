@@ -13,6 +13,7 @@
 #include "Kans3D/UI/PictureCanvas.h"
 #include "Kans3D/VFX/VfxWorld.h"
 #include "2D/SpriteLayout.h"
+#include "Lighting/PlaneLighting.h"
 #include "OcclusionMap.h"
 #include "Resource/RenderAssetCache.h"
 
@@ -1103,7 +1104,10 @@ namespace Kans
             if (next.Sprite || (valid && m_Scene->m_Registry.all_of<SpriteRendererComponent>(handle)))
                 next.SpriteIndex = sprites.storage<TransformComponent>().index(handle);
             if (next.Sprite && old != m_Records.end())
+            {
                 next.DisplayedSprite = old->second.DisplayedSprite;
+                next.ShadowFits      = std::move(old->second.ShadowFits);
+            }
             if (oldSpriteIndex != next.SpriteIndex ||
                 (old != m_Records.end() && bool(old->second.Sprite) != bool(next.Sprite)))
             {
@@ -1590,6 +1594,18 @@ namespace Kans
                 output.Draws.push_back(std::move(ribbon.Draw));
         CollectSprites(
             output.Sprites, hidden, output.Assets.get(), false, &output.ShadowOnly, &output.SpriteMasks, &output);
+        // Sprite collection decides whether an animation can switch to its next picture this frame.
+        if (m_Scene)
+            for (auto& caster : output.Casters2D)
+                if (caster.Caster.Shape == ShadowShape2D::Colliders)
+                {
+                    auto              entity = m_Scene->GetEntityByUUID(caster.Owner);
+                    auto              record = m_Records.find(entt::entity(entity));
+                    Ref<SpriteFits2D> transient;
+                    auto&             fits = record == m_Records.end() ? transient : record->second.ShadowFits;
+                    auto* displayed        = record == m_Records.end() ? nullptr : record->second.DisplayedSprite.get();
+                    CollectColliderEdges(caster, entity, GetAssetManager(), displayed, fits);
+                }
         if (!output.Sprites.empty())
             output.ImmediateOrder.push_back({ViewImmediateKind::Sprites, 0});
         if (state.EnableGridShader)

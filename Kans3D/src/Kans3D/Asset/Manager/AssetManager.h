@@ -178,6 +178,7 @@ namespace Kans
         std::weak_ptr<const int> Lifetime() const { return m_Lifetime; }
         void   Unload(AssetID id);
         void                     ReleaseRuntime(AssetID id, const std::string& name);
+        bool                     IsRuntimeReleased(AssetID id) const;
         size_t CollectUnused();
         size_t GetResidentCount() const;
 

@@ -953,6 +953,12 @@ namespace Kans
         Unload(id);
     }
 
+    bool AssetManager::IsRuntimeReleased(AssetID id) const
+    {
+        std::lock_guard lock(m_Mutex);
+        return m_Released.count(id) != 0;
+    }
+
     void AssetManager::Unload(AssetID id)
     {
         Ref<const Asset> retired;

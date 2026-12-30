@@ -22,7 +22,8 @@ namespace Kans
     enum class ShadowShape2D
     {
         Outline,
-        Polygon
+        Polygon,
+        Colliders
     };
     using Polygon2D = std::vector<glm::vec2>;
 

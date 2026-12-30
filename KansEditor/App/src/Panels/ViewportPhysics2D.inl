@@ -115,27 +115,19 @@ ForColliders2D([&](auto* type) {
                                selected.SetComponent(moved);
                            });
         };
+        round.Outline(segment);
         for (int i = 0; i < 2; ++i)
         {
             float     sign   = i ? 1.f : -1.f;
             auto      side   = round.Side * sign;
             glm::vec2 offset = side * round.Radius;
-            auto      end    = round.Axis * round.HalfSegment;
             if constexpr (std::is_same_v<T, CapsuleCollider2DComponent>)
             {
-                if (round.HalfSegment > 0)
-                    segment(offset - end, offset + end);
                 handle(2 + i, sign * round.Tip(), sign * round.Axis, round.HeightScale, [](T& target, float delta) {
                     if (target.Height + 2 * delta > 0)
                         target.Height += 2 * delta;
                 });
             }
-            auto arc = [&](int index) {
-                float r = glm::radians(index * 11.25f);
-                return sign * (end + round.Radius * (round.Side * std::cos(r) + round.Axis * std::sin(r)));
-            };
-            for (int j = 0; j < 16; ++j)
-                segment(arc(j), arc(j + 1));
             handle(i, offset, side, round.RadiusScale, [](T& target, float delta) {
                 if (target.Radius + delta > 0)
                     target.Radius += delta;

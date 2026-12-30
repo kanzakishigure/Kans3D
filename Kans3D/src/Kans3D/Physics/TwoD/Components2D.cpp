@@ -4,7 +4,7 @@
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/Renderer/2D/SpriteLayout.h"
 #include "Kans3D/Scene/ComponentRegistry.h"
-#include "PhysicsComponents2D.h"
+#include "ShapeGeometry2D.h"
 namespace Kans
 {
     namespace
@@ -82,7 +82,17 @@ namespace Kans
             std::variant<TextureData, AssetError> Decoded;
             const TextureData*                    Image    = nullptr;
             const SpriteRendererComponent*        Renderer = nullptr;
-            bool                                  Load(Entity entity, AssetManager& assets)
+            bool                                  Pending  = false;
+            template<class T>
+            Ref<const T> Request(AssetManager& assets, AssetID id)
+            {
+                auto status = assets.Request<T>(id);
+                // A runtime picture can be assigned before its pixels are published.
+                Pending = status.State == AssetLoadState::Loading ||
+                          (id.IsRuntime() && !status.Asset && !assets.IsRuntimeReleased(id));
+                return status.Asset;
+            }
+            bool Load(Entity entity, AssetManager& assets, std::optional<const SpriteAsset*> displayed = {})
             {
                 if (!entity.HasComponent<SpriteRendererComponent>())
                     return false;
@@ -91,16 +101,23 @@ namespace Kans
                 auto id        = SpriteForPhysics2D(entity);
                 if (id.IsValid())
                 {
-                    Sprite = assets.Request<SpriteAsset>(id).Asset;
+                    Sprite = Request<SpriteAsset>(assets, id);
                     if (!Sprite || !Sprite->Picture.x || !Sprite->Picture.y || !(Sprite->PixelsPerUnit > 0))
                         return false;
                 }
                 auto texture = Sprite ? Sprite->Texture : renderer.Texture;
                 if (!texture.IsValid())
                     return false;
-                Texture = assets.Request<TextureAsset>(texture).Asset;
+                Texture = Request<TextureAsset>(assets, texture);
                 if (!Texture)
                     return false;
+                // CPU pixels can arrive before the first sampleable mip. Only shadow fits
+                // wait for the frame chosen by CollectSprites. Physics uses the CPU frame.
+                if (Sprite && displayed && Sprite.get() != *displayed)
+                {
+                    Pending = *displayed != nullptr;
+                    return false;
+                }
                 Image = &Texture->GetData();
                 if (IsBlockCompressed(Image->Format))
                 {
@@ -121,6 +138,7 @@ namespace Kans
                 V           size = Sprite ? (r.DrawMode == SpriteDrawMode::Simple ? Sprite->Size() : r.Size) : V(1);
                 V           sign(r.FlipX ? -1 : 1, r.FlipY ? -1 : 1);
                 V           center = Sprite ? size * (V(.5f) - Sprite->Region.Pivot) * sign : V(0);
+                center -= V(r.PivotOffset);
                 auto        patch  = [&](glm::vec4 bounds, glm::vec4 uv, V repeat) {
                     V source = V(uv) * dimensions;
                     V extent = (V(uv.z, uv.w) - V(uv)) * dimensions;
@@ -245,11 +263,8 @@ namespace Kans
         Register<Joint2DComponent>(registry, "Joint 2D");
         Register<CharacterController2DComponent>(registry, "Character Controller 2D");
     }
-    bool FitSprite2D(Entity entity, AssetManager& assets, BoxCollider2DComponent& shape)
+    static bool FitPixels(const Pixels& pixels, BoxCollider2DComponent& shape)
     {
-        Pixels pixels;
-        if (!pixels.Load(entity, assets))
-            return false;
         V low(INFINITY), high(-INFINITY);
         pixels.Layout([&](V first, V end, auto map, auto solid) {
             for (int y = int(first.y); y < end.y; ++y)
@@ -268,11 +283,8 @@ namespace Kans
         shape.PictureAxes = true;
         return true;
     }
-    bool FitSprite2D(Entity entity, AssetManager& assets, PolygonCollider2DComponent& shape)
+    static bool FitPixels(Entity entity, const Pixels& pixels, PolygonCollider2DComponent& shape)
     {
-        Pixels pixels;
-        if (!pixels.Load(entity, assets))
-            return false;
         std::vector<Points> contours;
         bool                valid = true;
         pixels.Layout([&](V first, V end, auto map, auto solid) {
@@ -325,6 +337,59 @@ namespace Kans
             if (contours.size() > 1)
                 shape.Points.push_back(loop.front());
         }
+        return true;
+    }
+    bool FitSprite2D(Entity entity, AssetManager& assets, BoxCollider2DComponent& shape)
+    {
+        Pixels pixels;
+        return pixels.Load(entity, assets) && FitPixels(pixels, shape);
+    }
+    bool FitSprite2D(Entity entity, AssetManager& assets, PolygonCollider2DComponent& shape)
+    {
+        Pixels pixels;
+        return pixels.Load(entity, assets) && FitPixels(entity, pixels, shape);
+    }
+    bool SpriteFits2D::Fit(Entity                            entity,
+                           AssetManager*                     assets,
+                           BoxCollider2DComponent&           shape,
+                           std::optional<const SpriteAsset*> displayed)
+    {
+        const V pivot(entity.GetComponent<SpriteRendererComponent>().PivotOffset);
+        Pixels  pixels;
+        if (assets && pixels.Load(entity, *assets, displayed) && FitPixels(pixels, shape))
+        {
+            BoxCenter = shape.Offset + pivot;
+            BoxSize   = shape.Size;
+            return true;
+        }
+        // Only a pending picture keeps the old fit. A ready empty picture retires it.
+        if (!pixels.Pending)
+            BoxSize = {};
+        if (BoxSize == V(0))
+            return false;
+        shape.Size   = BoxSize;
+        shape.Offset = BoxCenter - pivot;
+        return true;
+    }
+    bool SpriteFits2D::Fit(Entity                            entity,
+                           AssetManager*                     assets,
+                           PolygonCollider2DComponent&       shape,
+                           std::optional<const SpriteAsset*> displayed)
+    {
+        const V pivot(entity.GetComponent<SpriteRendererComponent>().PivotOffset);
+        Pixels  pixels;
+        if (assets && pixels.Load(entity, *assets, displayed) && FitPixels(entity, pixels, shape))
+        {
+            Polygon      = shape.Points;
+            PolygonPivot = pivot;
+            return true;
+        }
+        if (!pixels.Pending)
+            Polygon.clear();
+        if (Polygon.empty())
+            return false;
+        shape.Points = Polygon;
+        shape.Offset = PolygonPivot - pivot;
         return true;
     }
 } // namespace Kans

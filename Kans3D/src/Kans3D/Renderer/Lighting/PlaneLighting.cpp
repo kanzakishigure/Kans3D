@@ -1,11 +1,13 @@
 #include "kspch.h"
 #include "PlaneLighting.h"
-#include "Kans3D/Renderer/2D/SpriteLayout.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
+#include "Kans3D/Physics/TwoD/ShapeGeometry2D.h"
+#include "Kans3D/Renderer/2D/SpriteLayout.h"
 #include "Kans3D/Renderer/RenderView.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
+#include "Kans3D/Scene/Entity.h"
 
 namespace Kans
 {
@@ -262,6 +264,12 @@ namespace Kans
                 const auto& caster = source.Caster;
                 int         owner  = caster.SelfShadow ? 0 : int(owners.size() + 1);
                 owners.emplace(source.Owner, owner);
+                if (caster.Shape == ShadowShape2D::Colliders)
+                {
+                    for (const auto& [a, b] : source.ColliderEdges)
+                        edges.push_back({a, b, owner});
+                    continue;
+                }
                 auto                   pose   = source.Transform;
                 auto                   points = &caster.Points;
                 static const Polygon2D quad {{-.5f, -.5f}, {.5f, -.5f}, {.5f, .5f}, {-.5f, .5f}};
@@ -382,6 +390,87 @@ namespace Kans
         }
     } // namespace
 
+    // Capture world XY segments with the rest of the view. No running physics world is needed.
+    void CollectColliderEdges(ViewCaster2D&                  caster,
+                              Entity                         entity,
+                              AssetManager*                  assets,
+                              const SpriteAsset*             displayed,
+                              std::shared_ptr<SpriteFits2D>& fits)
+    {
+        const glm::vec2 origin(caster.Transform[3]), x(caster.Transform[0]), y(caster.Transform[1]);
+        auto            segment = [&](glm::vec2 a, glm::vec2 b) {
+            if (a != b && std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(b.x) && std::isfinite(b.y))
+                caster.ColliderEdges.emplace_back(a, b);
+        };
+        ForColliders2D([&](auto* type) {
+            using T = std::remove_pointer_t<decltype(type)>;
+            if (!entity.HasComponent<T>())
+                return;
+            const auto& source = entity.GetComponent<T>();
+            if (!source.Enabled)
+                return;
+            auto draw = [&](const T& shape) {
+                const auto center = origin + x * shape.Offset.x + y * shape.Offset.y;
+                auto       point  = [&](glm::vec2 v) { return center + x * v.x + y * v.y; };
+                if constexpr (std::is_same_v<T, BoxCollider2DComponent>)
+                {
+                    auto h = shape.Size * .5f;
+                    if (!(h.x > 0 && h.y > 0))
+                        return;
+                    auto a = point(-h), b = point({h.x, -h.y}), c = point(h), d = point({-h.x, h.y});
+                    segment(a, b);
+                    segment(b, c);
+                    segment(c, d);
+                    segment(d, a);
+                }
+                else if constexpr (std::is_same_v<T, CircleCollider2DComponent> ||
+                                   std::is_same_v<T, CapsuleCollider2DComponent>)
+                {
+                    float height = 0;
+                    if constexpr (std::is_same_v<T, CapsuleCollider2DComponent>)
+                        height = shape.Height;
+                    RoundShape2D round(x, y, shape.Radius, height);
+                    if (round.Radius > 0)
+                        round.Outline([&](glm::vec2 a, glm::vec2 b) { segment(center + a, center + b); });
+                }
+                else
+                {
+                    bool loop = true;
+                    if constexpr (std::is_same_v<T, EdgeCollider2DComponent>)
+                        loop = shape.Loop;
+                    const auto& points = shape.Points;
+                    for (size_t first = 0; first < points.size();)
+                    {
+                        size_t end = points.size();
+                        if constexpr (std::is_same_v<T, PolygonCollider2DComponent>)
+                            end = ContourEnd2D(points, first);
+                        if (end - first >= (loop ? 3u : 2u))
+                        {
+                            for (size_t i = first + 1; i < end; ++i)
+                                segment(point(points[i - 1]), point(points[i]));
+                            if (loop)
+                                segment(point(points[end - 1]), point(points[first]));
+                        }
+                        first = end + 1;
+                    }
+                }
+            };
+            if constexpr (std::is_same_v<T, BoxCollider2DComponent> || std::is_same_v<T, PolygonCollider2DComponent>)
+            {
+                if (source.PerFrame && entity.HasComponent<SpriteRendererComponent>())
+                {
+                    auto fitted = source;
+                    if (!fits)
+                        fits = CreateRef<SpriteFits2D>();
+                    if (fits->Fit(entity, assets, fitted, displayed))
+                        draw(fitted);
+                    return;
+                }
+            }
+            draw(source);
+        });
+    }
+
     void PreparePlaneLighting(RenderView& view, bool& complete)
     {
         auto                              data  = CreateRef<Words>(5);
@@ -438,9 +527,11 @@ namespace Kans
                 flags &= ~4;
             sprite.PlaneSlot = receive({sprite.EntityID, sprite.Part}, flags);
         }
-        size_t glowCount = std::count_if(view.Lights2D.begin(), view.Lights2D.end(), [](const auto& light) {
-            return light.Light.Glow > 0 && light.Light.Shape != LightShape2D::Global;
-        });
+        // Glow is itself an additive sprite. Clearing its light slot would draw a white quad.
+        auto drawsGlow = [&](const ViewLight2D& source) {
+            return !view.UnlitSprites && source.Light.Glow > 0 && source.Light.Shape != LightShape2D::Global;
+        };
+        size_t glowCount = std::count_if(view.Lights2D.begin(), view.Lights2D.end(), drawsGlow);
         if (!glowCount && receivers.empty())
             return;
         size_t slot = receivers.size();
@@ -545,9 +636,9 @@ namespace Kans
                               uint64_t(source.Owner));
                 continue;
             }
-            if (light.Glow > 0 && shape != LightShape2D::Global && slot >= SlotBudget)
+            if (drawsGlow(source) && slot >= SlotBudget)
                 ReportCapacity();
-            if (light.Glow > 0 && shape != LightShape2D::Global && slot < SlotBudget)
+            if (drawsGlow(source) && slot < SlotBudget)
             {
                 view.HasPlaneGlow       = true;
                 words[k + 22]           = Bits(light.Glow);

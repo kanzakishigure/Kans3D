@@ -75,6 +75,7 @@ namespace Kans::SceneFields
         {"SpriteRendererComponent.Lighting", "integer"},
         {"ShadowCaster2DComponent.SelfShadow", "boolean"},
         {"ShadowCaster2DComponent.Polygon", "boolean"},
+        {"ShadowCaster2DComponent.Colliders", "boolean"},
         {"Light2DComponent.Points", "list"},
         {"Light2DComponent.Points.*", "vector"},
         {"ShadowCaster2DComponent.Points", "list"},

@@ -455,6 +455,7 @@ namespace Kans
             fill("ParticleSystemComponent", "MaskInteraction", 0);
             fill("SpriteRendererComponent", "PivotOffset", std::vector<float> {0, 0, 0});
             fill("SpriteRendererComponent", "Lighting", 0);
+            fill("ShadowCaster2DComponent", "Colliders", false);
             fill("Light2DComponent", "Sprite", AssetID {}.ToString());
             fill("Light2DComponent", "Layers", YAML::Node(YAML::NodeType::Sequence));
             fill("Light2DComponent", "ShadowLayers", YAML::Node(YAML::NodeType::Sequence));
@@ -1391,7 +1392,7 @@ namespace Kans
                      "AnimatorComponent.Playback or AnimatorComponent.Events for the last frame."},
                     {"AimConstraintComponent", "Rotate toward weighted targets."},
                     {"Light2DComponent", "Light selected sorting layers."},
-                    {"ShadowCaster2DComponent", "Block 2D lights with a sprite or polygon."},
+                    {"ShadowCaster2DComponent", "Block 2D lights with a sprite, polygon or 2D colliders."},
                     {"AreaLightComponent", "Emit light from a rectangle or disc."},
                     {"AudioListenerComponent", "Receive spatial sound."},
                     {"AudioReverbZoneComponent", "Blend reverb inside a box or sphere."},
@@ -1974,6 +1975,8 @@ namespace Kans
                 if (op == "write")
                 {
                     next = a.at("value");
+                    if (path == "ShadowCaster2DComponent" && next.is_object() && !next.contains("Colliders"))
+                        next["Colliders"] = false;
                     if (path == "EditableMeshComponent.Shape" && next.is_object() &&
                         next.value("Type", old.at("Type")) == old.at("Type"))
                     {
@@ -2101,6 +2104,10 @@ namespace Kans
                 }
                 if (!cleanup && old == next)
                     return {{"old", old}, {"new", old}};
+                if (path == "ShadowCaster2DComponent.Colliders" && next == true)
+                    row[top]["Polygon"] = false;
+                if (path == "ShadowCaster2DComponent.Polygon" && next == true)
+                    row[top]["Colliders"] = false;
                 if (path == "SpriteRendererComponent.CastShadows" && next == false)
                 {
                     row[top]["ShadowOnly"] = false;
@@ -2263,13 +2270,14 @@ namespace Kans
                         }
                         // A field replay cannot recover regenerated geometry, variant payloads,
                         // material slots or runtime state omitted from the authored representation.
-                        const bool whole = IsSortingLayer(path) || path == "SpriteRendererComponent.CastShadows" ||
-                                           path == "SpriteRendererComponent.ShadowOnly" ||
-                                           path == "SpriteRendererComponent.BothSides" ||
-                                           path == "AnimatorComponent.Controller" || top == "ScriptComponent" ||
-                                           top == "EditableMeshComponent" || top == "MeshComponent" ||
-                                           top == "MotionColliderComponent" || top == "PrefabInstanceComponent" ||
-                                           top == "IKComponent" || top == "MaterialParameterDriversComponent";
+                        const bool whole =
+                            IsSortingLayer(path) || path == "SpriteRendererComponent.CastShadows" ||
+                            path == "ShadowCaster2DComponent.Colliders" || path == "ShadowCaster2DComponent.Polygon" ||
+                            path == "SpriteRendererComponent.ShadowOnly" ||
+                            path == "SpriteRendererComponent.BothSides" || path == "AnimatorComponent.Controller" ||
+                            top == "ScriptComponent" || top == "EditableMeshComponent" || top == "MeshComponent" ||
+                            top == "MotionColliderComponent" || top == "PrefabInstanceComponent" ||
+                            top == "IKComponent" || top == "MaterialParameterDriversComponent";
                         if (journal && op == "write" && !whole &&
                             ((old.is_primitive() && actual.is_primitive()) || Kind(pattern) == "vector" ||
                              Kind(pattern) == "colour"))

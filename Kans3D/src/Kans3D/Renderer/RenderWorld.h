@@ -183,6 +183,7 @@ namespace Kans
             std::optional<AreaLight>          Area;
             std::optional<ViewSprite>         Sprite;
             mutable Ref<const class SpriteAsset> DisplayedSprite;
+            mutable Ref<struct SpriteFits2D>     ShadowFits;
             size_t                            SpriteIndex = SIZE_MAX;
             std::vector<UUID>                 Ancestors;
         };

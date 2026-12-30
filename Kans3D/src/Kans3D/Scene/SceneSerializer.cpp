@@ -3013,6 +3013,8 @@ namespace Kans
                 const auto& caster = entity.GetComponent<ShadowCaster2DComponent>();
                 value.reset(node["ShadowCaster2DComponent"]);
                 value["Polygon"]    = caster.Shape == ShadowShape2D::Polygon;
+                if (caster.Shape == ShadowShape2D::Colliders)
+                    value["Colliders"] = true;
                 value["SelfShadow"] = caster.SelfShadow;
                 savePolygon(caster.Points);
             }
@@ -4421,9 +4423,11 @@ namespace Kans
                 if (node["ShadowCaster2DComponent"])
                 {
                     value.reset(node["ShadowCaster2DComponent"]);
-                    Keys(value, {"Polygon", "SelfShadow", "Points"});
+                    Keys(value, {"Polygon", "Colliders", "SelfShadow", "Points"});
                     auto& caster = entity.AddComponent<ShadowCaster2DComponent>();
                     caster.Shape = value["Polygon"].as<bool>(false) ? ShadowShape2D::Polygon : ShadowShape2D::Outline;
+                    if (value["Colliders"].as<bool>(false))
+                        caster.Shape = ShadowShape2D::Colliders;
                     caster.SelfShadow = value["SelfShadow"].as<bool>(false);
                     loadPolygon(caster.Points);
                 }

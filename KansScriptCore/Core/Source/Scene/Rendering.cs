@@ -160,7 +160,7 @@ public sealed class SpotLight : Light
 
 public enum SpriteLighting { Material, Plane, Both }
 public enum LightShape2D { Point, Global, Polygon, Sprite }
-public enum ShadowShape2D { Outline, Polygon }
+public enum ShadowShape2D { Outline, Polygon, Colliders }
 
 public sealed class Light2D : Component
 {

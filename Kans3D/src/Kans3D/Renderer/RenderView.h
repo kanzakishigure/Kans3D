@@ -170,6 +170,7 @@ namespace Kans
         UUID                    Owner;
         glm::mat4               Transform;
         ShadowCaster2DComponent Caster;
+        std::vector<std::pair<glm::vec2, glm::vec2>> ColliderEdges;
     };
     struct SpriteSurface
     {

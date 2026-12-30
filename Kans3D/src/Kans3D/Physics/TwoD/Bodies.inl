@@ -45,7 +45,7 @@ struct Frame
     AssetID                 Sprite, Texture;
     Ref<const SpriteAsset>  Cell;
     Ref<const TextureAsset> Image;
-    V                       Size;
+    V                       Size, Pivot;
     glm::vec4               UV;
     float                   Tiling;
     SpriteDrawMode          Mode;
@@ -54,7 +54,7 @@ struct Frame
     {
         return ID == f.ID && Sprite == f.Sprite && Texture == f.Texture && Cell == f.Cell && Image == f.Image &&
                Size == f.Size && UV == f.UV && Tiling == f.Tiling && Mode == f.Mode && X == f.X && Y == f.Y &&
-               Repeat == f.Repeat;
+               Repeat == f.Repeat && Pivot == f.Pivot;
     }
 };
 std::vector<Frame> Frames;
@@ -73,6 +73,7 @@ Frame              Picture(Entity e, uint64_t parent)
             cell,
             image,
             sprite.Size,
+            V(sprite.PivotOffset),
             sprite.UVRect,
             sprite.TilingFactor,
             sprite.DrawMode,
@@ -80,8 +81,7 @@ Frame              Picture(Entity e, uint64_t parent)
             sprite.FlipY,
             sprite.Repeat};
 }
-std::map<uint64_t, BoxCollider2DComponent>     LastBoxes;
-std::map<uint64_t, PolygonCollider2DComponent> LastPolygons;
+std::map<uint64_t, SpriteFits2D>               LastFits;
 Body*                                          Find(uint64_t id)
 {
     auto it = Bodies.find(id);
@@ -180,32 +180,8 @@ void Attach(Entity entity, Body& body, const T& source, glm::mat4 local)
         if (shape.PerFrame && entity.HasComponent<SpriteRendererComponent>())
         {
             Frames.push_back(Picture(entity, body.ID));
-            auto& cache = [&]() -> auto& {
-                if constexpr (std::is_same_v<T, BoxCollider2DComponent>)
-                    return LastBoxes;
-                else
-                    return LastPolygons;
-            }();
-            if (auto* assets = Owner.GetAssetManager(); assets && FitSprite2D(entity, *assets, shape))
-                cache[id] = shape;
-            else
-            {
-                const auto& frame = Frames.back();
-                // Only a pending product keeps the old shape. A ready, transparent frame is empty.
-                if ((!frame.Sprite.IsValid() || frame.Cell) && frame.Image)
-                {
-                    cache.erase(id);
-                    return;
-                }
-                auto found = cache.find(id);
-                if (found == cache.end())
-                    return;
-                if constexpr (std::is_same_v<T, BoxCollider2DComponent>)
-                    shape.Size = found->second.Size;
-                else
-                    shape.Points = found->second.Points;
-                shape.Offset = found->second.Offset;
-            }
+            if (!LastFits[id].Fit(entity, Owner.GetAssetManager(), shape))
+                return;
         }
     }
     if (auto area = Get<Area2DComponent>(entity); area && area->Enabled)
@@ -497,15 +473,11 @@ void Rebuild()
     Frames.erase(
         std::remove_if(Frames.begin(), Frames.end(), [&](const Frame& frame) { return old.count(frame.Parent); }),
         Frames.end());
-    auto prune = [&](auto& cache) {
-        for (auto it = cache.begin(); it != cache.end();)
-            if (!Owner.GetEntityByUUID(it->first))
-                it = cache.erase(it);
-            else
-                ++it;
-    };
-    prune(LastBoxes);
-    prune(LastPolygons);
+    for (auto it = LastFits.begin(); it != LastFits.end();)
+        if (!Owner.GetEntityByUUID(it->first))
+            it = LastFits.erase(it);
+        else
+            ++it;
     Order.clear();
     visit([&](auto* type, Entity entity, Entity parent) {
         using T    = std::remove_pointer_t<decltype(type)>;
