@@ -18,7 +18,7 @@ namespace Kans::Hub
         if (job.Online)
         {
             Versions = Client.Installed();
-            CheckUpdates();
+            Configure(Id, true);
         }
         else
         {
@@ -39,11 +39,14 @@ namespace Kans::Hub
         job.Folder = fs::u8path(FolderPath);
         job.Components.assign(Components.begin(), Components.end());
         job.Cancel = false;
+        job.Status = {};
         job.Work   = std::async(std::launch::async, [&job] {
             job.Run([&](const Progress& progress) {
                 std::lock_guard<std::mutex> guard(job.Guard);
+                if (job.Cancel)
+                    return Action::Cancel;
                 job.Status = progress;
-                return job.Cancel ? Action::Cancel : Action::Continue;
+                return Action::Continue;
             });
         });
         Current    = Page::Installing;
@@ -86,12 +89,15 @@ namespace Kans::Hub
         if (job.Work.valid())
         {
             Progress progress;
+            bool     canCancel;
             {
                 std::lock_guard<std::mutex> guard(job.Guard);
-                progress = job.Status;
+                progress  = job.Status;
+                canCancel = job.CanCancel();
             }
             Text(Left, Style::TitleY, (removing ? "Removing " : "Installing ") + title, Style::Title, Ink, true);
-            auto label = progress.Stage == "join"   ? "Joining package parts" :
+            auto label = progress.Stage == "commit" ? "Updating Installed apps and removing old files" :
+                         progress.Stage == "join"   ? "Joining package parts" :
                          progress.Stage == "unpack" ? "Unpacking files" :
                          progress.Stage == "verify" ? "Checking files" :
                          removing                   ? "Removing installed files" :
@@ -110,8 +116,23 @@ namespace Kans::Hub
             if (progress.Total && progress.Bytes)
                 Box(Left, 165, Span * float(progress.Bytes) / float(progress.Total), 6, Accent, 3);
             Text(Left, 194, fs::u8path(progress.File).filename().u8string(), Style::Body, Muted, false, Span);
-            if (!removing && Button("stop", Left + Span - 120, 246, 120, job.Cancel ? "Cancelling" : "Cancel"))
-                job.Cancel = true;
+            if (!removing && Button("stop",
+                                    Left + Span - 120,
+                                    246,
+                                    120,
+                                    job.Cancel ? "Cancelling" : "Cancel",
+                                    Icon::None,
+                                    Quiet,
+                                    Style::Control,
+                                    Ink,
+                                    Icon::None,
+                                    canCancel ? 1.f : .45f,
+                                    canCancel))
+            {
+                std::lock_guard<std::mutex> guard(job.Guard);
+                if (job.CanCancel())
+                    job.Cancel = true;
+            }
             return true;
         }
         if (removing)

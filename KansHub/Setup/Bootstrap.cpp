@@ -12,11 +12,74 @@
 #define MINIZ_NO_DEFLATE_APIS
 #define MINIZ_NO_STDIO
 #include <miniz.h>
+#include "../Engines/Paths.h"
 #include "Bundle.h"
 
 namespace
 {
     namespace fs = std::filesystem;
+    // The trial starts before the VC runtime is installed. Own the entire tree
+    // before any tool can create children or pass on its output handles.
+    int RunTrialTool(PWSTR command)
+    {
+        auto            root = _wgetenv(L"KANS_SETUP_TEST_ROOT");
+        std::error_code error;
+        if (!root || !fs::is_regular_file(fs::path(root) / L".setup-test", error))
+            return 125;
+        HANDLE job = CreateJobObjectW(nullptr, nullptr);
+        if (!job)
+            return 125;
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits {};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        STARTUPINFOW start {sizeof(start)};
+        start.dwFlags    = STARTF_USESTDHANDLES;
+        start.hStdInput  = GetStdHandle(STD_INPUT_HANDLE);
+        start.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+        start.hStdError  = GetStdHandle(STD_ERROR_HANDLE);
+        PROCESS_INFORMATION child {};
+        DWORD               code = 125;
+        if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)) &&
+            CreateProcessW(nullptr,
+                           command,
+                           nullptr,
+                           nullptr,
+                           TRUE,
+                           CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                           nullptr,
+                           nullptr,
+                           &start,
+                           &child))
+        {
+            if (!AssignProcessToJobObject(job, child.hProcess) || ResumeThread(child.hThread) == DWORD(-1))
+                TerminateProcess(child.hProcess, code);
+            else if (WaitForSingleObject(child.hProcess, INFINITE) == WAIT_OBJECT_0)
+            {
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info {};
+                // The process handle can signal before job accounting catches up.
+                const auto deadline = GetTickCount64() + 2000;
+                while (
+                    QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, sizeof(info), nullptr))
+                {
+                    if (!info.ActiveProcesses)
+                    {
+                        GetExitCodeProcess(child.hProcess, &code);
+                        break;
+                    }
+                    if (GetTickCount64() >= deadline)
+                    {
+                        code = 126;
+                        break;
+                    }
+                    Sleep(20);
+                }
+            }
+            CloseHandle(child.hThread);
+            CloseHandle(child.hProcess);
+        }
+        CloseHandle(job);
+        return int(code);
+    }
+
     struct Damaged : std::runtime_error
     {
         using std::runtime_error::runtime_error;
@@ -72,7 +135,7 @@ namespace
                 if (part.empty() || part == L".." || part == L"." || part.native().back() == L' ' ||
                     part.native().back() == L'.')
                     throw Damaged("Invalid Hub folder.");
-            auto path = folder / name;
+            auto path = Kans::Hub::Absolute(folder / name);
             fs::create_directories(path.parent_path());
             if (fs::exists(path))
                 throw Damaged("Duplicate Hub file.");
@@ -89,6 +152,9 @@ namespace
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int)
 {
+    constexpr wchar_t trial[] = L"--trial-run ";
+    if (wcsncmp(args, trial, std::size(trial) - 1) == 0)
+        return RunTrialTool(args + std::size(trial) - 1);
     bool     quiet = false;
     fs::path folder;
     fs::path log;
@@ -123,6 +189,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int)
         folder = temp;
         // The Installed apps entry starts a cached copy of this bootstrap. Keeping the
         // large payload out of its process image lets uninstall remove it immediately.
+        path = Kans::Hub::Absolute(path).wstring();
         std::ifstream image(path, std::ios::binary);
         auto          trailer = Header(image, path);
         if (!trailer.Size)
@@ -154,8 +221,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int)
             result = 3;
         if (!log.empty())
         {
-            std::ofstream output(log, std::ios::app);
+            std::ofstream output(Kans::Hub::Absolute(log), std::ios::app);
             output << e.what() << "\nExit " << result << std::endl;
+            output.close();
             if (!output)
                 result = 4;
         }
@@ -165,7 +233,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int)
     if (!folder.empty())
     {
         std::error_code error;
-        fs::remove_all(folder, error);
+        fs::remove_all(Kans::Hub::Absolute(folder, true), error);
         if (error && !quiet)
             MessageBoxW(nullptr, (L"Cannot clear " + folder.wstring()).c_str(), L"Kans Hub Setup", MB_ICONWARNING);
     }

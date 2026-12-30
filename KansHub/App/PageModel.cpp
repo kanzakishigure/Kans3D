@@ -605,10 +605,19 @@ namespace Kans::Hub
         Components = {"engine"};
         if (repair)
         {
-            if (auto release = Client.OfflineRelease(Id))
+            try
             {
-                LocalRelease = std::move(*release);
-                SelectVersion(Id);
+                if (auto release = Client.MaintenanceRelease(Id))
+                {
+                    LocalRelease = std::move(*release);
+                    SelectVersion(Id);
+                    return;
+                }
+            }
+            catch (const std::exception& error)
+            {
+                LocalRelease.reset();
+                Notify(error.what());
                 return;
             }
         }

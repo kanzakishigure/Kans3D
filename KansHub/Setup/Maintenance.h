@@ -23,11 +23,18 @@ namespace Kans::Hub::Setup
         int                 Result     = int(Code::Cancelled);
         bool                Confirming = false, Foreign = false;
         std::future<void>   Work; // Join before destroying the progress and cancellation state.
-        void                Finish();
-        void                Parse(const Names& args);
-        void                Prepare(const fs::path& setup, const fs::path& resources);
-        void                Run(const Callback& report = {});
-        void                WriteLog(const std::string& text)
+        bool                CanCancel() const { return Status.Stage != "commit" && Status.Stage != "remove"; }
+        int                 ExitCode()
+        {
+            if (Log.is_open())
+                Log.close();
+            return Log.fail() ? int(Code::Io) : Result;
+        }
+        void Finish();
+        void Parse(const Names& args);
+        void Prepare(const fs::path& setup, const fs::path& resources);
+        void Run(const Callback& report = {});
+        void WriteLog(const std::string& text)
         {
             if (Log.is_open())
                 Log << text << std::endl;

@@ -23,18 +23,48 @@ namespace Kans::Hub::Setup
             if (FAILED(code))
                 Check(code, path.wstring());
         }
+        std::wstring Prefix();
+        // Real-file trials have no dependency on a writable user registry.
+        fs::path RegistryFile(const std::wstring& name)
+        {
+            auto test = TestRoot();
+            if (test.empty() || !fs::exists(test / ".private-registry"))
+                return {};
+            // A private registry already has a unique root. Keep its paths short.
+            auto path = test / "Registry" / fs::path(name).lexically_relative(Prefix());
+            return path / "values.json";
+        }
+
         struct Key
         {
-            HKEY Handle = nullptr;
+            HKEY     Handle = nullptr;
+            fs::path File;
             explicit Key(const std::wstring& name)
             {
+                File = RegistryFile(name);
+                if (!File.empty())
+                {
+                    fs::create_directories(File.parent_path());
+                    return;
+                }
                 Check(RegCreateKeyExW(
                           HKEY_CURRENT_USER, name.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &Handle, nullptr),
                       name);
             }
-            ~Key() { RegCloseKey(Handle); }
+            ~Key()
+            {
+                if (Handle)
+                    RegCloseKey(Handle);
+            }
             void Set(const wchar_t* name, const std::wstring& value)
             {
+                if (!File.empty())
+                {
+                    auto values                       = fs::exists(File) ? Json::parse(Read(File)) : Json::object();
+                    values[fs::path(name).u8string()] = fs::path(value).u8string();
+                    Write(File, values.dump());
+                    return;
+                }
                 Check(RegSetValueExW(Handle,
                                      name,
                                      0,
@@ -45,6 +75,8 @@ namespace Kans::Hub::Setup
             }
             void Size(DWORD value)
             {
+                if (!File.empty())
+                    return Set(L"EstimatedSize", std::to_wstring(value));
                 Check(RegSetValueExW(
                           Handle, L"EstimatedSize", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&value), sizeof(value)),
                       L"EstimatedSize");
@@ -52,6 +84,10 @@ namespace Kans::Hub::Setup
         };
         std::wstring Value(const std::wstring& key, const wchar_t* name = L"", HKEY hive = HKEY_CURRENT_USER)
         {
+            if (auto file = RegistryFile(key); !file.empty())
+                return fs::exists(file) ?
+                           fs::u8path(Json::parse(Read(file)).value(fs::path(name).u8string(), "")).wstring() :
+                           L"";
             DWORD bytes  = 0;
             auto  status = RegGetValueW(hive, key.c_str(), name, RRF_RT_REG_SZ, nullptr, nullptr, &bytes);
             if (status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND)
@@ -64,6 +100,21 @@ namespace Kans::Hub::Setup
         }
         void Erase(const std::wstring& key, const wchar_t* name = nullptr)
         {
+            if (auto file = RegistryFile(key); !file.empty())
+            {
+                if (!name)
+                    fs::remove_all(file.parent_path());
+                else if (fs::exists(file))
+                {
+                    auto values = Json::parse(Read(file));
+                    values.erase(fs::path(name).u8string());
+                    if (values.empty())
+                        fs::remove(file);
+                    else
+                        Write(file, values.dump());
+                }
+                return;
+            }
             auto code = name ? RegDeleteKeyValueW(HKEY_CURRENT_USER, key.c_str(), name) :
                                RegDeleteTreeW(HKEY_CURRENT_USER, key.c_str());
             if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND)
@@ -71,6 +122,12 @@ namespace Kans::Hub::Setup
         }
         void RemoveEmptyKey(const std::wstring& name)
         {
+            if (auto file = RegistryFile(name); !file.empty())
+            {
+                if (fs::exists(file.parent_path()) && fs::is_empty(file.parent_path()))
+                    fs::remove(file.parent_path());
+                return;
+            }
             HKEY handle = nullptr;
             auto result = RegOpenKeyExW(HKEY_CURRENT_USER, name.c_str(), 0, KEY_READ, &handle);
             if (result == ERROR_FILE_NOT_FOUND || result == ERROR_PATH_NOT_FOUND)
@@ -102,7 +159,11 @@ namespace Kans::Hub::Setup
             CoTaskMemFree(path);
             return result;
         }
-        void Shortcut(const fs::path& path, const fs::path& program, const fs::path& previous, bool enable)
+        void Shortcut(const fs::path&     path,
+                      const fs::path&     program,
+                      const fs::path&     previous,
+                      bool                enable,
+                      const std::wstring& arguments)
         {
             auto init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
             struct Session
@@ -138,6 +199,7 @@ namespace Kans::Hub::Setup
                 return;
             fs::create_directories(path.parent_path());
             ShellResult(link->SetPath(program.c_str()), path);
+            ShellResult(link->SetArguments(arguments.c_str()), path);
             ShellResult(link->SetWorkingDirectory(program.parent_path().c_str()), path);
             ShellResult(store->Save(path.c_str(), TRUE), path);
         }
@@ -270,7 +332,7 @@ namespace Kans::Hub::Setup
         return false;
     }
 
-    void Register(const std::string& id, const Json& old, const Json& next)
+    void Register(const std::string& id, const Json& old, const Json& next, bool restoring)
     {
         if (!old.contains("setup") && !next.contains("setup"))
             return;
@@ -285,10 +347,12 @@ namespace Kans::Hub::Setup
         auto        folder   = fs::u8path(row.at("folder").get<std::string>());
         auto        program  = folder / (hub ? L"KansHub.exe" : L"KansEditor.exe");
         auto        existing = Value(key, L"InstallLocation");
-        if (!existing.empty() && existing != folder.wstring() &&
-            existing != fs::u8path(old.value("folder", "")).wstring())
+        const bool  foreign  = existing.empty() ? !Value(key, L"DisplayName").empty() :
+                                                  existing != folder.wstring() &&
+                                                      existing != fs::u8path(old.value("folder", "")).wstring();
+        if (foreign && install && !restoring && !old.contains("setup"))
             throw Error(Code::Invalid, "An unrelated Installed apps entry already exists.");
-        if (install)
+        if (!foreign && install)
         {
             auto setup   = fs::u8path(next.at("setup").get<std::string>()).wstring();
             auto command = L"\"" + setup + L"\"";
@@ -309,38 +373,52 @@ namespace Kans::Hub::Setup
             entry.Set(L"RepairPath", command + L" /repair");
             entry.Size(DWORD((bytes + 1023) / 1024));
         }
-        else if (!existing.empty())
+        else if (!foreign && !existing.empty())
             Erase(key);
         if (!hub)
             return;
         const auto test     = TestRoot();
         auto       previous = fs::u8path(old.value("folder", "")) / L"KansHub.exe";
+        // Shell links reject extended targets. The cached bootstrap can resolve
+        // the current Hub from hub.json even after its generation changes.
+        auto target = [](const fs::path& image, const Json& entry) {
+            return image.native().size() >= MAX_PATH ? fs::u8path(entry.at("setup").get<std::string>()) : image;
+        };
+        const auto launcher  = target(program, row);
+        const auto prior     = target(previous, old);
+        const auto arguments = launcher == program ? L"" : L"/launchhub";
         Shortcut((test.empty() ? Known(FOLDERID_Programs) : test / L"Programs") / L"Kans Hub.lnk",
-                 program,
-                 previous,
-                 install);
+                 launcher,
+                 prior,
+                 install,
+                 arguments);
         if (old.value("desktop", false) || next.value("desktop", false))
             Shortcut((test.empty() ? Known(FOLDERID_Desktop) : test / L"Desktop") / L"Kans Hub.lnk",
-                     program,
-                     previous,
-                     install && next.value("desktop", false));
+                     launcher,
+                     prior,
+                     install && next.value("desktop", false),
+                     arguments);
         const auto     classes = root + L"Classes\\", ext = classes + L".kproj", type = classes + L"Kans3D.Project";
-        const auto     command = type + L"\\shell\\open\\command";
-        constexpr auto progId  = L"Kans3D.Project";
+        const auto     command     = type + L"\\shell\\open\\command";
+        constexpr auto progId      = L"Kans3D.Project";
+        auto           association = [](const fs::path& image, const fs::path& targetPath) {
+            return L"\"" + targetPath.wstring() + L"\"" + (image == targetPath ? L"" : L" /launchhub") +
+                   L" --project \"%1\"";
+        };
+        const auto open = association(program, launcher);
         if (install)
         {
             const auto registered = Value(command);
-            if (!registered.empty() && registered != L"\"" + previous.wstring() + L"\" --project \"%1\"" &&
-                registered != L"\"" + program.wstring() + L"\" --project \"%1\"")
+            if (!registered.empty() && registered != association(previous, prior) && registered != open)
                 return;
             Key(type).Set(L"", L"Kans3D project");
-            Key(command).Set(L"", L"\"" + program.wstring() + L"\" --project \"%1\"");
+            Key(command).Set(L"", open);
             Key(type + L"\\DefaultIcon").Set(L"", L"\"" + program.wstring() + L"\",0");
             Key(ext + L"\\OpenWithProgids").Set(progId, L"");
             if (!OtherAssociation())
                 Key(ext).Set(L"", progId);
         }
-        else if (Value(command) == L"\"" + program.wstring() + L"\" --project \"%1\"")
+        else if (Value(command) == open)
         {
             if (Value(ext) == progId)
                 Erase(ext, L"");

@@ -103,7 +103,7 @@ namespace Kans::Hub
         if (Button("new", create, Style::Section, Style::CreateWidth, "New project", Icon::Add, Blue))
             NewProject();
         y += Style::Control + Style::Section;
-        if (!ImGui::IsPopupOpen("project menu"))
+        if (!ImGui::IsPopupOpen("project menu") && !ImGui::IsPopupOpen("choose engine"))
             Menu.reset();
         if (Projects.empty())
         {
@@ -373,26 +373,7 @@ namespace Kans::Hub
         auto paint     = Animate(Style::Colors(Style::Kind::Menu, state, 0, Ink, submenu && clicked));
         if (submenu && clicked)
         {
-            const float paddingX  = 3 * Style::Gap + 2 * Style::Pad + Style::Symbol;
-            float       menuWidth = Style::VersionWidth;
-            for (const auto& version : Versions)
-                menuWidth = std::max(
-                    menuWidth,
-                    paddingX + Measure("Kans3D " + version.Id, Style::Body, Menu->Engine == version.Release()));
-            menuWidth = std::min(Width - 2 * Style::Gap, std::ceil(menuWidth));
-            MenuHeading("ENGINE VERSION", menuWidth);
-            if (Versions.empty())
-                MenuAction("No versions installed", Icon::None, menuWidth, false);
-            for (const auto& version : Versions)
-            {
-                bool active = Menu->Engine == version.Release();
-                if (MenuAction("Kans3D " + version.Id,
-                               active ? Icon::Check : Icon::None,
-                               menuWidth,
-                               version.Problem.empty(),
-                               active))
-                    Command = [this, item = *Menu, id = version.Id] { Open(item.File, id); };
-            }
+            EngineChoices();
             ImGui::EndMenu();
         }
         ImGui::SetCursorScreenPos({pos.x, pos.y + std::round(height * Scale)});
@@ -416,12 +397,58 @@ namespace Kans::Hub
         return clicked;
     }
 
+    void Pages::EngineChoices()
+    {
+        const float paddingX  = 3 * Style::Gap + 2 * Style::Pad + Style::Symbol;
+        float       menuWidth = Style::VersionWidth;
+        for (const auto& version : Versions)
+            menuWidth = std::max(
+                menuWidth, paddingX + Measure("Kans3D " + version.Id, Style::Body, Menu->Engine == version.Release()));
+        menuWidth = std::min(Width - 2 * Style::Gap, std::ceil(menuWidth));
+        MenuHeading("ENGINE VERSION", menuWidth);
+        if (Versions.empty())
+            MenuAction("No versions installed", Icon::None, menuWidth, false);
+        for (const auto& version : Versions)
+        {
+            bool active = Menu->Engine == version.Release();
+            if (MenuAction("Kans3D " + version.Id,
+                           active ? Icon::Check : Icon::None,
+                           menuWidth,
+                           version.Problem.empty(),
+                           active))
+                Command = [this, item = *Menu, id = version.Id] { Open(item.File, id); };
+        }
+    }
+
     void Pages::ProjectMenu()
     {
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {Style::Gap * Scale, Style::Gap * Scale});
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
         ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, {0, 0});
         auto* background = ImGui::GetWindowDrawList();
+        if (!ProjectChoice.empty() && !Busy())
+        {
+            for (const auto& project : Projects)
+                if (RecentProjects::ProjectKey(project.File) == RecentProjects::ProjectKey(ProjectChoice))
+                {
+                    Menu = project;
+                    ImGui::OpenPopup("choose engine");
+                    Redraw = true;
+                    break;
+                }
+            ProjectChoice.clear();
+        }
+        if (Menu && ImGui::BeginPopup("choose engine"))
+        {
+            auto origin = Origin;
+            Origin      = 0;
+            ImGui::TextUnformatted(Menu->Name.c_str());
+            EngineChoices();
+            if (MenuAction("Add an engine", Icon::Add, Style::VersionWidth))
+                Command = [this] { Configure(); };
+            Origin = origin;
+            ImGui::EndPopup();
+        }
         if (Menu && ImGui::BeginPopup("project menu"))
         {
             const auto pos = ImGui::GetWindowPos(), size = ImGui::GetWindowSize();

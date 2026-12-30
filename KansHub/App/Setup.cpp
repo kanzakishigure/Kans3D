@@ -224,7 +224,8 @@ namespace Kans::Hub
         }
         else
         {
-            auto label = packaged || Installer ? "Package" : "Download";
+            auto label =
+                Installer || (packaged && !components.at("engine").at(0).contains("url")) ? "Package" : "Download";
             Text(x, y, label, 15, Muted);
             Text(x + Measure(label, Style::Body) + Style::Pad, y, Bytes(Space.Download), Style::Body, Ink, true);
         }

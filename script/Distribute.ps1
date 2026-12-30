@@ -22,6 +22,7 @@ param(
     [string]$Samples,
     [string]$NativeAOT,
     [switch]$Symbols,
+    [string]$ReleaseMark,
     [Parameter(Mandatory,ParameterSetName='Preview')][switch]$EngineOnly,
     [Parameter(ParameterSetName='Preview')][string]$RuntimeGame,
     [string]$Build = 'build\kansdev'
@@ -81,6 +82,7 @@ function Copy-EngineTree([string]$source,[string]$name,[switch]$AllFiles) {
 }
 foreach ($program in @('KansCLI','KansPlayer','KansEditor')) {
     Copy-EngineFile "$buildRoot\$program\Release\$program.exe" "$program.exe"
+    if ($Symbols) { Copy-EngineFile "$buildRoot\$program\Release\$program.pdb" "$program.pdb" }
 }
 foreach ($dll in Get-ChildItem -LiteralPath $editor -Filter '*.dll') {
     if ($dll.Name -ne 'nethost.dll' -or $EngineOnly) {
@@ -117,6 +119,10 @@ if (!$EngineOnly) {
     foreach ($name in @("sdk\$version","host\fxr\$runtime","shared\Microsoft.NETCore.App\$runtime",
         "packs\Microsoft.NETCore.App.Host.win-x64\$runtime","packs\Microsoft.NETCore.App.Ref\$runtime")) {
         Copy-EngineTree "$sdk\$name" "dotnet\$name"
+    }
+    # Offline restore resolves the framework references even for CoreCLR games.
+    foreach ($ref in @('Microsoft.WindowsDesktop.App.Ref','Microsoft.AspNetCore.App.Ref')) {
+        Copy-EngineTree "$sdk\packs\$ref\$runtime" "dotnet\packs\$ref\$runtime"
     }
     foreach ($file in Get-ChildItem -LiteralPath $vc -File -Filter '*.dll') { Copy-EngineFile $file.FullName $file.Name }
     Copy-EngineFile "$sdk\packs\Microsoft.NETCore.App.Host.win-x64\$runtime\runtimes\win-x64\native\nethost.dll" 'nethost.dll'
@@ -158,9 +164,6 @@ if ($Samples) { Copy-EngineTree (Get-Item -LiteralPath $Samples).FullName 'Sampl
 if ($NativeAOT) {
     $NativeAOT = (Get-Item -LiteralPath $NativeAOT).FullName
     if ($EngineOnly) { throw 'NativeAOT requires the bundled SDK' }
-    foreach ($ref in @('Microsoft.WindowsDesktop.App.Ref','Microsoft.AspNetCore.App.Ref')) {
-        Copy-EngineTree "$sdk\packs\$ref\$runtime" "dotnet\packs\$ref\$runtime"
-    }
     $tools = @{
         'microsoft.dotnet.ilcompiler' = 'build\Microsoft.NETCore.Native.targets'
         'runtime.win-x64.microsoft.dotnet.ilcompiler' = 'tools\ilc.exe'
@@ -184,8 +187,37 @@ $sizes = [ordered]@{}
 function Add-EngineRecord([string]$name) {
     $file = "$destination\$name"
     $length = [IO.FileInfo]::new($file).Length
+    # Keep CodeView offsets and the PDB identity intact. Rewrite only staged
+    # copies, carrying the tail across blocks for paths split at a boundary.
+    if ($name -match '^Kans(Editor|Player|CLI)\.pdb$') {
+        $stream = [IO.File]::Open($file, 'Open', 'ReadWrite')
+        try {
+            $buffer = [byte[]]::new(16MB)
+            $overlap = ($patterns | Measure-Object -Property Length -Maximum).Maximum
+            $tail = ''
+            while ($stream.Position -lt $length) {
+                $start = $stream.Position
+                $count = $stream.Read($buffer,0,$buffer.Length)
+                if (!$count) { throw "Short read $file" }
+                $text = $tail + $binary.GetString($buffer,0,$count)
+                foreach ($pattern in $patterns) {
+                    if ($text.IndexOf($pattern,[StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+                    $wide = $pattern.Contains([char]0)
+                    $replacement = if ($wide) { $binary.GetString([Text.Encoding]::Unicode.GetBytes(('.' + '/' * ($pattern.Length / 2 - 1)))) }
+                                   else { '.' + '/' * ($pattern.Length - 1) }
+                    $text = $text.Replace($pattern,$replacement).Replace($pattern.ToUpperInvariant(),$replacement)
+                }
+                $end = $stream.Position
+                $take = if ($end -eq $length) { $text.Length } else { $text.Length - $overlap }
+                $stream.Position = $start - $tail.Length
+                $stream.Write($binary.GetBytes($text),0,$take)
+                $tail = $text.Substring($take)
+                $stream.Position = $end
+            }
+        } finally { $stream.Dispose() }
+    }
     # Scan large inputs in overlapping windows. A build path may straddle a boundary.
-    if ($length -ge 512MB) {
+    if ($length -ge 512MB -or $name -match '\.pdb$') {
         $stream = [IO.File]::OpenRead($file)
         try {
             $buffer = [byte[]]::new(8MB)
@@ -231,6 +263,7 @@ $names = [string[]]@(Get-ChildItem -LiteralPath $destination -Recurse -File -For
 [Array]::Sort($names, [StringComparer]::Ordinal)
 foreach ($name in $names) { Add-EngineRecord $name }
 $info = [ordered]@{version=$identity.version; build=$identity.build; complete=(!$EngineOnly -and (!!$VCLicense -or !!$VCNotice)); componentBytes=$sizes}
+if ($ReleaseMark) { $info.release = $ReleaseMark }
 if ($EngineOnly) { $info['missing'] = @('.NET 10 SDK') }
 else { $info['components'] = [ordered]@{sdk=$version; runtime=$runtime; visualCpp=$VCVersion} }
 if (!$VCLicense -and !$VCNotice) { $info['missing'] = @($info['missing'] + @('Visual C++ redistribution licence')) }

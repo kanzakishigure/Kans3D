@@ -69,7 +69,7 @@ namespace Kans::EditorProcess
                             FALSE,
                             captured ? CREATE_NO_WINDOW : 0,
                             nullptr,
-                            executable.parent_path().c_str(),
+                            executable.native().size() >= MAX_PATH ? nullptr : executable.parent_path().c_str(),
                             &startup,
                             &process))
             return "Cannot start the editor (error " + std::to_string(GetLastError()) + ")";

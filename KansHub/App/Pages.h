@@ -27,6 +27,7 @@ namespace Kans::Hub
         void ManageHub(bool remove);
 #endif
         void                Draw(float scale, bool maximizeHover, bool maximizePressed);
+        fs::path            ProjectChoice;
         bool                Redraw     = false;
         float               Scale      = 1;
         bool                Compatible = true;
@@ -85,6 +86,7 @@ namespace Kans::Hub
         void ProjectsPage();
         void Card(const ProjectInfo& item, float x, float y, float width, float height);
         void ProjectMenu();
+        void EngineChoices();
         void MenuHeading(const char* label, float width);
         bool MenuAction(const std::string& label,
                         Icon               icon,

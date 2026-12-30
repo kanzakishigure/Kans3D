@@ -19,6 +19,8 @@ namespace Kans::Hub
         bool                  WaitForEvents = false;
         Setup::Maintenance*   Installer     = nullptr;
         std::string           ReadyVersion;
+        std::filesystem::path ProjectChoice;
+        bool                  OneFrame = false;
     };
     int  RunWindow(const std::filesystem::path& resources,
                    const FrameObserver&         observe      = {},

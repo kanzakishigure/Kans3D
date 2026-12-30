@@ -1,10 +1,12 @@
 #include <cstdio>
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Window.h"
 #ifdef _WIN32
 #include <windows.h>
 
 #include <shellapi.h>
+#include "Engines/Distribution.h"
 #include "Setup/Maintenance.h"
 #include "Setup/Registration.h"
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
@@ -29,13 +31,35 @@ int main()
         LocalFree(argv);
         if (args.size() >= 2 && args[0] == "/bundle")
             return Setup::Start(fs::u8path(args[1]), resources, Names(args.begin() + 2, args.end()));
-        auto test = Setup::TestRoot();
+        if (args == Names {"--version"})
+        {
+            std::puts(Kans::EngineLabel().c_str());
+            return 0;
+        }
+        options.OneFrame = args == Names {"--one-frame"};
+        auto test        = Setup::TestRoot();
         if (!test.empty())
             options.Home = test / "Home";
         if (args.size() == 2 && args[0] == "--project")
         {
-            Library(options.Home).Open(fs::u8path(args[1]));
-            return 0;
+            Library    client(options.Home);
+            const auto file  = fs::u8path(args[1]);
+            const auto saved = Distribution::ProjectVersion(file);
+            if (!saved.empty())
+            {
+                try
+                {
+                    client.Open(file, saved);
+                    return 0;
+                }
+                catch (const Error& error)
+                {
+                    if (error.Reason != Code::Invalid)
+                        throw;
+                }
+            }
+            client.Add(file);
+            options.ProjectChoice = file;
         }
         if (args.size() == 2 && args[0] == "/ready")
             options.ReadyVersion = args[1];

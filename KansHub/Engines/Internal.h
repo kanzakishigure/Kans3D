@@ -14,6 +14,7 @@ namespace Kans::Hub
     std::string             HashFile(const fs::path& file, const Callback& report = {});
     std::string             Address(const std::string& base, const std::string& name);
     std::string             Fetch(const std::string& url, const Callback& report);
+    void CacheArchive(const fs::path& source, const fs::path& output, const Json& manifest, const Callback& report);
     void Download(const Json& part, const std::string& url, const fs::path& path, const Callback& report);
     void
     Extract(const fs::path& archive, const fs::path& stage, uint64_t unpacked, Json& files, const Callback& report);

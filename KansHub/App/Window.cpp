@@ -1,6 +1,7 @@
 #include "Window.h"
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl2.h>
+#include <cstdio>
 #include "Pages.h"
 #ifdef _WIN32
 #include <windows.h>
@@ -221,16 +222,28 @@ namespace Kans::Hub
                 if (first)
                 {
                     glfwShowWindow(window);
+                    if (options.OneFrame && options.Home.empty())
+                        break;
                     first            = false;
                     pages.Compatible = EditorSupported();
                     if (!options.Installer)
                     {
+                        pages.ProjectChoice = options.ProjectChoice;
                         pages.Start(resources.parent_path());
                         if (!options.ReadyVersion.empty())
                         {
                             pages.ReadyForProject(options.ReadyVersion);
                         }
                     }
+                }
+                if (options.OneFrame && !pages.Busy())
+                {
+                    Json state = {{"list", pages.List}, {"name", pages.ByName}, {"versions", Json::object()}};
+                    for (const auto& item : pages.Versions)
+                        if (item.Problem.empty())
+                            state["versions"][item.Id] = item.Folder.u8string();
+                    std::puts(state.dump().c_str());
+                    break;
                 }
                 if (settle > 0)
                     --settle;

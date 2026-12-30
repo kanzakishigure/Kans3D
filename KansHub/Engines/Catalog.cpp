@@ -76,13 +76,24 @@ namespace Kans::Hub
 
     Json Library::Available(const Callback& report) const
     {
-        auto base      = Base();
-        auto url       = Address(base, "versions.json");
-        auto bytes     = Fetch(url, report);
-        auto signature = Fetch(url + ".sig", report);
-        Verify(PublicKey, bytes, signature);
+        Json signedList;
+        return VerifiedCatalog(signedList, report);
+    }
+
+    Json Library::VerifiedCatalog(Json& signedList, const Callback& report) const
+    {
+        auto base = Base();
         try
         {
+            if (signedList.is_null())
+            {
+                auto url   = Address(base, "versions.json");
+                signedList = {{"bytes", Fetch(url, report)}, {"signature", Fetch(url + ".sig", report)}};
+            }
+            else
+                Notify(report, {"catalog", "Saved installation catalog"});
+            const auto& bytes = signedList.at("bytes").get_ref<const std::string&>();
+            Verify(PublicKey, bytes, signedList.at("signature").get<std::string>());
             auto data = Json::parse(bytes);
             Validate(data, base);
             return data;

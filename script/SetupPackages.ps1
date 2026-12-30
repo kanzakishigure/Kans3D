@@ -1,13 +1,16 @@
 # Build from the checked inventory. ZIP entry names are always relative UTF-8 paths.
-function New-KansPackages([string]$outputFolder, [string]$stub, [string]$engine, [string]$release) {
+function New-KansPackages([string]$outputFolder, [string]$stub, [string]$engine, [string]$release, [string]$ReleaseMark) {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $utf8 = [Text.UTF8Encoding]::new($false)
     $limit = 2GB - 1
     $outputFolder = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($outputFolder)
     $null = [IO.Directory]::CreateDirectory($outputFolder)
     $working = Join-Path $outputFolder ([guid]::NewGuid().ToString())
     $null = [IO.Directory]::CreateDirectory($working)
-    $prefix = "Kans3D-$release"
+    $suffix = if ($ReleaseMark -and $ReleaseMark -ne 'RELEASE') { "-$ReleaseMark" } else { '' }
+    $prefix = "Kans3D-$release$suffix"
+    $hubName = if ($ReleaseMark) { "KansHubSetup-$release$suffix.exe" } else { 'KansHubSetup.exe' }
     $hub = [ordered]@{}
     $groups = [ordered]@{engine=[ordered]@{}}
     $portable = [ordered]@{}
@@ -51,15 +54,16 @@ function New-KansPackages([string]$outputFolder, [string]$stub, [string]$engine,
         try {
             Add-FileBytes $stream $stub
             $index = [ordered]@{version=$release; components=[ordered]@{}}
+            if ($ReleaseMark) { $index.release = $ReleaseMark }
             foreach ($part in $parts) {
                 $record = [ordered]@{size=$part.Size; unpacked=$part.Bytes; sha256=$part.Hash}
-                if ($stream.Length + $part.Size + $hubReserve -le $limit) {
+                if ($part.Group -eq 'engine' -and $stream.Length + $part.Size + $hubReserve -le $limit) {
                     $record.offset = $stream.Length
                     Add-FileBytes $stream $part.Path
                 } else {
                     $record.file = [IO.Path]::GetFileName($part.Path)
                     if ($part.Size -gt $limit) { $record.parts = Split-Archive $record.file }
-                    else { $assets.Add($record.file) }
+                    elseif (!$assets.Contains($record.file)) { $assets.Add($record.file) }
                 }
                 if (!$index.components.Contains($part.Group)) { $index.components[$part.Group] = @() }
                 $index.components[$part.Group] += @($record)
@@ -79,27 +83,27 @@ function New-KansPackages([string]$outputFolder, [string]$stub, [string]$engine,
         } finally { $stream.Dispose() }
     }
     try {
-        foreach ($item in Get-ChildItem -LiteralPath $engine -File -Recurse -Force) {
-            $name = $item.FullName.Substring($engine.Length+1).Replace('\','/')
+        $rows = [IO.File]::ReadAllText("$engine\files.json") | ConvertFrom-Json
+        foreach ($row in $rows) {
+            $name = $row.file
+            if ($name -match '(^/|\\|:|(^|/)\.\.(/|$))') { throw "Invalid inventory path $name" }
+            $item = Get-Item -LiteralPath "$engine\$name"
+            if ($item.Length -ne $row.bytes -or (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash -ne $row.sha256) {
+                throw "File changed after inventory $name"
+            }
             if ($name -match '^(KansHub\.exe$|HubResources/|Licenses/|(?:vcruntime|msvcp|concrt|vccorlib).*\.dll$)') {
                 $hub[$name] = $item.FullName
             }
             if ($name -match '^(KansHub\.exe$|HubResources/|files\.json$)') { continue }
             $group = switch -Regex ($name) {
-                '^dotnet/(?:nativeaot|packs/Microsoft\.(WindowsDesktop|AspNetCore)\.App\.Ref)/' { 'nativeaot'; break }
+                '^dotnet/nativeaot/' { 'nativeaot'; break }
                 '\.pdb$' { 'symbols'; break }
                 '^Samples/' { 'samples'; break }
                 default { 'engine' }
             }
             if (!$groups.Contains($group)) { $groups[$group] = [ordered]@{} }
             $groups[$group][$name] = $item.FullName
-            $portable[$name] = $item.FullName
-        }
-        if ($Symbols) {
-            $groups['symbols'] = [ordered]@{}
-            foreach ($program in @('KansEditor','KansPlayer','KansCLI')) {
-                $groups.symbols["$program.pdb"] = (Get-Item "$buildRoot\$program\Release\$program.pdb").FullName
-            }
+            if ($group -eq 'engine' -or (!$ReleaseMark -and $group -ne 'symbols')) { $portable[$name] = $item.FullName }
         }
         # Keep each inventory and the size breakdown consistent with its archive.
         function Write-Inventory($entries, $rows, [string]$stem) {
@@ -120,12 +124,11 @@ function New-KansPackages([string]$outputFolder, [string]$stub, [string]$engine,
             $entries['files.json'] = "$working\$stem-files.json"
             [IO.File]::WriteAllText($entries['files.json'],(ConvertTo-Json -InputObject $selected -Depth 4),$utf8)
         }
-        $rows = [IO.File]::ReadAllText("$engine\files.json") | ConvertFrom-Json
         Write-Inventory $portable $rows 'portable'
         Write-Inventory $groups.engine $rows 'engine'
         $hubReserve = 0
-        New-Installer 'KansHubSetup.exe' @()
-        $hubReserve = [IO.FileInfo]::new("$working\KansHubSetup.exe").Length + 1MB
+        New-Installer $hubName @()
+        $hubReserve = [IO.FileInfo]::new("$working\$hubName").Length + 1MB
         $parts = [Collections.Generic.List[object]]::new()
         function Add-ComponentPart($group,$entries) {
             $path = "$working\$prefix-$group-$($parts.Count).zip"
@@ -150,11 +153,33 @@ function New-KansPackages([string]$outputFolder, [string]$stub, [string]$engine,
             }
             Add-ComponentPart $group $chunk
         }
-        New-Installer "$prefix-Setup.exe" $parts
         $name = "$prefix-portable.zip"
-        Write-Zip "$working\$name" $portable
+        $shared = $ReleaseMark -and @($parts | Where-Object { $_.Group -eq 'engine' }).Count -eq 1
+        if ($shared) {
+            # The default installation and the portable engine have the same checked inventory.
+            [IO.File]::Move($parts[0].Path,"$working\$name")
+            $parts[0].Path = "$working\$name"
+        }
+        if ($ReleaseMark) {
+            $catalog = [ordered]@{}
+            foreach ($part in $parts) {
+                $partName = [IO.Path]::GetFileName($part.Path)
+                if ($part.Size -gt $limit) { throw "Component exceeds the Hub download limit $partName" }
+                $assets.Add($partName)
+                if (!$catalog.Contains($part.Group)) { $catalog[$part.Group] = @() }
+                $catalog[$part.Group] += @([ordered]@{url=$partName;size=$part.Size;unpacked=$part.Bytes;sha256=$part.Hash})
+            }
+            $releaseInfo = [IO.File]::ReadAllText("$engine\version") | ConvertFrom-Json
+            $draft = [ordered]@{release=$ReleaseMark;build=$releaseInfo.build;versions=@(
+                [ordered]@{id=$release;minimumWindows=10240;components=$catalog;notes="Kans3D $release $ReleaseMark"}
+            )}
+            [IO.File]::WriteAllText("$working\versions.json",($draft | ConvertTo-Json -Depth 10),$utf8)
+            $assets.Add('versions.json')
+        }
+        New-Installer "$prefix-Setup.exe" $parts
+        if (!$shared) { Write-Zip "$working\$name" $portable }
         if ([IO.FileInfo]::new("$working\$name").Length -le $limit) {
-            $assets.Add($name)
+            if (!$assets.Contains($name)) { $assets.Add($name) }
         } else {
             $number = Split-Archive $name
             $info = @{parts=$number; size=[IO.FileInfo]::new("$working\$name").Length

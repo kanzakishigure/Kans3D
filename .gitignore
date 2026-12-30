@@ -28,6 +28,8 @@ Intermediates/
 KansEditor/Resources/Scripts
 # python cache
 script/__pycache__
+# Release staging and local trials
+/.codex-tmp/
 # cmake build
 build/
 build_clangd/

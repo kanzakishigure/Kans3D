@@ -7,6 +7,7 @@
 #include "App/Window.h"
 #include "Bundle.h"
 #include "Engines/Internal.h"
+#include "Engines/Paths.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "Registration.h"
 
@@ -72,60 +73,12 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
             }
             return result;
         }
-        void Join(const fs::path& source, const fs::path& output, const Json& manifest, const Callback& report)
-        {
-            const auto count  = manifest.at("parts").get<uint64_t>();
-            const auto bytes  = manifest.at("size").get<uint64_t>();
-            const auto digest = manifest.at("sha256").get<std::string>();
-            if (!count || count > bytes || !IsContentDigest(digest))
-                throw Error(Code::Invalid, "Invalid ZIP part list.");
-            if (fs::space(output.parent_path()).available < bytes)
-                throw Error(Code::Space, "Not enough space for " + output.u8string());
-            auto temp = output;
-            temp += "." + SourceAssetID::Generate().ToString();
-            try
-            {
-                std::ofstream result(temp, std::ios::binary);
-                result.exceptions(std::ios::failbit | std::ios::badbit);
-                std::vector<char> buffer(256 * 1024);
-                uint64_t          done = 0;
-                for (uint64_t i = 1; i <= count; ++i)
-                {
-                    auto file   = source;
-                    auto suffix = std::to_string(i);
-                    file += "." + std::string(suffix.size() < 3 ? 3 - suffix.size() : 0, '0') + suffix;
-                    std::ifstream input(file, std::ios::binary);
-                    if (!input)
-                        throw Error(Code::Io, "Missing ZIP part " + file.u8string());
-                    while (input)
-                    {
-                        input.read(buffer.data(), buffer.size());
-                        auto length = input.gcount();
-                        if (input.bad())
-                            throw Error(Code::Io, "Cannot read " + file.u8string());
-                        if (uint64_t(length) > bytes - done)
-                            throw Error(Code::Invalid, "Oversized ZIP part " + file.u8string());
-                        result.write(buffer.data(), length);
-                        done += length;
-                        Notify(report, {"join", file.u8string(), done, bytes});
-                    }
-                }
-                result.close();
-                if (done != bytes || HashFile(temp, report) != digest)
-                    throw Error(Code::Invalid, "A ZIP part is damaged.");
-                fs::rename(temp, output);
-            }
-            catch (...)
-            {
-                fs::remove(temp);
-                throw;
-            }
-        }
     } // namespace
 
     void Maintenance::Parse(const Names& args)
     {
-        Quiet = std::find(args.begin(), args.end(), "/quiet") != args.end();
+        Quiet =
+            std::any_of(args.begin(), args.end(), [](const auto& arg) { return _stricmp(arg.c_str(), "/quiet") == 0; });
         for (size_t i = 0; i < args.size(); ++i)
         {
             auto key   = args[i];
@@ -134,7 +87,7 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
                     throw Error(Code::Usage, "Missing value for " + key);
                 return args[i];
             };
-            if (key == "/quiet")
+            if (_stricmp(key.c_str(), "/quiet") == 0)
                 continue;
             if (key == "/folder")
                 Folder = fs::u8path(value());
@@ -145,7 +98,7 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
             else if (key == "/log")
             {
                 auto file = fs::u8path(value());
-                Log.open(file, std::ios::app);
+                Log.open(Absolute(file), std::ios::app);
                 if (!Log)
                     throw Error(Code::Io, "Cannot write log " + file.u8string());
             }
@@ -154,7 +107,7 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
             else if (key == "/join")
             {
                 Mode   = key;
-                Folder = fs::absolute(fs::u8path(value()));
+                Folder = Absolute(fs::u8path(value()));
             }
             else if (key == "/desktop" || key == "/nodesktop")
                 Desktop = key == "/desktop";
@@ -179,7 +132,11 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
 
     void Maintenance::Prepare(const fs::path& setup, const fs::path& resources)
     {
-        Source               = setup;
+        Source = Absolute(setup);
+        if (Folder.is_absolute())
+            Folder = Absolute(Folder);
+        if (Bundle.HubFolder.is_absolute())
+            Bundle.HubFolder = Absolute(Bundle.HubFolder);
         auto test            = TestRoot();
         Home                 = test.empty() ? RecentProjects::StorageDirectory() : test / "Home";
         const auto  state    = State(Home);
@@ -215,6 +172,8 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
         Existing = current.contains("token");
         if (Existing)
             Folder = fixedFolder(current, Folder);
+        const bool original = Source.filename() != "Payload.bin" && Engine == Bundle.Version &&
+                              current.contains("offline") && !parts.empty();
         if (ManageHub)
         {
             if (hub.contains("hubVersion"))
@@ -227,6 +186,9 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
             if (Engine.empty() && Bundle.HubFolder.empty())
                 Bundle.HubFolder = !Folder.empty() ? Folder : Local() / "Programs" / "Kans Hub";
             Bundle.Desktop = Desktop.value_or(hub.value("desktop", false));
+        }
+        if (ManageHub || original)
+        {
             std::ifstream input(Source, std::ios::binary);
             auto          header = Kans::Hub::Bundle::ReadTrailer(input);
             StubSize             = header.Offset;
@@ -236,20 +198,16 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
                         StubSize = offset;
             Bundle.CacheFolder = Local() / "Kans3D" / "Setup";
             if (Source.filename() != "Payload.bin")
-            {
                 Bundle.CacheBytes = fs::file_size(Source) + StubSize + sizeof(header);
-                if (!Engine.empty())
-                    for (const auto& group : parts)
-                        for (const auto& part : group)
-                            if (part.contains("file"))
-                                Bundle.CacheBytes += part.at("size").get<uint64_t>();
-            }
             uint64_t bytes = 0;
             for (auto& entry : fs::recursive_directory_iterator(resources.parent_path()))
                 if (entry.is_regular_file())
                     bytes += entry.file_size();
-            Bundle.HubPart = {
-                {"offset", header.Offset}, {"sha256", Hex(header.Digest)}, {"size", header.Size}, {"unpacked", bytes}};
+            if (ManageHub)
+                Bundle.HubPart = {{"offset", header.Offset},
+                                  {"sha256", Hex(header.Digest)},
+                                  {"size", header.Size},
+                                  {"unpacked", bytes}};
         }
         if (Engine.empty())
         {
@@ -271,13 +229,17 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
         }
         if (!ManageHub)
         {
-            if (current.contains("offline"))
+            if (original)
+                Bundle.Release = {{"id", Engine}, {"minimumWindows", 10240}, {"components", parts}};
+            else if (current.contains("offline"))
                 Bundle.Release = current.at("offline");
             else
                 Online = true;
         }
         else
             Bundle.Release = {{"id", Engine}, {"minimumWindows", 10240}, {"components", parts}};
+        if (!Online && !Engine.empty() && !Bundle.CacheFolder.empty() && Source.filename() != "Payload.bin")
+            Bundle.Release["media"] = Source.parent_path().u8string();
         if (!Online)
         {
             for (auto& name : Components)
@@ -310,13 +272,13 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
             Bundle.HubFolder = Folder;
         try
         {
-            if (!ManageHub)
+            if (Bundle.CacheFolder.empty())
                 Bundle.Setup = fs::u8path(State(Home).at("versions").at(Engine).at("setup").get<std::string>());
             else
             {
                 const auto hash  = HashFile(Source, callback);
-                auto       cache = Bundle.CacheFolder / hash;
-                if (fs::exists(cache / "Payload.bin"))
+                auto       cache = Absolute(Bundle.CacheFolder / hash);
+                if (fs::exists(cache / "Payload.bin") && HashFile(cache / "Payload.bin", callback) == hash)
                     Bundle.CacheBytes = 0;
                 auto plan = client.Preview(Bundle.Release, Folder, Components, &Bundle);
                 if (!plan.Problem.empty())
@@ -360,22 +322,6 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
                 Bundle.SetupHash = ComputeContentDigest(stub.data(), stub.size());
                 if (!fs::exists(Bundle.Setup) || Read(Bundle.Setup) != stub)
                     Write(Bundle.Setup, stub);
-                for (auto& group : Bundle.Release.at("components"))
-                    for (auto& part : group)
-                        if (part.contains("file"))
-                        {
-                            auto name = fs::u8path(part.at("file").get<std::string>());
-                            if (name != name.filename() || name == "." || name == "..")
-                                throw Error(Code::Invalid, "Invalid package filename.");
-                            const auto digest = part.at("sha256").get<std::string>();
-                            if (part.contains("parts"))
-                            {
-                                if (!fs::exists(cache / name) || HashFile(cache / name, callback) != digest)
-                                    Join(Source.parent_path() / name, cache / name, part, callback);
-                            }
-                            else
-                                save(Source.parent_path() / name, cache / name, digest);
-                        }
             }
             Bundle.CacheBytes = 0;
             auto request      = Bundle;
@@ -390,7 +336,7 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
         }
         catch (...)
         {
-            if (ManageHub && !Bundle.Setup.empty())
+            if (!Bundle.CacheFolder.empty() && !Bundle.Setup.empty())
             {
                 auto lock = Lock(Home / "hub.lock");
                 ClearUnusedPackage(Json {{"setup", Bundle.Setup.u8string()},
@@ -414,7 +360,7 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
                             FALSE,
                             0,
                             nullptr,
-                            program.parent_path().c_str(),
+                            program.native().size() >= MAX_PATH ? nullptr : program.parent_path().c_str(),
                             &startup,
                             &process))
             throw Error(Code::Io,
@@ -445,13 +391,24 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
         Maintenance job;
         try
         {
+            if ((args.size() == 1 || (args.size() == 3 && args[1] == "--project")) && args[0] == "/launchhub")
+            {
+                auto test   = TestRoot();
+                auto state  = State(test.empty() ? RecentProjects::StorageDirectory() : test / "Home");
+                auto folder = fs::u8path(state.at("hub").at("folder").get<std::string>());
+                Launch(folder / "KansHub.exe",
+                       args.size() == 1 ? L"" :
+                                          L"--project " + EditorProcess::QuoteArgument(fs::u8path(args[2]).wstring()));
+                return 0;
+            }
             job.Parse(args);
             if (job.Mode == "/help")
             {
                 job.WriteLog(Help);
                 if (!job.Quiet)
                     MessageBoxW(nullptr, fs::u8path(Help).c_str(), L"Kans Hub Setup", MB_OK);
-                return 0;
+                job.Result = 0;
+                return job.ExitCode();
             }
             if (job.Mode == "/join")
             {
@@ -463,10 +420,11 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
                     throw Error(Code::Io, "Choose a new ZIP file.");
                 auto index = path;
                 index += ".json";
-                Join(path, path, Json::parse(Read(index)), {});
+                CacheArchive(path, path, Json::parse(Read(index)), {});
                 job.WriteLog("Joined " + path.u8string());
                 job.WriteLog("Exit 0");
-                return 0;
+                job.Result = 0;
+                return job.ExitCode();
             }
             job.Prepare(setup, resources);
             if (job.Quiet)
@@ -500,6 +458,6 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
                 MessageBoxW(nullptr, fs::u8path(e.what()).c_str(), L"Kans Hub Setup", MB_ICONERROR);
         }
         job.WriteLog("Exit " + std::to_string(job.Result));
-        return job.Result;
+        return job.ExitCode();
     }
 } // namespace Kans::Hub::Setup

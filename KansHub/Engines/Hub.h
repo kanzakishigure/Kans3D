@@ -109,6 +109,7 @@ namespace Kans::Hub
         std::string              Base() const;
         void                     SetBase(const std::string& url) const;
         Json                     Available(const Callback& report = {}) const;
+        Json                     VerifiedCatalog(Json& signedList, const Callback& report = {}) const;
         Plan                     Preview(const Json&          release,
                                          const fs::path&      destination,
                                          const Names&         components,
@@ -124,7 +125,7 @@ namespace Kans::Hub
                                                               Names                components,
                                                               const Callback&      report = {}) const;
         fs::path                                RemoveHub(const Callback& report = {}) const;
-        std::optional<Json>                     OfflineRelease(const std::string& id) const;
+        std::optional<Json>                     MaintenanceRelease(const std::string& id) const;
         std::function<void(const std::string&)> Warning;
 
     private:

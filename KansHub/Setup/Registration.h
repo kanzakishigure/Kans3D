@@ -5,5 +5,5 @@ namespace Kans::Hub::Setup
     fs::path TestRoot();
     bool     OtherAssociation();
     void     ClearUnusedPackage(const Json& row, const Json& state);
-    void     Register(const std::string& id, const Json& old, const Json& next);
+    void     Register(const std::string& id, const Json& old, const Json& next, bool restoring = false);
 } // namespace Kans::Hub::Setup

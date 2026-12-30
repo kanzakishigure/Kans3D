@@ -24,6 +24,66 @@ int main(int argc, char** argv)
             else
                 args.emplace_back(argv[i]);
 
+        if (args.size() == 2 && (args[0] == "release" || args[0] == "verify-release" || args[0] == "verify-catalog"))
+        {
+            const auto file      = Absolute(args[1]);
+            auto       signature = file;
+            signature += ".sig";
+            auto       bytes   = Read(file);
+            auto       list    = Json::parse(bytes);
+            const bool testing = list.at("release").get<std::string>().rfind("TEST", 0) == 0;
+            if (args[0] == "verify-catalog")
+            {
+                Verify(testing ? list.at("testPublicKey").get<std::string>() : ReleaseKey, bytes, Read(signature));
+                return 0;
+            }
+            if (args[0] == "verify-release")
+            {
+                if (list.at("release") != "RELEASE" || list.contains("testPublicKey"))
+                    throw Error(Code::Invalid, "A test or dirty release cannot be uploaded.");
+                Verify(ReleaseKey, bytes, Read(signature));
+                return 0;
+            }
+            std::string secret;
+            if (testing)
+            {
+                secret                = GenerateKey();
+                list["testPublicKey"] = secret.substr(0, 128);
+                bytes                 = list.dump(2);
+                Write(file, bytes);
+            }
+            else
+            {
+                // Never echo a private path in the command line or error text.
+                try
+                {
+#ifdef _WIN32
+                    auto path = _wgetenv(L"KANS_RELEASE_KEY");
+#else
+                    auto path = std::getenv("KANS_RELEASE_KEY");
+#endif
+                    if (!path || !*path)
+                        throw Error(Code::Usage, "Missing key");
+                    const auto key = fs::canonical(path);
+                    for (auto parent = key.parent_path();; parent = parent.parent_path())
+                    {
+                        if (fs::exists(parent / ".git"))
+                            throw Error(Code::Invalid, "Key in repository");
+                        if (parent == parent.parent_path())
+                            break;
+                    }
+                    secret = Read(key);
+                }
+                catch (const std::exception&)
+                {
+                    throw Error(Code::Invalid, "Cannot read the external release key.");
+                }
+            }
+            auto signedBytes = Sign(secret, bytes);
+            Verify(testing ? secret.substr(0, 128) : ReleaseKey, bytes, signedBytes);
+            Write(signature, signedBytes);
+            return 0;
+        }
         if (args.size() == 2 && args[0] == "generate")
         {
             const auto file = Absolute(args[1]);
