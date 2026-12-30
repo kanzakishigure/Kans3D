@@ -184,6 +184,7 @@ namespace Kans::ComponentEditors
     void DrawVideoPlayer(Entity entity, ComponentUI& ui);
     void DrawVideoStats(const VideoPlayerStats& stats);
     // Physics (PhysicsComponentEditors.cpp).
+    void RegisterPhysics2DEditors(ComponentRegistry&);
     void DrawRigidBody(Entity entity, ComponentUI& ui);
     void DrawBoxCollider(Entity entity, ComponentUI& ui);
     void DrawSphereCollider(Entity entity, ComponentUI& ui);

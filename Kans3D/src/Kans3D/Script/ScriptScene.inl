@@ -414,6 +414,24 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
                         return RemoveNative<TimelinePlayerComponent>(e);
                     case Scripting::ComponentType::RigidBodyComponent:
                         return RemoveNative<RigidBodyComponent>(e);
+                    case Scripting::ComponentType::RigidBody2DComponent:
+                        return RemoveNative<RigidBody2DComponent>(e);
+                    case Scripting::ComponentType::BoxCollider2DComponent:
+                        return RemoveNative<BoxCollider2DComponent>(e);
+                    case Scripting::ComponentType::CircleCollider2DComponent:
+                        return RemoveNative<CircleCollider2DComponent>(e);
+                    case Scripting::ComponentType::CapsuleCollider2DComponent:
+                        return RemoveNative<CapsuleCollider2DComponent>(e);
+                    case Scripting::ComponentType::PolygonCollider2DComponent:
+                        return RemoveNative<PolygonCollider2DComponent>(e);
+                    case Scripting::ComponentType::EdgeCollider2DComponent:
+                        return RemoveNative<EdgeCollider2DComponent>(e);
+                    case Scripting::ComponentType::Area2DComponent:
+                        return RemoveNative<Area2DComponent>(e);
+                    case Scripting::ComponentType::Joint2DComponent:
+                        return RemoveNative<Joint2DComponent>(e);
+                    case Scripting::ComponentType::CharacterController2DComponent:
+                        return RemoveNative<CharacterController2DComponent>(e);
                     case Scripting::ComponentType::BoxColliderComponent:
                         return RemoveNative<BoxColliderComponent>(e);
                     case Scripting::ComponentType::SphereColliderComponent:

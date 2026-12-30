@@ -32,6 +32,7 @@
 #include "Kans3D/Scene/PrefabReferences.h"
 #include "Kans3D/Scene/SceneAssetReferences.h"
 #include "Kans3D/Scene/SceneSerializer.h"
+#include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
 #include "Kans3D/Scene/ScriptedInput.h"
 #include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Script/ScriptEngine.h"
@@ -186,6 +187,7 @@ namespace Kans
         {
             CommandMap result;
             (RegisterType<T>(result), ...);
+            ForPhysics2D([&](auto* type) { RegisterType<std::remove_pointer_t<decltype(type)>>(result); });
             return result;
         }
         const CommandMap& Types()
@@ -1008,6 +1010,16 @@ namespace Kans
                     file.AlwaysInclude = std::move(rows);
                 }
             }
+            field("Project.Physics2D.XZ", file.Physics2D.XZ, 0, 1);
+            if (path == "Project.Physics2D.Gravity")
+            {
+                result = {file.Physics2D.Gravity.x, file.Physics2D.Gravity.y};
+                if (value)
+                {
+                    Require(value->is_array() && value->size() == 2, "Expected two gravity values");
+                    file.Physics2D.Gravity = {value->at(0).get<float>(), value->at(1).get<float>()};
+                }
+            }
             if (path == "Project.Physics.Gravity")
             {
                 result = {physics.Gravity.x, physics.Gravity.y, physics.Gravity.z};
@@ -1067,6 +1079,7 @@ namespace Kans
                     if (auto error = SaveProjectFile(file, settings))
                         throw std::invalid_argument(error->Message);
                     KansFileSystem::SetProjectPhysicsSettings(settings.Physics);
+                    KansFileSystem::Physics2D() = settings.Physics2D;
                     KansFileSystem::SetProjectMeshLodSettings(settings.MeshLod);
                     KansFileSystem::SetProjectTextureStreamingSettings(settings.TextureStreaming);
                 };
@@ -1374,6 +1387,15 @@ namespace Kans
                     {"AudioListenerComponent", "Receive spatial sound."},
                     {"AudioReverbZoneComponent", "Blend reverb inside a box or sphere."},
                     {"AudioSourceComponent", "Play a clip, event or generated sound."},
+                    {"RigidBody2DComponent", "Simulate a rigid body on the project plane."},
+                    {"BoxCollider2DComponent", "Collide using a rectangle."},
+                    {"CircleCollider2DComponent", "Collide using a circle."},
+                    {"CapsuleCollider2DComponent", "Collide using a flat capsule."},
+                    {"PolygonCollider2DComponent", "Collide using an outline."},
+                    {"EdgeCollider2DComponent", "Join edges into a smooth chain."},
+                    {"Area2DComponent", "Apply forces inside a trigger."},
+                    {"Joint2DComponent", "Connect two flat bodies."},
+                    {"CharacterController2DComponent", "Move a character along a path."},
                     {"BoxColliderComponent", "Collide using a box."},
                     {"CameraComponent", "Project a scene into a view."},
                     {"CapsuleColliderComponent", "Collide using a capsule aligned to an axis."},

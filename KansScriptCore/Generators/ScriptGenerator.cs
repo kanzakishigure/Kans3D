@@ -128,7 +128,7 @@ namespace Kans.Generators
             }
             source.Append("return 0; }\n");
             source.Append("public uint CallbackMask(object target) {\n");
-            string[] callbacks = { "FixedUpdate", "OnCollisionEnter", "OnCollisionStay", "OnCollisionExit", "OnTriggerEnter", "OnTriggerStay", "OnTriggerExit", "OnControllerColliderHit", "OnJointBreak", "Update", "LateUpdate", "Start" };
+            string[] callbacks = { "FixedUpdate", "OnCollisionEnter", "OnCollisionStay", "OnCollisionExit", "OnTriggerEnter", "OnTriggerStay", "OnTriggerExit", "OnControllerColliderHit", "OnJointBreak", "Update", "LateUpdate", "Start", "OnCollisionEnter2D", "OnCollisionStay2D", "OnCollisionExit2D", "OnTriggerEnter2D", "OnTriggerStay2D", "OnTriggerExit2D", "OnJointBreak2D" };
             foreach (var type in types)
             {
                 uint mask = 0;

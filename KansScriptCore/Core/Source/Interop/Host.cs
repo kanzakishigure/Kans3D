@@ -226,11 +226,11 @@ namespace Kans.Interop
 
         private static void PublishMask(Instance i)
         {
-            if ((i.Mask & 0x1fe) == 0 || !groups.TryGetValue(i.Owner.ID, out var group)) return;
+            if ((i.Mask & 0x7f1fe) == 0 || !groups.TryGetValue(i.Owner.ID, out var group)) return;
             uint mask = 0;
             foreach (var sibling in group)
                 if (sibling.Active && !sibling.Removed) mask |= sibling.Mask;
-            Scene.Call(SceneOp.PhysicsMask, i.Owner.ID, mask & 0x1fe);
+            Scene.Call(SceneOp.PhysicsMask, i.Owner.ID, mask & 0x7f1fe);
         }
 
         private static void Disable(Instance i)
@@ -291,9 +291,9 @@ namespace Kans.Interop
             foreach (var i in ordered)
             {
                 if (!i.Active) continue;
-                for (uint bit = 2; bit <= 256; bit <<= 1)
+                for (uint bit = 2; bit <= (1u << 18); bit <<= 1)
                 {
-                    if ((i.Mask & bit) == 0) continue;
+                    if ((bit & 0x7f1fe) == 0 || (i.Mask & bit) == 0) continue;
                     var key = (i.Owner.ID, bit);
                     if (!physics.TryGetValue(key, out var list)) physics[key] = list = new();
                     list.Add(i);
@@ -894,6 +894,22 @@ namespace Kans.Interop
         {
             try
             {
+                if (data->Trigger >= 2)
+                {
+                    int slot = data->Phase == 3 ? 6 : data->Phase + (data->Trigger == 3 ? 3 : 0);
+                    Rebuild();
+                    if (!physics.TryGetValue((id, 1u << (12 + slot)), out var listeners)) return;
+                    RunStarts(listeners);
+                    var collision = new Collision2D(data);
+                    foreach (var listener in listeners)
+                    {
+                        if (!Ready(listener)) continue;
+                        using var scope = new UI.ScriptScope(listener.Context);
+                        try { listener.Script!.PhysicsEvent2D(slot, collision); }
+                        catch (Exception ex) { Fail(listener, ex); }
+                    }
+                    return;
+                }
                 uint bit = 1u << (data->Phase + (data->Trigger != 0 ? 4 : 1));
                 Rebuild();
                 if (EntitySignals.All.TryGetValue(id, out var signals))

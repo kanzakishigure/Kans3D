@@ -185,7 +185,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/KansMSDFInclude.h" "R\"KANSMSDF(${KANS_M
 target_include_directories(Kans3D PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 # PhysX stays private: only Physics/PhysX implementation files include its SDK.
-target_link_libraries(Kans3D PRIVATE PhysX PhysXCooking PhysXExtensions
+target_link_libraries(Kans3D PRIVATE box2d PhysX PhysXCooking PhysXExtensions
     PhysXCharacterKinematic PhysXVehicle)
 file(GLOB_RECURSE KANS_PHYSX_IMPLEMENTATION CONFIGURE_DEPENDS
     "${KANS3D_SRC}/Kans3D/Physics/PhysX/*.cpp")

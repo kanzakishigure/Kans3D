@@ -42,6 +42,15 @@ namespace Kans
                                                                 "PoseDriverComponent",
                                                                 "ShapeKeysComponent",
                                                                 "MaterialParameterDriversComponent",
+                                                                "RigidBody2DComponent",
+                                                                "BoxCollider2DComponent",
+                                                                "CircleCollider2DComponent",
+                                                                "CapsuleCollider2DComponent",
+                                                                "PolygonCollider2DComponent",
+                                                                "EdgeCollider2DComponent",
+                                                                "Area2DComponent",
+                                                                "Joint2DComponent",
+                                                                "CharacterController2DComponent",
                                                                 "RigidBodyComponent",
                                                                 "BoxColliderComponent",
                                                                 "SphereColliderComponent",
@@ -1774,8 +1783,17 @@ namespace Kans
             row.remove("Entity");
             row.remove("TagComponent");
             row.remove("TransformComponent");
-            if (!edits.PluginComponents.empty())
-                row["PluginComponents"] = edits.PluginComponents;
+            const auto& entries = ComponentRegistry::Runtime().Entries();
+            for (const auto& [name, text] : edits.PluginComponents)
+            {
+                auto it = std::find_if(entries.begin(), entries.end(), [&](const auto& entry) {
+                    return entry.Name == name && !entry.SceneKey.empty();
+                });
+                if (it != entries.end())
+                    row[it->SceneKey] = YAML::Load(text);
+                else
+                    row["PluginComponents"][name] = text;
+            }
             return row;
         }
 
@@ -1783,6 +1801,8 @@ namespace Kans
         {
             bool known = false;
             VisitPrefabComponents([&](const char* name, auto) { known |= key == name; });
+            for (const auto& entry : ComponentRegistry::Runtime().Entries())
+                known |= !entry.SceneKey.empty() && entry.SceneKey == key;
             return known;
         }
 
@@ -3132,7 +3152,12 @@ namespace Kans
                 saveSprite("SpriteMaskComponent", entity.GetComponent<SpriteMaskComponent>());
             for (const auto& entry : ComponentRegistry::Runtime().Entries())
                 if (entry.Serialize && entry.Has(entity))
-                    node["PluginComponents"][entry.Name] = entry.Serialize(entity);
+                {
+                    if (entry.SceneKey.empty())
+                        node["PluginComponents"][entry.Name] = entry.Serialize(entity);
+                    else
+                        node[entry.SceneKey] = YAML::Load(entry.Serialize(entity));
+                }
             return node;
         }
     } // namespace
@@ -4542,6 +4567,9 @@ namespace Kans
                     loadSprite("SpriteMaskComponent", mask);
                     mask.SpriteMask = true;
                 }
+                for (const auto& entry : ComponentRegistry::Runtime().Entries())
+                    if (!entry.SceneKey.empty() && node[entry.SceneKey])
+                        entry.Deserialize(entity, YAML::Dump(node[entry.SceneKey]));
                 MigrateTransformSorting(entity);
             }
             context.clear();
@@ -4557,7 +4585,7 @@ namespace Kans
                         Require(names.insert(name).second, ("Duplicate plugin component " + name).c_str());
                         const auto& entries = ComponentRegistry::Runtime().Entries();
                         auto        found   = std::find_if(entries.begin(), entries.end(), [&](const auto& e) {
-                            return e.Name == name && bool(e.Deserialize);
+                            return e.SceneKey.empty() && e.Name == name && bool(e.Deserialize);
                         });
                         Require(found != entries.end(), ("Unavailable plugin component " + name).c_str());
                         found->Deserialize(entity, pair.second.as<std::string>());

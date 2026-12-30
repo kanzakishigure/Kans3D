@@ -74,6 +74,26 @@ namespace Kans
         protected virtual void OnJointBreak(Joint joint) { }
         internal void ControllerHit(ControllerColliderHit hit) => OnControllerColliderHit(hit);
         internal void JointBreak(Joint joint) => OnJointBreak(joint);
+        protected virtual void OnCollisionEnter2D(Collision2D collision) { }
+        protected virtual void OnCollisionStay2D(Collision2D collision) { }
+        protected virtual void OnCollisionExit2D(Collision2D collision) { }
+        protected virtual void OnTriggerEnter2D(Collision2D collision) { }
+        protected virtual void OnTriggerStay2D(Collision2D collision) { }
+        protected virtual void OnTriggerExit2D(Collision2D collision) { }
+        protected virtual void OnJointBreak2D(Collision2D collision) { }
+        internal void PhysicsEvent2D(int slot, Collision2D collision)
+        {
+            switch (slot)
+            {
+                case 0: OnCollisionEnter2D(collision); break;
+                case 1: OnCollisionStay2D(collision); break;
+                case 2: OnCollisionExit2D(collision); break;
+                case 3: OnTriggerEnter2D(collision); break;
+                case 4: OnTriggerStay2D(collision); break;
+                case 5: OnTriggerExit2D(collision); break;
+                case 6: OnJointBreak2D(collision); break;
+            }
+        }
         internal void PhysicsEvent(int phase, Collision collision)
         { if (phase == 0) OnCollisionEnter(collision); else if (phase == 1) OnCollisionStay(collision); else OnCollisionExit(collision); }
         internal void TriggerEvent(int phase, Entity other)

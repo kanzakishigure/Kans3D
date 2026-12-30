@@ -3,6 +3,7 @@
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
+#include "Kans3D/Physics/TwoD/PhysicsWorld2D.h"
 #include "Kans3D/Renderer/DebugDraw.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
@@ -135,14 +136,19 @@ namespace Kans
             return;
         GetDebugDraw().BeginFrame();
         m_PhysicsWorld->SynchronizeChanges();
+        SynchronizePhysics2D();
         const auto&  settings = GetPhysicsSettings();
         const double step     = settings.FixedTimeStep;
         if (m_PhysicsSingleStep)
         {
             DispatchFixedUpdate(step);
             m_PhysicsWorld->Step(step);
+            if (m_PhysicsWorld2D)
+                m_PhysicsWorld2D->Step(float(step));
             KANS_FRAME_STAT(++ProfileFixedSteps;)
             m_PhysicsWorld->WriteTransforms(1);
+            if (m_PhysicsWorld2D)
+                m_PhysicsWorld2D->WriteTransforms(1);
         }
         else if (!m_PhysicsPaused)
         {
@@ -156,6 +162,8 @@ namespace Kans
             {
                 DispatchFixedUpdate(step);
                 m_PhysicsWorld->Step(step);
+                if (m_PhysicsWorld2D)
+                    m_PhysicsWorld2D->Step(float(step));
                 m_PhysicsAccumulator = std::max(0., m_PhysicsAccumulator - step);
                 ++count;
             }
@@ -167,7 +175,11 @@ namespace Kans
                 m_PhysicsWorld->CountDroppedTime(dropped);
             }
             m_PhysicsWorld->WriteTransforms(float(GetPhysicsInterpolationAlpha()));
+            if (m_PhysicsWorld2D)
+                m_PhysicsWorld2D->WriteTransforms(float(GetPhysicsInterpolationAlpha()));
         }
+        if (m_PhysicsWorld2D)
+            m_PhysicsWorld2D->Draw();
         m_PhysicsWorld->Draw(GetDebugDraw(), settings.DebugDraw | m_PhysicsDebugView);
     }
 } // namespace Kans

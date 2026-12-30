@@ -2,6 +2,7 @@
 #include "ScriptEngine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
+#include "Kans3D/Physics/TwoD/PhysicsWorld2D.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Entity.h"
@@ -645,6 +646,65 @@ namespace Kans
             ScriptInput::Fixed(false);
         }
         s_PhysicsDeltaTime = previous;
+    }
+    void ScriptEngine::OnPhysicsEvent2D(Scene& scene, Event2D phase, const Contact2D& hit)
+    {
+        if (!s_Initialized || s_Scene != &scene)
+            return;
+        const bool broken = phase == Event2D::Break;
+        const uint32_t bit = 1u << (broken ? 18 : (hit.Trigger ? 15 : 12) + int(phase));
+        auto send = [&](uint64_t id, uint64_t other, bool reverse, int first) {
+            if (!WantsSignal(id, bit))
+                return;
+            auto entity = scene.GetEntityByUUID(id);
+            if (!entity || !scene.IsEntityActive(entity))
+                return;
+            thread_local std::vector<Scripting::PhysicsContactData> points;
+            points.resize(hit.Points);
+            float sign = reverse ? 1.f : -1.f;
+            for (int i = 0; i < hit.Points; ++i)
+            {
+                auto& point = points[i];
+                const auto& source = hit.Contacts[i];
+                point.Position = {source.Position.x, source.Position.y, 0};
+                point.Normal = {sign * source.Normal.x, sign * source.Normal.y, 0};
+                point.Impulse.X = source.Impulse;
+                point.ColliderA = reverse ? source.ColliderB : source.ColliderA;
+                point.ColliderB = reverse ? source.ColliderA : source.ColliderB;
+            }
+            Scripting::PhysicsEventData data;
+            data.Other = other;
+            if (hit.Points)
+            {
+                data.Collider = points[first].ColliderA;
+                data.OtherCollider = points[first].ColliderB;
+            }
+            data.Contacts = points.data();
+            data.Count = hit.Points;
+            data.Impulse.X = hit.Impulse;
+            data.Phase = int(phase);
+            data.Trigger = hit.Trigger ? 3 : 2;
+            ++s_PhysicsTransitions;
+            s_Api.PhysicsEvent(id, &data);
+        };
+        auto dispatch = [&](uint64_t body, uint64_t other, bool reverse) {
+            send(body, other, reverse, 0);
+            auto owner = [&](int i) { return reverse ? hit.Contacts[i].ColliderB : hit.Contacts[i].ColliderA; };
+            for (int i = 0; i < hit.Points; ++i)
+            {
+                auto id = owner(i);
+                if (id == body)
+                    continue;
+                int j = 0;
+                while (j < i && owner(j) != id)
+                    ++j;
+                if (i == j)
+                    send(id, other, reverse, i);
+            }
+        };
+        dispatch(hit.A, hit.B, false);
+        if (!broken)
+            dispatch(hit.B, hit.A, true);
     }
     void ScriptEngine::OnPhysicsEvent(Scene& scene, const PhysicsPairEvent& pair, bool trigger)
     {

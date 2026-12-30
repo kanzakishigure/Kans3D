@@ -520,6 +520,7 @@ namespace Kans::PhysicsEditing
             return *error;
         m_File     = projectFile;
         m_Settings = std::get<ProjectFile>(loaded).Physics;
+        m_Flat     = std::get<ProjectFile>(loaded).Physics2D;
         m_Dirty    = false;
         return std::nullopt;
     }
@@ -542,6 +543,12 @@ namespace Kans::PhysicsEditing
         return std::nullopt;
     }
 
+    void ProjectPhysicsSettings::Apply2D(const PhysicsSettings2D& settings)
+    {
+        m_Dirty |= !(settings == m_Flat);
+        m_Flat = settings;
+        KansFileSystem::Physics2D() = settings;
+    }
     std::optional<AssetError> ProjectPhysicsSettings::Save()
     {
         if (m_File.empty())
@@ -551,6 +558,7 @@ namespace Kans::PhysicsEditing
             return *error;
         auto project    = std::get<ProjectFile>(std::move(loaded));
         project.Physics = m_Settings;
+        project.Physics2D = m_Flat;
         if (auto error = SaveProjectFile(m_File, project))
             return error;
         m_Dirty = false;

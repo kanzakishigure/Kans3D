@@ -151,7 +151,9 @@ namespace Kans
             for (const auto& entry : ComponentRegistry::Runtime().Entries())
                 if (entry.Deserialize)
                 {
-                    if (plugins && plugins[entry.Name])
+                    if (!entry.SceneKey.empty() && row[entry.SceneKey])
+                        entry.Deserialize(target, YAML::Dump(row[entry.SceneKey]));
+                    else if (entry.SceneKey.empty() && plugins && plugins[entry.Name])
                     {
                         entry.Deserialize(target, plugins[entry.Name].as<std::string>());
                         ++applied;

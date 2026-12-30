@@ -8,6 +8,7 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/PhysicsMaterial.h"
+#include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
@@ -307,6 +308,7 @@ namespace Kans::ComponentEditors
         }
     } // namespace
 
+#include "Physics2DEditors.inl"
     void DrawRigidBody(Entity entity, ComponentUI&)
     {
         static const RigidBodyComponent defaults;

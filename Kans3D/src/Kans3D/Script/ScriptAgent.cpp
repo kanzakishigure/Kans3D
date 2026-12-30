@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
 #include "ScriptAgent.h"
 #include <future>
 #include "Kans3D/Asset/Importer/TextureSource.h"
@@ -78,6 +79,24 @@ namespace Kans
                 {
                     case Scripting::ComponentType::RigidBodyComponent:
                         return entity.HasComponent<RigidBodyComponent>();
+                    case Scripting::ComponentType::RigidBody2DComponent:
+                        return entity.HasComponent<RigidBody2DComponent>();
+                    case Scripting::ComponentType::BoxCollider2DComponent:
+                        return entity.HasComponent<BoxCollider2DComponent>();
+                    case Scripting::ComponentType::CircleCollider2DComponent:
+                        return entity.HasComponent<CircleCollider2DComponent>();
+                    case Scripting::ComponentType::CapsuleCollider2DComponent:
+                        return entity.HasComponent<CapsuleCollider2DComponent>();
+                    case Scripting::ComponentType::PolygonCollider2DComponent:
+                        return entity.HasComponent<PolygonCollider2DComponent>();
+                    case Scripting::ComponentType::EdgeCollider2DComponent:
+                        return entity.HasComponent<EdgeCollider2DComponent>();
+                    case Scripting::ComponentType::Area2DComponent:
+                        return entity.HasComponent<Area2DComponent>();
+                    case Scripting::ComponentType::Joint2DComponent:
+                        return entity.HasComponent<Joint2DComponent>();
+                    case Scripting::ComponentType::CharacterController2DComponent:
+                        return entity.HasComponent<CharacterController2DComponent>();
                     case Scripting::ComponentType::BoxColliderComponent:
                         return entity.HasComponent<BoxColliderComponent>();
                     case Scripting::ComponentType::SphereColliderComponent:

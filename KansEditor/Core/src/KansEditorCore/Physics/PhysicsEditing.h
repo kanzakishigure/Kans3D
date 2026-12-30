@@ -10,6 +10,7 @@
 #include "Kans3D/Asset/AssetError.h"
 #include "Kans3D/Physics/PhysicsComponents.h"
 #include "Kans3D/Physics/PhysicsSettings.h"
+#include "Kans3D/Physics/TwoD/PhysicsSettings2D.h"
 #include "Kans3D/Scene/Entity.h"
 
 namespace Kans
@@ -154,6 +155,8 @@ namespace Kans::PhysicsEditing
         // Validates `settings` and makes them current in both places; an invalid value leaves
         // everything unchanged and returns the reason.
         std::optional<std::string> Apply(const PhysicsSettings& settings);
+        const PhysicsSettings2D& Get2D() const { return m_Flat; }
+        void Apply2D(const PhysicsSettings2D& settings);
         bool                       IsDirty() const { return m_Dirty; }
         // Writes the settings into the project file, keeping its other fields.
         std::optional<AssetError> Save();
@@ -161,6 +164,7 @@ namespace Kans::PhysicsEditing
     private:
         std::filesystem::path m_File;
         PhysicsSettings       m_Settings;
+        PhysicsSettings2D     m_Flat;
         bool                  m_Dirty = false;
     };
 } // namespace Kans::PhysicsEditing

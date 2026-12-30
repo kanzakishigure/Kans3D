@@ -40,6 +40,7 @@ namespace Kans
     void RegisterBuiltinComponents(ComponentRegistry& registry)
     {
         using namespace ComponentEditors;
+        RegisterPhysics2DEditors(registry);
 
         // Registration order is the Properties panel's section order.
         auto& transform     = registry.Register<TransformComponent>("Transform", ICON_FA_ARROWS_MOVE, "General");

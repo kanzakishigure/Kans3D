@@ -322,6 +322,15 @@ namespace Kans
                     return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid WindowMode");
                 project.WindowMode = GameWindowMode(found - std::begin(GameWindowModeNames));
             }
+            if (const YAML::Node physics = node["Physics2D"])
+            {
+                auto& p = project.Physics2D;
+                p.XZ = physics["XZ"].as<bool>(false);
+                p.Gravity = {physics["Gravity"][0].as<float>(), physics["Gravity"][1].as<float>()};
+                p.CollisionMatrix = physics["Layers"].as<std::array<uint32_t, 32>>();
+                if (!std::isfinite(p.Gravity.x) || !std::isfinite(p.Gravity.y))
+                    return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid 2D gravity");
+            }
             if (node["PhysicsSettings"])
                 PhysicsYaml::Decode(node["PhysicsSettings"], project.Physics);
             if (auto error = Validate(kproj, project))
@@ -382,6 +391,15 @@ namespace Kans
                 out << YAML::BeginMap << YAML::Key << "ID" << YAML::Value << layer.ID << YAML::Key << "Name"
                     << YAML::Value << layer.Name << YAML::EndMap;
             out << YAML::EndSeq;
+        }
+        if (!(project.Physics2D == PhysicsSettings2D{}))
+        {
+            const auto& p = project.Physics2D;
+            YAML::Node physics;
+            physics["XZ"] = p.XZ;
+            physics["Gravity"] = std::array<float, 2>{p.Gravity.x, p.Gravity.y};
+            physics["Layers"] = p.CollisionMatrix;
+            out << YAML::Key << "Physics2D" << YAML::Value << physics;
         }
         if (project.Sorting.Mode != SortingMode::Distance || project.Sorting.Axis != glm::vec3(0, 1, 0))
             out << YAML::Key << "SortingAxis" << YAML::Value << YAML::Flow << YAML::BeginSeq
@@ -531,6 +549,7 @@ namespace Kans
         config.MaxOcclusionRaysPerFrame = project.MaxOcclusionRaysPerFrame;
         config.OcclusionStaleFrames     = project.OcclusionStaleFrames;
         config.Physics        = project.Physics;
+        config.Physics2D      = project.Physics2D;
         config.MeshLod                  = project.MeshLod;
         config.RenderLayers             = project.RenderLayers;
         config.Picture                  = project.Picture;

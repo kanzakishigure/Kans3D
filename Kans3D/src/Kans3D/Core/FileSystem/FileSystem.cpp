@@ -53,6 +53,11 @@ namespace Kans
         return settings;
     }
 
+    PhysicsSettings2D& KansFileSystem::Physics2D()
+    {
+        static PhysicsSettings2D settings;
+        return settings;
+    }
     SortingSettings& KansFileSystem::Sorting()
     {
         static SortingSettings settings;
@@ -79,6 +84,7 @@ namespace Kans
         s_ProjectName = config.Name;
         SetProjectUIStyles(config.UIStyles);
         SetProjectPhysicsSettings(config.Physics);
+        Physics2D() = config.Physics2D;
         SetProjectMeshLodSettings(config.MeshLod);
         RenderLayers() = config.RenderLayers;
         Picture()      = config.Picture;

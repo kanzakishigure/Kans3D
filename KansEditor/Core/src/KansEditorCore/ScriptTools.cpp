@@ -7,6 +7,7 @@
 #include <map>
 #include "Kans3D/Animation/DeformationComponents.h"
 #include "Kans3D/Physics/PhysicsComponents.h"
+#include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/UI/UIComponents.h"
 namespace Kans::ScriptTools
@@ -213,6 +214,15 @@ namespace Kans::ScriptTools
             KANS_REFERENCE(CharacterController, CharacterControllerComponent)
             KANS_REFERENCE(Joint, JointComponent)
             KANS_REFERENCE(Rigidbody, RigidBodyComponent)
+            KANS_REFERENCE(Rigidbody2D, RigidBody2DComponent)
+            KANS_REFERENCE(BoxCollider2D, BoxCollider2DComponent)
+            KANS_REFERENCE(CircleCollider2D, CircleCollider2DComponent)
+            KANS_REFERENCE(CapsuleCollider2D, CapsuleCollider2DComponent)
+            KANS_REFERENCE(PolygonCollider2D, PolygonCollider2DComponent)
+            KANS_REFERENCE(EdgeCollider2D, EdgeCollider2DComponent)
+            KANS_REFERENCE(Area2D, Area2DComponent)
+            KANS_REFERENCE(Joint2D, Joint2DComponent)
+            KANS_REFERENCE(CharacterController2D, CharacterController2DComponent)
             KANS_REFERENCE(BoxCollider, BoxColliderComponent)
             KANS_REFERENCE(SphereCollider, SphereColliderComponent)
             KANS_REFERENCE(CapsuleCollider, CapsuleColliderComponent)

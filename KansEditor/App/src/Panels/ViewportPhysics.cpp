@@ -4,6 +4,8 @@
 #include "Kans3D/Animation/DeformationComponents.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/DebugDraw.h"
+#include "Kans3D/Physics/TwoD/ShapeGeometry2D.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Scene/Components.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
 #include "KansEditorCore/Physics/RagdollEditing.h"
@@ -268,6 +270,7 @@ namespace Kans
             tip(r, text);
         };
 
+#include "ViewportPhysics2D.inl"
         // Primitive colliders: box faces (Alt: both sides), sphere radii, capsule caps and radii.
         const auto collider = [&](auto tag, uint64_t kind, const char* text) {
             using T = typename decltype(tag)::type;

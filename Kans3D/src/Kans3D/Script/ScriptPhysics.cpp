@@ -1,5 +1,7 @@
 #include "kspch.h"
+#include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
 #include "ScriptPhysics.h"
+#include "Kans3D/Physics/TwoD/PhysicsWorld2D.h"
 #include <cstring>
 #include "Kans3D/Physics/PhysicsEquality.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
@@ -287,6 +289,7 @@ namespace Kans::ScriptPhysics
             }
             return 1;
         }
+#include "ScriptPhysics2D.inl"
         int32_t KANS_SCRIPT_CALL Command(uint64_t            id,
                                          int32_t             op,
                                          int32_t             mode,
@@ -300,6 +303,8 @@ namespace Kans::ScriptPhysics
                 if (!scene || !v)
                     return 0;
                 auto* world = scene->GetPhysicsWorld();
+                if (op >= 2000 && op < 2100)
+                    return Command2D(*scene, id, op, mode, *v);
 #include "ScriptP4.inl"
                 if (op == 0)
                 {
@@ -831,6 +836,17 @@ namespace Kans::ScriptPhysics
             {
                 auto* scene = ScriptEngine::GetSceneContext();
                 auto* world = scene ? scene->GetPhysicsWorld() : nullptr;
+                if (scene && q && (q->Kind == 4 || q->Kind == 5) && out && capacity > 0)
+                {
+                    auto* flat = PhysicsWorld2D::For(*scene);
+                    if (!flat) return 0;
+                    glm::vec2 p(q->Origin.X, q->Origin.Y), delta(q->Direction.X, q->Direction.Y);
+                    glm::vec2 half(q->HalfExtents.X, q->HalfExtents.Y);
+                    ContactFilter2D filter{q->LayerMask, q->Triggers != 0, q->Ignore};
+                    auto* hits = reinterpret_cast<Hit2D*>(out);
+                    return q->Kind == 4 ? flat->Cast(p,delta,half,q->Radius,hits,capacity,filter) :
+                                          flat->Overlap(p,half,q->Radius,hits,capacity,filter);
+                }
                 if (!world || !q || capacity < 0 || q->Kind > 3 || q->Triggers > 2)
                     return 0;
                 QueryFilter filter;

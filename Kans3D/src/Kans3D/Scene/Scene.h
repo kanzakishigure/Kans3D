@@ -52,6 +52,7 @@ namespace Kans
     struct MeshMaterialSlot;
     class Entity;
     class PhysicsWorld;
+    class PhysicsWorld2D;
     struct SpringBoneJointState;
     struct SpringBoneUpdateCache;
     struct ClothRuntime;
@@ -353,6 +354,7 @@ namespace Kans
         const SceneRuntimeOptions& GetRuntimeOptions() const { return m_RuntimeOptions; }
         void                       OnRuntimeSingleStep();
         void                       GatherForceFields(ForceFieldSet&) const;
+        PhysicsWorld2D*            GetPhysicsWorld2D() const { return m_PhysicsWorld2D.get(); }
         PhysicsWorld*              GetPhysicsWorld() const { return m_PhysicsWorld.get(); }
         const PhysicsStatistics&   GetPhysicsStatistics() const;
         const PhysicsSettings&     GetPhysicsSettings() const;
@@ -525,6 +527,8 @@ namespace Kans
         void                                    ClearClothStreams();
         void                                    PublishClothStreams();
         uint64_t                                m_SecondaryMotionResetEpoch = 1;
+        void                                    SynchronizePhysics2D();
+        std::unique_ptr<PhysicsWorld2D>         m_PhysicsWorld2D;
         std::unique_ptr<PhysicsWorld>           m_PhysicsWorld, m_IKPreviewPhysics;
         // A private bake shares the open scene's diagnostic totals across simulation copies.
         Ref<PhysicsStatistics>                  m_EditorPhysicsStatistics = CreateRef<PhysicsStatistics>();
@@ -646,6 +650,7 @@ namespace Kans
         std::vector<std::weak_ptr<glm::vec4>> m_TimelineFades;
         friend class RenderWorld;
         friend class PhysicsWorld;
+        friend class PhysicsWorld2D;
         friend class RigidBake;
         friend class SceneSerializer;
         friend class ScenePlaySession;

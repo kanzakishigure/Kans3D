@@ -12,6 +12,7 @@
 #include "Kans3D/Core/Debug/FatalError.h"
 #include "Kans3D/Physics/PhysicsSettings.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
+#include "Kans3D/Physics/TwoD/PhysicsWorld2D.h"
 #include "Kans3D/Renderer/DebugDraw.h"
 #include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
 #include "Kans3D/Renderer/RenderStatistics.h"
@@ -623,6 +624,9 @@ namespace Kans
         ScriptTimeline::RetireSceneEntities(*this);
         if (m_PhysicsWorld)
             m_PhysicsWorld->RetireSceneEntities();
+        SynchronizePhysics2D();
+        if (m_PhysicsWorld2D)
+            m_PhysicsWorld2D->RetireSceneEntities();
         auto prune = [&](auto& history) {
             for (auto it = history.begin(); it != history.end();)
                 if (!GetEntityByUUID(it->first))
@@ -888,6 +892,7 @@ namespace Kans
         if (auto* world = scene.GetPhysicsWorld())
             world->SynchronizeChanges();
         const auto physics = Clock::now();
+        scene.SynchronizePhysics2D();
         scene.StartRuntimeEntities(true);
         scene.FlushScreens();
         scene.m_Continuing.clear();

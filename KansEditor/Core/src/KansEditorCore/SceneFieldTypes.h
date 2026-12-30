@@ -1,5 +1,7 @@
 #pragma once
 #include "Kans3D/Scene/SceneAssetFields.h"
+#include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
+#include <entt.hpp>
 #include <map>
 #include <string>
 #include <vector>
@@ -10,6 +12,30 @@ namespace Kans::SceneFields
     {
         for (const auto& field : Assets)
             typesByPath.emplace(field.Path, std::string("asset:") + AssetTypeName(field.Type));
+        ForPhysics2D([&](auto* type) {
+            using T = std::remove_pointer_t<decltype(type)>;
+            auto qualified = entt::type_name<T>::value();
+            auto prefix = std::string(qualified.substr(qualified.rfind(':') + 1)) + ".";
+            T{}.Fields([&](const char* key, const auto& value) {
+                using U = std::decay_t<decltype(value)>;
+                auto name = prefix + key;
+                if constexpr (std::is_same_v<U, std::vector<glm::vec2>>)
+                {
+                    typesByPath[name] = "list";
+                    typesByPath[name + ".*"] = "vector";
+                    typesByPath[name + ".*.*"] = "number";
+                }
+                else if constexpr (std::is_same_v<U, glm::vec2>)
+                {
+                    typesByPath[name] = "vector";
+                    typesByPath[name + ".*"] = "number";
+                }
+                else
+                    typesByPath[name] = std::is_same_v<U, bool> ? "boolean" :
+                                   std::is_same_v<U, float> ? "number" :
+                                   std::is_same_v<U, uint64_t> ? "entity" : "integer";
+            });
+        });
         return typesByPath;
     }
     inline const auto                                            Types = WithAssets({

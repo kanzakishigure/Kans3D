@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Physics/TwoD/PhysicsSettings2D.h"
 #include <cstdint>
 #include <glm/glm.hpp>
 #include "Kans3D/Project/Project.h"
@@ -36,6 +37,7 @@ namespace Kans
         uint32_t                    MaxOcclusionRaysPerFrame = DefaultMaxOcclusionRaysPerFrame;
         uint32_t                    OcclusionStaleFrames     = DefaultOcclusionStaleFrames;
         PhysicsSettings       Physics;
+        PhysicsSettings2D     Physics2D;
         MeshLodSettings             MeshLod;
         PictureSettings                Picture;
         RenderLayerSettings            RenderLayers;

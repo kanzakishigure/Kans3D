@@ -49,3 +49,7 @@
 	path = Kans3D/vendor/json
 	url = https://github.com/nlohmann/json
 	shallow = true
+[submodule "Kans3D/vendor/box2d"]
+	path = Kans3D/vendor/box2d
+	url = https://github.com/erincatto/box2d
+	shallow = true

@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
 #include "ScriptUI.h"
 #include "Kans3D/UI/PictureCanvas.h"
 #include "Kans3D/Renderer/PictureCamera.h"
@@ -177,6 +178,24 @@ namespace Kans::ScriptUI
                         return Add<JointComponent>(e);
                     case Scripting::ComponentType::RigidBodyComponent:
                         return Add<RigidBodyComponent>(e);
+                    case Scripting::ComponentType::RigidBody2DComponent:
+                        return Add<RigidBody2DComponent>(e);
+                    case Scripting::ComponentType::BoxCollider2DComponent:
+                        return Add<BoxCollider2DComponent>(e);
+                    case Scripting::ComponentType::CircleCollider2DComponent:
+                        return Add<CircleCollider2DComponent>(e);
+                    case Scripting::ComponentType::CapsuleCollider2DComponent:
+                        return Add<CapsuleCollider2DComponent>(e);
+                    case Scripting::ComponentType::PolygonCollider2DComponent:
+                        return Add<PolygonCollider2DComponent>(e);
+                    case Scripting::ComponentType::EdgeCollider2DComponent:
+                        return Add<EdgeCollider2DComponent>(e);
+                    case Scripting::ComponentType::Area2DComponent:
+                        return Add<Area2DComponent>(e);
+                    case Scripting::ComponentType::Joint2DComponent:
+                        return Add<Joint2DComponent>(e);
+                    case Scripting::ComponentType::CharacterController2DComponent:
+                        return Add<CharacterController2DComponent>(e);
                     case Scripting::ComponentType::BoxColliderComponent:
                         return Add<BoxColliderComponent>(e);
                     case Scripting::ComponentType::SphereColliderComponent:

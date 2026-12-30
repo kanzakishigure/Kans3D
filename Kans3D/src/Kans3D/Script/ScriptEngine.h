@@ -13,6 +13,8 @@ namespace Kans
     class Entity;
     class Scene;
     struct PhysicsPairEvent;
+    struct Contact2D;
+    enum class Event2D;
     struct ControllerColliderHit;
     struct JointBreakEvent;
     enum class ScriptBackend
@@ -86,6 +88,7 @@ namespace Kans
         static void                     OnControllerHit(Scene&, UUID, const ControllerColliderHit&);
         static void                     OnJointBreak(Scene&, const JointBreakEvent&);
         static float                    GetPhysicsDeltaTime();
+        static void                     OnPhysicsEvent2D(Scene&, Event2D, const Contact2D&);
         static void                     OnPhysicsEvent(Scene&, const PhysicsPairEvent&, bool trigger);
         static Scene*                   GetSceneContext();
         static uint64_t                 GetUpdateTransitionCount();

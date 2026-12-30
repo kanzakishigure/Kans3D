@@ -424,7 +424,10 @@ namespace Kans
                 m_AudioChanged(saved);
         }
         if (m_Physics.IsDirty())
+        {
             KansFileSystem::SetProjectPhysicsSettings(project.Physics);
+            KansFileSystem::Physics2D() = project.Physics2D;
+        }
         if (m_RenderPending)
         {
             SetProjectUIStyles(project.UIStyles);
@@ -443,6 +446,7 @@ namespace Kans
         ProjectFile project;
         project.Name = m_ProjectFile.stem().u8string();
         project.Physics = m_Physics.Get();
+        project.Physics2D = m_Physics.Get2D();
         const auto& audio = m_Audio.Get();
         project.AudioHRTF = audio.HRTF;
         project.DefaultAudioSpatializer = audio.DefaultSpatializer;
@@ -962,6 +966,30 @@ namespace Kans
             PropertyGrid::BeginFree();
             DrawCollisionMatrix(settings, changed);
             PropertyGrid::EndFree();
+            PropertyGrid::EndGroup();
+        }
+        if (PropertyGrid::BeginGroup("Physics 2D"))
+        {
+            ImGui::PushID("Physics2D");
+            auto flat = m_Physics.Get2D();
+            int plane = flat.XZ ? 1 : 0;
+            const char* planes[] = {"XY", "XZ"};
+            bool modified = PropertyGrid::Combo("Plane", planes, 2, plane);
+            flat.XZ = plane == 1;
+            modified |= PropertyGrid::Float("Gravity X", flat.Gravity.x, .05f);
+            modified |= PropertyGrid::Float(flat.XZ ? "Gravity Z" : "Gravity Y", flat.Gravity.y, .05f);
+            auto matrix = settings;
+            matrix.CollisionMatrix = flat.CollisionMatrix;
+            PropertyGrid::BeginFree();
+            DrawCollisionMatrix(matrix, modified);
+            PropertyGrid::EndFree();
+            if (modified)
+            {
+                flat.CollisionMatrix = matrix.CollisionMatrix;
+                m_Physics.Apply2D(flat);
+                m_SavePending = true;
+            }
+            ImGui::PopID();
             PropertyGrid::EndGroup();
         }
         if (changed)

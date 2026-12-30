@@ -127,6 +127,7 @@ namespace Kans
         std::string                                     Name;
         const char*                                     Icon = nullptr;
         std::string                                     Category;
+        std::string                                     SceneKey; // Built-in field on the scene row.
         // Lower ranks decide the Hierarchy icon when an entity has several components.
         int IconRank = 1000;
 
@@ -180,6 +181,10 @@ namespace Kans
 
         const std::vector<ComponentEntry>& Entries() const { return m_Entries; }
         const ComponentEntry*              Find(std::type_index type) const;
+        ComponentEntry* Find(std::type_index type)
+        {
+            return const_cast<ComponentEntry*>(std::as_const(*this).Find(type));
+        }
         // The most telling component's icon (see IconRank); a plain entity icon otherwise.
         const char* IconFor(Entity entity) const;
 

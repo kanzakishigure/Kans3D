@@ -366,6 +366,21 @@ function(kans_add_physx)
         target_link_libraries(PhysXFoundation PRIVATE pthread ${CMAKE_DL_LIBS})
     endif()
 endfunction()
+# Box2D 3.2. Only the C library belongs in the engine build.
+file(GLOB BOX2D_SOURCES CONFIGURE_DEPENDS box2d/src/*.c)
+add_library(box2d STATIC ${BOX2D_SOURCES})
+set_target_properties(box2d PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES
+    POSITION_INDEPENDENT_CODE ON FOLDER "Dependencies")
+target_include_directories(box2d SYSTEM PUBLIC box2d/include)
+# Upstream dispatches this single translation unit at run time.
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_C_COMPILER_ARCHITECTURE_ID MATCHES "^(x64|X86)$")
+    set_source_files_properties(box2d/src/contact_solver_w8.c PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+endif()
+if(UNIX)
+    target_link_libraries(box2d PRIVATE m)
+endif()
+kans_set_output_dirs(box2d)
+
 kans_add_physx()
 
 # Match SDK header ABI and Windows static import decoration only in private SDK users.

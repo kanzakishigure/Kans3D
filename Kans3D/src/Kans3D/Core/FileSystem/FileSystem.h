@@ -14,6 +14,7 @@ namespace Kans
     struct MeshLodSettings;
     struct TextureStreamingSettings;
     struct PhysicsSettings;
+    struct PhysicsSettings2D;
 
     class FileSystemSpecification
     {
@@ -71,6 +72,7 @@ namespace Kans
         static void                         SetProjectMeshLodSettings(const MeshLodSettings& settings);
         static const TextureStreamingSettings& GetProjectTextureStreamingSettings();
         static void SetProjectTextureStreamingSettings(const TextureStreamingSettings& settings);
+        static PhysicsSettings2D&           Physics2D();
         static const PhysicsSettings&       GetProjectPhysicsSettings();
         // Replaces the project's physics settings (validated; throws std::invalid_argument and keeps
         // the current ones when invalid). Worlds created afterwards use them.

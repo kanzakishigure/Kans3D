@@ -11,6 +11,7 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/Math/Math.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
+#include "Kans3D/Physics/TwoD/PhysicsWorld2D.h"
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Renderer/DebugDraw.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -251,6 +252,7 @@ namespace Kans
     Scene::~Scene()
     {
         m_IKPreviewPhysics.reset();
+        m_PhysicsWorld2D.reset();
         m_PhysicsWorld.reset();
         if (ScriptEngine::GetSceneContext() == this)
             ScriptEngine::OnRuntimeEnd();
@@ -1824,6 +1826,7 @@ namespace Kans
         m_PhysicsPaused = m_PhysicsSingleStep = false;
         m_IKPreviewPhysics.reset();
         m_PhysicsWorld                        = std::make_unique<PhysicsWorld>(*this, GetPhysicsSettings());
+        SynchronizePhysics2D();
         m_VideoPlayers.clear();
         StartRuntimeEntities(false);
     }
@@ -1897,6 +1900,7 @@ namespace Kans
         RestoreSpringBoneTransforms();
         ResetSecondaryMotion();
         m_RuntimeOptions = {};
+        m_PhysicsWorld2D.reset();
         m_PhysicsWorld.reset();
         m_PhysicsAccumulator = 0;
         m_PhysicsPaused = m_PhysicsSingleStep = false;

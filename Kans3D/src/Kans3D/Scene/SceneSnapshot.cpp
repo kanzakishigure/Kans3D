@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "SceneSnapshot.h"
+#include "Kans3D/Physics/TwoD/PhysicsWorld2D.h"
 #include <algorithm>
 #include "Kans3D/Physics/PhysicsEquality.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
@@ -410,6 +411,7 @@ namespace Kans
     void Scene::Restore(const SceneSnapshot& snapshot)
     {
         ResetTransformConstraints();
+        m_PhysicsWorld2D.reset();
         m_PhysicsWorld.reset();
         StopAudio();
         DestroyNativeScriptInstances();

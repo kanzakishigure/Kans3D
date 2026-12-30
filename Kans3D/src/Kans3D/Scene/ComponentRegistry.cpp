@@ -1,4 +1,5 @@
 #include "ComponentRegistry.h"
+#include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
 #include <algorithm>
 #include <stdexcept>
 namespace Kans
@@ -11,13 +12,18 @@ namespace Kans
     void ComponentRegistry::IsolateReaderThread()
     {
         static thread_local ComponentRegistry empty;
+        RegisterPhysics2D(empty);
         ReaderRegistry = &empty;
     }
     ComponentRegistry& ComponentRegistry::Runtime()
     {
         if (ReaderRegistry)
             return *ReaderRegistry;
-        static ComponentRegistry registry;
+        static ComponentRegistry registry = [] {
+            ComponentRegistry entries;
+            RegisterPhysics2D(entries);
+            return entries;
+        }();
         return registry;
     }
     void ComponentRegistry::RegisterEntry(ComponentEntry entry)
