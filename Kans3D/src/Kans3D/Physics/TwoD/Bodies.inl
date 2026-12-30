@@ -18,14 +18,23 @@ struct Body
     CharacterController2DComponent Controller;
     bool                           Character = false;
 };
+struct TileBody;
+struct TileSpan
+{
+    glm::ivec2      First, Last;
+    V               Before {}, After {};
+    V               Peak {}, Across {};
+    const TileBody* Solid = nullptr;
+};
 struct Fixture
 {
-    uint64_t   ID;
-    Body*      Parent;
-    Collider2D Options;
-    V          Up;
-    b2ShapeId  Shape {};
-    uint32_t   Kind = 0;
+    uint64_t                ID;
+    Body*                   Parent;
+    Collider2D              Options;
+    V                       Up;
+    b2ShapeId               Shape {};
+    uint32_t                Kind = 0;
+    std::optional<TileSpan> Tiles;
 };
 std::map<uint64_t, Body>  Bodies;
 std::vector<Body*>        Order;
@@ -169,7 +178,7 @@ Body* AddBody(Entity entity, std::map<uint64_t, Body>& old)
     return &body;
 }
 template<class T>
-void Attach(Entity entity, Body& body, const T& source, glm::mat4 local)
+void Attach(Entity entity, Body& body, const T& source, glm::mat4 local, const TileSpan* tiles = nullptr)
 {
     if (!source.Enabled)
         return;
@@ -186,7 +195,7 @@ void Attach(Entity entity, Body& body, const T& source, glm::mat4 local)
     }
     if (auto area = Get<Area2DComponent>(entity); area && area->Enabled)
         shape.Trigger = true;
-    V    x = Project(local[0]), y = Project(local[ShapeAxis2D(shape, Settings.XZ)]);
+    V    x = Project(local[0]), y = Project(local[tiles ? 1 : ShapeAxis2D(shape, Settings.XZ)]);
     auto transform = [&](V v) {
         v += shape.Offset;
         return Position(local) + x * v.x + y * v.y;
@@ -206,7 +215,7 @@ void Attach(Entity entity, Body& body, const T& source, glm::mat4 local)
     // A resting contact must still consult the drop request on the next step.
     if (shape.OneWay)
         b2Body_EnableContactRecycling(body.Handle, false);
-    def.enablePreSolveEvents = shape.OneWay;
+    def.enablePreSolveEvents = shape.OneWay || (tiles && (tiles->Solid || tiles->Across != V {}));
     def.material.friction    = shape.Material.Friction > 0 ? shape.Material.Friction : 0;
     def.material.restitution = glm::clamp(shape.Material.Bounce, 0.f, 1.f);
     def.material.userMaterialId =
@@ -217,6 +226,17 @@ void Attach(Entity entity, Body& body, const T& source, glm::mat4 local)
         Fixtures.push_back({id, &body, shape, glm::length(up) > 0 ? glm::normalize(up) : V(0, 1)});
         auto& fixture = Fixtures.back();
         fixture.Kind  = entt::type_hash<T>::value();
+        if (tiles)
+        {
+            fixture.Tiles = *tiles;
+            if (tiles->Across != V {})
+            {
+                fixture.Tiles->Peak   = transform(tiles->Peak);
+                fixture.Tiles->Across = x * tiles->Across.x;
+            }
+            if (!tiles->Solid && Cross(x, y) < 0)
+                std::swap(fixture.Tiles->First, fixture.Tiles->Last);
+        }
         def.userData  = &fixture;
         fixture.Shape = create();
         if (B2_IS_NULL(fixture.Shape))
@@ -287,7 +307,7 @@ void Attach(Entity entity, Body& body, const T& source, glm::mat4 local)
             for (size_t i = 0; i < (shape.Loop ? n : n - 1); ++i)
             {
                 V p = v[i], q = v[(i + 1) % n];
-                if (!shape.Loop && n == 2)
+                if (!shape.Loop && n == 2 && !tiles)
                 {
                     b2Segment edge {B(p), B(q)};
                     add([&] { return b2CreateSegmentShape(body.Handle, &def, &edge); });
@@ -296,6 +316,13 @@ void Attach(Entity entity, Body& body, const T& source, glm::mat4 local)
                 {
                     V              before = i || shape.Loop ? v[(i + n - 1) % n] : 2.f * p - q;
                     V              after  = i + 2 < n || shape.Loop ? v[(i + 2) % n] : 2.f * q - p;
+                    if (tiles)
+                    {
+                        before = transform(tiles->Before);
+                        after  = transform(tiles->After);
+                        if (Cross(x, y) < 0)
+                            std::swap(before, after);
+                    }
                     b2ChainSegment segment {B(before), {B(p), B(q)}, B(after), -1};
                     add([&] { return b2CreateChainSegmentShape(body.Handle, &def, &segment); });
                 }
@@ -423,6 +450,7 @@ bool SamePose(const glm::mat4& a, const glm::mat4& b) const
 {
     return Position(a) == Position(b) && Rotation(a) == Rotation(b);
 }
+#include "TileFixtures.inl"
 void Rebuild()
 {
     Dirty = false;
@@ -448,6 +476,12 @@ void Rebuild()
         collect(static_cast<RigidBody2DComponent*>(nullptr));
         collect(static_cast<CharacterController2DComponent*>(nullptr));
         ForColliders2D(collect);
+        for (auto handle : Owner.m_Registry.view<TilemapComponent>())
+        {
+            Entity tile {handle, &Owner};
+            if (Owner.IsEntityActive(tile))
+                callback(static_cast<TilemapComponent*>(nullptr), tile, tile);
+        }
     };
     visit([&](auto*, Entity entity, Entity parent) { members[parent.GetUUID()].push_back(entity.GetUUID()); });
     for (auto& pair : members)
@@ -466,6 +500,8 @@ void Rebuild()
             ++it;
     }
     ChangedEntities.clear();
+    for (const auto& pair : old)
+        TileBodies.erase(pair.first);
     Fixtures.remove_if([&](const Fixture& fixture) { return old.count(fixture.Parent->ID); });
     Parts.erase(
         std::remove_if(Parts.begin(), Parts.end(), [&](const Part& part) { return old.count(part.Parent->ID); }),
@@ -540,6 +576,7 @@ void Rebuild()
     }
     std::stable_sort(Order.begin(), Order.end(), [](Body* a, Body* b) { return a->Depth < b->Depth; });
     BuildJoints();
+    SyncTiles();
 }
 static bool Different(const glm::mat4& a, const glm::mat4& b)
 {

@@ -1,4 +1,5 @@
 #include "SceneOperations.h"
+#include "Kans3D/Tiles/Tilemap.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include <algorithm>
@@ -187,6 +188,7 @@ namespace Kans
         {
             CommandMap result;
             (RegisterType<T>(result), ...);
+            RegisterType<TilemapComponent>(result);
             ForPhysics2D([&](auto* type) { RegisterType<std::remove_pointer_t<decltype(type)>>(result); });
             return result;
         }
@@ -314,6 +316,8 @@ namespace Kans
         }
         bool IsSortingLayer(const std::string& path)
         {
+            if (path == "TilemapComponent.SortingLayer")
+                return true;
             if (path == "MeshComponent.SortingLayer")
                 return true;
             if (path == "EditableMeshComponent.SortingLayer")
@@ -443,6 +447,10 @@ namespace Kans
             fill("MeshComponent", "SortingOrder", 0);
             fill("EditableMeshComponent", "SortingLayer", 0);
             fill("EditableMeshComponent", "SortingOrder", 0);
+            fill("TilemapComponent", "Lighting", 0);
+            fill("TilemapComponent", "SortingLayer", 0);
+            fill("TilemapComponent", "SortingOrder", 0);
+            fill("TilemapComponent", "MaskInteraction", 0);
             fill("TextComponent", "Lighting", 0);
             fill("ParticleSystemComponent", "Lighting", 0);
             fill("TextComponent", "SortingLayer", 0);
@@ -1441,6 +1449,7 @@ namespace Kans
                     {"SpriteMaskComponent", "Clip renderers using the alpha of a sprite."},
                     {"LineComponent", "Draw a line through points."},
                     {"TrailComponent", "Leave a fading trail as the object moves."},
+                    {"TilemapComponent", "Paint cells from a tile set."},
                     {"SpriteAnimatorComponent", "Play named sprite animations."},
                     {"SpriteRendererComponent", "Draw a textured quad."},
                     {"SurfaceAnchorComponent", "Follow a triangle on a mesh."},
@@ -1861,6 +1870,8 @@ namespace Kans
                         path = "SortingGroupComponent" + field;
                     else if (e.HasComponent<SpriteRendererComponent>())
                         path = "SpriteRendererComponent" + field;
+                    else if (field != ".SortByCentre" && e.HasComponent<TilemapComponent>())
+                        path = "TilemapComponent" + field;
                     else if (key && e.HasComponent<MeshComponent>())
                         path = "MeshComponent" + field;
                     else if (key && e.HasComponent<EditableMeshComponent>())

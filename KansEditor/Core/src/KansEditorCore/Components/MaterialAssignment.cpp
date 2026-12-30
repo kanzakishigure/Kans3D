@@ -4,14 +4,22 @@
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
+#include "Kans3D/Tiles/Tilemap.h"
 
 namespace Kans
 {
-    bool AssignMaterial(Scene& scene, Entity entity, uint32_t slot, AssetID material)
+    bool AssignMaterial(Scene& scene, Entity entity, uint32_t slot, AssetID material, SortPart renderer)
     {
         if (!entity)
             return false;
-        if (entity.HasComponent<MeshComponent>())
+        if (renderer == SortPart::Tile)
+        {
+            if (slot || !entity.HasComponent<TilemapComponent>())
+                return false;
+            entity.PatchComponent<TilemapComponent>([&](auto& map) { map.Material = material; });
+            return true;
+        }
+        if (renderer != SortPart::Sprite && entity.HasComponent<MeshComponent>())
         {
             const Entity root = scene.GetPrefabInstanceRoot(entity);
             if (root && entity.HasComponent<PrefabOwnedComponent>())
@@ -26,7 +34,7 @@ namespace Kans
             });
             return true;
         }
-        if (entity.HasComponent<EditableMeshComponent>())
+        if (renderer != SortPart::Sprite && entity.HasComponent<EditableMeshComponent>())
         {
             entity.PatchComponent<EditableMeshComponent>([&](EditableMeshComponent& mesh) {
                 mesh.Materials.resize(std::max<size_t>(mesh.Materials.size(), slot + 1));

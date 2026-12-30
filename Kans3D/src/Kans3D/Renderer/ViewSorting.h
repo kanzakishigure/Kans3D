@@ -16,6 +16,7 @@ namespace Kans
         Particle,
         Line,
         Trail,
+        Tile,
         Count
     };
 

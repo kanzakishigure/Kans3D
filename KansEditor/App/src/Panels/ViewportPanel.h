@@ -4,6 +4,7 @@
 #include <functional>
 #include <optional>
 #include <variant>
+#include "Kans3D/Renderer/ViewSorting.h"
 #include "Kans3D/UI/UIInput.h"
 #include "ClothPaintTool.h"
 #include "HierarchyPanel.h"
@@ -17,12 +18,12 @@
 #include "KansEditorCore/Gizmo/ViewCube.h"
 #include "KansEditorCore/Physics/VehicleFieldEditing.h"
 #include "KansEditorCore/ViewportClient.h"
+#include "KansEditorCore/ViewportImage.h"
+#include "KansEditorCore/ViewportInput.h"
 #include "MeshEditTool.h"
 #include "Panels/VfxGizmos.h"
 #include "UI/DragCapture.h"
 #include "UI/EditorMenus.h"
-#include "KansEditorCore/ViewportImage.h"
-#include "KansEditorCore/ViewportInput.h"
 
 struct ImGuiWindow;
 namespace Kans
@@ -92,7 +93,8 @@ namespace Kans
         using HighlightSource = std::function<void(ViewHighlights&)>;
         void SetHighlightSource(HighlightSource source) { m_HighlightSource = std::move(source); }
         // A material file dropped on a model part: assign it to the part's slot under the cursor.
-        using MaterialDrop = std::function<void(Entity part, uint32_t slot, const std::filesystem::path& material)>;
+        using MaterialDrop =
+            std::function<void(Entity part, SortPart renderer, uint32_t slot, const std::filesystem::path& material)>;
         void SetMaterialDropCallback(MaterialDrop callback) { m_MaterialDrop = std::move(callback); }
         // While playing, the scene renders through its primary camera unless the
         // editor camera is chosen in the toolbar.
@@ -145,7 +147,7 @@ namespace Kans
         // records undo steps after it and holds back its own shortcuts).
         bool IsGizmoDragging() const
         {
-            return m_Rect.Active() || m_Gizmo.IsDragging() || m_MeshTool.GetGizmo().IsDragging() ||
+            return m_TileDrag || m_Rect.Active() || m_Gizmo.IsDragging() || m_MeshTool.GetGizmo().IsDragging() ||
                    m_Modal.IsActive() || m_Handles.IsDragging() || (m_VfxHandles && m_VfxHandles->IsDragging());
         }
         // The "input captured by drag" gate (UI/DragCapture.h): this viewport's shortcuts and the
@@ -258,6 +260,8 @@ namespace Kans
         void DrawMenuPopup(EditorMenus::ViewportMenu menu, const char* id);
         bool DrawPhysicsEntry(const EditorMenus::Entry& entry);
         bool DrawAudioEntry(const EditorMenus::Entry& entry);
+        bool m_TileDrag = false;
+        void DrawTiles(Entity selected);
         void DrawGizmo();
         Gizmo::Settings GizmoSettings() const;
         Gizmo::View     GizmoView() const;

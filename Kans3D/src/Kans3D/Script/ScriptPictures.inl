@@ -181,6 +181,8 @@ void RenderWorld::CollectScriptAssets(uint64_t* words, int count)
             live.insert(id);
     };
     auto& registry = m_Scene->m_Registry;
+    for (auto h : registry.view<TilemapComponent>())
+        mark(registry.get<TilemapComponent>(h).Material);
     for (auto h : registry.view<SpriteMaskComponent>())
     {
         const auto& mask = registry.get<SpriteMaskComponent>(h);

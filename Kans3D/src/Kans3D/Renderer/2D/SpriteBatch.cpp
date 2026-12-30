@@ -9,6 +9,7 @@
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/ShaderFamily.h"
 #include "CanvasPipeline.h"
+#include "SpriteDeformation.h"
 #include "SpriteLayout.h"
 
 namespace Kans
@@ -119,6 +120,32 @@ void main() {
     }
     void SpriteBatch::DrawSprite(const ViewSprite& s)
     {
+        if (s.Deformation)
+        {
+            // Stencil writers and immediate fallbacks share the quad index buffer.
+            // Repeat the last corner to leave one triangle per quad.
+            const auto& mesh = s.Deformation->Geometry->Source->GetGeometry();
+            for (size_t i = 0; i < mesh.Indices.size(); i += 3)
+            {
+                if (m_Data->Vertices.size() == MaxQuads * 4 || m_Data->Texture != s.Texture)
+                    Flush();
+                m_Data->Texture = s.Texture;
+                for (auto corner : {0, 1, 2, 2})
+                {
+                    auto index = mesh.Indices[i + corner];
+                    auto point = s.Transform * glm::vec4(s.Deformation->Point(index), 1);
+                    auto uv    = mesh.Vertices[index].UV;
+                    m_Data->Vertices.push_back(
+                        {glm::vec3(point),
+                         s.Color,
+                         glm::mix(glm::vec2(s.UVRect), glm::vec2(s.UVRect.z, s.UVRect.w), glm::vec2(uv[0], uv[1])),
+                         1,
+                         {}});
+                }
+                ++m_Data->Stats.QuadCount;
+            }
+            return;
+        }
         if (!s.Layout)
             return DrawSprite(s.Transform, s.Texture, s.Color, s.TilingFactor, s.UVRect, s.FlipX, s.FlipY);
         SliceSprite(*s.Layout, s.UVRect, s.FlipX, s.FlipY, [&](glm::vec4 b, glm::vec4 rect, glm::vec2 repeat) {

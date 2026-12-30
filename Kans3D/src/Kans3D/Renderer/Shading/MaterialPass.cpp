@@ -217,7 +217,7 @@ namespace Kans
         data.Render               = bindings.Render;
         const GpuShaderPass* pass = nullptr;
         if (IsStandardShader(bindings.Shader))
-            data.DepthProgram = shader.PrepareStandardDepthNormals(false, false);
+            data.DepthProgram = shader.PrepareStandardDepthNormals(bool(data.Palette), false);
         else
             for (const auto& candidate : shader.Passes)
                 if (candidate.Tag == "DepthNormals")

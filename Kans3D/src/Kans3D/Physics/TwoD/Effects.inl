@@ -14,15 +14,113 @@ static bool Continuous(b2ShapeId a, b2ShapeId b, b2Pos point, b2Vec2 normal, voi
     auto& right    = Data(b);
     V     relative = Vec(b2Body_GetWorldPointVelocity(right.Parent->Handle, point)) -
                      Vec(b2Body_GetWorldPointVelocity(left.Parent->Handle, point));
-    return Allows(left, Vec(normal), relative, right.Parent->Drop, 0) &&
+    return ExposedTileFace(left, Vec(point), Vec(normal)) && ExposedTileFace(right, Vec(point), -Vec(normal)) &&
+           Allows(left, Vec(normal), relative, right.Parent->Drop, 0) &&
            Allows(right, -Vec(normal), -relative, left.Parent->Drop, 0);
+}
+// A flat box spanning several hex peaks rests on its face. A speculative
+// contact with the next slope must not kick its leading corner up.
+static void HexSupport(const Fixture& ground, const Fixture& object, b2Manifold& manifold, float sign)
+{
+    if (!ground.Tiles || ground.Tiles->Across == V {} ||
+        object.Kind != entt::type_hash<BoxCollider2DComponent>::value())
+        return;
+    const auto& span = *ground.Tiles;
+    auto peak = b2Body_GetLocalPoint(object.Parent->Handle, b2Body_GetWorldPoint(ground.Parent->Handle, B(span.Peak)));
+    auto across =
+        b2Body_GetLocalVector(object.Parent->Handle, b2Body_GetWorldVector(ground.Parent->Handle, B(span.Across)));
+    auto polygon = b2Shape_GetPolygon(object.Shape);
+    for (int i = 0; i < polygon.count; ++i)
+    {
+        V outward = Vec(polygon.normals[i]);
+        if (std::abs(glm::dot(outward, Vec(across))) > .0001f * glm::length(Vec(across)))
+            continue;
+        auto from   = Vec(polygon.vertices[i]);
+        auto edge   = Vec(polygon.vertices[(i + 1) % polygon.count]) - from;
+        auto length = glm::length(edge);
+        if (length < glm::length(Vec(across)))
+            continue;
+        auto  delta = Vec(peak) - from;
+        float along = glm::dot(edge / length, delta);
+        if (along < -.02f || along > length + .02f || std::abs(glm::dot(outward, delta)) > .02f)
+            continue;
+        V normal = -sign * Vec(b2Body_GetWorldVector(object.Parent->Handle, B(outward)));
+        if (glm::dot(normal, Vec(manifold.normal)) > .5f)
+            manifold.normal = B(normal);
+        return;
+    }
+}
+// When a circle starts inside the union, its nearest polygon face can be
+// an internal split. Keep one solver contact against the outer surface.
+static bool EmbeddedCircle(const Fixture& ground, const Fixture& object, b2Manifold& manifold, bool reversed)
+{
+    if (!ground.Tiles || !ground.Tiles->Solid || b2Shape_GetType(object.Shape) != b2_circleShape)
+        return false;
+    auto circle = b2Shape_GetCircle(object.Shape);
+    auto center = b2Body_GetWorldPoint(object.Parent->Handle, circle.center);
+    if (!b2Shape_TestPoint(ground.Shape, center))
+        return false;
+    const auto& state = *ground.Tiles->Solid;
+    const auto& map   = state.Map;
+    V           local = state.Local(ground, Vec(center));
+    auto        cell  = map.Locate(local);
+    auto        basis = glm::inverse(state.Inverse);
+    float       depth = INFINITY;
+    V           outward {};
+    for (size_t i = 0; i < state.Normals.size(); ++i)
+    {
+        auto step = TileNeighbour(map.Grid == TileGrid::Hexagonal, i);
+        auto p    = glm::tvec2<int64_t>(cell);
+        while (true)
+        {
+            V     face     = map.Center(glm::ivec2(p)) + state.Vertices[i];
+            float distance = glm::dot(state.Normals[i], basis * (face - local));
+            if (distance >= depth)
+                break;
+            p += glm::tvec2<int64_t>(step);
+            if (!state.Full(p))
+            {
+                depth   = distance;
+                outward = Vec(b2Body_GetWorldVector(ground.Parent->Handle, B(state.Normals[i])));
+                break;
+            }
+        }
+    }
+    auto& contact   = manifold.points[0];
+    V     point     = Vec(center) + .5f * (depth - circle.radius) * outward;
+    contact.anchorA = B(point - Vec(b2Body_GetWorldCenter(ground.Parent->Handle)));
+    contact.anchorB = B(point - Vec(b2Body_GetWorldCenter(object.Parent->Handle)));
+    if (reversed)
+        std::swap(contact.anchorA, contact.anchorB);
+    contact.separation = -depth - circle.radius;
+    manifold.normal    = B(reversed ? -outward : outward);
+    return true;
 }
 static void PreSolve(b2ShapeId a, b2ShapeId b, b2Manifold* manifold, void*)
 {
     if (!manifold->pointCount)
         return;
-    auto& left     = Data(a);
-    auto& right    = Data(b);
+    auto& left  = Data(a);
+    auto& right = Data(b);
+    if ((left.Tiles && left.Tiles->Solid) || (right.Tiles && right.Tiles->Solid))
+    {
+        int kept = 0;
+        for (int i = 0; i < manifold->pointCount; ++i)
+        {
+            auto& contact = manifold->points[i];
+            V     point   = Vec(b2Body_GetWorldCenter(left.Parent->Handle)) + Vec(contact.anchorA);
+            V     normal  = Vec(manifold->normal);
+            if (ExposedTileFace(left, point, normal) && ExposedTileFace(right, point, -normal))
+                manifold->points[kept++] = contact;
+        }
+        if (!kept && (EmbeddedCircle(left, right, *manifold, false) || EmbeddedCircle(right, left, *manifold, true)))
+            kept = 1;
+        manifold->pointCount = kept;
+        if (!kept)
+            return;
+    }
+    HexSupport(left, right, *manifold, 1);
+    HexSupport(right, left, *manifold, -1);
     auto  point    = manifold->points[0];
     auto  p        = B(Vec(b2Body_GetWorldCenter(left.Parent->Handle)) + Vec(point.anchorA));
     V     relative = Vec(b2Body_GetWorldPointVelocity(right.Parent->Handle, p)) -

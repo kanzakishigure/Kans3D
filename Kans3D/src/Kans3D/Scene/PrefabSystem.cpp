@@ -7,6 +7,7 @@
 #include "Kans3D/Core/Math/Math.h"
 #include "Kans3D/Physics/ClothSolver.h"
 #include "Kans3D/Physics/GeometryCache.h"
+#include "Kans3D/Renderer/2D/SpriteDeformation.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 #include "Kans3D/Script/ScriptEngine.h"
@@ -1759,6 +1760,13 @@ namespace Kans
             auto status = m_PrefabAssets->Request<SpriteAsset>(current);
             if (status.IsReady())
             {
+                if (status.Asset->Geometry && c.DrawMode == SpriteDrawMode::Simple)
+                    if (auto skin = BindSprite(*this, node, *status.Asset))
+                    {
+                        result.Expand(skin->WorldBounds(
+                            SpriteRigTransform(c.PictureTransform(GetWorldTransform(node)), c.FlipX, c.FlipY)));
+                        continue;
+                    }
                 Bounds local {{-0.5f, -0.5f, 0}, {0.5f, 0.5f, 0}};
                 result.Expand(local.Transformed(
                     status.Asset->Transform(c.PictureTransform(GetWorldTransform(node)),

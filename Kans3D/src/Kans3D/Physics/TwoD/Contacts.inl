@@ -1,3 +1,21 @@
+static std::optional<glm::ivec2> ContactTile(const Fixture& f, V point)
+{
+    if (!f.Tiles)
+        return {};
+    const auto& span = *f.Tiles;
+    if (span.First == span.Last)
+        return span.First;
+    if (span.Solid)
+        return glm::clamp(span.Solid->Map.Locate(span.Solid->Local(f, point)), span.First, span.Last);
+    auto  segment = b2Shape_GetChainSegment(f.Shape).segment;
+    auto  a = Vec(segment.point1), b = Vec(segment.point2);
+    auto  local = Vec(b2Body_GetLocalPoint(f.Parent->Handle, B(point)));
+    float t     = glm::dot(local - a, b - a) / glm::dot(b - a, b - a);
+    auto  delta = span.Last - span.First;
+    int   count = 1 + std::abs(delta.x) + std::abs(delta.y);
+    int   index = std::clamp(int(std::floor(t * count)), 0, count - 1);
+    return span.First + (delta / (count - 1)) * index;
+}
 std::vector<Contact2D>                     Previous, Current;
 std::vector<ContactPoint2D>                OldPoints, Points;
 std::vector<b2ContactData>                 Contacts;
@@ -27,6 +45,7 @@ void                                       Events(const std::function<void(Event
         {
             std::swap(hit.A, hit.B);
             std::swap(hit.ColliderA, hit.ColliderB);
+            std::swap(hit.CellA, hit.CellB);
             hit.Normal = -hit.Normal;
         }
         Current.push_back(hit);
@@ -57,6 +76,8 @@ void                                       Events(const std::function<void(Event
             {
                 auto& point = manifold.points[k];
                 hit.Point   = Vec(b2Body_GetWorldCenter(a->Handle)) + Vec(point.anchorA);
+                hit.CellA   = ContactTile(Data(data.shapeIdA), hit.Point);
+                hit.CellB   = ContactTile(Data(data.shapeIdB), hit.Point);
                 hit.Impulse = point.totalNormalImpulse;
                 collect(hit);
             }
@@ -93,8 +114,20 @@ void                                       Events(const std::function<void(Event
                 hit.Trigger   = true;
                 hit.ColliderA = fixture.ID;
                 hit.ColliderB = visitor.ID;
-                hit.Point     = Vec(b2Shape_GetClosestPoint(fixture.Shape, b2Body_GetPosition(visitor.Parent->Handle)));
-                hit.Points    = 1;
+                if (fixture.Tiles || visitor.Tiles)
+                {
+                    // The map origin may be many cells away. Project the other
+                    // collider's centre onto the actual tile fixture instead.
+                    auto& tile   = fixture.Tiles ? fixture : visitor;
+                    auto& other  = fixture.Tiles ? visitor : fixture;
+                    auto  center = b2AABB_Center(b2Shape_GetBounds(other.Shape));
+                    hit.Point    = Vec(b2Shape_GetClosestPoint(tile.Shape, center));
+                    hit.CellA    = ContactTile(fixture, hit.Point);
+                    hit.CellB    = ContactTile(visitor, hit.Point);
+                }
+                else
+                    hit.Point = Vec(b2Shape_GetClosestPoint(fixture.Shape, b2Body_GetPosition(visitor.Parent->Handle)));
+                hit.Points = 1;
                 collect(hit);
             }
         }
@@ -129,7 +162,7 @@ void                                       Events(const std::function<void(Event
         if (pair.Points == 1)
             pair.SecondPoint = hit.Point;
         ++pair.Points;
-        Points.push_back({hit.ColliderA, hit.ColliderB, hit.Point, hit.Normal, hit.Impulse});
+        Points.push_back({hit.ColliderA, hit.ColliderB, hit.Point, hit.Normal, hit.Impulse, hit.CellA, hit.CellB});
     }
     Current.resize(n);
     size_t i = 0;

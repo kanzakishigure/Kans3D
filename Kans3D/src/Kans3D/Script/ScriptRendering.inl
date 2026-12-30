@@ -274,6 +274,7 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
     switch (key >> 32)
     {
 #include "ScriptSettingRows.inl"
+#include "ScriptTiles.inl"
         case uint32_t(Scripting::ComponentType::LineComponent):
             return RibbonField<LineComponent>(e, field, data, write, index);
         case uint32_t(Scripting::ComponentType::TrailComponent):

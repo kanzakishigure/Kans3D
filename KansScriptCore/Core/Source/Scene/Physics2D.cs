@@ -16,6 +16,7 @@ namespace Kans
         public Entity? Collider => Scene.Resolve(ColliderID);
         public Entity? OtherCollider => Scene.Resolve(OtherColliderID);
         public readonly Vector2 Point, SecondPoint, Normal;
+        public readonly (int X, int Y)? OtherCell;
         public readonly int PointCount;
         public readonly float Impulse;
         public Entity? OtherEntity => Scene.Resolve(OtherID);
@@ -23,6 +24,7 @@ namespace Kans
         {
             OtherID = data->Other;
             PointCount = data->Count;
+            OtherCell = data->HasTile != 0 ? (data->TileX, data->TileY) : null;
             ColliderID = data->Collider;
             OtherColliderID = data->OtherCollider;
             Contacts = new ReadOnlySpan<ContactPoint>(data->Contacts, PointCount);

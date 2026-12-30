@@ -95,6 +95,7 @@ namespace Kans
                                                                 "ScriptComponent",
                                                                 "LineComponent",
                                                                 "TrailComponent",
+                                                                "TilemapComponent",
                                                                 "SpriteAnimatorComponent",
                                                                 "SortingGroupComponent",
                                                                 "SpriteMaskComponent",

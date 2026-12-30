@@ -1,5 +1,12 @@
 #include "KansEditorCore/EntityCreation.h"
 #include "ComponentEditors.h"
+#include "Panels/Tiles/TilePalette.h"
+#include "Panels/PropertiesPanel.h"
+#include "Kans3D/Asset/Runtime/SpriteAsset.h"
+#include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "KansEditorCore/AssetDocuments.h"
+#include "KansEditorCore/AssetChoiceImport.h"
+#include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Animation/DeformationComponents.h"
 #include "Kans3D/Physics/PhysicsComponents.h"
@@ -37,10 +44,16 @@ namespace Kans
     void ComponentEditors::DefaultDirectionalLight(DirLightComponent& light) { light = DirLightComponent {}; }
     void ComponentEditors::DefaultPointLight(PointLightComponent& light) { light = PointLightComponent {}; }
 
+#include "TileEditors.inl"
     void RegisterBuiltinComponents(ComponentRegistry& registry)
     {
         using namespace ComponentEditors;
         RegisterPhysics2DEditors(registry);
+        RegisterTilemap(registry);
+        auto& tiles       = *registry.Find(typeid(TilemapComponent));
+        tiles.Draw        = DrawTilemap;
+        tiles.CreateName  = "Tilemap";
+        tiles.Create      = tiles.Add;
 
         // Registration order is the Properties panel's section order.
         auto& transform     = registry.Register<TransformComponent>("Transform", ICON_FA_ARROWS_MOVE, "General");

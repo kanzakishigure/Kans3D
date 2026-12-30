@@ -1,5 +1,6 @@
 #pragma once
 #include "Kans3D/Scene/Entity.h"
+#include "Kans3D/Tiles/Tilemap.h"
 
 namespace Kans
 {
@@ -29,8 +30,9 @@ namespace Kans
             if (!component.SortingLayer)
                 component.SortingLayer = t.SortingLayer;
             moved = true;
-            if constexpr (std::is_same_v<T, SpriteRendererComponent> || std::is_same_v<T, TextComponent> ||
-                          std::is_same_v<T, ParticleSystemComponent> || std::is_base_of_v<RibbonStyle, T>)
+            if constexpr (std::is_same_v<T, SpriteRendererComponent> || std::is_same_v<T, TilemapComponent> ||
+                          std::is_same_v<T, TextComponent> || std::is_same_v<T, ParticleSystemComponent> ||
+                          std::is_base_of_v<RibbonStyle, T>)
             {
                 if (!component.MaskInteraction)
                     component.MaskInteraction = t.MaskInteraction;
@@ -43,6 +45,7 @@ namespace Kans
             }
         };
         migrate(static_cast<SpriteRendererComponent*>(nullptr));
+        migrate(static_cast<TilemapComponent*>(nullptr));
         migrate(static_cast<MeshComponent*>(nullptr));
         migrate(static_cast<EditableMeshComponent*>(nullptr));
         migrate(static_cast<TextComponent*>(nullptr));
@@ -86,6 +89,8 @@ namespace Kans
     {
         if (entity.HasComponent<SpriteRendererComponent>())
             return access(entity.GetComponent<SpriteRendererComponent>());
+        if (entity.HasComponent<TilemapComponent>())
+            return access(entity.GetComponent<TilemapComponent>());
         if (entity.HasComponent<MeshComponent>())
             return access(entity.GetComponent<MeshComponent>());
         if (entity.HasComponent<EditableMeshComponent>())
@@ -131,8 +136,9 @@ namespace Kans
     {
         return WithSortingOwner(entity, [&](auto& owner) {
             using T = std::decay_t<decltype(owner)>;
-            if constexpr (std::is_same_v<T, SpriteRendererComponent> || std::is_same_v<T, TextComponent> ||
-                          std::is_same_v<T, ParticleSystemComponent> || std::is_base_of_v<RibbonStyle, T>)
+            if constexpr (std::is_same_v<T, SpriteRendererComponent> || std::is_same_v<T, TilemapComponent> ||
+                          std::is_same_v<T, TextComponent> || std::is_same_v<T, ParticleSystemComponent> ||
+                          std::is_base_of_v<RibbonStyle, T>)
                 if (owner.MaskInteraction || !entity.GetComponent<TransformComponent>().MaskInteraction)
                     return SortingValue<T>(entity, &T::MaskInteraction, write);
             return SortingValue(entity, &TransformComponent::MaskInteraction, write);

@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Tiles/TileCollision.h"
 #include <list>
 #include <map>
 #include <set>
@@ -159,6 +160,8 @@ namespace Kans
             sprite(r.on_construct<SpriteRendererComponent>());
             sprite(r.on_destroy<SpriteRendererComponent>());
             ForPhysics2D(component);
+            watch(r.on_construct<TilemapComponent>(), false);
+            watch(r.on_destroy<TilemapComponent>(), false);
             component(static_cast<ActiveComponent*>(nullptr));
             component(static_cast<RelationshipComponent*>(nullptr));
         }
@@ -181,7 +184,7 @@ namespace Kans
     };
     void Scene::SynchronizePhysics2D()
     {
-        bool        needed   = false;
+        bool        needed   = !m_Registry.view<TilemapComponent>().empty();
         const auto& registry = m_Registry;
         ForPhysics2D([&](auto* type) {
             using T = std::remove_pointer_t<decltype(type)>;
@@ -213,6 +216,7 @@ namespace Kans
     PhysicsWorld2D::~PhysicsWorld2D() = default;
     float    PhysicsWorld2D::SolverMilliseconds() const { return b2World_GetProfile(m->World).step; }
     size_t   PhysicsWorld2D::Bytes() const { return b2World_GetCounters(m->World).byteCount; }
+    size_t   PhysicsWorld2D::ShapeCount() const { return m->Fixtures.size(); }
     uint64_t PhysicsWorld2D::StateHash() const { return b2World_GetStateHash(m->World); }
     void     PhysicsWorld2D::Synchronize()
     {
@@ -220,6 +224,8 @@ namespace Kans
             return;
         if (m->Dirty)
             m->Rebuild();
+        else
+            m->SyncTiles();
     }
     void PhysicsWorld2D::RetireSceneEntities()
     {

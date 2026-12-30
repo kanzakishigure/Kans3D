@@ -425,6 +425,7 @@ namespace Kans
         view.Highlights.Isolate           = m_LastEditorHighlights.Isolate;
         if (Planar && m_LastWasEditor)
         {
+            view.HasPlaneGlow = m_Last.View.HasPlaneGlow;
             view.HiddenParts = m_Last.View.HiddenParts;
             view.ShowOnly = m_Last.View.ShowOnly;
             view.Time     = m_Last.View.Time;

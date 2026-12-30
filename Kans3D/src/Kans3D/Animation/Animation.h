@@ -216,7 +216,9 @@ namespace Kans
         {
             TwoBoneIK Data;
             int32_t   Root = -1, Middle = -1, End = -1;
+            std::vector<int32_t> Chain;
         };
+        void SolvePlanar(const BoundTwoBone&, AnimationPose&, glm::vec2 target);
         struct BoundLookAt
         {
             LookAtIK             Data;

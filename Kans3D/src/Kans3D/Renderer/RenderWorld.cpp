@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "RenderWorld.h"
+#include "Kans3D/Tiles/TileSet.h"
 #include <stdexcept>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
@@ -12,6 +13,7 @@
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/UI/PictureCanvas.h"
 #include "Kans3D/VFX/VfxWorld.h"
+#include "2D/SpriteDeformation.h"
 #include "2D/SpriteLayout.h"
 #include "Lighting/PlaneLighting.h"
 #include "OcclusionMap.h"
@@ -558,6 +560,7 @@ namespace Kans
         const auto objects     = registry.view<TransformComponent, IDComponent>();
         // Resolve the pools once. Most views have only one or two renderer kinds.
         const auto& groups   = registry.storage<SortingGroupComponent>();
+        const auto& tiles    = registry.storage<TilemapComponent>();
         const auto& sprites  = registry.storage<SpriteRendererComponent>();
         const auto& meshes   = registry.storage<MeshComponent>();
         const auto& editable = registry.storage<EditableMeshComponent>();
@@ -584,22 +587,7 @@ namespace Kans
             unsigned      count       = 0;
             bool          explicitKey = false;
             SortPart      firstPart   = SortPart::Entity;
-            const auto    part        = [&](SortPart kind, const auto& pool) {
-                if (pool.empty() || !pool.contains(handle))
-                    return;
-                const auto* renderer = &pool.get(handle);
-                auto value = common;
-                if (renderer->SortingLayer)
-                    value.Layer = sortingRank(renderer->SortingLayer);
-                if (renderer->SortingOrder)
-                    value.Order = renderer->SortingOrder;
-                using T = std::decay_t<decltype(*renderer)>;
-                if constexpr (std::is_same_v<T, SpriteRendererComponent> || std::is_same_v<T, TextComponent> ||
-                              std::is_same_v<T, ParticleSystemComponent> || std::is_base_of_v<RibbonStyle, T>)
-                    if (renderer->MaskInteraction)
-                        value.Interaction = renderer->MaskInteraction;
-                if constexpr (std::is_same_v<T, SpriteRendererComponent>)
-                    value.Centre |= renderer->SortByCentre;
+            const auto    recordPart  = [&](SortPart kind, const ObjectSorting& value) {
                 explicitKey |= kind == SortPart::Line || kind == SortPart::Trail ||
                                value.Layer != result.Default.Layer || value.Order || value.Centre || value.Interaction;
                 result.Masked |= value.Interaction != 0;
@@ -615,7 +603,27 @@ namespace Kans
                     parts[size_t(kind)]      = value;
                 }
             };
+            const auto part = [&](SortPart kind, const auto& pool) {
+                if (pool.empty() || !pool.contains(handle))
+                    return;
+                const auto* renderer = &pool.get(handle);
+                auto        value    = common;
+                if (renderer->SortingLayer)
+                    value.Layer = sortingRank(renderer->SortingLayer);
+                if (renderer->SortingOrder)
+                    value.Order = renderer->SortingOrder;
+                using T = std::decay_t<decltype(*renderer)>;
+                if constexpr (std::is_same_v<T, SpriteRendererComponent> || std::is_same_v<T, TilemapComponent> ||
+                              std::is_same_v<T, TextComponent> || std::is_same_v<T, ParticleSystemComponent> ||
+                              std::is_base_of_v<RibbonStyle, T>)
+                    if (renderer->MaskInteraction)
+                        value.Interaction = renderer->MaskInteraction;
+                if constexpr (std::is_same_v<T, SpriteRendererComponent>)
+                    value.Centre |= renderer->SortByCentre;
+                recordPart(kind, value);
+            };
             part(SortPart::Sprite, sprites);
+            part(SortPart::Tile, tiles);
             part(SortPart::Mesh, meshes);
             part(SortPart::Mesh, editable);
             part(SortPart::Text, texts);
@@ -1604,7 +1612,7 @@ namespace Kans
                     Ref<SpriteFits2D> transient;
                     auto&             fits = record == m_Records.end() ? transient : record->second.ShadowFits;
                     auto* displayed        = record == m_Records.end() ? nullptr : record->second.DisplayedSprite.get();
-                    CollectColliderEdges(caster, entity, GetAssetManager(), displayed, fits);
+                    CollectColliderEdges(*m_Scene, output, caster, entity, GetAssetManager(), displayed, fits);
                 }
         if (!output.Sprites.empty())
             output.ImmediateOrder.push_back({ViewImmediateKind::Sprites, 0});
@@ -1619,6 +1627,7 @@ namespace Kans
         return found == m_Records.end() ? nullptr : found->second.DisplayedSprite;
     }
 
+#include "Kans3D/Tiles/TileDrawing.inl"
     void RenderWorld::CollectSprites(std::vector<ViewSprite>&        output,
                                      const std::unordered_set<UUID>& hidden,
                                      RenderAssetCache*               cache,
@@ -1631,6 +1640,14 @@ namespace Kans
             return;
         auto* assets = GetAssetManager();
         output.reserve(output.size() + m_SpriteOrder.size());
+        if (assets)
+            for (auto handle : m_Scene->m_Registry.view<TilemapComponent>())
+            {
+                Entity entity {handle, m_Scene};
+                if (m_Scene->IsEntityActive(entity) && !hidden.count(entity.GetUUID()) &&
+                    (!view || !view->HidesPart(entity.GetUUID(), SortPart::Tile)))
+                    CollectTiles(*m_Scene, entity, *assets, view, output);
+            }
         const auto collect = [&](const Record& record, entt::entity handle, const SpriteRendererComponent& component) {
             if (view && view->HidesPart(record.Sort.EntityID, SortPart::Sprite))
                 return;
@@ -1756,7 +1773,15 @@ namespace Kans
                         size = component.Size;
                     }
                     draw.EntityTransform = record.Sprite->Transform;
-                    draw.Transform    = displayed->Transform(draw.Transform, draw.FlipX, draw.FlipY, size);
+                    if (displayed->Geometry && !draw.Layout)
+                        draw.Deformation = BindSprite(*m_Scene, Entity(handle, m_Scene), *displayed);
+                    if (draw.Deformation)
+                    {
+                        draw.Transform = SpriteRigTransform(draw.Transform, draw.FlipX, draw.FlipY);
+                        draw.FlipX = draw.FlipY = false;
+                    }
+                    else
+                        draw.Transform = displayed->Transform(draw.Transform, draw.FlipX, draw.FlipY, size);
                     draw.TextureAsset = displayed->Texture;
                     draw.Maps            = displayed->Maps;
                     draw.UVRect       = displayed->UV();

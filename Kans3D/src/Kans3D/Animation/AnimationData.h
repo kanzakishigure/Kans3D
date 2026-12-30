@@ -392,6 +392,7 @@ namespace Kans
         glm::vec3   PoleDirection {0, 0, 1};
         float       Weight = 1, RotationWeight = 0;
         bool        Stretch = false;
+        bool Planar = false, FlipBend = false; // XY chain from Root through End, including intermediate joints.
     };
     struct LookAtBone
     {

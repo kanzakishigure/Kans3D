@@ -1198,9 +1198,25 @@ namespace Kans
         };
         for (const auto& data : m_Controller->TwoBoneConstraints)
         {
-            BoundTwoBone b {data, bind(data.Root), bind(data.Middle), bind(data.End)};
-            if (b.Root >= 0 && b.Middle >= 0 && b.End >= 0 &&
-                (m_Skeleton->Joints[b.Middle].Parent != b.Root || m_Skeleton->Joints[b.End].Parent != b.Middle))
+            BoundTwoBone b {data, bind(data.Root), data.Planar ? -1 : bind(data.Middle), bind(data.End)};
+            if (data.Planar)
+            {
+                for (int j = b.End; j >= 0; j = m_Skeleton->Joints[j].Parent)
+                {
+                    b.Chain.push_back(j);
+                    if (j == b.Root)
+                        break;
+                }
+                if (b.Chain.size() < 3 || b.Chain.back() != b.Root)
+                    m_IKWarnings.push_back("Choose a root at least two joints above the end: " + data.Name);
+                else
+                {
+                    std::reverse(b.Chain.begin(), b.Chain.end());
+                    b.Middle = b.Chain[1];
+                }
+            }
+            else if (b.Root >= 0 && b.Middle >= 0 && b.End >= 0 &&
+                     (m_Skeleton->Joints[b.Middle].Parent != b.Root || m_Skeleton->Joints[b.End].Parent != b.Middle))
             {
                 m_IKWarnings.push_back("IK requires consecutive root-middle-end joints: " + data.Name);
                 b.Root = -1;
@@ -1421,7 +1437,7 @@ namespace Kans
             auto       middle = glm::vec3(m_IKModel[b.Middle][3]);
             auto       end    = glm::vec3(m_IKModel[b.End][3]);
             auto       pole   = glm::mat3(m_IKInverse) * ik.PoleDirection;
-            if (ik.PoleEntity)
+            if (!ik.Planar && ik.PoleEntity)
             {
                 glm::mat4 world;
                 if (!m_IKResolver || !m_IKResolver(ik.PoleEntity, world))
@@ -1429,7 +1445,9 @@ namespace Kans
                 pole = glm::vec3(m_IKInverse * world[3]) - root;
             }
             float a = glm::length(middle - root), c = glm::length(end - middle);
-            if (ik.Weight > 0 && a > 1e-7f && c > 1e-7f)
+            if (ik.Planar && ik.Weight > 0)
+                SolvePlanar(b, pose, glm::vec2(target));
+            else if (ik.Weight > 0 && a > 1e-7f && c > 1e-7f)
             {
                 const auto  oldRoot = pose.Local[b.Root].Rotation, oldMiddle = pose.Local[b.Middle].Rotation;
                 const auto  oldMiddleT = pose.Local[b.Middle].Translation, oldEndT = pose.Local[b.End].Translation;
@@ -1496,6 +1514,8 @@ namespace Kans
             if (ik.RotationWeight > 0)
             {
                 RefreshIK(pose, b.End);
+                if (ik.Planar)
+                    rotation = glm::angleAxis(glm::eulerAngles(rotation).z, glm::vec3(0, 0, 1));
                 RotateIK(pose, b.End, BlendAnimationRotations(m_IKRotations[b.End], rotation, ik.RotationWeight, true));
             }
         }

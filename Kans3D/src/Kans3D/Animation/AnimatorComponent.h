@@ -38,6 +38,8 @@ namespace Kans
         uint64_t                                         PoseVersion = 0;
         uint64_t                                         LastSpringDiscontinuity = 0;
         std::optional<AssetError>                        LastError;
+        // Local Z offsets in degrees, owned by the evaluating timeline.
+        std::map<std::string, float> SpriteTurns;
         AnimatorComponent() = default;
         AnimatorComponent(const AnimatorComponent&);
         AnimatorComponent& operator=(const AnimatorComponent&);

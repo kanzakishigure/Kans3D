@@ -150,6 +150,11 @@ namespace Kans
     {
         std::vector<std::string> paths;
         AppendPluginTimelinePaths(paths);
+        if (e.HasComponent<AnimatorComponent>())
+            if (const auto& skeleton = e.GetComponent<AnimatorComponent>().SkeletonSource)
+                for (const auto& j : skeleton->GetData().Joints)
+                    if (j.NodeKey.rfind("sprite/", 0) == 0)
+                        paths.push_back("Bone." + j.Name + ".Turn");
         if (e.HasComponent<MeshComponent>())
             for (size_t i = 0; i < e.GetComponent<MeshComponent>().Deformation.Stack.size(); ++i)
                 for (auto suffix :
@@ -160,6 +165,9 @@ namespace Kans
             {
                 auto prefix = "IK." + constraint.Name + ".";
                 paths.push_back(prefix + "Weight");
+                if (auto limb = std::get_if<TwoBoneIK>(&constraint.Data); limb && limb->Planar)
+                    for (auto suffix : {"Target.x", "Target.y", "FlipBend"})
+                        paths.push_back(prefix + suffix);
                 if (auto body = std::get_if<FullBodyIK>(&constraint.Data))
                     for (size_t i = 0; i < body->Effectors.size(); ++i)
                         for (auto suffix : {".PositionWeight", ".RotationWeight"})
@@ -547,6 +555,35 @@ namespace Kans
                 apply(e.GetComponent<T>());
             return ok;
         };
+        if (field.size() > 10 && field.rfind("Bone.", 0) == 0 && field.substr(field.size() - 5) == ".Turn" &&
+            channel == -1 && e && e.HasComponent<AnimatorComponent>())
+        {
+            auto& actor = e.GetComponent<AnimatorComponent>();
+            if (!actor.SkeletonSource && !scene.PrepareAnimator(e))
+                return false;
+            const auto& skeleton = actor.SkeletonSource->GetData();
+            auto        name     = std::string(field.substr(5, field.size() - 10));
+            int         joint    = skeleton.FindJoint(name);
+            if (joint < 0 || skeleton.Joints[joint].NodeKey.rfind("sprite/", 0) != 0)
+                return false;
+            if (write)
+            {
+                if (!std::isfinite(value.x))
+                    return false;
+                if (value.x == 0)
+                    actor.SpriteTurns.erase(name);
+                else
+                    actor.SpriteTurns[name] = value.x;
+                if (actor.Player)
+                    scene.ApplyAnimatorPose(e, actor.Player->GetPose());
+            }
+            else
+            {
+                auto it = actor.SpriteTurns.find(name);
+                value   = {it == actor.SpriteTurns.end() ? 0.f : it->second, 0, 0, 0};
+            }
+            return true;
+        }
         if (field.rfind("IK.", 0) == 0 && e && e.HasComponent<IKComponent>())
         {
             auto& constraints = e.GetComponent<IKComponent>().Constraints;
@@ -556,6 +593,29 @@ namespace Kans
                 if (field.rfind(prefix, 0) != 0)
                     continue;
                 const auto member = field.substr(prefix.size());
+                if (auto limb = std::get_if<TwoBoneIK>(&c.Data);
+                    limb && limb->Planar &&
+                    ((member == "Target" && (channel == 0 || channel == 1)) || (member == "FlipBend" && channel == -1)))
+                {
+                    if (write && !std::isfinite(value.x))
+                        return false;
+                    if (member == "FlipBend")
+                    {
+                        if (write)
+                            limb->FlipBend = value.x >= .5f;
+                        else
+                            value = {float(limb->FlipBend), 0, 0, 0};
+                    }
+                    else
+                    {
+                        auto& axis = limb->Target.Position[channel];
+                        if (write)
+                            axis = value.x;
+                        else
+                            value = {axis, 0, 0, 0};
+                    }
+                    return true;
+                }
                 float*     target = member == "Weight" ? &c.Weight : nullptr;
                 if (auto* body = std::get_if<FullBodyIK>(&c.Data); body && member.rfind("Effectors.", 0) == 0)
                 {

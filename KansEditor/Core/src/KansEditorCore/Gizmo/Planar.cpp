@@ -1,10 +1,12 @@
 #include "KansEditorCore/Gizmo/Planar.h"
+#include "Kans3D/Tiles/Tilemap.h"
 #include <algorithm>
 #include <cstdio>
 #include <map>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
 #include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/Renderer/2D/SpriteDeformation.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/SpritePlacement.h"
 #include "Kans3D/Scene/Scene.h"
@@ -88,12 +90,42 @@ namespace Kans::Gizmo
                     }
                 if (!displayed)
                     return {frame.Pivot, frame.Pivot, glm::mat2(0)};
-                world =
-                    displayed->Transform(world,
-                                         sprite.FlipX,
-                                         sprite.FlipY,
-                                         sprite.DrawMode == SpriteDrawMode::Simple ? displayed->Size() : sprite.Size);
+                Ref<const SpriteDeformation> skin;
+                if (displayed->Geometry && sprite.DrawMode == SpriteDrawMode::Simple)
+                    skin = BindSprite(scene, entity, *displayed);
+                if (skin)
+                {
+                    // Keep the handles in the entity's axes, even on a rotated parent.
+                    auto box = skin->WorldBounds(SpriteRigTransform(glm::mat4(1), sprite.FlipX, sprite.FlipY));
+                    world = glm::scale(glm::translate(world, box.Center()), glm::vec3(glm::vec2(box.Max - box.Min), 1));
+                }
+                else
+                    world = displayed->Transform(world,
+                                                 sprite.FlipX,
+                                                 sprite.FlipY,
+                                                 sprite.DrawMode == SpriteDrawMode::Simple ? displayed->Size() :
+                                                                                             sprite.Size);
             }
+        }
+        else if (entity.HasComponent<TilemapComponent>())
+        {
+            const auto map = TilemapComponent::Resolved(scene, entity);
+            glm::vec2 low(FLT_MAX), high(-FLT_MAX);
+            for (const auto& [key, block] : map.Cells.Chunks())
+            {
+                constexpr int side = TileChunk::Side;
+                const glm::ivec2 base(key.first * side, key.second * side);
+                for (int i = 0; i < side * side; ++i)
+                    if (block->Cells[i].ID)
+                    {
+                        auto p = map.Center(base + glm::ivec2(i % side, i / side));
+                        low    = glm::mix(low, p, glm::lessThan(p, low));
+                        high   = glm::mix(high, p, glm::greaterThan(p, high));
+                    }
+            }
+            if (!map.Cells.Chunks().empty())
+                world = glm::scale(glm::translate(world, glm::vec3((low + high) * .5f, 0)),
+                                   glm::vec3(high - low + map.CellSize, 1));
         }
         else if (entity.HasComponent<UIWorldComponent>())
         {
@@ -162,7 +194,7 @@ namespace Kans::Gizmo
             if (hidden.count(e.GetUUID()) || !scene.IsEntityActive(e))
                 continue;
             if ((e.HasComponent<SpriteRendererComponent>() || e.HasComponent<TextComponent>() ||
-                 e.HasComponent<UIWorldComponent>()) &&
+                 e.HasComponent<UIWorldComponent>() || e.HasComponent<TilemapComponent>()) &&
                 HasFrame(scene, e))
                 objects.push_back(e);
         }
@@ -483,6 +515,7 @@ namespace Kans::Gizmo
                 visit(kind, e.GetComponent<T>());
         };
         part(SortPart::Sprite, static_cast<SpriteRendererComponent*>(nullptr));
+        part(SortPart::Tile, static_cast<TilemapComponent*>(nullptr));
         part(SortPart::Mesh, static_cast<MeshComponent*>(nullptr));
         part(SortPart::Mesh, static_cast<EditableMeshComponent*>(nullptr));
         part(SortPart::Text, static_cast<TextComponent*>(nullptr));
@@ -575,8 +608,11 @@ namespace Kans::Gizmo
             auto id      = sprite.LayerOwner;
             sequence[id] = sequence.size();
             auto origin  = PlaceSprite(sprite, view);
+            const bool centre  = sorting.Get({id, sprite.Part}).Centre || !sorting.Active();
             points[size_t(sprite.Part)][id] =
-                glm::vec3((sorting.Get({id, sprite.Part}).Centre || !sorting.Active() ? sprite.Transform : origin)[3]);
+                centre && sprite.Deformation ?
+                    sprite.Deformation->ConservativeBounds().Transformed(sprite.Transform).Center() :
+                    glm::vec3((centre ? sprite.Transform : origin)[3]);
         }
         const auto& camera = view.Scene.sceneCamera;
         for (auto& text : world.CollectTexts(hidden, &view))
@@ -620,9 +656,10 @@ namespace Kans::Gizmo
                 const auto& centres  = points[size_t(part)];
                 const auto  pos      = centres.count(id) ? centres.at(id) : glm::vec3(scene.GetWorldTransform(item)[3]);
                 const auto  distance = sorting.Distance(pos - camera.Position);
-                const auto  tie      = !sorting.Active() && part == SortPart::Sprite && sequence.count(id) ?
-                                           uint64_t(sequence.at(id)) :
-                                           uint64_t(id);
+                const auto  tie =
+                    !sorting.Active() && (part == SortPart::Sprite || part == SortPart::Tile) && sequence.count(id) ?
+                        uint64_t(sequence.at(id)) :
+                        uint64_t(id);
                 using T              = std::decay_t<decltype(component)>;
                 auto write           = [](Entity e, int order) {
                     if (!order && e.GetComponent<TransformComponent>().SortingOrder)

@@ -36,6 +36,10 @@ namespace Kans
                 auto        name     = relative.replace_extension().generic_u8string();
                 const auto& settings = source.Import.Settings;
                 auto        mode     = settings.find("sprites");
+                if (product.Type == AssetType::SpriteAnimation && !source.SpriteRecords.empty())
+                    for (const auto& [key, id] : source.LocalIDs)
+                        if (id == product.assetID.GetLocalID() && key.rfind("sprite-category/", 0) == 0)
+                            return name + "#" + key.substr(std::string_view("sprite-category/").size());
                 if (product.Type != AssetType::Sprite || mode == settings.end() || mode->second != "several")
                     return name;
                 auto [sheet, added] = m_Sheets.try_emplace(source.sourceAssetID);

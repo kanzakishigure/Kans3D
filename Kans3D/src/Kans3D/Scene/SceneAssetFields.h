@@ -46,6 +46,8 @@ namespace Kans::SceneFields
         {"VehicleComponent.Wheels.*.MaterialFriction.*.Material", AssetType::PhysicsMaterial},
         {"LineComponent.Material", AssetType::Material},
         {"TrailComponent.Material", AssetType::Material},
+        {"TilemapComponent.Set", AssetType::TileSet},
+        {"TilemapComponent.Material", AssetType::Material},
         {"SpriteAnimatorComponent.Asset", AssetType::SpriteAnimation},
         {"SpriteRendererComponent.Material", AssetType::Material},
         {"SpriteRendererComponent.Sprite", AssetType::Sprite},

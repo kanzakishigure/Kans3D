@@ -30,6 +30,18 @@ namespace Kans
         Layer("EditorLayer"), m_ProjectFile(std::move(projectFile)), m_Placements(std::move(placements)),
         m_LeaveProject(std::move(leaveProject))
     {
+        m_PropertiesPanel.TileDocuments = &m_AssetTools;
+        m_PropertiesPanel.ReloadTiles = [this](const std::filesystem::path& path) {
+            auto reload = [this, path] {
+                if (auto* document = m_AssetTools.WorkingCopy(path, false))
+                    document->Reset({}, {});
+            };
+            auto* document = m_AssetTools.WorkingCopy(path, false);
+            if (document && document->Dirty())
+                ConfirmDocuments("reloading the tile set", reload, path.u8string());
+            else
+                reload();
+        };
         m_HierarchyPanel.TransformCaptured = [this] { return m_ViewportPanel.Capture().Active(); };
         m_HierarchyPanel.DrawAlignment = [this] {
             if (ImGui::MenuItem("Align view to selected", nullptr, false, CanAlign(false)))
@@ -297,14 +309,15 @@ namespace Kans
                 else if (file.has_extension())
                     DropAssets(file, {}, position);
             });
-        m_ViewportPanel.SetMaterialDropCallback([this](Entity part, uint32_t slot, const std::filesystem::path& file) {
-            const AssetID material = FindAsset(file, AssetType::Material);
-            if (!material.IsValid())
-                Record(AssetError {AssetErrorCode::InvalidArgument,
-                                   file.filename().u8string() + " is not a material of the project."});
-            else if (m_ActiveScene)
-                AssignMaterial(*m_ActiveScene, part, slot, material);
-        });
+        m_ViewportPanel.SetMaterialDropCallback(
+            [this](Entity part, SortPart renderer, uint32_t slot, const std::filesystem::path& file) {
+                const AssetID material = FindAsset(file, AssetType::Material);
+                if (!material.IsValid())
+                    Record(AssetError {AssetErrorCode::InvalidArgument,
+                                       file.filename().u8string() + " is not a material of the project."});
+                else if (!m_ActiveScene || !AssignMaterial(*m_ActiveScene, part, slot, material, renderer))
+                    Record(AssetError {AssetErrorCode::InvalidArgument, "This surface cannot accept the material."});
+            });
         m_ViewportPanel.SetSpriteResolver([this](const std::filesystem::path& file) {
             return SingleSprite(FindPublished(file, AssetType::Texture));
         });

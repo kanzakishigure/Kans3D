@@ -2,6 +2,7 @@
 #include <glm/gtx/quaternion.hpp>
 #include "Kans3D/Animation/FootPlacement.h"
 #include "Kans3D/Animation/Retarget.h"
+#include "Kans3D/Animation/SpriteRig.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
@@ -42,6 +43,14 @@ namespace Kans
             const auto& prefab = root.GetComponent<PrefabInstanceComponent>();
             if (prefab.Source)
                 skeleton = prefab.Source->GetMeshData().Skeleton;
+        }
+        // A restored edit snapshot can outlive the registry notification during Play.
+        if (a.SkeletonSource && m_PrefabAssets && skeleton.IsValid() && a.SkeletonSource->assetID == skeleton &&
+            IsSpriteSkeleton(a.SkeletonSource->GetData()) &&
+            m_PrefabAssets->GetLoaded<SkeletonAsset>(skeleton) != a.SkeletonSource)
+        {
+            a.SkeletonSource.reset();
+            a.SkinPose.reset();
         }
         if (!a.SkeletonSource && m_PrefabAssets && skeleton.IsValid())
         {
@@ -397,6 +406,11 @@ namespace Kans
         if (!a.InlineController && !a.ControllerSource && (!a.Player || !a.Player->HasTimelinePose()))
             for (size_t j = 0; j < skeleton.Joints.size(); ++j)
                 pose.Local[j] = skeleton.Joints[j].BindLocal;
+        for (const auto& [name, degrees] : a.SpriteTurns)
+            if (int j = skeleton.FindJoint(name); j >= 0)
+                pose.Local[j].Rotation *= glm::angleAxis(glm::radians(degrees), glm::vec3(0, 0, 1));
+        if (!a.SpriteTurns.empty())
+            BuildModelPose(skeleton, pose);
         if (!m_DeferIK)
             EvaluatePoseIK(root, skeleton, pose, seconds);
         else

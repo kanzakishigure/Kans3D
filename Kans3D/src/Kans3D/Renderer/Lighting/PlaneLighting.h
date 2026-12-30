@@ -5,10 +5,13 @@ namespace Kans
     struct RenderView;
     struct ViewCaster2D;
     class Entity;
+    class Scene;
     class AssetManager;
     class SpriteAsset;
     struct SpriteFits2D;
-    void CollectColliderEdges(ViewCaster2D&                  caster,
+    void CollectColliderEdges(Scene&                         scene,
+                              const RenderView&              view,
+                              ViewCaster2D&                  caster,
                               Entity                         entity,
                               AssetManager*                  assets,
                               const SpriteAsset*             displayed,

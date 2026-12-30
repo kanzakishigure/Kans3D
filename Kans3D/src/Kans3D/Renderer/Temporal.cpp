@@ -855,7 +855,7 @@ void main() {
                     continue;
                 }
                 flush();
-                if (draw.Sprite)
+                if (draw.Sprite && !skinned)
                 {
                     // The quad has local Z=0. Its unused Z column, homogeneous
                     // row and two pick slots hold the previous plane's axes and origin.

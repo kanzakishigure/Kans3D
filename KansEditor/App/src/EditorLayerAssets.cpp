@@ -46,6 +46,7 @@
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "Panels/SpriteAnimationDocument.h"
 #include "Panels/SpriteAtlasDocument.h"
+#include "Kans3D/Tiles/TileSet.h"
 #include "Panels/SpriteDocument.h"
 #include "PrefabDocument.inl"
 #include "UI/AssetChoiceRow.h"
@@ -73,7 +74,24 @@ namespace Kans
             else if (file.extension() == ".katlas")
                 m_SpriteEditor.Open(std::make_unique<SpriteAtlasDocument>(*m_AssetImports, m_SceneAssetImports, file));
             else
-                m_SpriteEditor.Open(std::make_unique<SpriteDocument>(*m_AssetImports, m_SceneAssetImports, file));
+            {
+                auto document         = std::make_unique<SpriteDocument>(*m_AssetImports, m_SceneAssetImports, file);
+                document->PlaceFigure = [this](const SpriteFigure& figure, bool addParts) {
+                    if (!m_ActiveScene || PlayingHere())
+                        return false;
+                    Entity parent = addParts ? m_HierarchyPanel.GetSelected() : Entity {};
+                    if (!addParts && m_EditingPrefab)
+                        parent = m_ActiveScene->GetEntityByUUID(m_EditingPrefab->Root);
+                    m_History.Record(*m_ActiveScene);
+                    auto placed = figure.Place(*m_ActiveScene, parent, addParts);
+                    if (!placed)
+                        return false;
+                    m_History.Record(*m_ActiveScene);
+                    m_HierarchyPanel.SetSelected(placed);
+                    return true;
+                };
+                m_SpriteEditor.Open(std::move(document));
+            }
         }
     }
 
@@ -873,6 +891,9 @@ namespace Kans
             [writeSource](Folder folder, Stem stem) {
                 return writeSource(folder, stem, ".matparams", SerializeMaterialParameterCollection({stem, {}}));
             });
+        add(ICON_FA_IMAGE, "Tile Set", "NewTiles", ".tileset", [writeText](Folder folder, Stem stem) {
+            return writeText(folder, stem, ".tileset", TileSet().Encode());
+        });
         add(ICON_FA_IMAGE, "Sprite Animation", "NewAnimation", ".spriteanim", [writeText](Folder folder, Stem stem) {
             return writeText(folder, stem, ".spriteanim", SpriteAnimation().Encode());
         });
@@ -3084,6 +3105,12 @@ namespace Kans
             for (const auto& [file, doc] : m_AssetTools.Documents)
                 if (doc.Dirty() && !open.count(file))
                     draft(file, "Asset", [this](const auto& path) { return m_AssetTools.WorkingCopy(path, false); });
+        }
+        else if (std::filesystem::u8path(panel).extension() == ".tileset")
+        {
+            auto file = std::filesystem::u8path(panel);
+            if (auto* doc = m_AssetTools.WorkingCopy(file, false); doc && doc->Dirty())
+                draft(file, "Tile set", [this](const auto& path) { return m_AssetTools.WorkingCopy(path, false); });
         }
         if (panel.empty() && LevelHistory().IsModified())
             documents.push_back({[this](AutosaveBatch& batch) {

@@ -345,7 +345,13 @@ struct KansLightingContext {
     vec3 N = normalize(v_Normal);
     vec3 T = v_Tangent.xyz - N * dot(N, v_Tangent.xyz);
     vec3 B;
-    if (dot(T, T) > 1e-8 && abs(v_Tangent.w) > 1e-8)
+#ifdef KANS_PLANE_LIGHTING
+    // Joint translations and shape keys bend triangles without rotating a vertex tangent.
+    bool bent = kans_SpriteMode <= -64. && (KansPlaneFlags(int(-kans_SpriteMode) >> 6) & 8) != 0;
+#else
+    const bool bent = false;
+#endif
+    if (!bent && dot(T, T) > 1e-8 && abs(v_Tangent.w) > 1e-8)
     {
         T = normalize(T);
         B = cross(N, T) * sign(v_Tangent.w);
@@ -356,8 +362,10 @@ struct KansLightingContext {
         vec2 st1 = dFdx(uv), st2 = dFdy(uv);
         float determinantUV = st1.x * st2.y - st1.y * st2.x;
         T = (q1 * st2.y - q2 * st1.y) * sign(determinantUV);
+        // Measure a bent tangent per UV unit, independent of zoom and atlas size.
+        if (bent && determinantUV != 0.) T /= abs(determinantUV);
         T -= N * dot(N, T);
-        if (dot(T, T) < 1e-8 || abs(determinantUV) < 1e-8)
+        if (dot(T, T) < 1e-8 || (!bent && abs(determinantUV) < 1e-8))
             return mat3(vec3(0),vec3(0),N);
         T = normalize(T);
         // Recover +V in world space. The sign of the screen-space UV

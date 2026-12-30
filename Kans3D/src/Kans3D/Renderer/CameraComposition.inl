@@ -693,13 +693,17 @@ RenderResult Renderer::RenderCameras(RenderWorld& world, const RenderView& input
                     if (hidden.count(sprite.LayerOwner) || sprite.Color.a <= 0)
                         continue;
                     unsigned outside = 63u;
-                    for (float x : {-.5f, .5f})
-                        for (float y : {-.5f, .5f})
-                        {
-                            const auto p = vp * sprite.Transform * glm::vec4(x, y, 0, 1);
-                            outside &= (p.x < -p.w) | ((p.x > p.w) << 1) | ((p.y < -p.w) << 2) | ((p.y > p.w) << 3) |
-                                       ((p.z < -p.w) << 4) | ((p.z > p.w) << 5);
-                        }
+                    if (sprite.Deformation)
+                        outside =
+                            !frustum.Intersects(sprite.Deformation->ConservativeBounds().Transformed(sprite.Transform));
+                    else
+                        for (float x : {-.5f, .5f})
+                            for (float y : {-.5f, .5f})
+                            {
+                                const auto p = vp * sprite.Transform * glm::vec4(x, y, 0, 1);
+                                outside &= (p.x < -p.w) | ((p.x > p.w) << 1) | ((p.y < -p.w) << 2) |
+                                           ((p.y > p.w) << 3) | ((p.z < -p.w) << 4) | ((p.z > p.w) << 5);
+                            }
                     if (!outside)
                     {
                         use(sprite.TextureAsset);

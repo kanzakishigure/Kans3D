@@ -3,10 +3,13 @@
 #include <iomanip>
 #include <set>
 #include <sstream>
+#include "Kans3D/Animation/SpriteRig.h"
 #include "Kans3D/Asset/Loader/Loader.h"
 #include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Renderer/Resource/MeshKey.h"
+#include "SpriteRigImport.h"
 
 namespace Kans
 {
@@ -151,10 +154,15 @@ namespace Kans
         out.imbue(std::locale::classic());
         out << std::setprecision(9);
         for (const auto& r : records)
+        {
             out << r.Local << ' ' << r.Removed << ' ' << r.Rect.x << ' ' << r.Rect.y << ' ' << r.Rect.z << ' '
                 << r.Rect.w << ' ' << r.Pivot.x << ' ' << r.Pivot.y << ' ' << r.Border.x << ' ' << r.Border.y << ' '
                 << r.Border.z << ' ' << r.Border.w << ' ' << r.Cut.x << ' ' << r.Cut.y << ' ' << r.Cut.z << ' '
-                << r.Cut.w << ' ' << std::quoted(r.Name) << '\n';
+                << r.Cut.w << ' ' << std::quoted(r.Name);
+            if (r.Rig)
+                WriteSpriteRig(out, *r.Rig);
+            out << '\n';
+        }
         return out.str();
     }
 
@@ -174,6 +182,9 @@ namespace Kans
                 !r.Local || !ids.insert(r.Local).second || !r.Rect.z || !r.Rect.w || r.Name.empty() ||
                 (!r.Removed && !names.insert(r.Name).second))
                 return AssetError {AssetErrorCode::InvalidData, "Invalid or duplicate sprite record: " + r.Name};
+            in >> std::ws;
+            if (!in.eof() && in.peek() == 'R' && !ReadSpriteRig(in, r))
+                return AssetError {AssetErrorCode::InvalidData, "Invalid sprite bones or mesh on " + r.Name};
         }
         return records;
     }
@@ -228,16 +239,21 @@ namespace Kans
         }
         // Reserve cells that stayed at their origin even when a grid changed size,
         // before any neighbouring cell can claim them by overlap.
-        auto unmatched = std::remove_if(remaining.begin(), remaining.end(), [&](Box b) {
+        auto unmatched = remaining.begin();
+        for (Box b : remaining)
+        {
             auto it = places.lower_bound({b.x, b.y, 0, 0});
             if (it == places.end() || it->first[0] != b.x || it->first[1] != b.y)
-                return false;
+            {
+                *unmatched++ = b;
+                continue;
+            }
             auto& region   = records[it->second];
-            region.Rect    = b;
+            if (!ResizeSpriteCut(region, b))
+                return AssetError {AssetErrorCode::InvalidData, "Cut misses the mesh on " + region.Name};
             region.Removed = false;
             places.erase(it);
-            return true;
-        });
+        }
         remaining.erase(unmatched, remaining.end());
         // Resolve contested matches by area across the sheet. Ties retain scan order.
         struct Match
@@ -258,9 +274,38 @@ namespace Kans
             auto& record = records[match.RecordIndex];
             if (box.z && record.Removed)
             {
-                record.Rect    = box;
+                if (!ResizeSpriteCut(record, box))
+                    return AssetError {AssetErrorCode::InvalidData, "Cut misses the mesh on " + record.Name};
                 record.Removed = false;
                 box.z          = 0;
+            }
+        }
+        // After exact and overlapping matches, a uniquely sized cut can be
+        // moved to free space without losing its rig. Never guess between twins.
+        using Extent = std::pair<uint32_t, uint32_t>;
+        std::map<Extent, std::vector<size_t>> moved;
+        for (const auto& place : places)
+        {
+            auto& row = records[place.second];
+            if (row.Removed && row.Rig)
+                moved[{row.Rect.z, row.Rect.w}].push_back(place.second);
+        }
+        if (!moved.empty())
+        {
+            std::map<Extent, size_t> counts;
+            for (auto b : remaining)
+                if (b.z)
+                    ++counts[{b.z, b.w}];
+            for (auto& b : remaining)
+            {
+                Extent key {b.z, b.w};
+                auto   found = moved.find(key);
+                if (!b.z || found == moved.end() || found->second.size() != 1 || counts.at(key) != 1)
+                    continue;
+                auto& row   = records[found->second.front()];
+                row.Rect    = b;
+                row.Removed = false;
+                b.z         = 0;
             }
         }
         size_t number = 0;
@@ -322,7 +367,12 @@ namespace Kans
                 auto& edit  = edits->front();
                 auto  found = indices.find(edit.Local);
                 if (found != indices.end())
-                    records[found->second] = edit;
+                {
+                    auto& current = records[found->second];
+                    if (!edit.Rig)
+                        edit.Rig = current.Rig;
+                    current = edit;
+                }
                 else
                 {
                     if (!allocated.insert(edit.Local).second)
@@ -351,6 +401,8 @@ namespace Kans
                 region.Name      = edit.Name;
                 region.Pivot     = edit.Pivot;
                 region.Border    = edit.Border;
+                if (edit.Rig)
+                    region.Rig = edit.Rig;
                 if (settings.Mode == SpriteMode::Several && edit.Cut.z)
                 {
                     region.Cut  = region.Rect;
@@ -363,6 +415,8 @@ namespace Kans
             if (!active.insert(region.Name).second)
                 return AssetError {AssetErrorCode::DuplicateID, "Duplicate sprite name: " + region.Name};
         }
+        if (auto error = ImportSpriteRig(context, records, result))
+            return *error;
         result.SpriteRecords = WriteSpriteRecords(records);
         auto texture         = result.LocalIDs.at("texture:root");
         std::array<AssetID, 3> maps {};
@@ -463,6 +517,8 @@ namespace Kans
         if (r.Removed || r.Local != logical.GetLocalID() || uint64_t(r.Rect.x) + r.Rect.z > size.x ||
             uint64_t(r.Rect.y) + r.Rect.w > size.y)
             return bad;
+        if (r.Rig)
+            asset->Geometry = CreateRef<RuntimeMesh>(r.Rig->Geometry({logical.GetSourceID(), r.Rig->SkeletonLocal}));
         asset->Region  = std::move(r);
         asset->assetID = context.ID;
         return asset;

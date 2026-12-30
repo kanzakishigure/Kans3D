@@ -1,4 +1,5 @@
 #include "AssetDocuments.h"
+#include "Kans3D/Tiles/TileSet.h"
 #include <cstring>
 #include <set>
 #include <thread>
@@ -77,7 +78,7 @@ namespace Kans
         uint64_t SourceSizeLimit(const fs::path& file)
         {
             const auto ext = file.extension();
-            if (ext == ".spriteanim")
+            if (ext == ".spriteanim" || ext == ".tileset")
                 return 64 * 1024 * 1024;
             if (ext == ".kui" || ext == ".kuistyle" || ext == ".kstrings")
                 return 16 * 1024 * 1024;
@@ -847,6 +848,25 @@ namespace Kans
             return {};
         }
         const AssetAdapter Adapters[] = {
+            {"tileset",
+             ".tileset",
+             [](const std::string& text) { return TileSet::Decode(text)->Encode(); },
+             []() -> J { return {{"extension", ".tileset"}, {"value", TileSet().Encode()}}; },
+             [](const AssetContext&, const std::string& op, const J& args, const std::string& current, J& result)
+                 -> std::optional<std::string> {
+                 if (op == "create" && !args.contains("value"))
+                     return TileSet().Encode();
+                 if (op == "write" || op == "create")
+                 {
+                     const auto& value = args.at("value");
+                     return TileSet::Decode(value.is_string() ? value.get<std::string>() : value.dump())->Encode();
+                 }
+                 if (op == "read" || op == "describe")
+                     result["value"] = current;
+                 else
+                     Require(op == "validate" || op == "save", "Use read or write for tile sets");
+                 return {};
+             }},
             {"spriteanim",
              ".spriteanim",
              [](const std::string& text) { return SpriteAnimation::Decode(text)->Encode(); },

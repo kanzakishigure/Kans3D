@@ -20,6 +20,9 @@
 namespace Kans
 {
     class EditorAssetImportService;
+    class AssetDocuments;
+    struct TileBrush;
+    enum class TileGrid;
     // Edits the components of the entity selected in the hierarchy: a header
     // with the entity name, one collapsible section per component (generated from
     // the ComponentRegistry, with Reset, Copy/Paste, Revert and Remove) and an
@@ -27,6 +30,11 @@ namespace Kans
     class PropertiesPanel final : public ComponentUI
     {
     public:
+        std::filesystem::path TileFile;
+        std::string TileError, TileKeyInput, TileValue;
+        void DrawTileSource(AssetID, TileBrush&, TileGrid);
+        AssetDocuments* TileDocuments = nullptr;
+        std::function<void(const std::filesystem::path&)> ReloadTiles;
         struct ActiveEdit
         {
             uint64_t Entity = 0;

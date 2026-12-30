@@ -396,6 +396,8 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
                         return RemoveNative<LineComponent>(e);
                     case Scripting::ComponentType::TrailComponent:
                         return RemoveNative<TrailComponent>(e);
+                    case Scripting::ComponentType::TilemapComponent:
+                        return RemoveNative<TilemapComponent>(e);
                     case Scripting::ComponentType::SpriteAnimatorComponent:
                         return RemoveNative<SpriteAnimatorComponent>(e);
                     case Scripting::ComponentType::SortingGroupComponent:

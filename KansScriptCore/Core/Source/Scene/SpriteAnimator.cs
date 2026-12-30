@@ -20,6 +20,15 @@ public sealed unsafe class SpriteAnimator : Component
         fixed (byte* bytes = Encoding.UTF8.GetBytes(name + "\0"))
             RenderAccess.Write(this, restart ? 5u : 6u, (nint)bytes);
     }
+    // A category can span several libraries. A miss leaves the current frame alone.
+    internal bool TryPlay(string name)
+    {
+        fixed (byte* bytes = Encoding.UTF8.GetBytes(name + "\0"))
+        {
+            nint address = (nint)bytes;
+            return Scene.Call(SceneOp.Render, Entity.ID, ((ulong)NativeID << 32) | 5u, &address, ~0) != 0;
+        }
+    }
     public void Stop() => RenderAccess.Write(this, 7, true);
     public void Pause() => RenderAccess.Write(this, 8, true);
     public void Step(double seconds) => RenderAccess.Write(this, 9, seconds);

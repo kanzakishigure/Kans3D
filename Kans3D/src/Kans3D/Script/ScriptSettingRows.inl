@@ -443,6 +443,12 @@ case uint32_t(Scripting::ComponentType::IKComponent): {
             case 117:
                 return std::holds_alternative<TwoBoneIK>(item.Data) &&
                        Setting<Native>(e, std::get<TwoBoneIK>(item.Data).Stretch, data, write);
+            case 160:
+                return std::holds_alternative<TwoBoneIK>(item.Data) &&
+                       Setting<Native>(e, std::get<TwoBoneIK>(item.Data).Planar, data, write);
+            case 161:
+                return std::holds_alternative<TwoBoneIK>(item.Data) &&
+                       Setting<Native>(e, std::get<TwoBoneIK>(item.Data).FlipBend, data, write);
             default:
                 return false;
         }

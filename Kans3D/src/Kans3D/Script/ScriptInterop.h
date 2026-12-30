@@ -107,6 +107,7 @@ namespace Kans::Scripting
         Vector3                   Impulse {}, RelativeVelocity {};
         const PhysicsContactData* Contacts = nullptr;
         int32_t                   Count = 0, Phase = 0, Trigger = 0, Removed = 0;
+        int32_t                   HasTile = 0, TileX = 0, TileY = 0;
     };
     struct AudioCommandData
     {

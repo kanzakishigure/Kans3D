@@ -891,8 +891,10 @@ namespace Kans
                                                           render.AlphaMode == MaterialAlphaMode::Dithered);
                                         ConfigureMaterialPipeline(pipeline.Graphics, data, pass);
                                         const auto addSorting = [&](const PipelineRecipe& source) {
+                                            const bool billboard = particle && SortedSprites && ParticleSprite &&
+                                                                   source.Graphics.VertexBindings.empty();
                                             if (scatter || (extra && extra->Tag != "AfterMain") ||
-                                                (particle && (colors == 1 || !MaskedParticles)))
+                                                (particle && !billboard && (colors == 1 || !MaskedParticles)))
                                                 return;
                                             const auto matches = [&](const MaterialRenderState& state) {
                                                 return state.DoubleSided == render.DoubleSided &&
@@ -913,14 +915,17 @@ namespace Kans
                                                 return !extra || std::find(disabled.begin(), disabled.end(), extra->Name) ==
                                                                      disabled.end();
                                             };
-                                            const bool masked = particle || reachable(MaskedStates, receivesMask);
-                                            // Sorted quads and Line/Trail use the ordinary mesh stream, optionally
-                                            // with instance matrices. UV1, skinning and GPU culling belong to meshes.
+                                            const bool masked = particle ? colors != 1 && MaskedParticles :
+                                                                           reachable(MaskedStates, receivesMask);
+                                            // Sorted sprites can also use the four-weight skin stream.
                                             if (!particle &&
-                                                (source.Bindless ||
-                                                 std::any_of(source.Graphics.VertexBindings.begin(),
-                                                             source.Graphics.VertexBindings.end(),
-                                                             [](const auto& binding) { return binding.Slot == 1; })))
+                                                (source.Bindless || std::any_of(source.Graphics.VertexBindings.begin(),
+                                                                                source.Graphics.VertexBindings.end(),
+                                                                                [](const auto& binding) {
+                                                                                    return binding.Slot == 1 &&
+                                                                                           binding.Stride !=
+                                                                                               sizeof(MeshSkinVertex);
+                                                                                })))
                                                 return;
                                             auto variant = source;
                                             if (!pass && Sprites && !particle && transparent && !temporal && !fog &&
@@ -929,6 +934,11 @@ namespace Kans
                                                 auto display                          = source;
                                                 display.Graphics.ColorFormats.front() = Format::RGBA8Unorm;
                                                 Pipelines.Add(display, Library);
+                                                // A culled cutout still orders the visible blend on the display target.
+                                                auto orderedDisplay = display;
+                                                orderedDisplay.Graphics.DepthStencil.DepthCompare =
+                                                    CompareOp::LessEqual;
+                                                Pipelines.Add(std::move(orderedDisplay), Library);
                                                 if (masked)
                                                     for (int interaction : {1, 2})
                                                     {
@@ -936,27 +946,29 @@ namespace Kans
                                                         Pipelines.Add(display, Library);
                                                     }
                                             }
+                                            auto addMasks = [&](PipelineRecipe& recipe) {
+                                                if (masked &&
+                                                    (particle || !temporal ||
+                                                     render.TemporalResponse == MaterialTemporalResponse::Composition))
+                                                    for (int interaction : {1, 2})
+                                                    {
+                                                        ConfigureMaskTest(recipe.Graphics, interaction);
+                                                        Pipelines.Add(recipe, Library);
+                                                    }
+                                            };
+                                            if (billboard || (!pass && !particle && transparent))
+                                            {
+                                                auto ordered                               = source;
+                                                ordered.Graphics.DepthStencil.DepthCompare = CompareOp::LessEqual;
+                                                Pipelines.Add(ordered, Library);
+                                                addMasks(ordered);
+                                            }
                                             if (!pass && !particle && !transparent)
                                             {
                                                 variant.Graphics.DepthStencil.DepthCompare = CompareOp::LessEqual;
                                                 Pipelines.Add(variant, Library);
                                             }
-                                            // Only glow uses equal depth for additive draws. Keep the ordinary
-                                            // sprite depth test for the masked variants below.
-                                            if (!pass && !particle && GlowState && CurrentShader == StandardShaderID() &&
-                                                matches(*GlowState))
-                                            {
-                                                auto glow                               = source;
-                                                glow.Graphics.DepthStencil.DepthCompare = CompareOp::LessEqual;
-                                                Pipelines.Add(std::move(glow), Library);
-                                            }
-                                            if (masked && (particle || !temporal ||
-                                                           render.TemporalResponse == MaterialTemporalResponse::Composition))
-                                                for (int interaction : {1, 2})
-                                                {
-                                                    ConfigureMaskTest(variant.Graphics, interaction);
-                                                    Pipelines.Add(variant, Library);
-                                                }
+                                            addMasks(variant);
                                         };
                                         addSorting(pipeline);
                                         if (!particle && (!GameOnly || CameraCoverage || colors == 1))
@@ -1519,6 +1531,7 @@ namespace Kans
                                          "TextComponent",
                                          "ParticleSystemComponent",
                                          "UIWorldComponent",
+                                         "TilemapComponent",
                                          "SpriteRendererComponent"})
                     if (const YAML::Node part = entity[name])
                     {
@@ -1533,12 +1546,12 @@ namespace Kans
                                 MaskedText = true;
                             else if (component == "ParticleSystemComponent")
                                 MaskedParticles = true;
-                            else if (component == "SpriteRendererComponent" || component == "LineComponent" ||
-                                     component == "TrailComponent")
+                            else if (component == "SpriteRendererComponent" || component == "TilemapComponent" ||
+                                     component == "LineComponent" || component == "TrailComponent")
                             {
                                 receivers.emplace(entity["Entity"].as<std::string>(""), std::string(name) + ".Material");
-                                maskedSprite |= component == "SpriteRendererComponent";
-                                maskedRibbon |= component != "SpriteRendererComponent";
+                                maskedSprite |= component == "SpriteRendererComponent" || component == "TilemapComponent";
+                                maskedRibbon |= component == "LineComponent" || component == "TrailComponent";
                             }
                         }
                     }
@@ -1552,9 +1565,10 @@ namespace Kans
                     Mesh = true;
                 }
                 planeLights |=
-                    bool(entity["Light2DComponent"]) || (entity["SpriteRendererComponent"] &&
-                                                         entity["SpriteRendererComponent"]["Lighting"].as<int>(0) != 0);
-                if (entity["SpriteRendererComponent"])
+                    bool(entity["Light2DComponent"]) ||
+                    (entity["TilemapComponent"] && entity["TilemapComponent"]["Lighting"].as<int>(0) != 0) ||
+                    (entity["SpriteRendererComponent"] && entity["SpriteRendererComponent"]["Lighting"].as<int>(0) != 0);
+                if (entity["SpriteRendererComponent"] || entity["TilemapComponent"])
                 {
                     Mesh = Instances = Sprites = true;
                     spriteMaterials.insert(SpriteLitMaterialID());
@@ -1608,11 +1622,12 @@ namespace Kans
             }
             // Use the same resolved rows for material references and mask interactions.
             VisitSceneReferences(scene, [&](const SceneReference& ref) {
-                if (ref.Field == "SpriteRendererComponent.Material" || ref.Field == "LineComponent.Material" ||
+                if (ref.Field == "SpriteRendererComponent.Material" || ref.Field == "TilemapComponent.Material" ||
+                    ref.Field == "LineComponent.Material" ||
                     ref.Field == "TrailComponent.Material")
                 {
                     spriteMaterials.insert(ref.ID);
-                    if (ref.Field == "SpriteRendererComponent.Material")
+                    if (ref.Field == "SpriteRendererComponent.Material" || ref.Field == "TilemapComponent.Material")
                         Sprites = Mesh = Instances = true;
                     else if (ref.Field == "LineComponent.Material")
                         lineMaterials.insert(ref.ID);
@@ -1819,7 +1834,7 @@ namespace Kans
             spriteMaterials.insert(SpriteLitMaterialID());
             spriteMaterials.insert(RibbonBlendMaterialID());
         }
-        if (uses("SpriteRenderer") || uses("RuntimeSprite"))
+        if (uses("SpriteRenderer") || uses("RuntimeSprite") || uses("Tilemap"))
         {
             Mesh = Instances = Sprites = true;
             spriteMaterials.insert(SpriteLitMaterialID());
@@ -1851,7 +1866,7 @@ namespace Kans
                         (Sprites && (SortedSprites || uses("set_SortingLayer") || uses("set_SortingLayerID") ||
                                      uses("set_SortingOrder") || uses("SortingGroup") || uses("set_SortingGroup") ||
                                      uses("set_SortByCentre")));
-        if (Sprites && SortedSprites)
+        if (Sprites && (SortedSprites || Skin))
         {
             // Any plain quad in a sorted view can become a blended Standard draw.
             auto state      = GetSpriteMaterialAsset(SpriteUnlitMaterialID())->GetData().Render;
@@ -1863,7 +1878,6 @@ namespace Kans
             if (planeLights)
             {
                 state.AlphaMode = MaterialAlphaMode::Additive;
-                GlowState       = state;
                 includeState(StandardShaderID(), state);
                 SpriteStates[StandardShaderID()].push_back(state);
             }

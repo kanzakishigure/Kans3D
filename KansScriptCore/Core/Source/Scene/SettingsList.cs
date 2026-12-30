@@ -399,6 +399,8 @@ public readonly struct IKTwoBoneView
     public Entity? PoleEntity { get => Scene.Resolve(RenderAccess.Read<ulong>(owner, 114, default, slot)); set => RenderAccess.Write(owner, 114, value?.ID ?? 0, slot); }
     public Vector3 PoleDirection { get => RenderAccess.Read<Vector3>(owner, 115, default, slot); set => RenderAccess.Write(owner, 115, value, slot); }
     public float RotationWeight { get => RenderAccess.Read<float>(owner, 116, default, slot); set => RenderAccess.Write(owner, 116, System.Math.Clamp(RenderAccess.Finite(value), 0f, 1f), slot); }
+    public bool Planar { get => RenderAccess.Read<bool>(owner, 160, default, slot); set => RenderAccess.Write(owner, 160, value, slot); }
+    public bool FlipBend { get => RenderAccess.Read<bool>(owner, 161, default, slot); set => RenderAccess.Write(owner, 161, value, slot); }
     public bool Stretch { get => RenderAccess.Read<bool>(owner, 117, default, slot); set => RenderAccess.Write(owner, 117, value, slot); }
 }
 

@@ -52,6 +52,7 @@ public static class Assets
             nameof(PrefabAsset) => 38,
             nameof(SpriteAsset) => 39,
             nameof(SpriteAnimationAsset) => 40,
+            nameof(TileSetAsset) => 41,
             _ => 0
         };
     }

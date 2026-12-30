@@ -1220,6 +1220,9 @@ namespace Kans
                                               draw.LocalBounds.Transformed(draw.Transform),
                                               draw.EntityID,
                                               draw.InstanceRoot};
+                if (draw.HasWorldBounds)
+                    proxy.WorldBounds = draw.WorldBounds;
+                proxy.SkinPose   = draw.SkinPose;
                 proxy.Sprite = draw.Sprite;
                 proxy.Parameters = draw.Parameters;
                 if (draw.Sprite &&

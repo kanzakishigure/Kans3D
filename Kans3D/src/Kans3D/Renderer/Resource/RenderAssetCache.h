@@ -147,6 +147,7 @@ namespace Kans
         }
         std::vector<std::pair<uint32_t, GpuUniformBuffer>> Blocks;
         std::vector<std::pair<uint32_t, AssetID>>          Textures;
+        std::array<AssetID, 4> TileSheets {};
         struct ParameterSlot
         {
             std::string Name;
@@ -167,6 +168,7 @@ namespace Kans
             copy.Render   = Render;
             copy.DisabledPasses = DisabledPasses;
             copy.Textures = Textures;
+            copy.TileSheets = TileSheets;
             copy.Defaults       = Defaults;
             copy.ParameterSlots = ParameterSlots;
             for (const auto& block : Blocks)
@@ -410,6 +412,7 @@ namespace Kans
         std::map<std::pair<RenderHardware::Filter, RenderHardware::AddressMode>,
                  RenderHardware::Handle<RenderHardware::Sampler>>
                                                                                      m_ProductSamplers;
+        std::map<RenderHardware::Filter, RenderHardware::Handle<RenderHardware::Sampler>> m_TileSamplers;
         std::map<std::pair<RenderHardware::Handle<RenderHardware::Sampler>, float>,
                  RenderHardware::Handle<RenderHardware::Sampler>>
                                                                                      m_BiasedSamplers;

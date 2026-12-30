@@ -80,6 +80,7 @@ namespace Kans
             static () => new TextRenderer { NativeID = ComponentIds.TextComponent },
             static () => new Line { NativeID = ComponentIds.LineComponent },
             static () => new Trail { NativeID = ComponentIds.TrailComponent },
+            static () => new Tilemap { NativeID = ComponentIds.TilemapComponent },
             static () => new SpriteAnimator { NativeID = ComponentIds.SpriteAnimatorComponent },
             static () => new SortingGroup { NativeID = ComponentIds.SortingGroupComponent },
             static () => new Rigidbody2D { NativeID = ComponentIds.RigidBody2DComponent },

@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <glm/glm.hpp>
 namespace Kans
 {
@@ -24,6 +25,7 @@ namespace Kans
         uint64_t  ColliderA, ColliderB;
         glm::vec2 Position, Normal;
         float     Impulse;
+        std::optional<glm::ivec2> CellA, CellB;
     };
     struct Contact2D
     {
@@ -34,6 +36,7 @@ namespace Kans
         bool                  Trigger   = false;
         const ContactPoint2D* Contacts  = nullptr;
         uint64_t              ColliderA = 0, ColliderB = 0;
+        std::optional<glm::ivec2> CellA, CellB;
     };
     enum class Event2D
     {
@@ -84,6 +87,7 @@ namespace Kans
         std::function<void(Event2D, const Contact2D&)> OnEvent;
         float                                          SolverMilliseconds() const;
         size_t                                         Bytes() const;
+        size_t                                         ShapeCount() const;
         uint64_t                                       StateHash() const;
 
     private:

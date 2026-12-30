@@ -53,6 +53,7 @@ namespace Kans
         Prefab                      = 38,
         Sprite                      = 39,
         SpriteAnimation             = 40,
+        TileSet                     = 41,
         Count
     };
 
@@ -98,7 +99,8 @@ namespace Kans
                                                 "StringTable",
                                                 "Prefab",
                                                 "Sprite",
-                                                "SpriteAnimation"};
+                                                "SpriteAnimation",
+                                                "TileSet"};
         static_assert(std::size(names) == size_t(AssetType::Count));
         const auto                   index   = static_cast<size_t>(type);
         return index < std::size(names) ? names[index] : "Unknown";

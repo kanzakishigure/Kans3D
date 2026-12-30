@@ -1476,8 +1476,9 @@ namespace Kans
             if ((draw.Sprite || draw.RibbonOrder) && primary)
             {
                 const SortingSubject owner {draw.EntityID, draw.Sprite ? draw.Sprite->Part : draw.Part};
-                pass.OrderedSprite   = view.Sorting.Active() &&
-                                       (!IsTransparentMaterial(render.AlphaMode) || (draw.Sprite && draw.Sprite->Glow));
+                pass.OrderedSprite =
+                    view.Sorting.Active() && (!IsTransparentMaterial(render.AlphaMode) ||
+                                              (draw.Sprite && (draw.Sprite->Glow || draw.Sprite->OrderedSurface)));
                 pass.MaskInteraction = view.Sorting.Get(owner).Interaction;
                 if (pass.MaskInteraction)
                 {

@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Tiles/TileSet.h"
 #include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
 #include "ScriptUI.h"
 #include "Kans3D/UI/PictureCanvas.h"
@@ -260,6 +261,8 @@ namespace Kans::ScriptUI
                         return Add<LineComponent>(e);
                     case Scripting::ComponentType::TrailComponent:
                         return Add<TrailComponent>(e);
+                    case Scripting::ComponentType::TilemapComponent:
+                        return Add<TilemapComponent>(e);
                     case Scripting::ComponentType::SpriteAnimatorComponent:
                         return Add<SpriteAnimatorComponent>(e);
                     case Scripting::ComponentType::SortingGroupComponent:

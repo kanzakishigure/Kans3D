@@ -1,5 +1,6 @@
 #include "Kans3D/Scene/SortingOrder.h"
 #include "ViewportPanel.h"
+#include "Tiles/TilePalette.h"
 #include <imgui_internal.h>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -837,9 +838,11 @@ namespace Kans
     {
         m_DropSlot.reset();
         Entity part;
+        SortPart renderer = SortPart::Entity;
         if (!UsesSceneCamera() && m_Scene)
         {
             const auto hit = SurfaceAt(ImGui::GetMousePos(), true);
+            renderer       = hit.Part;
             part           = hit.MaterialSlot ? m_Scene->GetEntityByUUID(hit.EntityID) : Entity {};
             if (part)
                 m_DropSlot = std::make_pair(hit.EntityID, *hit.MaterialSlot);
@@ -849,7 +852,9 @@ namespace Kans
         {
             const auto  slots = m_Scene->GetMeshSlots(part);
             const auto  slot  = m_DropSlot->second;
-            std::string name  = slot < slots.size() && !slots[slot].Name.empty() ? slots[slot].Name :
+            std::string name  = renderer == SortPart::Tile                       ? "Tilemap" :
+                                renderer == SortPart::Sprite                     ? "Sprite" :
+                                slot < slots.size() && !slots[slot].Name.empty() ? slots[slot].Name :
                                                                                    "Slot " + std::to_string(slot + 1);
             ImGui::SetTooltip("%s  " ICON_FA_ARROW_LEFT "  %s\n%s",
                               name.c_str(),
@@ -857,11 +862,11 @@ namespace Kans
                               EntityLabel(part).c_str());
         }
         else
-            ImGui::SetTooltip("Drop %s on a model or sprite", material.c_str());
+            ImGui::SetTooltip("Drop %s on a model, sprite or tile", material.c_str());
         if (delivered)
         {
             if (m_DropSlot && m_MaterialDrop)
-                m_MaterialDrop(part, m_DropSlot->second, file);
+                m_MaterialDrop(part, renderer, m_DropSlot->second, file);
             m_DropSlot.reset();
             m_DragFile.clear();
         }
@@ -968,7 +973,7 @@ namespace Kans
         const bool     overImage = m_ImageHovered && !ImGui::IsAnyItemHovered() && !overCube;
         const bool     planar =
             Is2D() && !UsesSceneCamera() && !m_MeshTool.IsEditing(m_Hierarchy.GetSelected()) && !IsPaintingCloth();
-        if (planar)
+        if (planar && (m_Playing || !CurrentPalette().Active(m_Hierarchy.GetSelected())))
             Select2D(
                 overImage && !m_ModalThisFrame && (!m_Handles.WantsPointer() || m_Handles.Hot() == GizmoHandleId) &&
                 m_Navigation == Navigation::None && (!IsGizmoDragging() || m_Gizmo.IsDragging() || m_RectOwnsPointer));
@@ -2177,6 +2182,7 @@ namespace Kans
         draw->AddCircle(screen(frame.Pivot), radius, IM_COL32(255, 204, 65, 255), 0, 2);
     }
 
+#include "Tiles/ViewportTiles.inl"
     void ViewportPanel::DrawGizmo()
     {
         m_SwallowRightClick = false;
@@ -2187,6 +2193,17 @@ namespace Kans
         std::vector<GizmoDraw> draws;
         const bool             modal    = UpdateModal(draws);
         Entity                 selected = m_Hierarchy.GetSelected();
+        auto& palette = CurrentPalette();
+        if (!modal && !m_Playing && Is2D() && !UsesSceneCamera() && !IsPaintingCloth() && palette.Active(selected) &&
+            !m_Client->HiddenInEditor().count(selected.GetUUID()) &&
+            !m_Client->GetLastResult().View.HidesPart(selected.GetUUID(), SortPart::Tile))
+        {
+            DrawTiles(selected);
+            m_TileDrag = palette.Dragging;
+            m_Client->SetGizmo(std::move(draws));
+            return;
+        }
+        m_TileDrag = palette.Dragging = false;
         // While a modal transform runs the gizmo hides, as in Blender.
         const bool shown       = !modal && selected && !m_Client->HiddenInEditor().count(selected.GetUUID()) &&
                                  (!m_Gizmo.IsDragging() || m_GizmoTargets.IsActive()) && m_Tool != Tool::Select &&

@@ -1,5 +1,7 @@
 #include "kspch.h"
+#include "Kans3D/Tiles/Tilemap.h"
 #include <thread>
+#include "Kans3D/Animation/SpriteRig.h"
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/ClothSolver.h"
@@ -751,6 +753,17 @@ namespace Kans
             {
                 auto&      animator = m_Registry.get<AnimatorComponent>(handle);
                 const auto id       = animator.Controller;
+                // Model prefabs replace their generated animator when the new model arrives.
+                if (animator.SkeletonSource && changed.count(animator.SkeletonSource->assetID) &&
+                    IsSpriteSkeleton(animator.SkeletonSource->GetData()) &&
+                    animator.SkeletonSource !=
+                        m_PrefabAssets->GetLoaded<SkeletonAsset>(animator.SkeletonSource->assetID))
+                {
+                    ResetAnimator(Entity {handle, this});
+                    animator.SkeletonSource.reset();
+                    animator.SkinPose.reset();
+                    continue;
+                }
                 if (animator.InlineController || !animator.ControllerSource || !id.IsValid())
                     continue;
                 // Successful loads also notify observers. Keep the player if its asset is still current.
@@ -894,6 +907,9 @@ namespace Kans
         UpdateMusicSets();
         if (m_PhysicsWorld && (!m_PhysicsPaused || m_PhysicsSingleStep))
         {
+            for (auto handle : m_Registry.view<TilemapComponent>())
+                if (IsEntityActive(Entity(handle, this)))
+                    m_Registry.get<TilemapComponent>(handle).Time += animationDelta;
             auto animators = m_Registry.view<SpriteAnimatorComponent>();
             m_SpriteUpdates.assign(animators.begin(), animators.end());
             for (auto handle : m_SpriteUpdates)

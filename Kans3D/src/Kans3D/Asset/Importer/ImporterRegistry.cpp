@@ -26,6 +26,7 @@
 #include "ShaderImporter.h"
 #include "SpriteAnimationImporter.h"
 #include "SpriteAtlas.h"
+#include "TileSetImporter.h"
 #include "TextureImporter.h"
 #include "VideoImporter.h"
 #include "VolumeProfileImporter.h"
@@ -149,6 +150,7 @@ namespace Kans
                 {"ModelImporter",
                  {{".obj", ".fbx", ".gltf", ".glb", ".dae", ".3ds"}, std::make_shared<ModelImporter>()}},
                 {"SpriteAnimationImporter", {{".spriteanim"}, std::make_shared<SpriteAnimationImporter>()}},
+                {"TileSetImporter", {{".tileset"}, std::make_shared<TileSetImporter>()}},
                 {"SpriteAtlasImporter", {{".katlas"}, std::make_shared<SpriteAtlasImporter>()}},
                 {"TextureImporter",
                  {{".png", ".jpg", ".jpeg", ".bmp", ".tga", ".dds", ".hdr", ".cube", ".ktex"},

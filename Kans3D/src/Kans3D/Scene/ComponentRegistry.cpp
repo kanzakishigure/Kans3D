@@ -1,4 +1,5 @@
 #include "ComponentRegistry.h"
+#include "Kans3D/Tiles/Tilemap.h"
 #include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
 #include <algorithm>
 #include <stdexcept>
@@ -13,6 +14,7 @@ namespace Kans
     {
         static thread_local ComponentRegistry empty;
         RegisterPhysics2D(empty);
+        RegisterTilemap(empty);
         ReaderRegistry = &empty;
     }
     ComponentRegistry& ComponentRegistry::Runtime()
@@ -22,6 +24,7 @@ namespace Kans
         static ComponentRegistry registry = [] {
             ComponentRegistry entries;
             RegisterPhysics2D(entries);
+            RegisterTilemap(entries);
             return entries;
         }();
         return registry;

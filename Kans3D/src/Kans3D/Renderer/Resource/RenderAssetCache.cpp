@@ -1902,6 +1902,22 @@ namespace Kans
                     }
                     if (auto found = m_TextureSamplers.find(id); found != m_TextureSamplers.end())
                         sampler = found->second;
+                    if (texture && bindings.TileSheets[0].IsValid() &&
+                        std::find(bindings.TileSheets.begin(), bindings.TileSheets.end(), id) != bindings.TileSheets.end())
+                    {
+                        auto desc = texture->GetSampling();
+                        // Nearest sheets have no half-texel inset. Their companion maps must use the same footprint.
+                        if (id != bindings.TileSheets[0])
+                            if (auto base = GetTexture(bindings.TileSheets[0], shader.Domain == ShaderDomain::Surface);
+                                base && base->GetSampling().Min == RenderHardware::Filter::Nearest)
+                                desc.Min = desc.Mag = RenderHardware::Filter::Nearest;
+                        desc.MaxLod = 0;
+                        desc.U = desc.V = RenderHardware::AddressMode::ClampToEdge;
+                        auto& tile = m_TileSamplers[desc.Min];
+                        if (!tile)
+                            tile = GetDevice()->CreateSampler(desc);
+                        sampler = tile;
+                    }
                     const auto& entry = m_Textures.at(id);
                     // A failed replacement upload may retain the previous GPU texture.
                     complete &= status.IsReady() && bool(texture) && !entry.ReportedError &&
@@ -2428,6 +2444,7 @@ namespace Kans
         m_MaterialSampler.reset();
         m_TextureSamplers.clear();
         m_ProductSamplers.clear();
+        m_TileSamplers.clear();
         m_BiasedSamplers.clear();
         m_ShadowFallback.reset();
         m_AreaLightFallback.reset();

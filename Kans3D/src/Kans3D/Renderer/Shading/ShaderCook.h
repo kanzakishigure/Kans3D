@@ -21,7 +21,7 @@ namespace Kans
         PipelineLibrary          Pipelines;
         std::set<std::pair<float, float>> ShadowBiases;
         size_t                   Reused = 0;
-        bool                     SortedSprites = false, SpriteMasks = false;
+        bool                              SortedSprites = false, SpriteMasks = false;
         bool                     MaskedText = false, OverlayMasks = false;
         std::function<void()>    Checkpoint;
         std::vector<std::string> Warnings;
@@ -68,7 +68,6 @@ namespace Kans
         bool     Fog = false, Temporal = false, Canvas = false, CameraCoverage = false;
         std::map<AssetID, std::vector<MaterialRenderState>> Materials;
         std::map<AssetID, std::vector<MaterialRenderState>> SpriteStates;
-        std::optional<MaterialRenderState>                  GlowState;
         struct SurfaceState
         {
             MaterialRenderState      Render;

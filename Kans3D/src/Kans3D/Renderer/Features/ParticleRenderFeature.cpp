@@ -837,6 +837,12 @@ namespace Kans
         size_t                                               cursor    = 0;
         const auto&                                          view      = context.View;
         const auto&                                          materials = view.MaterialOrder;
+        const bool                                           orderedBillboards =
+            DrawMaterials && std::any_of(materials.begin(), materials.end(), [&](const auto& item) {
+                if (item.UI || item.Text || IsTransparentMaterial(item.Render.AlphaMode))
+                    return false;
+                return view.InSortedPass(item);
+            });
         if (DrawMaterials)
             while (cursor < materials.size() && !view.InSortedPass(materials[cursor]))
                 ++cursor;
@@ -891,7 +897,8 @@ namespace Kans
                 }
                 const bool materialHDR = shader->OutputSpace == ShaderOutputSpace::LinearHDR || frame->Fog;
                 // The picker applies mask coverage after sampling, in the original camera projection.
-                pass.PickParticle = view.ParticlePick != nullptr;
+                pass.PickParticle  = view.ParticlePick != nullptr;
+                pass.OrderedSprite = orderedBillboards && r.Kind == Vfx::RendererKind::Sprite && !pass.PickParticle;
                 pass.MaskInteraction =
                     pass.PickParticle ? 0 : view.Sorting.Get({draw.Owner, SortPart::Particle}).Interaction;
                 const bool half = !pass.PickParticle && !pass.MaskInteraction && halfSprites &&

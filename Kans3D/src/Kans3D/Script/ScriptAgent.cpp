@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Tiles/TileSet.h"
 #include "Kans3D/Physics/TwoD/PhysicsComponents2D.h"
 #include "ScriptAgent.h"
 #include <future>
@@ -189,6 +190,8 @@ namespace Kans
                         return entity.HasComponent<LineComponent>();
                     case Scripting::ComponentType::TrailComponent:
                         return entity.HasComponent<TrailComponent>();
+                    case Scripting::ComponentType::TilemapComponent:
+                        return entity.HasComponent<TilemapComponent>();
                     case Scripting::ComponentType::SpriteAnimatorComponent:
                         return entity.HasComponent<SpriteAnimatorComponent>();
                     case Scripting::ComponentType::SortingGroupComponent:

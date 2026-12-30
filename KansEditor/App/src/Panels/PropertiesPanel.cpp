@@ -1,4 +1,5 @@
 #include "PropertiesPanel.h"
+#include "Kans3D/Tiles/Tilemap.h"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <algorithm>
@@ -242,7 +243,8 @@ namespace Kans
         const bool  group    = type == typeid(SortingGroupComponent);
         const bool  line     = type == typeid(LineComponent) || type == typeid(TrailComponent);
         const bool  camera   = type == typeid(CameraComponent);
-        const bool  receives = sprite || type == typeid(TextComponent) || type == typeid(ParticleSystemComponent);
+        const bool  receives = sprite || type == typeid(TilemapComponent) || type == typeid(TextComponent) ||
+                               type == typeid(ParticleSystemComponent);
         if (!camera && !mask && !group && !line && !receives && type != typeid(MeshComponent) &&
             type != typeid(EditableMeshComponent) && type != typeid(UIWorldComponent))
             return;
@@ -391,6 +393,12 @@ namespace Kans
         {
             edit(&EditableMeshComponent::SortingLayer, layer("Layer"));
             edit(&EditableMeshComponent::SortingOrder, order);
+        }
+        else if (type == typeid(TilemapComponent))
+        {
+            edit(&TilemapComponent::SortingLayer, layer("Layer"));
+            edit(&TilemapComponent::SortingOrder, order);
+            edit(&TilemapComponent::MaskInteraction, interaction);
         }
         else if (type == typeid(TextComponent))
         {
@@ -1122,7 +1130,8 @@ namespace Kans
         if (ImGui::BeginCombo("##asset", preview.c_str(), ImGuiComboFlags_HeightLarge))
         {
             Picker::Filter();
-            if (type == AssetType::Material && !accept && m_DrawnComponent == typeid(SpriteRendererComponent))
+            if (type == AssetType::Material && !accept &&
+                (m_DrawnComponent == typeid(SpriteRendererComponent) || m_DrawnComponent == typeid(TilemapComponent)))
             {
                 if (Picker::None("(none)", !id.IsValid()))
                 {

@@ -51,6 +51,7 @@ namespace Kans
         Stage                      GetStage() const { return m_Stage; }
         const ImportSettingsDraft& GetDraft() const { return m_Draft; }
         ImportSettingsDraft&       GetDraft() { return m_Draft; }
+        void                       EditSprite(struct SpriteRegion region);
         const std::string&         GetError() const { return m_Error; }
         // Moves to Inspect or Configure (the steps that can be revisited) while nothing imports.
         void GoTo(Stage stage);

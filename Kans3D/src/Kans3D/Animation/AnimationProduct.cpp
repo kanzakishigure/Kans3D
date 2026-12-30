@@ -834,6 +834,10 @@ namespace Kans
             v["weight"]          = ik.Weight;
             v["rotation_weight"] = ik.RotationWeight;
             v["stretch"]         = ik.Stretch;
+            if (ik.Planar)
+                v["planar"] = true;
+            if (ik.FlipBend)
+                v["flip_bend"] = true;
             n["two_bone_ik"].push_back(v);
         }
         for (const auto& ik : c.LookAtConstraints)
@@ -989,6 +993,10 @@ namespace Kans
                 ik.Weight         = v["weight"].as<float>();
                 ik.RotationWeight = v["rotation_weight"].as<float>();
                 ik.Stretch        = v["stretch"].as<bool>();
+                if (v["planar"])
+                    ik.Planar = v["planar"].as<bool>();
+                if (v["flip_bend"])
+                    ik.FlipBend = v["flip_bend"].as<bool>();
                 c.TwoBoneConstraints.push_back(std::move(ik));
             }
         }

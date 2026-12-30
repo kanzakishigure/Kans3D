@@ -543,6 +543,9 @@ namespace Kans
                                               draw.EntityID,
                                               draw.InstanceRoot};
                 proxy.CastShadows = draw.CastShadows;
+                if (draw.HasWorldBounds)
+                    proxy.WorldBounds = draw.WorldBounds;
+                proxy.SkinPose    = draw.SkinPose;
                 proxy.Sprite      = draw.Sprite;
                 proxy.Parameters  = draw.Parameters ? draw.Parameters : draw.Sprite->Parameters;
                 draws.push_back(std::move(proxy));

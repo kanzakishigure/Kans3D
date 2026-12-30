@@ -35,13 +35,15 @@ namespace Kans
         VertexShader,
         FragmentShader,
         ComputeShader,
-        SpriteAnimation
+        SpriteAnimation,
+        TileSet
     };
     inline constexpr const char* SourceExtensions[] = {
         ".material",   ".matparams", ".animcontroller",   ".timeline", ".vfxsystem",     ".vfxemitter", ".vfxmodule",
         ".audioevent", ".audiobus",  ".audioattenuation", ".musicset", ".physmat",       ".ragdoll",    ".cloth",
         ".expression", ".action",    ".retarget",         ".volume",   ".rendertexture", ".kui",        ".kuistyle",
-        ".kstrings",   ".vfxfield",  ".shaderprog",       ".vert",     ".frag",          ".comp",       ".spriteanim"};
+        ".kstrings",   ".vfxfield",  ".shaderprog",       ".vert",     ".frag",          ".comp",       ".spriteanim",
+        ".tileset"};
 
     struct SourceChange
     {

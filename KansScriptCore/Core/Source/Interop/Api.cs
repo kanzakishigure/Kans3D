@@ -63,6 +63,7 @@ namespace Kans.Interop
         public Vector3 Impulse, RelativeVelocity;
         public ContactPoint* Contacts;
         public int Count, Phase, Trigger, Removed;
+        public int HasTile, TileX, TileY;
     }
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct NativeApi

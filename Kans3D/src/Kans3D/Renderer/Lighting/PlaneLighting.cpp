@@ -4,10 +4,12 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/Physics/TwoD/ShapeGeometry2D.h"
+#include "Kans3D/Renderer/2D/SpriteDeformation.h"
 #include "Kans3D/Renderer/2D/SpriteLayout.h"
 #include "Kans3D/Renderer/RenderView.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
 #include "Kans3D/Scene/Entity.h"
+#include "Kans3D/Tiles/TileCollision.h"
 
 namespace Kans
 {
@@ -222,6 +224,15 @@ namespace Kans
             if (!(pixels.x > 0 && pixels.y > 0))
                 return;
             auto span = glm::ivec2(glm::ceil(pixels));
+            if (sprite.Deformation)
+            {
+                sprite.Deformation->Outline(
+                    sprite.Transform,
+                    extent,
+                    [&](glm::ivec2 p) { return Alpha(image, start.x + p.x, start.y + p.y) >= 128; },
+                    [&](glm::vec2 a, glm::vec2 b) { edges.push_back({a, b, owner}); });
+                return;
+            }
             for (int axis = 0; axis < 2; ++axis)
             {
                 auto at    = [&](int x, int y) { return axis ? glm::ivec2(y, x) : glm::ivec2(x, y); };
@@ -258,7 +269,8 @@ namespace Kans
             std::vector<Edge>                               edges;
             std::unordered_map<uint64_t, const ViewSprite*> sprites;
             for (auto& sprite : view.Sprites)
-                sprites.emplace(sprite.LayerOwner ? sprite.LayerOwner : sprite.EntityID, &sprite);
+                if (sprite.Part != SortPart::Tile)
+                    sprites.emplace(sprite.LayerOwner ? sprite.LayerOwner : sprite.EntityID, &sprite);
             for (const auto& source : view.Casters2D)
             {
                 const auto& caster = source.Caster;
@@ -390,8 +402,88 @@ namespace Kans
         }
     } // namespace
 
+    template<class Segment>
+    static void TileEdges(const TilemapComponent& map, const TileSet& set, Segment segment)
+    {
+        auto corners           = map;
+        corners.CellSize       = {4, 4};
+        const auto    vertices = corners.Outline({});
+        // Work in quarter-cell coordinates until neighbouring faces have been joined.
+        // A polygon may occupy only part of a face, so cancel overlapping intervals, not just whole edges.
+        using Face = std::array<float, 4>;
+        std::map<Face, std::vector<float>> faces;
+        auto                               boundary = [&](glm::vec2 center, glm::vec2 a, glm::vec2 b) {
+            for (size_t j = 0; j < vertices.size(); ++j)
+            {
+                auto u = vertices[j], v = vertices[(j + 1) % vertices.size()];
+                if (u.x > v.x || (u.x == v.x && u.y > v.y))
+                    std::swap(u, v);
+                auto d      = v - u;
+                auto onFace = [&](glm::vec2 p) {
+                    return (p.x - u.x) * d.y == (p.y - u.y) * d.x && glm::dot(p - u, p - v) <= 0;
+                };
+                if (!onFace(a) || !onFace(b))
+                    continue;
+                auto& ends = faces[{center.x + u.x, center.y + u.y, center.x + v.x, center.y + v.y}];
+                for (auto p : {a, b})
+                    ends.push_back(glm::dot(p - u, d) / glm::dot(d, d));
+                return;
+            }
+            segment((center + a) * .25f * map.CellSize, (center + b) * .25f * map.CellSize);
+        };
+        constexpr int side     = TileChunk::Side;
+        for (const auto& [key, chunk] : map.Cells.Chunks())
+            for (int i = 0; i < side * side; ++i)
+            {
+                const auto cell = chunk->Cells[i];
+                if (!cell.ID)
+                    continue;
+                const auto& tile = set.Definition(cell.ID);
+                if (tile.Shape == TileShape::None)
+                    continue;
+                glm::ivec2 p(key.first * side + i % side, key.second * side + i / side);
+                if (tile.Shape == TileShape::Polygon)
+                {
+                    const auto points = TilePolygon(corners, {}, tile, cell);
+                    for (size_t j = 0; j < points.size(); ++j)
+                        boundary(corners.Center(p), points[j], points[(j + 1) % points.size()]);
+                    continue;
+                }
+                auto occupied = [&](glm::ivec2 step) {
+                    auto q = glm::tvec2<int64_t>(p) + glm::tvec2<int64_t>(step);
+                    if (q.x < INT_MIN || q.x > INT_MAX || q.y < INT_MIN || q.y > INT_MAX)
+                        return false;
+                    const auto other = map.Cells.Get(glm::ivec2(q));
+                    return other.ID && TileSolid(set.Definition(other.ID).Shape);
+                };
+                auto point = [&](glm::ivec2 v) { return map.Center(p) + glm::vec2(v) * .25f * map.CellSize; };
+                TileBoundary(vertices,
+                             cell,
+                             tile.Shape == TileShape::OneWay,
+                             map.Grid == TileGrid::Hexagonal,
+                             occupied,
+                             [&](glm::ivec2 a, glm::ivec2 b) {
+                                 if (tile.Shape == TileShape::OneWay)
+                                     segment(point(a), point(b));
+                                 else
+                                     boundary(corners.Center(p), glm::vec2(a), glm::vec2(b));
+                             });
+            }
+        for (auto& [face, ends] : faces)
+        {
+            std::sort(ends.begin(), ends.end());
+            const glm::vec2 u(face[0], face[1]), v(face[2], face[3]);
+            auto            point = [&](float t) { return (u + (v - u) * t) * .25f * map.CellSize; };
+            for (size_t i = 0; i < ends.size(); i += 2)
+                if (ends[i] != ends[i + 1])
+                    segment(point(ends[i]), point(ends[i + 1]));
+        }
+    }
+
     // Capture world XY segments with the rest of the view. No running physics world is needed.
-    void CollectColliderEdges(ViewCaster2D&                  caster,
+    void CollectColliderEdges(Scene&                         scene,
+                              const RenderView&              view,
+                              ViewCaster2D&                  caster,
                               Entity                         entity,
                               AssetManager*                  assets,
                               const SpriteAsset*             displayed,
@@ -402,6 +494,20 @@ namespace Kans
             if (a != b && std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(b.x) && std::isfinite(b.y))
                 caster.ColliderEdges.emplace_back(a, b);
         };
+        if (assets && entity.HasComponent<TilemapComponent>() && !view.HidesPart(caster.Owner, SortPart::Tile))
+        {
+            const auto map = TilemapComponent::Resolved(scene, entity);
+            if (map.Collision && map.Set.IsValid())
+            {
+                auto status = assets->Request<TileSet>(map.Set);
+                if (status.IsReady())
+                    TileEdges(map, *status.Asset, [&](glm::vec2 a, glm::vec2 b) {
+                        segment(origin + x * a.x + y * a.y, origin + x * b.x + y * b.y);
+                    });
+                else if (status.Error)
+                    assets->RecordLoadIssue(map.Set, TileSet::GetStaticType(), status.Error);
+            }
+        }
         ForColliders2D([&](auto* type) {
             using T = std::remove_pointer_t<decltype(type)>;
             if (!entity.HasComponent<T>())
@@ -516,7 +622,8 @@ namespace Kans
                 if (bindings && !IsStandardShader(bindings->Shader))
                     continue;
             }
-            int flags = 0;
+            // Bit 3 tells KansSurfaceFrame to derive the normal map axes from the posed triangle.
+            int flags = sprite.Deformation && sprite.Maps[0].IsValid() ? 8 : 0;
             for (int i = 0; i < 3; ++i)
                 if (sprite.Maps[i].IsValid())
                     flags |= 1 << i;

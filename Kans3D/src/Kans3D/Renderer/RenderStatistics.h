@@ -163,7 +163,7 @@ namespace Kans
         AntiAliasing EffectiveAA                  = AntiAliasing::None;
         uint32_t     EffectiveSamples             = 1;
         double   WorldSyncExtractMilliseconds = 0, GraphBuildMilliseconds = 0, CompileMilliseconds = 0,
-                 ExecuteSubmitMilliseconds = 0, TotalMilliseconds = 0;
+                 ExecuteSubmitMilliseconds = 0, TotalMilliseconds = 0, SpritePreparationMilliseconds = 0;
         std::vector<PassStatistics>                      Passes; // Includes culled passes.
         std::optional<RenderHardware::CommandStatistics> Draws;
         std::optional<CompletedGpuFrame>  Gpu; // Latest complete frame for THIS ViewTarget; never partial.

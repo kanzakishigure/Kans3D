@@ -41,6 +41,7 @@ namespace Kans
         UUID                     EntityID = 0, InstanceRoot = 0;
         std::optional<glm::vec3> Position;
         std::optional<uint32_t>  MaterialSlot, Section;
+        SortPart                 Part = SortPart::Entity;
     };
     struct SlotHighlight
     {
@@ -190,6 +191,7 @@ namespace Kans
         SortPart  Part = SortPart::Sprite;
         uint32_t  PlaneSlot = 0;
         bool      Glow = false;
+        bool      OrderedSurface = false;
         glm::mat4 InstanceData(glm::vec3 normal) const
         {
             glm::vec4 tint  = Color, emission(0);
@@ -359,7 +361,8 @@ namespace Kans
         std::array<AssetID, 3>                Maps {};
         bool                                  Glow      = false;
         uint32_t                              PlaneSlot = 0;
-        bool                                HardPixels() const;
+        Ref<const struct SpriteDeformation>   Deformation;
+        bool                                  HardPixels() const;
     };
     struct ViewSpriteMask
     {
@@ -606,11 +609,13 @@ namespace Kans
         std::unordered_map<uint64_t, ParticleReceiver> ParticleReceivers;
         bool                                    SortingColours = false;
         ParticlePickSample* ParticlePick = nullptr;
-        // Depth-writing sprites retain their material state but share glow's sorted pass.
+        // Competing pictures share one pass without changing alpha testing or depth writes.
         bool InSortedPass(const ViewReadyDraw& item) const
         {
-            return item.Text || item.UI || IsTransparentMaterial(item.Render.AlphaMode) ||
-                   (HasPlaneGlow && Draws[item.DrawIndex].Sprite);
+            if (item.Text || item.UI || IsTransparentMaterial(item.Render.AlphaMode))
+                return true;
+            const auto& sprite = Draws[item.DrawIndex].Sprite;
+            return sprite && (HasPlaneGlow || sprite->OrderedSurface);
         }
         SortingSubject SortingOwner(const ViewReadyDraw& item) const
         {

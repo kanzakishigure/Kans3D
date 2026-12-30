@@ -6,6 +6,8 @@
 
 namespace Kans
 {
+    struct SpriteRig;
+    struct RuntimeMesh;
     struct SpriteRegion
     {
         uint64_t    Local = 0;
@@ -15,6 +17,7 @@ namespace Kans
         glm::vec4   Border {0};
         bool        Removed = false;
         glm::uvec4  Cut {0}; // original cell when the rectangle was moved by hand
+        Ref<const SpriteRig> Rig;
     };
 
     class SpriteAsset final : public Asset
@@ -25,6 +28,7 @@ namespace Kans
         AssetID          Texture;
         std::array<AssetID, 3> Maps {}; // Normal, light mask, emission. Same UV as Texture.
         SpriteRegion     Region;
+        Ref<const RuntimeMesh> Geometry;
         glm::uvec2       Picture {0};
         float            PixelsPerUnit = 100;
         glm::vec2        Size() const { return glm::vec2(Region.Rect.z, Region.Rect.w) / PixelsPerUnit; }

@@ -300,7 +300,9 @@ namespace Kans::ComponentEditors
                         if constexpr (std::is_same_v<std::decay_t<decltype(ik)>, TwoBoneIK>)
                         {
                             changed |= JointCombo("Root", ik.Root, skeleton);
-                            changed |= JointCombo("Middle", ik.Middle, skeleton);
+                            changed |= PropertyGrid::Checkbox("2D chain", ik.Planar);
+                            if (!ik.Planar)
+                                changed |= JointCombo("Middle", ik.Middle, skeleton);
                             changed |= JointCombo("End", ik.End, skeleton);
                         }
                         else
@@ -317,8 +319,11 @@ namespace Kans::ComponentEditors
                             changed |= PropertyGrid::Vec3("Target point", ik.Target.Position, 0.f, .01f);
                         if constexpr (std::is_same_v<std::decay_t<decltype(ik)>, TwoBoneIK>)
                         {
-                            changed |= EntityField("Pole", ik.PoleEntity, scene);
-                            if (!ik.PoleEntity)
+                            if (ik.Planar)
+                                changed |= PropertyGrid::Checkbox("Flip bend", ik.FlipBend);
+                            else
+                                changed |= EntityField("Pole", ik.PoleEntity, scene);
+                            if (!ik.Planar && !ik.PoleEntity)
                                 changed |= PropertyGrid::Vec3(
                                     "Pole direction", ik.PoleDirection, TwoBoneIK {}.PoleDirection, .01f);
                             changed |= PropertyGrid::Float("Rotation weight", ik.RotationWeight, .01f, 0.f, 1.f);

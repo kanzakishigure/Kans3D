@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ScriptTools.h"
+#include "Kans3D/Tiles/Tilemap.h"
 #include "Kans3D/Core/FileSystem/ToolOutput.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include <hb.h>
@@ -274,6 +275,7 @@ namespace Kans::ScriptTools
             KANS_REFERENCE(Line, LineComponent)
             KANS_REFERENCE(Trail, TrailComponent)
             KANS_REFERENCE(SpriteRenderer, SpriteRendererComponent)
+            KANS_REFERENCE(Tilemap, TilemapComponent)
             KANS_REFERENCE(SpriteAnimator, SpriteAnimatorComponent)
             KANS_REFERENCE(UIScreenComponent, UIScreenComponent)
             KANS_REFERENCE(UIWorldComponent, UIWorldComponent)

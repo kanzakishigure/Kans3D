@@ -179,7 +179,8 @@ namespace Kans
         {
             return a.Root == b.Root && a.Middle == b.Middle && a.End == b.End && Same(a.Target, b.Target) &&
                    a.PoleEntity == b.PoleEntity && a.PoleDirection == b.PoleDirection && a.Weight == b.Weight &&
-                   a.RotationWeight == b.RotationWeight && a.Stretch == b.Stretch;
+                   a.RotationWeight == b.RotationWeight && a.Stretch == b.Stretch && a.Planar == b.Planar &&
+                   a.FlipBend == b.FlipBend;
         }
         bool Same(const LookAtIK& a, const LookAtIK& b)
         {

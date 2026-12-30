@@ -125,6 +125,13 @@ namespace Kans
         }
     } // namespace
 
+    void ProductImportPanel::EditSprite(SpriteRegion region)
+    {
+        // The frame ID joins these fields to the rig kept in the picture metadata.
+        region.Rig.reset();
+        m_Draft.Set("sprite_edit." + std::to_string(region.Local), WriteSpriteRecords({region}));
+    }
+
     void ProductImportPanel::Bind(EditorAssetImportService* service)
     {
         m_RecoveredDisk.reset();
@@ -1232,7 +1239,7 @@ namespace Kans
                     if (PropertyGrid::Row("Border"))
                         edited |= ImGui::DragFloat4("##border", &region.Border.x, 1);
                     if (edited)
-                        m_Draft.Set(key, WriteSpriteRecords({region}));
+                        EditSprite(region);
                     ImGui::PopID();
                 }
             PropertyGrid::EndGroup();

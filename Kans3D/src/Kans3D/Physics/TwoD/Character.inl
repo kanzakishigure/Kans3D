@@ -34,12 +34,12 @@ Sweep SweepBody(Body& body, V position, V delta, Body* ignore = nullptr, Fixture
         &proxy,
         B(delta),
         filter,
-        [](b2ShapeId shape, b2Pos, b2Vec2 normal, float fraction, void* context) {
+        [](b2ShapeId shape, b2Pos point, b2Vec2 normal, float fraction, void* context) {
             auto& sweep   = *static_cast<Sweep*>(context);
             auto& fixture = Data(shape);
             V     n       = Vec(normal);
             if (fixture.Parent == sweep.Rider || fixture.Parent == sweep.Ignore || &fixture == sweep.IgnoreFixture ||
-                fixture.Options.Trigger || glm::dot(n, sweep.Delta) >= 0 ||
+                fixture.Options.Trigger || glm::dot(n, sweep.Delta) >= 0 || !ExposedTileFace(fixture, Vec(point), n) ||
                 !Allows(fixture, n, sweep.Delta, sweep.Rider->Drop, 0))
                 return -1.f;
             if (fraction <= sweep.Fraction)
@@ -82,6 +82,7 @@ void                          Recover(Body& body, V& position, Body* support, bo
                                        f.Parent == recovery.Support)
                 return true;
             if (!hit->hit || f.Options.Trigger || f.Parent == recovery.Rider || glm::dot(n, n) < .5f ||
+                !ExposedTileFace(f, Vec(b2Body_GetWorldPoint(f.Parent->Handle, hit->point)), n) ||
                 !Allows(f, n, {}, recovery.Rider->Drop, -plane.offset))
                 return true;
             // Leave clearance for the following cast even after the plane solver's slop.
@@ -228,6 +229,7 @@ struct Results
     int             Capacity;
     ContactFilter2D Filter;
     V               Center;
+    bool            Overlap;
     int             Count = 0;
     static float    Add(b2ShapeId id, b2Pos point, b2Vec2 normal, float fraction, void* context)
     {
@@ -235,6 +237,10 @@ struct Results
         auto& fixture = Data(id);
         if ((fixture.Options.Trigger && !self.Filter.Triggers) || fixture.Parent->ID == self.Filter.Ignore ||
             fixture.ID == self.Filter.Ignore)
+            return -1.f;
+        // Adjacent filled polygons share internal faces. Only their exterior is a cast target.
+        if (!self.Overlap && fixture.Tiles && fixture.Tiles->Solid &&
+            (fraction == 0 || !ExposedTileFace(fixture, Vec(point), Vec(normal))))
             return -1.f;
         Hit2D hit {fixture.ID, fixture.Parent->ID, Vec(point), Vec(normal), fraction, fixture.Kind};
         for (int i = 0; i < self.Count; ++i)
@@ -268,7 +274,7 @@ int Query(V center, V delta, V half, float radius, Hit2D* hits, int count, Conta
     if (!hits || count <= 0 || !Finite(center) || !Finite(half) || !Finite(delta) || !std::isfinite(radius) ||
         radius < 0 || B2_IS_NULL(World))
         return 0;
-    Results results {hits, count, filter, center};
+    Results results {hits, count, filter, center, overlap};
     auto    mask      = b2DefaultQueryFilter();
     mask.categoryBits = QueryCategory;
     mask.maskBits     = filter.Layers;

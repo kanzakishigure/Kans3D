@@ -1,6 +1,4 @@
 #pragma once
-#include "SpriteEditorLayout.h"
-#include "KansEditorCore/SceneAssetImportQueue.h"
 #include <imgui_internal.h>
 #include <glm/gtc/packing.hpp>
 #include <misc/cpp/imgui_stdlib.h>
@@ -11,6 +9,9 @@
 #include "Kans3D/Renderer/Resource/Texture.h"
 #include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/SceneAssetImportQueue.h"
+#include "Sprite/SpriteBones.h"
+#include "SpriteEditorLayout.h"
 #include "UI/AssetEditorWindow.h"
 #include "UI/PropertyGrid.h"
 
@@ -45,15 +46,23 @@ namespace Kans
         ImVec2           m_Pan {}, m_Down {};
         int              m_Handle = 0;
         ImGuiID          m_Edit   = 0;
+        SpriteBones                     m_Bones;
+        void                            BonePage();
+        bool                            FitsPicture(const Frames&);
+        static void                     SyncSkeletonID(Frames&, const SourceAssetMetadata&);
+        bool                            PublishedRig(const SourceAssetMetadata&);
 
         std::string Snapshot() const { return nlohmann::json::array({m_Units, WriteSpriteRecords(m_Frames)}).dump(); }
         void        Changed(bool group = false)
         {
             auto id = group ? ImGui::GetActiveID() : 0;
+            auto next = Snapshot();
+            if (next == m_History.Current)
+                return;
             if (id && id == m_Edit)
-                m_History.Current = Snapshot();
+                m_History.Current = std::move(next);
             else
-                m_History.Commit(Snapshot());
+                m_History.Commit(std::move(next));
             m_Edit = id;
         }
         bool Fail(std::string error)
@@ -79,6 +88,7 @@ namespace Kans
                     return Fail("Enter a positive number of pixels per unit.");
                 if (!Read(ReadSpriteRecords(data.at(1).get<std::string>()), m_Frames))
                     return false;
+                SyncSkeletonID(m_Frames, m_Source);
                 m_Units = units;
                 m_Selection.clear();
                 m_Edit   = 0;
@@ -119,6 +129,13 @@ namespace Kans
                  ++suffix)
                 row.Name = base + "_" + std::to_string(suffix);
         }
+        bool ReconcileSavedSource(const SourceAssetMetadata& current)
+        {
+            return current.sourceAssetID == m_Source.sourceAssetID &&
+                   current.Import.Importer == m_Source.Import.Importer &&
+                   current.Import.Settings == m_Source.Import.Settings &&
+                   (current.SpriteRecords == m_Source.SpriteRecords || PublishedRig(current));
+        }
         bool Metadata(SourceAssetMetadata& source)
         {
             auto path = m_File;
@@ -132,12 +149,16 @@ namespace Kans
         {
             Revert();
         }
+        std::function<bool(const SpriteFigure&, bool)> PlaceFigure;
+        bool                                           RigParts(int spacing);
+        bool                                           AutoWeights(uint64_t local);
+        SpriteBones&                                   BoneTools() { return m_Bones; }
         const Path&   GetFile() const override { return m_File; }
         void          SetFile(const Path& file) override { m_File = file; }
         SourceAssetID Source() const { return m_Source.sourceAssetID; }
         void          Refresh()
         {
-            if (IsDirty() || m_Handle)
+            if (m_Handle)
                 return;
             std::error_code error;
             const auto      time = std::filesystem::last_write_time(m_File, error);
@@ -149,12 +170,10 @@ namespace Kans
             SourceAssetMetadata current;
             if (!Metadata(current))
                 return;
-            if (time != m_Time || current.Import.Settings != m_Source.Import.Settings ||
-                current.SpriteRecords != m_Source.SpriteRecords || current.sourceAssetID != m_Source.sourceAssetID ||
-                current.Import.Importer != m_Source.Import.Importer)
-                Revert();
-            else
+            if (time == m_Time && ReconcileSavedSource(current))
                 m_Source = std::move(current);
+            else if (!IsDirty())
+                Revert();
         }
         bool IsDirty() const override { return m_History.Dirty(); }
         bool CanUndo() const override { return !m_History.Undo.empty(); }
@@ -243,10 +262,7 @@ namespace Kans
             if (!Metadata(current))
                 return false;
             std::error_code error;
-            if (std::filesystem::last_write_time(m_File, error) != m_Time || error ||
-                current.sourceAssetID != m_Source.sourceAssetID ||
-                current.Import.Settings != m_Source.Import.Settings ||
-                current.SpriteRecords != m_Source.SpriteRecords || current.Import.Importer != m_Source.Import.Importer)
+            if (std::filesystem::last_write_time(m_File, error) != m_Time || error || !ReconcileSavedSource(current))
                 return Fail("The picture or its settings changed. Revert to reload.");
             auto  config = current.Import;
             auto& values = config.Settings;
@@ -355,7 +371,11 @@ namespace Kans
                             }
                     if (x1)
                     {
-                        row.Rect = {x0, y0, x1 - x0, y1 - y0};
+                        if (!ResizeSpriteCut(row, {x0, y0, x1 - x0, y1 - y0}))
+                        {
+                            Fail("Trim misses the mesh on " + row.Name);
+                            continue;
+                        }
                         Clamp(row);
                     }
                     else
@@ -387,6 +407,9 @@ namespace Kans
                 Fail(failure->Message);
                 return;
             }
+            for (const auto& row : rows)
+                if (row.Removed && row.Rig)
+                    m_Error += "Missing cut for " + row.Name + ". Weights kept in the removed frame. ";
             m_Frames = std::move(rows);
             for (auto& row : m_Frames)
                 if (!row.Removed)
@@ -411,6 +434,16 @@ namespace Kans
                     value.Local   = id;
                     value.Removed = false;
                     Clamp(value);
+                    if (row.Rig && row.Rect != value.Rect)
+                    {
+                        auto cut   = value.Rect;
+                        value.Rect = row.Rect;
+                        if (!ResizeSpriteCut(value, cut))
+                        {
+                            Fail("Cut misses the mesh on " + row.Name);
+                            return;
+                        }
+                    }
                     row = std::move(value);
                     Changed(group);
                     return;
@@ -471,7 +504,10 @@ namespace Kans
                 return;
             if (m_InlineTools)
                 ViewControls();
-            DrawSpritePanels([&] { Canvas(); }, [&] { Details(); });
+            if (m_Bones.Open)
+                BonePage();
+            else
+                DrawSpritePanels([&] { Canvas(); }, [&] { Details(); });
             if (m_Edit != ImGui::GetActiveID())
                 m_Edit = 0;
         }
@@ -521,6 +557,8 @@ namespace Kans
                 }
                 PropertyGrid::EndGroup();
             }
+            if (ImGui::Button("Bones and weights"))
+                m_Bones.Open = true;
             ImGui::Checkbox("New frame", &m_DrawNew);
             if (ImGui::Button("Cut"))
                 PreviewCut(m_Cut);
@@ -926,7 +964,16 @@ namespace Kans
                                 if (y == 2)
                                     b.w = std::clamp(b.w + dy, 1, int(m_Image.Height) - b.y);
                             }
-                            row.Rect = Box(b);
+                            if (finish && m_Handle < 10)
+                            {
+                                if (!ResizeSpriteCut(row, Box(b)))
+                                {
+                                    Fail("Cut misses the mesh on " + row.Name);
+                                    continue;
+                                }
+                            }
+                            else
+                                row.Rect = Box(b);
                             Clamp(row);
                         }
                     if (finish)

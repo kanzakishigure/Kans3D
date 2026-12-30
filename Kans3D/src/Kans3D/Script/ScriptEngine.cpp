@@ -668,6 +668,13 @@ namespace Kans
             {
                 data.Collider = points[first].ColliderA;
                 data.OtherCollider = points[first].ColliderB;
+                const auto& cell = reverse ? hit.Contacts[first].CellA : hit.Contacts[first].CellB;
+                if (cell)
+                {
+                    data.HasTile = 1;
+                    data.TileX = cell->x;
+                    data.TileY = cell->y;
+                }
             }
             data.Contacts = points.data();
             data.Count = hit.Points;
