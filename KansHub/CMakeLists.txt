@@ -9,9 +9,9 @@ set(project_sources
     Audio/AudioEvent.cpp Audio/AudioBusLayout.cpp Physics/PhysicsMaterial.cpp Physics/PhysicsSettings.cpp)
 list(TRANSFORM project_sources PREPEND "${KANS3D_DIR}/src/Kans3D/")
 set(KANS_PROJECT_SOURCES ${project_sources} PARENT_SCOPE)
-add_library(KansHubProjects STATIC ${project_sources} SpawnEditor.cpp
+add_library(KansHubProjects STATIC ${project_sources} Projects/SpawnEditor.cpp
     "${KANSEDITOR_DIR}/Core/src/KansEditorCore/Launcher/LauncherModel.cpp")
-target_include_directories(KansHubProjects PUBLIC "${KANS3D_DIR}/src" "${VENDOR_DIR}/harfbuzz/src" PRIVATE . "${KANSEDITOR_DIR}/Core/src")
+target_include_directories(KansHubProjects PUBLIC "${KANS3D_DIR}/src" "${VENDOR_DIR}/harfbuzz/src" PRIVATE Engines "${KANSEDITOR_DIR}/Core/src")
 target_link_libraries(KansHubProjects PUBLIC yaml-cpp glm spdlog EnTT)
 if(WIN32)
     target_compile_definitions(KansHubProjects PUBLIC NOMINMAX PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -31,7 +31,8 @@ if(NOT KANS_BUILD_HUB)
     return()
 endif()
 
-add_library(KansHub STATIC Projects.cpp Distribution.cpp Storage.cpp Catalog.cpp Signing.cpp Transfer.cpp Archive.cpp Install.cpp)
+add_library(KansHub STATIC Projects/Projects.cpp Engines/Distribution.cpp Engines/Storage.cpp Engines/Catalog.cpp
+    Engines/Signing.cpp Engines/Transfer.cpp Engines/Archive.cpp Engines/Install.cpp)
 target_include_directories(KansHub PUBLIC . "${VENDOR_DIR}/json/include" PRIVATE "${KANSEDITOR_DIR}/Core/src")
 target_link_libraries(KansHub PUBLIC KansHubProjects)
 kans_set_output_dirs(KansHub)
@@ -43,16 +44,17 @@ else()
     target_link_libraries(KansHub PRIVATE OpenSSL::Crypto CURL::libcurl)
 endif()
 target_include_directories(KansHub PRIVATE "${VENDOR_DIR}/assimp/contrib/zip/src")
-add_executable(KansHubCLI Main.cpp)
+add_executable(KansHubCLI CLI/Main.cpp)
 target_link_libraries(KansHubCLI PRIVATE KansHub)
 kans_set_output_dirs(KansHubCLI)
 find_package(OpenGL REQUIRED)
-add_library(KansHubUI STATIC Window.cpp Graphics.cpp UI/Fonts.cpp Pages.cpp ProjectPage.cpp Engines.cpp Setup.cpp
-    PageModel.cpp "${VENDOR_DIR}/imgui/backends/imgui_impl_opengl2.cpp")
+add_library(KansHubUI STATIC App/Window.cpp App/Graphics.cpp App/UI/Fonts.cpp App/Pages.cpp
+    App/ProjectPage.cpp App/Engines.cpp App/Setup.cpp
+    App/PageModel.cpp "${VENDOR_DIR}/imgui/backends/imgui_impl_opengl2.cpp")
 target_include_directories(KansHubUI PRIVATE "${KANSEDITOR_DIR}/Core/src")
 target_link_libraries(KansHubUI PUBLIC KansHub ImGuiBackends OpenGL::GL PRIVATE stb_image)
 kans_set_output_dirs(KansHubUI)
-add_executable(KansHubApp WIN32 Desktop.cpp)
+add_executable(KansHubApp WIN32 App/Desktop.cpp)
 set_target_properties(KansHubApp PROPERTIES OUTPUT_NAME KansHub
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/KansEditor")
 target_link_libraries(KansHubApp PRIVATE KansHubUI)
@@ -68,11 +70,12 @@ else()
 endif()
 set(hub_resources "${KANSEDITOR_DIR}/Resources")
 add_custom_command(TARGET KansHubApp POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:KansHubApp>/HubResources/Fonts/FontAwesome"
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:KansHubApp>/HubResources"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${hub_resources}/Icon/KanslogoW.png" "$<TARGET_FILE_DIR:KansHubApp>/HubResources" VERBATIM)
 add_custom_command(TARGET KansHubApp POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/UI/Fluent"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/App/UI/Fluent"
         "$<TARGET_FILE_DIR:KansHubApp>/HubResources/Fonts/Fluent" VERBATIM)
 foreach(font Roboto/Roboto-Regular.ttf Roboto/Roboto-Bold.ttf
              NotoSansCJK/NotoSansCJK-Regular.ttc)
@@ -82,7 +85,7 @@ foreach(font Roboto/Roboto-Regular.ttf Roboto/Roboto-Bold.ttf
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${hub_resources}/Fonts/${font}"
             "$<TARGET_FILE_DIR:KansHubApp>/HubResources/Fonts/${font}" VERBATIM)
 endforeach()
-add_executable(KansHubKey EXCLUDE_FROM_ALL Key.cpp)
+add_executable(KansHubKey EXCLUDE_FROM_ALL CLI/Key.cpp)
 target_link_libraries(KansHubKey PRIVATE KansHub)
 kans_set_output_dirs(KansHubKey)
 set_target_properties(KansHub KansHubApp KansHubUI KansHubCLI KansHubKey PROPERTIES FOLDER "Hub")

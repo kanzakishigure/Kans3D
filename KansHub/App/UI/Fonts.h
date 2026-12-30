@@ -40,7 +40,9 @@ namespace Kans::Hub
         Check,
         Play,
         Pause,
-        None
+        None,
+        Up, // Drawn by reflecting Down.
+        Warning
     };
 
     struct Fonts
@@ -48,6 +50,7 @@ namespace Kans::Hub
         ImFont *Regular, *Bold, *Icons;
     };
 
+    void  DrawFallback(ImDrawList& draw, ImVec2 pos, Icon icon, float pixels, float scale, ImU32 color);
     Fonts LoadFonts(const std::filesystem::path& folder,
                     std::string&                 message,
                     const char*                  latin   = "Segoe UI",

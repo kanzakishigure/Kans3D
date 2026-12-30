@@ -1,6 +1,7 @@
 #pragma once
 #include <imgui.h>
 #include <map>
+#include "Kans3D/Core/FileSystem/Picker.h"
 #include "PageModel.h"
 #include "UI/Fonts.h"
 #include "UI/Style.h"
@@ -13,10 +14,11 @@ namespace Kans::Hub
     public:
         Pages(GLFWwindow* window, const fs::path& resources, const fs::path& home, const std::string& publicKey);
         ~Pages();
-        void  Draw(float scale, bool maximizeHover, bool maximizePressed);
-        bool  Redraw     = false;
-        float Scale      = 1;
-        bool  Compatible = true;
+        void                Draw(float scale, bool maximizeHover, bool maximizePressed);
+        bool                Redraw     = false;
+        float               Scale      = 1;
+        bool                Compatible = true;
+        decltype(&PickPath) ChoosePath = PickPath;
 
     private:
         GLFWwindow*           Window;
@@ -78,16 +80,25 @@ namespace Kans::Hub
                         bool               enabled = true,
                         bool               match   = false,
                         bool               submenu = false);
+        void Empty(float y, Icon icon, const std::string& title, const std::string& detail);
         void EnginesPage();
         void Downloads(float y);
-        void SetupPage();
-        void NewPage();
-        void SamplesPage();
-        void UpdatesPage();
-        void SettingsPage();
-        void BrowseProject(bool directory = false);
-        void Folder(std::string& field);
-        void Notice();
-        void EndContent(float bottom, float padding = Style::ContentPad);
+        std::string         VersionField(float x, float y, float width, const Names& options);
+        void                SetupPage();
+        void                NewPage();
+        void                SamplesPage();
+        void                UpdatesPage();
+        void                SettingsPage();
+        void                BrowseProject(bool directory = false);
+        void                Folder(std::string& field);
+        std::optional<bool> Confirm(const char*        title,
+                                    const std::string& explanation,
+                                    const std::string& subject,
+                                    const char*        action,
+                                    bool               destructive = false);
+        void                Notice();
+        void                EndContent(float bottom, float padding = Style::ContentPad);
+
+        std::optional<fs::path> Choose(const std::string& initial, const char* title, const char* extension = "");
     };
 } // namespace Kans::Hub

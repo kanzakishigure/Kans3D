@@ -32,8 +32,49 @@ namespace Kans::Hub
     ImVec2 Pages::At(float x, float y) const { return {std::round(x * Scale), std::round(Origin + y * Scale)}; }
     void   Pages::Symbol(float x, float y, Icon icon, float size, ImU32 color)
     {
-        if (Icons && icon != Icon::None)
-            Icons->RenderChar(ImGui::GetWindowDrawList(), std::round(size * Scale), At(x, y), color, ImWchar(icon));
+        if (icon == Icon::None)
+            return;
+        auto*       draw   = ImGui::GetWindowDrawList();
+        const auto  pos    = At(x, y);
+        const float pixels = std::round(size * Scale);
+        if (icon == Icon::Add)
+        {
+            const float inset  = std::round(pixels / 10);
+            const float stroke = std::round(2 * Scale);
+            const float offset = std::floor((pixels - stroke) / 2);
+            draw->AddRectFilled(
+                {pos.x + offset, pos.y + inset}, {pos.x + offset + stroke, pos.y + pixels - inset}, color);
+            draw->AddRectFilled({pos.x + inset, pos.y + offset}, {pos.x + offset, pos.y + offset + stroke}, color);
+            draw->AddRectFilled(
+                {pos.x + offset + stroke, pos.y + offset}, {pos.x + pixels - inset, pos.y + offset + stroke}, color);
+        }
+        else if (icon == Icon::Warning)
+        {
+            const float center = pos.x + pixels / 2;
+            const float inset  = std::round(pixels / 20);
+            const float base   = pos.y + pixels - 2 * inset;
+            draw->AddTriangleFilled(
+                {center, pos.y + inset}, {pos.x + pixels - inset, base}, {pos.x + inset, base}, color);
+            const float radius = pixels / 20;
+            draw->AddRectFilled({center - radius, pos.y + std::round(pixels * .35f)},
+                                {center + radius, pos.y + std::round(pixels * .62f)},
+                                Dark,
+                                radius);
+            draw->AddCircleFilled({center, pos.y + std::round(pixels * .75f)}, radius, Dark);
+        }
+        else if (Icons)
+        {
+            const int first = draw->VtxBuffer.Size;
+            Icons->RenderChar(draw, pixels, pos, color, ImWchar(icon == Icon::Up ? Icon::Down : icon));
+            if (icon == Icon::Up)
+                for (int i = first; i < draw->VtxBuffer.Size; ++i)
+                {
+                    auto& py = draw->VtxBuffer[i].pos.y;
+                    py       = 2 * pos.y + pixels - py;
+                }
+        }
+        else
+            DrawFallback(*draw, pos, icon, pixels, Scale, color);
     }
 
     void Pages::Box(float x, float y, float w, float h, ImU32 color, float radius, ImU32 border)
@@ -78,7 +119,17 @@ namespace Kans::Hub
             visible      = visible.substr(0, visible.find_first_of("\r\n")) + "…";
             draw->AddText(font, pixels, pos, color, visible.c_str());
             if (ImGui::IsMouseHoveringRect(pos, {pos.x + width * Scale, pos.y + pixels}))
-                ImGui::SetTooltip("%s", value.c_str());
+            {
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {Style::Pad * Scale, Style::Gap * Scale});
+                if (ImGui::BeginTooltip())
+                {
+                    ImGui::PushTextWrapPos(std::min(Width - 64, 600.f) * Scale);
+                    ImGui::TextUnformatted(value.c_str());
+                    ImGui::PopTextWrapPos();
+                    ImGui::EndTooltip();
+                }
+                ImGui::PopStyleVar();
+            }
         }
         else
             draw->AddText(font, pixels, pos, color, value.c_str());
@@ -148,9 +199,10 @@ namespace Kans::Hub
             paint.Fill,
             width == Style::CaptionWidth && height == Style::CaptionHeight ? 0 : Style::Radius,
             paint.Edge);
-        const bool  bold = color == Blue;
-        const float size =
-            label.empty() || icon == Icon::Down || icon == Icon::Add ? Style::Symbol : Style::ButtonSymbol;
+        const bool  bold    = color == Blue || color == Style::Remove;
+        const float size    = label.empty() || icon == Icon::Down || icon == Icon::Up || icon == Icon::Add ?
+                                  Style::Symbol :
+                                  Style::ButtonSymbol;
         const float leading = icon == Icon::None ? 0 : size + (label.empty() ? 0 : Style::Gap);
         const float suffix  = trailing == Icon::None ? 0 : Style::SmallSymbol + Style::Gap;
         const float space   = width - leading - suffix;
@@ -175,7 +227,7 @@ namespace Kans::Hub
         const bool search = *hint != 0;
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
                             {std::round((search ? Style::SearchInset : Style::Pad) * Scale),
-                             std::round((end.y - pos.y - ImGui::GetFontSize()) / 2)});
+                             (end.y - pos.y - ImGui::GetFontSize()) / 2});
         ImGui::PushStyleColor(ImGuiCol_NavCursor, ImU32(0));
         ImGui::PushStyleColor(ImGuiCol_FrameBg, ImU32(0));
         // A new target starts at the current sample. InputText needs that sample before it submits the item.
@@ -317,15 +369,23 @@ namespace Kans::Hub
             int   i    = 0;
             for (auto label : {"Installation options", "Download", "Open or create a project"})
             {
-                float length = i == 0 ? 165.f : i == 1 ? 108.f : 211.f;
-                if (i == step)
-                    Box(x, Top - 3, length, 3, Blue, 0);
-                Box(x, y + 20, 24, 24, i == step ? Blue : 0, 12, i == step ? Blue : Line);
-                Text(x + 8, y + 25, std::to_string(i + 1), 14);
-                Text(x + 34, y + 24, label, 15, i == step ? Ink : Muted, true);
-                x += length + 51;
+                const bool  active = i == step, done = i < step;
+                const float length = 34 + Measure(label, Style::Body, true);
+                if (active)
+                    Box(x, Top - 3, length, 3, Style::Indicator, 0);
+                Box(x, y + 20, 24, 24, active ? Blue : 0, 12, active ? Blue : done ? Accent : Style::Outline);
+                auto number = std::to_string(i + 1);
+                Text(x + (24 - Measure(number, Style::Detail)) / 2,
+                     y + 25,
+                     number,
+                     Style::Detail,
+                     active ? Style::White :
+                     done   ? Accent :
+                              Style::Secondary);
+                Text(x + 34, y + 24, label, Style::Body, active ? Ink : Muted, true);
+                x += length + 52;
                 if (++i < 3)
-                    Symbol(x - 32, y + 24, Icon::Next, 16, Muted);
+                    Symbol(x - 34, y + 24, Icon::Next, Style::SmallSymbol, Muted);
             }
             return;
         }
@@ -351,13 +411,18 @@ namespace Kans::Hub
             bool  badge = page == Page::Downloads && pending;
             float extra = badge ? Measure(count, Style::Detail) + Style::Gutter : 0.f;
             float width = (compact ? Style::CompactTab : Style::TabWidth) + (page == Page::Downloads ? 24 : 0) + extra;
+            const float length = Style::Symbol + Style::Gap + Measure(tab.Label, Style::Body);
+            if (page == Page::Projects)
+                x = Left - (width - length) / 2 - 2;
             if (page == Page::Downloads)
-                x = Left + Span - width - (compact ? Style::CompactTab : Style::TabWidth);
+            {
+                const float settings = Style::Symbol + Style::Gap + Measure("Settings", Style::Body);
+                x = Left + Span - width - ((compact ? Style::CompactTab : Style::TabWidth) + settings) / 2;
+            }
             if (Hit(tab.Label, x, y, width, Style::TabHeight))
                 Navigate(page);
             const bool  active = Current == page;
             auto        paint  = Animate(Style::Colors(Style::Kind::Tab, ItemState(), 0, Ink, active));
-            const float length = Style::Symbol + Style::Gap + Measure(tab.Label, Style::Body);
             const float start  = x + (width - length - extra) / 2;
             Box(x + Style::Unit,
                 y + Style::Gap,
@@ -397,16 +462,65 @@ namespace Kans::Hub
         ImGui::Dummy({1, padding * Scale});
     }
 
+    void Pages::Empty(float y, Icon icon, const std::string& title, const std::string& detail)
+    {
+        Box(Left, y, Span, Style::DownloadHeight, Surface, Style::CardRadius, Line);
+        const bool warning = icon == Icon::Warning;
+        Symbol(Left + Style::Section, y + 34, icon, 32, warning ? Danger : Accent);
+        Text(Left + 76, y + 26, title, Style::Name, warning ? Danger : Ink, true, Span - 100);
+        Text(Left + 76, y + 56, detail, Style::Body, Muted, false, Span - 100);
+    }
+
+    std::optional<bool> Pages::Confirm(const char*        title,
+                                       const std::string& explanation,
+                                       const std::string& subject,
+                                       const char*        action,
+                                       bool               destructive)
+    {
+        std::optional<bool> decision;
+        ImGui::OpenPopup(title);
+        const float width = std::clamp(Measure(subject, Style::Body, true) + 2 * Style::Section,
+                                       480.f,
+                                       std::max(480.f, Width - 2 * Style::Section));
+        ImGui::SetNextWindowSize({width * Scale, 208 * Scale});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, Style::CardRadius * Scale);
+        if (ImGui::BeginPopupModal(title,
+                                   nullptr,
+                                   ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                       ImGuiWindowFlags_NoSavedSettings))
+        {
+            const auto  pos = ImGui::GetWindowPos();
+            const float x = pos.x / Scale, y = (pos.y - Origin) / Scale;
+            const float left = x + Style::Section, right = x + width - Style::Section;
+            Symbol(
+                left, y + 24, destructive ? Icon::Info : Icon::Folder, Style::Section, destructive ? Danger : Accent);
+            Text(left + 36, y + 26, title, Style::Group, Ink, true);
+            Text(left, y + 68, explanation, Style::Body, Style::Secondary);
+            Text(left, y + 100, subject, Style::Body, Ink, true, right - left);
+            Box(x, y + 140, width, 1 / Scale, Line, 0);
+            if (Button("cancel", right - 204, y + 156, 92, "Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+                decision = false;
+            if (Button("confirm", right - 100, y + 156, 100, action, Icon::None, destructive ? Style::Remove : Blue))
+                decision = true;
+            if (decision)
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        ImGui::PopStyleVar();
+        return decision;
+    }
+
     void Pages::Notice()
     {
         if (Message.empty() && (!Removed || Current != Page::Projects))
             return;
-        bool        undo    = Message.empty();
-        auto        text    = undo ? Removed->Name + " removed from the list. Files remain on disk." : Message;
-        const float actions = Style::Pad + Style::NoticeAction + (undo ? Style::Gap + Style::NoticeClose : 0);
-        const float padding = Style::NoticeText + Style::Pad + actions;
-        const float desired = ImGui::CalcTextSize(text.c_str()).x / Scale + padding;
-        const float width   = std::clamp(
+        bool              undo      = Message.empty();
+        const std::string text      = undo ? " removed from the list. Files remain on disk." : Message;
+        const float       nameWidth = undo ? Measure(Removed->Name, Style::Body, true) : 0;
+        const float       actions   = Style::Pad + Style::NoticeAction + (undo ? Style::Gap + Style::NoticeClose : 0);
+        const float       padding   = Style::NoticeText + Style::Pad + actions;
+        const float       desired   = nameWidth + Measure(text, Style::Body) + padding;
+        const float       width     = std::clamp(
             std::ceil(desired / Style::Unit) * Style::Unit,
             Style::NoticeMinimum,
             std::max(Style::NoticeMinimum, std::floor((Width - 2 * Style::Inset) / Style::Unit) * Style::Unit));
@@ -418,8 +532,22 @@ namespace Kans::Hub
                           0,
                           ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoBackground);
         Box(x, y, width, Style::NoticeHeight, Style::Notice, Style::PopupRadius, Style::NoticeEdge);
-        Symbol(x + Style::Inset, y + (Style::NoticeHeight - Style::Symbol) / 2, Icon::Info, Style::Symbol, Accent);
-        Text(x + Style::NoticeText, y + Style::Gutter, text, Style::Body, Ink, false, width - padding);
+        const bool warning = !undo && MessageLevel == Severity::Warning;
+        Symbol(x + Style::Inset,
+               y + (Style::NoticeHeight - Style::Symbol) / 2,
+               warning ? Icon::Warning : Icon::Info,
+               Style::Symbol,
+               warning ? Danger : Accent);
+        const float tx = x + Style::NoticeText, ty = y + Style::Gutter;
+        if (undo)
+        {
+            const float room = std::max(Style::Control, width - padding - Measure(text, Style::Body));
+            Text(tx, ty, Removed->Name, Style::Body, Ink, true, room);
+            const float used = std::min(nameWidth, room);
+            Text(tx + used, ty, text, Style::Body, Style::Secondary, false, width - padding - used);
+        }
+        else
+            Text(tx, ty, text, Style::Body, warning ? Danger : Ink, false, width - padding);
         if (Button("ack",
                    x + width - actions,
                    buttonY,
@@ -462,24 +590,25 @@ namespace Kans::Hub
         auto& io = ImGui::GetIO();
         if (ImGui::IsKeyPressed(ImGuiKey_Tab))
             Redraw = true;
-        Width                                = io.DisplaySize.x / scale;
-        Height                               = io.DisplaySize.y / scale;
-        auto& style                          = ImGui::GetStyle();
-        style.WindowPadding                  = {0, 0};
-        style.SeparatorTextPadding.x         = 0;
-        style.WindowBorderSize               = 0;
-        style.FramePadding                   = {10 * scale, 9 * scale};
-        style.FrameRounding                  = Style::Radius * scale;
-        style.PopupRounding                  = Style::PopupRadius * scale;
-        style.ScrollbarSize                  = Style::Pad * scale;
-        style.Colors[ImGuiCol_WindowBg]      = ImColor(Style::Canvas);
-        style.Colors[ImGuiCol_Text]          = ImColor(Ink);
-        style.Colors[ImGuiCol_TextDisabled]  = ImColor(Muted);
-        style.Colors[ImGuiCol_Border]        = ImColor(Style::Outline);
-        style.Colors[ImGuiCol_FrameBg]       = ImColor(Dark);
-        style.Colors[ImGuiCol_Button]        = ImColor(Quiet);
-        style.Colors[ImGuiCol_PopupBg]       = ImColor(Style::Popup);
-        style.Colors[ImGuiCol_HeaderHovered] = ImColor(Style::Highlight);
+        Width                                   = io.DisplaySize.x / scale;
+        Height                                  = io.DisplaySize.y / scale;
+        auto& style                             = ImGui::GetStyle();
+        style.WindowPadding                     = {0, 0};
+        style.SeparatorTextPadding.x            = 0;
+        style.WindowBorderSize                  = 0;
+        style.FramePadding                      = {10 * scale, 9 * scale};
+        style.FrameRounding                     = Style::Radius * scale;
+        style.PopupRounding                     = Style::PopupRadius * scale;
+        style.ScrollbarSize                     = Style::Pad * scale;
+        style.Colors[ImGuiCol_ModalWindowDimBg] = ImColor(IM_COL32(0, 0, 0, 148));
+        style.Colors[ImGuiCol_WindowBg]         = ImColor(Style::Canvas);
+        style.Colors[ImGuiCol_Text]             = ImColor(Ink);
+        style.Colors[ImGuiCol_TextDisabled]     = ImColor(Muted);
+        style.Colors[ImGuiCol_Border]           = ImColor(Style::Outline);
+        style.Colors[ImGuiCol_FrameBg]          = ImColor(Dark);
+        style.Colors[ImGuiCol_Button]           = ImColor(Quiet);
+        style.Colors[ImGuiCol_PopupBg]          = ImColor(Style::Popup);
+        style.Colors[ImGuiCol_HeaderHovered]    = ImColor(Style::Highlight);
         ImGui::PushFont(Regular, std::round(Style::Body * scale));
         ImGui::SetNextWindowPos({0, 0});
         ImGui::SetNextWindowSize(io.DisplaySize);
@@ -506,21 +635,25 @@ namespace Kans::Hub
         }
         catch (const std::exception& error)
         {
-            Message = error.what();
+            Notify(error.what());
         }
-        bool setup = Current == Page::Setup || Current == Page::Installing || Current == Page::Ready;
-        Left       = setup || Current == Page::New ? std::max(26.f, (Width - 886) / 2) : Style::PageMargin(Width);
-        Span       = Width - 2 * Left;
-        Origin     = 0;
+        const bool  setup      = Current == Page::Setup || Current == Page::Installing || Current == Page::Ready;
+        const float formMargin = std::max(26.f, (Width - 886) / 2);
+        Left                   = setup ? formMargin : Style::PageMargin(Width);
+        Span                   = Width - 2 * Left;
+        Origin                 = 0;
         Header(maximizeHover, maximizePressed);
         if (!Compatible)
         {
             Box(0, Top, Width, 36, Style::Warning, 0);
-            Text(Left,
+            Symbol(Left, Top + Style::Gap, Icon::Warning, Style::Symbol, Danger);
+            Text(Left + 28,
                  Top + 10,
-                 "The editor needs a compatible Vulkan 1.3 graphics card and driver. You can still use the Hub.",
-                 15,
-                 Danger);
+                 "The editor needs a Vulkan 1.3 graphics card and driver. You can still use the Hub.",
+                 Style::Body,
+                 Danger,
+                 false,
+                 Span - 28);
             Top += 36;
         }
         ImGui::SetCursorScreenPos(At(0, Top));
@@ -543,8 +676,8 @@ namespace Kans::Hub
                     EnginesPage();
                     break;
                 case Page::Downloads:
-                    Text(Left, 32, "Downloads", 24, Ink, true);
-                    Downloads(86);
+                    Text(Left, Style::TitleY, "Downloads", Style::Title, Ink, true);
+                    Downloads(Style::ContentY);
                     break;
                 case Page::Samples:
                     SamplesPage();
@@ -556,6 +689,8 @@ namespace Kans::Hub
                     SettingsPage();
                     break;
                 case Page::New:
+                    Left = formMargin;
+                    Span = Width - 2 * Left;
                     NewPage();
                     break;
                 default:
@@ -565,33 +700,20 @@ namespace Kans::Hub
         }
         catch (const std::exception& error)
         {
-            Message = error.what();
+            Notify(error.what());
         }
         ImGui::EndChild();
         Origin = 0;
         if (Message.empty() && !ListWarning.empty())
-            Message = std::exchange(ListWarning, {});
+            Notify(std::exchange(ListWarning, {}));
         Notice();
         if (!PendingFolder.empty())
         {
-            ImGui::OpenPopup("Create project file?");
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {22 * Scale, 20 * Scale});
-            if (ImGui::BeginPopupModal("Create project file?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-            {
-                ImGui::TextUnformatted("This folder has no project file. Create one here?");
-                ImGui::PushTextWrapPos(520 * Scale);
-                ImGui::TextUnformatted(PendingFolder.u8string().c_str());
-                ImGui::PopTextWrapPos();
-                bool create = ImGui::Button("Create");
-                ImGui::SameLine();
-                if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape) || create)
-                {
-                    ImGui::CloseCurrentPopup();
-                    Command = [this, create] { ConfirmProject(create); };
-                }
-                ImGui::EndPopup();
-            }
-            ImGui::PopStyleVar();
+            if (auto create = Confirm("Create project file?",
+                                      "This folder has no project file. Create one here?",
+                                      DisplayPath(PendingFolder),
+                                      "Create"))
+                Command = [this, create] { ConfirmProject(*create); };
         }
         for (auto it = Transitions.begin(); it != Transitions.end();)
             if (it->second.Frame != ImGui::GetFrameCount())

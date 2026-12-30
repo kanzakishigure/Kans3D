@@ -3,8 +3,8 @@
 #include <cctype>
 #include <cstdio>
 #include "Kans3D/Project/RecentProjects.h"
-#include "Distribution.h"
-#include "Internal.h"
+#include "Engines/Distribution.h"
+#include "Engines/Internal.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
 
 namespace Kans::Hub
@@ -16,7 +16,7 @@ namespace Kans::Hub
             std::vector<Version>     Engines;
             std::vector<ProjectInfo> Items;
             std::vector<Example>     Samples;
-            std::string              Warning, Preferred;
+            std::string              Warning, Preferred, FreeSpace;
         };
 
         template<class T>
@@ -78,7 +78,7 @@ namespace Kans::Hub
         }
         catch (const std::exception& error)
         {
-            Message = error.what();
+            Notify(error.what());
         }
         Starting = true;
         Refresh();
@@ -99,12 +99,18 @@ namespace Kans::Hub
         Write(file, settings.dump());
     }
 
+    void PageModel::Notify(std::string text, Severity level)
+    {
+        Message      = std::move(text);
+        MessageLevel = level;
+    }
+
     void PageModel::SaveSettings()
     {
         if (Busy())
-            Message = "Wait for the current operation to finish.";
+            Notify("Wait for the current operation to finish.");
         else if (!fs::u8path(Draft.Engines).is_absolute() || !fs::u8path(Draft.Projects).is_absolute())
-            Message = "Choose full folder paths.";
+            Notify("Choose full folder paths.");
         else
         {
             auto file            = Home / "preferences.json";
@@ -115,9 +121,11 @@ namespace Kans::Hub
             BaseUrl = Draft.Url;
             Catalog.clear();
             Write(file, settings.dump());
+            if (DefaultFolder != Draft.Engines)
+                FreeSpace.clear();
             DefaultFolder  = Draft.Engines;
             ProjectsFolder = Draft.Projects;
-            Message        = "Settings saved";
+            Notify("Settings saved", Severity::Information);
         }
     }
 
@@ -134,7 +142,8 @@ namespace Kans::Hub
         RefreshPending    = false;
         auto result       = std::make_shared<Snapshot>();
         result->Preferred = PreferredId;
-        Task = std::async(std::launch::async, [this, result, verify, adjacent = std::exchange(Adjacent, fs::path {})] {
+        auto adjacent     = std::exchange(Adjacent, fs::path {});
+        Task              = std::async(std::launch::async, [this, result, verify, folder = DefaultFolder, adjacent] {
             try
             {
                 result->Items = Client.Projects();
@@ -166,15 +175,26 @@ namespace Kans::Hub
             {
                 result->Warning += error.what();
             }
+            // Query once with the library snapshot, never on the render thread.
+            const auto root = fs::u8path(folder).root_path();
+            if (root.has_root_name())
+            {
+                std::error_code ec;
+                const auto      disk  = fs::space(root, ec);
+                const auto      drive = root.root_name().u8string();
+                result->FreeSpace =
+                    ec ? "Free space unavailable on " + drive : Bytes(disk.available) + " free on " + drive;
+            }
         });
-        Complete = [this, result] {
+        Complete          = [this, result] {
             ++Revision;
             PreferredId = std::move(result->Preferred);
+            FreeSpace   = std::move(result->FreeSpace);
             Projects    = std::move(result->Items);
             Versions    = std::move(result->Engines);
             Samples     = std::move(result->Samples);
             if (!result->Warning.empty())
-                Message = result->Warning;
+                Notify(result->Warning);
             if (Starting)
             {
                 Starting = false;
@@ -222,7 +242,7 @@ namespace Kans::Hub
             auto result = Transfer.get();
             job.Done    = true;
             if (!result.PreservedFolder.empty())
-                Message = "Kept your files in " + result.PreservedFolder.u8string();
+                Notify("Kept your files in " + result.PreservedFolder.u8string(), Severity::Information);
             if (!Closing && Current == Page::Installing)
             {
                 CompletedId = result.Id;
@@ -245,7 +265,7 @@ namespace Kans::Hub
             if (Closing && (!failure || failure->Reason != Code::Paused))
                 std::fprintf(stderr, "Hub download: %s\n", error.what());
             else if (job.Done)
-                Message = error.what();
+                Notify(error.what());
             else if (!failure || failure->Reason != Code::Paused)
                 job.Failure = error.what();
         }
@@ -298,7 +318,7 @@ namespace Kans::Hub
             }
             catch (const std::exception& error)
             {
-                Message = error.what();
+                Notify(error.what());
             }
             if (RefreshPending && !Task.valid())
                 Refresh();
@@ -318,19 +338,19 @@ namespace Kans::Hub
                 switch (*code)
                 {
                     case 1:
-                        Message = "The editor could not open " + file + ".";
+                        Notify("The editor could not open " + file + ".");
                         break;
                     case 2:
-                        Message = "Check the project path for " + file + ".";
+                        Notify("Check the project path for " + file + ".");
                         break;
                     case 3:
-                        Message = "Opening " + file + " was cancelled.";
+                        Notify("Opening " + file + " was cancelled.", Severity::Information);
                         break;
                     case -1:
-                        Message = "Could not read the editor exit code for " + file + ".";
+                        Notify("Could not read the editor exit code for " + file + ".");
                         break;
                     default:
-                        Message = "The editor closed with code " + std::to_string(*code) + " for " + file + ".";
+                        Notify("The editor closed with code " + std::to_string(*code) + " for " + file + ".");
                         break;
                 }
             }
@@ -399,7 +419,7 @@ namespace Kans::Hub
     void PageModel::LocateEngine(const fs::path& path)
     {
         auto version = Client.Discover(path, path.filename().u8string());
-        Message      = version.Problem;
+        Notify(version.Problem);
         Refresh();
     }
 
@@ -411,7 +431,7 @@ namespace Kans::Hub
         else if (auto missing = std::get_if<Launcher::MissingProjectFile>(&result))
             PendingFolder = missing->Folder;
         else
-            Message = std::get<AssetError>(result).Message;
+            Notify(std::get<AssetError>(result).Message);
     }
 
     void PageModel::ConfirmProject(bool create)
@@ -423,14 +443,14 @@ namespace Kans::Hub
         if (auto file = std::get_if<fs::path>(&result))
             Open(*file);
         else
-            Message = std::get<AssetError>(result).Message;
+            Notify(std::get<AssetError>(result).Message);
     }
 
     void PageModel::Open(const fs::path& file, const std::string& version)
     {
         if (Task.valid())
         {
-            Message = "Please wait for the current operation to finish.";
+            Notify("Please wait for the current operation to finish.");
             return;
         }
         auto item =
@@ -442,7 +462,7 @@ namespace Kans::Hub
         }
         if (item != Projects.end() && item->Missing && !fs::is_regular_file(file))
         {
-            Message = "Project folder missing. Check " + file.parent_path().u8string();
+            Notify("Project folder missing. Check " + file.parent_path().u8string());
             return;
         }
         auto notice = std::make_shared<std::string>();
@@ -454,11 +474,11 @@ namespace Kans::Hub
         Task     = std::async(std::launch::async, std::move(launch));
         Complete = [this, file, notice, poll] {
             Editors.emplace_back(file, std::move(*poll));
-            Message = *notice;
+            Notify(*notice);
             Navigate(Page::Projects);
             Refresh();
         };
-        Message = "Opening " + file.stem().u8string() + "...";
+        Notify("Opening " + file.stem().u8string() + "...", Severity::Information);
     }
 
     std::string Bytes(uint64_t count)
@@ -516,7 +536,7 @@ namespace Kans::Hub
     {
         if (Transfer.valid())
         {
-            Message = "Wait for the current operation or pause the download.";
+            Notify("Wait for the current operation or pause the download.");
             return;
         }
         auto& job = Jobs.at(index);
@@ -541,14 +561,14 @@ namespace Kans::Hub
     {
         if (Task.valid())
         {
-            Message = "Please wait for the current operation to finish.";
+            Notify("Please wait for the current operation to finish.");
             return;
         }
         Task = std::async(std::launch::async, [this, version] {
             auto preserved = Client.Remove(version);
             Complete       = [this, preserved] {
                 if (!preserved.empty())
-                    Message = "Kept your files in " + preserved.u8string();
+                    Notify("Kept your files in " + preserved.u8string(), Severity::Information);
                 Refresh();
             };
         });
@@ -646,12 +666,12 @@ namespace Kans::Hub
     {
         if (Task.valid())
         {
-            Message = "Please wait for the current operation to finish.";
+            Notify("Please wait for the current operation to finish.");
             return;
         }
         if (Source.empty() || !Find(Id))
         {
-            Message = "Select a template and engine version.";
+            Notify("Select a template and engine version.");
             return;
         }
         auto file      = Client.Create(Source, fs::u8path(Parent), Name);

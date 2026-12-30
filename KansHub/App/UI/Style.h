@@ -34,6 +34,13 @@ namespace Kans::Hub
                         RowActions = 164, OpenAction = 88, OpenInset = 100, RowOpenInset = 148, PinInset = 84,
                         MoreInset = 44, MetaOffset = 72, PathOffset = 28, SwitchItem = 40, SwitchPad = 2,
                         HeadingHeight = 40, ShadowSize = 20;
+        constexpr float TitleY = Section + (Control - Title) / 2, ContentY = Section * 2 + Control, EngineHeight = 324,
+                        DownloadHeight = 100, TrackHeight = 6;
+        constexpr ImU32 Track = IM_COL32(15, 15, 18, 255), Paused = IM_COL32(150, 151, 161, 255),
+                        Complete = IM_COL32(124, 213, 170, 255);
+        constexpr ImU32 Remove   = IM_COL32(182, 60, 51, 255);
+        constexpr ImU32 Choice = IM_COL32(34, 51, 71, 255), ChoiceEdge = IM_COL32(69, 120, 173, 255),
+                        FooterBg    = IM_COL32(25, 25, 28, 255);
         constexpr float SearchInset = 32, PopupRadius = 6, CardDateSpace = 152, RowMark = 3, TabMark = 2,
                         NoticeHeight = 56, NoticeAction = 88, NoticeClose = 32, NoticeText = 48, NoticeMinimum = 380,
                         ContentPad = 32;
@@ -124,6 +131,8 @@ namespace Kans::Hub
                 case Kind::Button:
                     if (fill == Blue)
                         paint = {down ? IM_COL32(30, 96, 181, 255) : over ? IM_COL32(61, 142, 247, 255) : Blue, White};
+                    else if (fill == Remove)
+                        paint = {down ? IM_COL32(147, 43, 35, 255) : over ? IM_COL32(201, 70, 60, 255) : Remove, White};
                     else if (fill == Selected)
                         paint = {down ? Selected : over ? IM_COL32(48, 88, 137, 255) : Highlight, White, Indicator};
                     else if (down || over)

@@ -4,7 +4,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
-#include "Hub.h"
+#include "Engines/Hub.h"
 
 namespace Kans::Hub
 {
@@ -20,6 +20,11 @@ namespace Kans::Hub
         Installing,
         Ready,
         New
+    };
+    enum class Severity
+    {
+        Information,
+        Warning
     };
     struct Job
     {
@@ -50,6 +55,7 @@ namespace Kans::Hub
         void                            Navigate(Page page);
         void                            SavePreferences(bool saveView = true);
         void                            SaveSettings();
+        void                            Notify(std::string text, Severity level = Severity::Warning);
         void                            LocateEngine(const fs::path& path);
         void                            SelectProject(const fs::path& selection);
         void                            ConfirmProject(bool create);
@@ -82,6 +88,7 @@ namespace Kans::Hub
         Library                    Client;
         Page                       Current = Page::Projects;
         std::string                Message, ListWarning, Offline, Search, BaseUrl, DefaultFolder, ProjectsFolder;
+        Severity                   MessageLevel = Severity::Warning;
         bool                       List = false, ByName = false, ResetScroll = false;
         std::vector<ProjectInfo>   Projects;
         std::vector<Version>       Versions;
@@ -90,6 +97,7 @@ namespace Kans::Hub
         std::vector<Job>           Jobs;
         Json                       Catalog;
         std::string                Id, FolderPath, Name, Parent, RemoveId;
+        std::string                FreeSpace;
         fs::path                   Source;
         std::set<std::string>      Components;
         Plan                       Space;

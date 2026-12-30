@@ -152,6 +152,125 @@ namespace Kans::Hub
 #endif
     } // namespace
 
+    void DrawFallback(ImDrawList& draw, ImVec2 pos, Icon icon, float pixels, float scale, ImU32 color)
+    {
+        auto point = [&](float u, float v) { return ImVec2(pos.x + u * pixels / 20, pos.y + v * pixels / 20); };
+        auto line  = [&](float a, float b, float c, float d) {
+            draw.AddLine(point(a, b), point(c, d), color, 1.5f * scale);
+        };
+        switch (icon)
+        {
+            case Icon::Pin:
+            case Icon::PinFilled:
+                draw.AddCircleFilled(point(12, 7), pixels / 4, color);
+                line(3, 17, 12, 7);
+                line(5, 7, 13, 15);
+                break;
+            case Icon::Grid:
+                for (int u : {3, 11})
+                    for (int v : {3, 11})
+                        draw.AddRectFilled(point(u, v), point(u + 6, v + 6), color);
+                break;
+            case Icon::List:
+                for (int v : {4, 10, 16})
+                    line(2, v, 18, v);
+                break;
+            case Icon::More:
+                for (int u : {4, 10, 16})
+                    draw.AddCircleFilled(point(u, 10), 1.5f * scale, color);
+                break;
+            case Icon::Minus:
+                line(3, 10, 17, 10);
+                break;
+            case Icon::Restore:
+                draw.AddRect(point(6, 2), point(18, 14), color);
+                draw.AddRectFilled(point(2, 6), point(14, 18), Style::Caption);
+                draw.AddRect(point(2, 6), point(14, 18), color);
+                break;
+            case Icon::Maximize:
+                draw.AddRect(point(3, 3), point(17, 17), color);
+                break;
+            case Icon::Close:
+                line(4, 4, 16, 16);
+                line(4, 16, 16, 4);
+                break;
+            case Icon::Search:
+                draw.AddCircle(point(8, 8), pixels * .28f, color, 0, scale);
+                line(12, 12, 18, 18);
+                break;
+            case Icon::Check:
+                line(3, 10, 8, 15);
+                line(8, 15, 17, 5);
+                break;
+            case Icon::Up:
+                line(4, 10, 10, 4);
+                line(10, 4, 16, 10);
+                line(10, 4, 10, 17);
+                break;
+            case Icon::Down:
+            case Icon::Download:
+            case Icon::DownloadFilled:
+                line(10, 3, 10, 15);
+                line(4, 9, 10, 15);
+                line(10, 15, 16, 9);
+                break;
+            case Icon::Expand:
+                line(4, 7, 10, 13);
+                line(10, 13, 16, 7);
+                break;
+            case Icon::Next:
+            case Icon::Play:
+                line(7, 4, 13, 10);
+                line(13, 10, 7, 16);
+                break;
+            case Icon::Pause:
+                line(7, 4, 7, 16);
+                line(13, 4, 13, 16);
+                break;
+            case Icon::Info:
+                draw.AddCircle(point(10, 10), pixels * .42f, color);
+                line(10, 9, 10, 15);
+                draw.AddCircleFilled(point(10, 6), scale, color);
+                break;
+            case Icon::Open:
+            case Icon::Folder:
+            case Icon::FolderFilled:
+                draw.AddRect(point(2, 6), point(18, 17), color);
+                draw.AddRectFilled(point(2, 3), point(9, 6), color);
+                break;
+            case Icon::Sync:
+            case Icon::SyncFilled:
+            case Icon::Undo:
+                draw.PathArcTo(point(10, 10), pixels * .33f, -2.5f, 2.2f);
+                draw.PathStroke(color, 0, 1.5f * scale);
+                line(5, 2, 5, 8);
+                line(5, 8, 11, 8);
+                break;
+            case Icon::Settings:
+            case Icon::SettingsFilled:
+                draw.AddCircle(point(10, 10), pixels * .35f, color, 8, 2 * scale);
+                draw.AddCircle(point(10, 10), pixels * .14f, color, 0, scale);
+                break;
+            case Icon::Cube:
+            case Icon::CubeFilled:
+                line(2, 6, 10, 2);
+                line(10, 2, 18, 6);
+                line(2, 6, 10, 10);
+                line(18, 6, 10, 10);
+                line(2, 6, 2, 14);
+                line(18, 6, 18, 14);
+                line(10, 10, 10, 18);
+                line(2, 14, 10, 18);
+                line(18, 14, 10, 18);
+                break;
+            default:
+                draw.AddRect(point(3, 3), point(17, 17), color);
+                line(3, 9, 17, 9);
+                line(9, 9, 9, 17);
+                break;
+        }
+    }
+
     Fonts LoadFonts(const std::filesystem::path& folder, std::string& message, const char* latin, const char* chinese)
     {
         auto& io      = ImGui::GetIO();

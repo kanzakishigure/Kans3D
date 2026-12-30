@@ -4,12 +4,12 @@
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Project/ProjectThumbnail.h"
 #include "Kans3D/Project/RecentProjects.h"
-#include "Distribution.h"
-#include "Internal.h"
+#include "Engines/Distribution.h"
+#include "Engines/Internal.h"
+#include "Engines/Paths.h"
+#include "Engines/Signing.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
-#include "Paths.h"
-#include "Signing.h"
 
 namespace Kans::Hub
 {

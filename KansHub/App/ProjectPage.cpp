@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <cmath>
 #include <ctime>
-#include "Kans3D/Core/FileSystem/Picker.h"
 #include "Kans3D/Project/ProjectFile.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
@@ -10,18 +9,24 @@
 
 namespace Kans::Hub
 {
+    std::optional<fs::path> Pages::Choose(const std::string& initial, const char* title, const char* extension)
+    {
+        std::string error;
+        auto        path = ChoosePath(fs::u8path(initial), title, extension, error);
+        Notify(std::move(error));
+        return path;
+    }
+
     void Pages::BrowseProject(bool directory)
     {
-        if (auto path = PickPath(fs::u8path(ProjectsFolder),
-                                 directory ? "Open project folder" : "Open project",
-                                 directory ? "" : ".kproj",
-                                 Message))
+        if (auto path =
+                Choose(ProjectsFolder, directory ? "Open project folder" : "Open project", directory ? "" : ".kproj"))
             SelectProject(*path);
     }
 
     void Pages::Folder(std::string& field)
     {
-        if (auto path = PickPath(fs::u8path(field), "Choose folder", "", Message))
+        if (auto path = Choose(field, "Choose folder"))
             field = path->u8string();
     }
 
@@ -34,14 +39,14 @@ namespace Kans::Hub
         const float views = (narrow ? right : browse - 2 * Style::Gutter) - Style::SwitchWidth;
         const float sort  = views - Style::Pad - Style::SortWidth;
         const float start = narrow ? Left : sort - Style::Pad - Style::FieldWidth;
-        Text(Left, Style::Section + (Style::Control - Style::Title) / 2, "Projects", Style::Title, Ink, true);
+        Text(Left, Style::TitleY, "Projects", Style::Title, Ink, true);
         Input("##search", start, y, sort - start - Style::Pad, Search, "Search projects");
         if (Button("sort",
                    sort,
                    y,
                    Style::SortWidth,
                    ByName ? "Name" : "Last opened",
-                   Icon::Down,
+                   ByName ? Icon::Up : Icon::Down,
                    Quiet,
                    Style::Control,
                    Ink,
@@ -49,6 +54,7 @@ namespace Kans::Hub
             ImGui::OpenPopup("order");
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {Style::Gap * Scale, Style::Gap * Scale});
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
+        ImGui::SetNextWindowPos(At(sort, y + Style::Control + Style::Unit));
         if (ImGui::BeginPopup("order"))
         {
             for (bool name : {false, true})
@@ -86,10 +92,11 @@ namespace Kans::Hub
             BrowseProject();
         ImGui::OpenPopupOnItemClick("folder");
         Tip("Right-click to open a project folder");
+        ImGui::SetNextWindowPos(At(browse, Style::Section + Style::Control + Style::Unit));
         if (ImGui::BeginPopup("folder"))
         {
             if (MenuAction("Open project folder…", Icon::Folder, Style::FieldWidth))
-                BrowseProject(true);
+                Command = [this] { BrowseProject(true); };
             ImGui::EndPopup();
         }
         ImGui::PopStyleVar(2);
@@ -100,8 +107,12 @@ namespace Kans::Hub
             Menu.reset();
         if (Projects.empty())
         {
-            Text(Left, y + 32, Busy() ? "Loading projects..." : "Open a project or create your first one.", 19, Muted);
-            if (!Busy() && Versions.empty() && Button("engine", Left, y + 80, 164, "Add an engine", Icon::None, Blue))
+            Empty(y,
+                  Icon::Folder,
+                  Busy() ? "Loading projects…" : "No projects yet",
+                  Busy() ? "Checking your recent projects." : "Open an existing project or create your first one.");
+            y += Style::DownloadHeight + Style::Gutter;
+            if (!Busy() && Versions.empty() && Button("engine", Left, y, 164, "Add an engine", Icon::Cube, Blue))
                 Configure();
         }
         else
@@ -131,13 +142,17 @@ namespace Kans::Hub
                                    Muted);
                     }
                 }
-                const float x = Left + (List ? Style::PinColumn : 0);
-                Text(x, y + (List ? 11 : 4), label, size, Ink, true);
-                Text(x + Measure(label, size, true) + Style::Gap,
-                     y + (List ? 12 : 8),
-                     std::to_string(group.size()),
-                     List ? Style::Detail : Style::Body,
-                     Muted);
+                const float x       = Left + (List ? Style::PinColumn : 0);
+                const float heading = y + (List ? 11 : 4);
+                const float detail  = List ? Style::Detail : Style::Body;
+                const float ascent  = Bold->GetFontBaked(std::round(size * Scale))->Ascent;
+                const float offset  = (ascent - Regular->GetFontBaked(std::round(detail * Scale))->Ascent) / Scale;
+                Text(x, heading, label, size, Ink, true);
+                const auto  count  = std::to_string(group.size());
+                const float countX = x + Measure(label, size, true) + Style::Gap;
+                Text(countX, heading + offset, count, detail, Muted);
+                if (List && ByName)
+                    Symbol(countX + Measure(count, detail) + Style::Gap, y + 10, Icon::Up, Style::SmallSymbol, Muted);
                 y += List ? Style::Control : Style::HeadingHeight;
                 const int   cols  = List ? 1 : Columns(Span, pinned);
                 const float width = (Span + Style::Gutter) / cols - Style::Gutter;
@@ -156,7 +171,7 @@ namespace Kans::Hub
                      (List ? Style::Section : Style::Gap);
             }
             if (!any)
-                Text(Left, y + 30, "No matching projects", 18, Muted);
+                Empty(y, Icon::Search, "No matching projects", "Try a different name or clear the search field.");
         }
         EndContent(y + (Removed ? Style::NoticeHeight : 0), Style::Unit);
         if (ShowMenu)
@@ -320,7 +335,7 @@ namespace Kans::Hub
     void Pages::MenuHeading(const char* label, float width)
     {
         const auto  pos = ImGui::GetCursorScreenPos();
-        const float x = pos.x / Scale, y = pos.y / Scale;
+        const float x = pos.x / Scale, y = (pos.y - Origin) / Scale;
         ImGui::Dummy({(width - 2 * Style::Gap) * Scale, Style::Control * Scale});
         float offset = Style::Pad;
         for (const char* letter = label; *letter; ++letter)
@@ -349,6 +364,8 @@ namespace Kans::Hub
             ImGui::PushStyleColor(color, ImU32(0));
         auto id      = "##" + label;
         bool clicked = submenu ? ImGui::BeginMenu(id.c_str()) : ImGui::MenuItem(id.c_str(), nullptr, false, enabled);
+        if (!submenu && icon == Icon::Check)
+            ImGui::SetItemDefaultFocus();
         ImGui::PopStyleColor(5);
         ImGui::PopStyleVar();
         auto state     = ItemState();
@@ -356,15 +373,22 @@ namespace Kans::Hub
         auto paint     = Animate(Style::Colors(Style::Kind::Menu, state, 0, Ink, submenu && clicked));
         if (submenu && clicked)
         {
-            MenuHeading("ENGINE VERSION", Style::VersionWidth);
+            const float paddingX  = 3 * Style::Gap + 2 * Style::Pad + Style::Symbol;
+            float       menuWidth = Style::VersionWidth;
+            for (const auto& version : Versions)
+                menuWidth = std::max(
+                    menuWidth,
+                    paddingX + Measure("Kans3D " + version.Id, Style::Body, Menu->Engine == version.Release()));
+            menuWidth = std::min(Width - 2 * Style::Gap, std::ceil(menuWidth));
+            MenuHeading("ENGINE VERSION", menuWidth);
             if (Versions.empty())
-                MenuAction("No versions installed", Icon::None, Style::VersionWidth, false);
+                MenuAction("No versions installed", Icon::None, menuWidth, false);
             for (const auto& version : Versions)
             {
                 bool active = Menu->Engine == version.Release();
                 if (MenuAction("Kans3D " + version.Id,
                                active ? Icon::Check : Icon::None,
-                               Style::VersionWidth,
+                               menuWidth,
                                version.Problem.empty(),
                                active))
                     Command = [this, item = *Menu, id = version.Id] { Open(item.File, id); };
@@ -424,7 +448,7 @@ namespace Kans::Hub
             if (MenuAction(show, Icon::Open, Style::MenuWidth))
                 Command = [this, item] {
                     if (auto error = EditorProcess::OpenInFileManager(item.File.parent_path()))
-                        Message = *error;
+                        Notify(*error);
                 };
             ImGui::Dummy({0, Style::Gap * Scale});
             MenuHeading("PROJECT LIST", Style::MenuWidth);

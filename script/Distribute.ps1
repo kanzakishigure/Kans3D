@@ -77,7 +77,11 @@ foreach ($dll in Get-ChildItem -LiteralPath $editor -Filter '*.dll') {
     }
 }
 Copy-EngineFile "$editor\KansHub.exe" 'KansHub.exe'
-Copy-EngineTree "$editor\HubResources" 'HubResources'
+foreach ($resource in @('KanslogoW.png','Fonts\Fluent\Fluent.ttf','Fonts\Fluent\LICENSE',
+                        'Fonts\Roboto\Roboto-Regular.ttf','Fonts\Roboto\Roboto-Bold.ttf',
+                        'Fonts\NotoSansCJK\NotoSansCJK-Regular.ttc')) {
+    Copy-EngineFile "$editor\HubResources\$resource" "HubResources\$resource"
+}
 Copy-EngineFile "$editor\KansEditor.ini" 'KansEditor.ini'
 foreach ($name in @('Resources','Templates','Plugins')) { Copy-EngineTree "$editor\$name" $name }
 Copy-EngineTree "$buildRoot\KansScriptCore\Release" 'Resources\Scripts'

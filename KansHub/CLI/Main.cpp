@@ -1,6 +1,6 @@
 #include <iostream>
 #include "CliProgress.h"
-#include "Internal.h"
+#include "Engines/Internal.h"
 
 namespace Kans::Hub
 {
