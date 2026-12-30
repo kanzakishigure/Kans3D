@@ -39,7 +39,18 @@ namespace Kans
         }
     } // namespace
 
-    uint32_t TextureImporter::GetVersion() const { return TextureProductVersion() + 5; }
+    uint32_t TextureImporter::GetVersion() const { return TextureProductVersion() + 6; }
+
+    std::variant<ImportInputs, AssetError> TextureImporter::DiscoverInputs(const ImportContext& context) const
+    {
+        auto parsed = ParseTextureImportSettings(context.Settings);
+        if (auto* issue = std::get_if<AssetError>(&parsed))
+            return *issue;
+        ImportInputs inputs;
+        if (std::get<TextureImportSettings>(parsed).Sprites.Mode != SpriteMode::None)
+            DiscoverSpriteMaps(context.SourceFile, inputs);
+        return inputs;
+    }
 
     std::string TextureImporter::GetEnvironmentFingerprint() const
     {

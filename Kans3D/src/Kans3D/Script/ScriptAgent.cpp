@@ -143,6 +143,10 @@ namespace Kans
                         return entity.HasComponent<PointLightComponent>();
                     case Scripting::ComponentType::SpotLightComponent:
                         return entity.HasComponent<SpotLightComponent>();
+                    case Scripting::ComponentType::Light2DComponent:
+                        return entity.HasComponent<Light2DComponent>();
+                    case Scripting::ComponentType::ShadowCaster2DComponent:
+                        return entity.HasComponent<ShadowCaster2DComponent>();
                     case Scripting::ComponentType::AreaLightComponent:
                         return entity.HasComponent<AreaLightComponent>();
                     case Scripting::ComponentType::MeshComponent:

@@ -4,11 +4,47 @@
 #include <set>
 #include <sstream>
 #include "Kans3D/Asset/Loader/Loader.h"
+#include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 
 namespace Kans
 {
+    std::filesystem::path SpriteMapPath(const std::filesystem::path& file, size_t index)
+    {
+        auto stem = file.stem();
+        stem += SpriteSuffixes[index];
+        stem += file.extension();
+        return file.parent_path() / stem;
+    }
+    void DiscoverSpriteMaps(const std::filesystem::path& file, ImportInputs& inputs)
+    {
+        for (size_t i = 0; i < 3; ++i)
+        {
+            auto            path = SpriteMapPath(file, i);
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(path, ec))
+            {
+                if (ec && ec != std::errc::no_such_file_or_directory)
+                    inputs.Warnings.push_back(path.u8string() + " " + ec.message());
+                continue;
+            }
+            inputs.ProductSources.push_back(path);
+            inputs.OptionalProductSources.insert(path);
+            inputs.ProductSourceSettings[path]["usage"] = i == 0 ? "normal" : i == 1 ? "data" : "color";
+        }
+    }
+    std::string SpriteMapHeader(const std::array<AssetID, 3>& maps, std::vector<AssetID>& dependencies)
+    {
+        std::string header;
+        for (auto id : maps)
+        {
+            header += (id.IsValid() ? id.ToString() : "-") + " ";
+            if (id.IsValid())
+                dependencies.push_back(id);
+        }
+        return header;
+    }
     using Box = glm::uvec4;
     bool SpritePixelVisible(const TextureData& picture, size_t i)
     {
@@ -329,6 +365,27 @@ namespace Kans
         }
         result.SpriteRecords = WriteSpriteRecords(records);
         auto texture         = result.LocalIDs.at("texture:root");
+        std::array<AssetID, 3> maps {};
+        for (size_t i = 0; i < 3; ++i)
+        {
+            auto path  = SpriteMapPath(context.SourceFile, i);
+            auto found = context.ProductsBySource.find(path);
+            if (found == context.ProductsBySource.end() || !found->second.IsValid())
+                continue;
+            auto bytes = context.ProductBytes.find(found->second);
+            if (bytes == context.ProductBytes.end())
+                return AssetError {AssetErrorCode::NotFound, path.u8string()};
+            auto decoded = DecodeTextureProduct(bytes->second.data(), bytes->second.size());
+            if (auto* error = std::get_if<AssetError>(&decoded))
+                return *error;
+            auto& map = std::get<TextureData>(decoded);
+            if (map.Width != picture.Width || map.Height != picture.Height || map.Kind != TextureKind::Texture2D)
+                result.Warnings.push_back(path.u8string() + " must match the sprite sheet size");
+            else
+                maps[i] = found->second;
+        }
+        std::vector<AssetID> dependencies {AssetID(context.SourceID, texture)};
+        auto                 header = SpriteMapHeader(maps, dependencies);
         for (const auto& r : records)
         {
             if (r.Removed)
@@ -336,6 +393,8 @@ namespace Kans
             auto               file = std::to_string(r.Local) + ".ksprite";
             std::ostringstream out;
             out.imbue(std::locale::classic());
+            if (dependencies.size() > 1)
+                out << "KSPR3 " << header;
             out << "KSPR1 " << texture << ' ' << picture.Width << ' ' << picture.Height << ' ' << std::setprecision(9)
                 << settings.PixelsPerUnit << ' ' << WriteSpriteRecords({r});
             auto text = out.str();
@@ -344,7 +403,7 @@ namespace Kans
                 WriteProductFile(context.StagingDirectory / file, std::vector<std::byte>(data, data + text.size()));
             if (auto* error = std::get_if<AssetError>(&written))
                 return *error;
-            result.Products.push_back({r.Local, AssetType::Sprite, file, {AssetID(context.SourceID, texture)}});
+            result.Products.push_back({r.Local, AssetType::Sprite, file, dependencies});
         }
         return std::monostate {};
     }
@@ -361,6 +420,21 @@ namespace Kans
         auto&       size    = asset->Picture;
         auto        logical = context.ID;
         in >> tag;
+        if (tag == "KSPR3")
+        {
+            for (auto& map : asset->Maps)
+            {
+                if (!(in >> tag))
+                    return bad;
+                if (tag != "-")
+                {
+                    map = AssetID::FromString(tag);
+                    if (!map.IsValid())
+                        return bad;
+                }
+            }
+            in >> tag;
+        }
         if (tag == "KSPR2")
         {
             std::string page, original;

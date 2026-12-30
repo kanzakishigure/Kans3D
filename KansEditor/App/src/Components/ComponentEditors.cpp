@@ -235,6 +235,8 @@ namespace Kans
         ConfigureCreation(spot);
         spot.CreateOrder = 4;
 
+        registry.Register<Light2DComponent>("Light 2D", ICON_FA_LIGHTBULB, "Lighting").Draw            = DrawLight2D;
+        registry.Register<ShadowCaster2DComponent>("Shadow Caster 2D", ICON_FA_IMAGE, "Lighting").Draw = DrawCaster2D;
         auto& area       = registry.Register<AreaLightComponent>("Area Light", ICON_FA_LIGHTBULB, "Lighting");
         area.IconRank    = 5;
         area.Draw        = DrawAreaLight;

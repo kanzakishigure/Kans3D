@@ -13,6 +13,10 @@ namespace Kans::ComponentEditors
         entity.PatchComponent<TextComponent>([&](TextComponent& c) {
             if (PropertyGrid::BeginGroup("Text"))
             {
+            const char* modes[] = {"Material", "2D", "Both"};
+            int mode = int(c.Lighting);
+            if (PropertyGrid::Combo("Lighting", modes, 3, mode))
+                c.Lighting = SpriteLighting(mode);
                 if (PropertyGrid::Row("Text", "Enter starts a new line"))
                 {
                     const float lines  = float(std::count(c.Text.begin(), c.Text.end(), '\n') + 1);

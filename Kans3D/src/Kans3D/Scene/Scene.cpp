@@ -1614,6 +1614,8 @@ namespace Kans
         CopyComponent<IrradianceVolumeComponent>(source, copy);
         CopyComponent<SpotLightComponent>(source, copy);
         CopyComponent<AreaLightComponent>(source, copy);
+        CopyComponent<Light2DComponent>(source, copy);
+        CopyComponent<ShadowCaster2DComponent>(source, copy);
         CopyComponent<FogVolumeComponent>(source, copy);
         CopyComponent<ScriptComponent>(source, copy);
         if (copy.HasComponent<ScriptComponent>())
@@ -2168,6 +2170,12 @@ namespace Kans
     {}
     template<>
     void Scene::OnComponentAdd<FogVolumeComponent>(Entity entity, FogVolumeComponent& component)
+    {}
+    template<>
+    void Scene::OnComponentAdd<Light2DComponent>(Entity, Light2DComponent&)
+    {}
+    template<>
+    void Scene::OnComponentAdd<ShadowCaster2DComponent>(Entity, ShadowCaster2DComponent&)
     {}
     template<>
     void Scene::OnComponentAdd<AreaLightComponent>(Entity entity, AreaLightComponent& component)

@@ -48,6 +48,8 @@ namespace Kans::ComponentEditors
     void DrawIrradianceVolume(Entity entity, ComponentUI& ui);
     void DrawReflectionProbe(Entity entity, ComponentUI& ui);
     void DrawSpotLight(Entity entity, ComponentUI& ui);
+    void                  DrawLight2D(Entity entity, ComponentUI& ui);
+    void                  DrawCaster2D(Entity entity, ComponentUI& ui);
     void DrawAreaLight(Entity entity, ComponentUI& ui);
     void DrawFogVolume(Entity entity, ComponentUI& ui);
     void DrawScript(Entity entity, ComponentUI& ui);

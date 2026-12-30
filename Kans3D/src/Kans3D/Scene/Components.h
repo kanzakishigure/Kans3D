@@ -24,6 +24,7 @@
 #include "Kans3D/Renderer/Lighting/BeamSettings.h"
 #include "Kans3D/Renderer/Lighting/FogSettings.h"
 #include "Kans3D/Renderer/Lighting/LightUnits.h"
+#include "Light2D.h"
 #include "Kans3D/Renderer/Shading/Deformer.h"
 #include "Kans3D/Timeline/Timeline.h"
 #include "Kans3D/VFX/ParticleSystemComponent.h"
@@ -560,6 +561,7 @@ namespace Kans
     struct SpriteRendererComponent
     {
         SpriteFacing   Facing;
+        SpriteLighting      Lighting = SpriteLighting::Material;
         std::optional<bool> PixelSnap;
         bool                RenderCustomDepth = false;
         uint8_t             CustomStencil     = 0;
@@ -595,11 +597,11 @@ namespace Kans
                a.SortingLayer == b.SortingLayer && a.MaskInteraction == b.MaskInteraction &&
                a.SortByCentre == b.SortByCentre && a.SpriteMask == b.SpriteMask && a.LimitMask == b.LimitMask &&
                a.MaskThreshold == b.MaskThreshold && a.MaskFrom == b.MaskFrom && a.MaskTo == b.MaskTo &&
-               a.PixelSnap == b.PixelSnap && a.Facing == b.Facing && a.Material == b.Material && a.CastShadows == b.CastShadows &&
-               a.ReceiveShadows == b.ReceiveShadows && a.Sprite == b.Sprite && a.Texture == b.Texture &&
-               a.Color == b.Color && a.UVRect == b.UVRect && a.TilingFactor == b.TilingFactor && a.FlipX == b.FlipX &&
-               a.FlipY == b.FlipY && a.SortingOrder == b.SortingOrder && a.DrawMode == b.DrawMode && a.Size == b.Size &&
-               a.Repeat == b.Repeat;
+               a.Lighting == b.Lighting && a.PixelSnap == b.PixelSnap && a.Facing == b.Facing &&
+               a.Material == b.Material && a.CastShadows == b.CastShadows && a.ReceiveShadows == b.ReceiveShadows &&
+               a.Sprite == b.Sprite && a.Texture == b.Texture && a.Color == b.Color && a.UVRect == b.UVRect &&
+               a.TilingFactor == b.TilingFactor && a.FlipX == b.FlipX && a.FlipY == b.FlipY &&
+               a.SortingOrder == b.SortingOrder && a.DrawMode == b.DrawMode && a.Size == b.Size && a.Repeat == b.Repeat;
     }
 
     struct SortingGroupComponent
@@ -772,6 +774,8 @@ namespace Kans
                                          VolumeComponent,
                                          IrradianceVolumeComponent,
                                          SpotLightComponent,
+                                         Light2DComponent,
+                                         ShadowCaster2DComponent,
                                          AreaLightComponent,
                                          FogVolumeComponent,
                                          ScriptComponent>;

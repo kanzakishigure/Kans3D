@@ -133,6 +133,10 @@ void main()
         v_Tangent.xyz *= direction.x;
         v_Tangent.w *= direction.x*direction.y;
     }
+#ifdef KANS_PARTICLE_DIFFUSE_ONLY
+    // Particle geometry already supplies UV, colour and tangents.
+    if (u_Object.NormalMatrix[3].x <= -64.) kans_SpriteData.x = u_Object.NormalMatrix[3].x;
+#endif
     gl_Position = u_Frame.ViewProjection * vec4(v_WorldPosition, 1);
 }
 )")
@@ -151,6 +155,7 @@ KansSurfaceInput kans_Hit;
 #include <Kans3D/Lighting.glsl>
 #include <Kans3D/Alpha.glsl>
 #include <Kans3D/SpriteFragment.glsl>
+#include <Kans3D/PlaneLighting.glsl>
 layout(location = 0) in vec2 v_UV;
 layout(location = 1) in vec3 v_WorldPosition;
 layout(location = 2) in vec3 v_Normal;
@@ -226,7 +231,7 @@ void StandardSurface(vec2 uv0, vec4 vertexColor, out vec2 uv, out vec4 baseColor
 #endif
     float side = u_Object.MaterialRender.z != 0.0 && !KANS_FRONT_FACE ? -1.0 : 1.0;
 #ifndef KANS_RAY_TRACING
-    if (KansSpriteFlag(32)) side=1.;
+    if (KansSpriteFlag(32) || kans_SpriteMode <= -64.) side=1.;
 #endif
     vec3 geometric = side*basis[2];
     float sceneWetness = u_Frame.DirectionalAmbient.w;
@@ -352,8 +357,17 @@ void main()
     KansSurface surface = Surface(KansRasterInput());
     float alpha = KansOutputAlpha(surface.Opacity);
     vec3 albedo = surface.BaseColor;
+    vec3 plane = vec3(0);
+    if (kans_SpriteMode <= -64.) {
+        int slot = int(-kans_SpriteMode) >> 6;
+        int flags = KansPlaneFlags(slot);
+        float mask = (flags & 2) != 0 ? texture(OcclusionMap,KansSpriteUV(v_UV)).r : 1.;
+        plane = KansPlaneShade(slot, flags, v_WorldPosition.xy, surface.Normal, albedo, mask);
+        if ((flags & 4) != 0) plane += texture(EmissiveMap,KansSpriteUV(v_UV)).rgb;
+    }
     if (KansSpriteFlag(2)) {
-        o_Color = vec4(albedo,alpha);
+        o_Color = vec4(kans_SpriteMode <= -64. ? plane : albedo,alpha);
+        if (kans_SpriteMode <= -64. && u_Object.MaterialRender.x==7.0) o_Color.rgb*=alpha;
         return;
     }
     vec3 N = surface.Normal;
@@ -442,6 +456,7 @@ void main()
     o_Normal = vec4(oct.xy*.5+.5,(log2(max(slope,1e-7))+24.)/32.,weight);
 #endif
     color += surface.Emission;
+    if (kans_SpriteMode <= -64.) color += plane;
     o_Color = u_Frame.DebugView == 3 ? KansToneMap(color) : vec4(color, alpha);
     o_Color.a = alpha;
     if(u_Object.MaterialRender.x==7.0)o_Color.rgb*=alpha;

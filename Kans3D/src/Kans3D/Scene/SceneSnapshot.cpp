@@ -86,6 +86,8 @@ namespace Kans
         bool Same(const IrradianceVolumeComponent& a, const IrradianceVolumeComponent& b) { return a == b; }
         bool Same(const SpotLightComponent& a, const SpotLightComponent& b) { return a == b; }
         bool Same(const FogVolumeComponent& a, const FogVolumeComponent& b) { return a == b; }
+        bool Same(const Light2DComponent& a, const Light2DComponent& b) { return a == b; }
+        bool Same(const ShadowCaster2DComponent& a, const ShadowCaster2DComponent& b) { return a == b; }
         bool Same(const AreaLightComponent& a, const AreaLightComponent& b) { return a == b; }
         bool Same(const AudioSourceComponent& a, const AudioSourceComponent& b) { return a == b; }
         bool Same(const MusicSetPlayerComponent& a, const MusicSetPlayerComponent& b) { return a == b; }
@@ -239,16 +241,17 @@ namespace Kans
         return a.PluginComponents == b.PluginComponents && a.ID == b.ID && a.Tag == b.Tag &&
                Same(a.Transform, b.Transform) && Same(a.Relationship, b.Relationship) && Same(a.Camera, b.Camera) &&
                Same(a.Line, b.Line) && Same(a.Trail, b.Trail) && Same(a.SpriteAnimator, b.SpriteAnimator) &&
-               Same(a.SortingGroup, b.SortingGroup) && Same(a.SpriteMask, b.SpriteMask) &&
-               Same(a.Sprite, b.Sprite) && Same(a.Text, b.Text) && Same(a.UIScreen, b.UIScreen) &&
-               Same(a.UIWorld, b.UIWorld) && Same(a.Model, b.Model) && Same(a.Editable, b.Editable) &&
-               Same(a.Prefab, b.Prefab) && Same(a.PrefabParent, b.PrefabParent) && Same(a.Animator, b.Animator) &&
-               Same(a.IK, b.IK) && Same(a.PoseDrivers, b.PoseDrivers) && Same(a.SurfaceAnchor, b.SurfaceAnchor) &&
+               Same(a.SortingGroup, b.SortingGroup) && Same(a.SpriteMask, b.SpriteMask) && Same(a.Sprite, b.Sprite) &&
+               Same(a.Text, b.Text) && Same(a.UIScreen, b.UIScreen) && Same(a.UIWorld, b.UIWorld) &&
+               Same(a.Model, b.Model) && Same(a.Editable, b.Editable) && Same(a.Prefab, b.Prefab) &&
+               Same(a.PrefabParent, b.PrefabParent) && Same(a.Animator, b.Animator) && Same(a.IK, b.IK) &&
+               Same(a.PoseDrivers, b.PoseDrivers) && Same(a.SurfaceAnchor, b.SurfaceAnchor) &&
                Same(a.MultiParentConstraint, b.MultiParentConstraint) && Same(a.AimConstraint, b.AimConstraint) &&
                Same(a.Timeline, b.Timeline) && Same(a.Video, b.Video) && Same(a.Active, b.Active) &&
                Same(a.ShapeKeys, b.ShapeKeys) && Same(a.MaterialDrivers, b.MaterialDrivers) &&
                Same(a.DirLight, b.DirLight) && Same(a.ReflectionProbe, b.ReflectionProbe) && Same(a.Volume, b.Volume) &&
-               Same(a.IrradianceVolume, b.IrradianceVolume) && Same(a.AreaLight, b.AreaLight) &&
+               Same(a.IrradianceVolume, b.IrradianceVolume) && Same(a.Light2D, b.Light2D) &&
+               Same(a.ShadowCaster2D, b.ShadowCaster2D) && Same(a.AreaLight, b.AreaLight) &&
                Same(a.FogVolume, b.FogVolume) && Same(a.SpotLight, b.SpotLight) && Same(a.PointLight, b.PointLight) &&
                Same(a.Script, b.Script) && Same(a.AudioSource, b.AudioSource) &&
                Same(a.AudioListener, b.AudioListener) && Same(a.MusicSet, b.MusicSet) &&
@@ -318,6 +321,8 @@ namespace Kans
         Kans::Capture(entity, item.Volume);
         Kans::Capture(entity, item.IrradianceVolume);
         Kans::Capture(entity, item.SpotLight);
+        Kans::Capture(entity, item.Light2D);
+        Kans::Capture(entity, item.ShadowCaster2D);
         Kans::Capture(entity, item.AreaLight);
         Kans::Capture(entity, item.FogVolume);
         Kans::Capture(entity, item.Script);
@@ -497,6 +502,8 @@ namespace Kans
             Kans::Restore(entity, item.Volume);
             Kans::Restore(entity, item.IrradianceVolume);
             Kans::Restore(entity, item.SpotLight);
+            Kans::Restore(entity, item.Light2D);
+            Kans::Restore(entity, item.ShadowCaster2D);
             Kans::Restore(entity, item.AreaLight);
             Kans::Restore(entity, item.FogVolume);
             Kans::Restore(entity, item.Script);

@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <optional>
 #include <set>
 #include "PipelineLibrary.h"
 
@@ -57,6 +58,7 @@ namespace Kans
         bool     Probes       = false;
         bool     SingleSample = false, TraceShadows = false, TraceAO = false, TraceReflections = false;
         bool     TraceGI = false, CaptureProbes = false, Video = false, VfxSystem = false;
+        bool     PlaneText = false;
         bool     Text = false, Sprites = false, Spot = false, Scatter = false, Occlusion = false;
         bool     ParticleVolume = false, MeshShadow = false, RibbonShadow = false;
         bool     ParticleMesh = false, ParticleSprite = false, ParticleRibbon = false;
@@ -66,6 +68,7 @@ namespace Kans
         bool     Fog = false, Temporal = false, Canvas = false, CameraCoverage = false;
         std::map<AssetID, std::vector<MaterialRenderState>> Materials;
         std::map<AssetID, std::vector<MaterialRenderState>> SpriteStates;
+        std::optional<MaterialRenderState>                  GlowState;
         struct SurfaceState
         {
             MaterialRenderState      Render;

@@ -29,14 +29,13 @@
 #include "Kans3D/VFX/VfxWorld.h"
 #include "CameraWork.h"
 #include "Features/ParticleRenderFeature.h"
+#include "Lighting/PlaneLighting.h"
 #include "Lighting/ShadowMaps.h"
 #include "MeshLodSettings.h"
+#include "PictureCamera.h"
 #include "RayTracing/RayTracingScene.h"
 #include "RenderFeature.h"
 #include "RenderFrame.h"
-#include "CameraWork.h"
-#include "PictureCamera.h"
-#include "Kans3D/UI/UIInstance.h"
 #include "RenderPipeline.h"
 #include "Resource/MeshFactory.h"
 #include "Shading/ViewPipeline.h"
@@ -608,12 +607,14 @@ namespace Kans
         }
     }
 
-    static ViewMaterialResources SpriteBindings(const RenderView& view,
-                                                RenderAssetCache& cache,
-                                                AssetID           material,
-                                                AssetID           page,
-                                                bool&             complete,
-                                                bool              blended = false)
+    static ViewMaterialResources SpriteBindings(const RenderView&             view,
+                                                RenderAssetCache&             cache,
+                                                AssetID                       material,
+                                                AssetID                       page,
+                                                bool&                         complete,
+                                                bool                          blended = false,
+                                                const std::array<AssetID, 3>& maps    = {},
+                                                bool                          glow    = false)
     {
         auto                       assigned = view.MaterialResources.find(material);
         const GpuMaterialBindings* bindings;
@@ -657,18 +658,29 @@ namespace Kans
         copy->Render = SpriteRenderState(copy->Render);
         if (blended)
             copy->Render.AlphaMode = MaterialAlphaMode::Blend;
+        if (glow)
+            copy->Render.AlphaMode = MaterialAlphaMode::Additive;
         for (const auto& stage : shader->Source()->Reflection)
             for (const auto& resource : stage.Bindings)
-                if (resource.Set == 1 && resource.Kind == ShaderBindingKind::CombinedImageSampler &&
-                    (resource.Name == "BaseColorMap" || resource.Name == "kans_SpriteImage"))
+                if (resource.Set == 1 && resource.Kind == ShaderBindingKind::CombinedImageSampler)
                 {
+                    AssetID image = page;
+                    if (resource.Name != "BaseColorMap" && resource.Name != "kans_SpriteImage")
+                    {
+                        image = resource.Name == "NormalMap"    ? maps[0] :
+                                resource.Name == "OcclusionMap" ? maps[1] :
+                                resource.Name == "EmissiveMap"  ? maps[2] :
+                                                                  AssetID {};
+                        if (!image.IsValid())
+                            continue;
+                    }
                     auto found = std::find_if(copy->Textures.begin(), copy->Textures.end(), [&](const auto& entry) {
                         return entry.first == resource.Binding;
                     });
                     if (found == copy->Textures.end())
-                        copy->Textures.emplace_back(resource.Binding, page);
+                        copy->Textures.emplace_back(resource.Binding, image);
                     else
-                        found->second = page;
+                        found->second = image;
                 }
         result.Bindings = std::move(copy);
         return result;
@@ -722,11 +734,12 @@ namespace Kans
                                       bool&                                     complete,
                                       std::vector<ViewShaderDraw>&              pixels,
                                       std::unordered_set<const SpriteSurface*>& sharp,
-                                      bool                                      mix)
+                                      bool                                      mix,
+                                      const std::vector<glm::mat4>&             placed)
     {
         if (!view.Assets)
             return;
-        std::map<std::pair<AssetID, AssetID>, AssetID> pages;
+        std::map<std::tuple<AssetID, AssetID, std::array<AssetID, 3>, bool>, AssetID> pages;
         std::vector<size_t>                            kept;
         size_t                                         next = 0;
         for (size_t i = 0; i < view.Sprites.size(); ++i)
@@ -735,9 +748,11 @@ namespace Kans
             if (!kept.empty())
                 kept[i] = next;
             const bool plain = !sprite.Material.IsValid();
-            if (!plain || (mix && sprite.EntityID && (sprite.TextureAsset.IsValid() || !sprite.Texture)))
+            if (sprite.PlaneSlot || !plain ||
+                (mix && sprite.EntityID && (sprite.TextureAsset.IsValid() || !sprite.Texture)))
             {
-                auto [page, inserted] = pages.try_emplace({sprite.Material, sprite.TextureAsset});
+                const auto maps       = sprite.PlaneSlot ? sprite.Maps : std::array<AssetID, 3> {};
+                auto [page, inserted] = pages.try_emplace({sprite.Material, sprite.TextureAsset, maps, sprite.Glow});
                 if (inserted)
                 {
                     auto resources = SpriteBindings(view,
@@ -745,7 +760,9 @@ namespace Kans
                                                     plain ? SpriteUnlitMaterialID() : sprite.Material,
                                                     sprite.TextureAsset,
                                                     complete,
-                                                    plain);
+                                                    plain,
+                                                    maps,
+                                                    sprite.Glow);
                     if (resources.Bindings)
                     {
                         // View-local material identity in the reserved engine namespace.
@@ -794,7 +811,7 @@ namespace Kans
                                         value[j] = param.Value[j];
                                 }
                     }
-                    const auto sourcePose = PlaceSprite(sprite, view);
+                    const auto sourcePose = i < placed.size() ? placed[i] : PlaceSprite(sprite, view);
                     uint32_t   piece      = 0;
                     SpritePieces(sprite, [&](const glm::mat4& transform, glm::vec4 rect, glm::vec2 repeat) {
                         ViewShaderDraw draw {
@@ -809,7 +826,9 @@ namespace Kans
                             SpriteSurface {sprite.Color,
                                            rect,
                                            repeat,
-                                           plain || view.UnlitSprites || sprite.Material == SpriteUnlitMaterialID(),
+                                           view.UnlitSprites ||
+                                               (sprite.PlaneSlot ? sprite.Lighting == SpriteLighting::Plane :
+                                                                   plain || sprite.Material == SpriteUnlitMaterialID()),
                                            piece++,
                                            sprite.EntityTransform.value_or(sprite.Transform),
                                            sprite.Facing,
@@ -818,7 +837,9 @@ namespace Kans
                                            packed ? word : 0,
                                            value,
                                            glm::vec3(sprite.Transform[3]),
-                                           sprite.Part});
+                                           sprite.Part,
+                                           view.UnlitSprites ? 0 : sprite.PlaneSlot,
+                                           sprite.Glow});
                         if (!packed)
                             draw.Parameters = sprite.Parameters;
                         const bool separate =
@@ -1017,7 +1038,8 @@ namespace Kans
                 view.ImmediateOrder.push_back(immediate);
             }
         }
-        view.Sorting = world.CollectSorting(view);
+        if (!input.PlaneData || view.ExtractWorld)
+            view.Sorting = world.CollectSorting(view);
         for (auto& sprite : view.Sprites)
             if (view.Sorting.Active() && sprite.LayerOwner)
                 sprite.EntityID = sprite.LayerOwner;
@@ -1099,12 +1121,30 @@ namespace Kans
                     sprite.Texture = view.Assets->GetTexture(sprite.TextureAsset);
                 }
             }
+            std::vector<glm::mat4> placed;
+            if (!view.Lights2D.empty() && !view.Casters2D.empty())
+            {
+                // Use exactly the same billboard orientation and snapped transform for the outline and draw.
+                placed.reserve(view.Sprites.size());
+                for (auto& sprite : view.Sprites)
+                    placed.push_back(PlaceSprite(sprite, view));
+            }
+            if (!view.PlaneData && view.Assets &&
+                (!view.Lights2D.empty() || !view.ParticleReceivers.empty() ||
+                 std::any_of(view.Sprites.begin(),
+                             view.Sprites.end(),
+                             [](const auto& sprite) { return sprite.Lighting != SpriteLighting::Material; }) ||
+                 std::any_of(view.Texts.begin(), view.Texts.end(), [](const auto& text) {
+                     return text.Style.Lighting != SpriteLighting::Material;
+                 })))
+                PreparePlaneLighting(view, result.Complete);
             bool surfaces = false;
             for (auto& sprite : view.Sprites)
             {
-                if (!sprite.Material.IsValid() && !(view.Sorting.Active() && sprite.EntityID))
+                if (placed.empty() && !sprite.PlaneSlot && !sprite.Material.IsValid() &&
+                    !(view.Sorting.Active() && sprite.EntityID))
                     PlaceSprite(sprite, view);
-                surfaces |= sprite.Material.IsValid();
+                surfaces |= sprite.Material.IsValid() || sprite.PlaneSlot;
                 result.Complete &= !sprite.Pending;
                 if (sprite.TextureAsset.IsValid() && view.Assets)
                 {
@@ -1115,7 +1155,7 @@ namespace Kans
             }
             const bool mix = view.Sorting.Active();
             if (surfaces || mix)
-                PrepareSpriteSurfaces(view, result.Complete, materialPixels, sharp, mix);
+                PrepareSpriteSurfaces(view, result.Complete, materialPixels, sharp, mix, placed);
             // SortingOrder precedes back-to-front distance; equal distances retain submission order.
             SortSprites(view.Sprites, view, view.Sorting);
         }
@@ -1713,6 +1753,9 @@ namespace Kans
             pixels.MaterialParameters = view.MaterialParameters;
             pixels.Draws              = std::move(materialPixels);
             pixels.SpriteMasks        = view.SpriteMasks;
+            pixels.PlaneData          = view.PlaneData;
+            pixels.HasPlaneGlow       = view.HasPlaneGlow;
+            pixels.Sorting            = view.Sorting;
             pixels.SortingColours     = view.SortingColours;
             pixels.LayerColours       = view.LayerColours;
             if (auto* effects = world.GetVfxWorld())

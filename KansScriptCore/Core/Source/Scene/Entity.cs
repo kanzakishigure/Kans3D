@@ -91,6 +91,8 @@ namespace Kans
             static () => new Area2D { NativeID = ComponentIds.Area2DComponent },
             static () => new Joint2D { NativeID = ComponentIds.Joint2DComponent },
             static () => new CharacterController2D { NativeID = ComponentIds.CharacterController2DComponent },
+            static () => new Light2D { NativeID = ComponentIds.Light2DComponent },
+            static () => new ShadowCaster2D { NativeID = ComponentIds.ShadowCaster2DComponent },
             static () => new SpriteMask { NativeID = ComponentIds.SpriteMaskComponent },
             static () => new SpriteRenderer { NativeID = ComponentIds.SpriteRendererComponent },
             static () => new UIScreenComponent { NativeID = ComponentIds.UIScreenComponent },

@@ -1346,6 +1346,43 @@ namespace Kans
             output.BatchStaticMeshes = false;
         if (m_Scene)
         {
+            output.ParticleReceivers.clear();
+            for (auto handle : m_Scene->m_Registry.view<ParticleSystemComponent, IDComponent>())
+            {
+                Entity entity {handle, m_Scene};
+                auto   mode = entity.GetComponent<ParticleSystemComponent>().Lighting;
+                if (mode != SpriteLighting::Material && !hidden.count(entity.GetUUID()) &&
+                    m_Scene->IsEntityActive(entity))
+                    output.ParticleReceivers[entity.GetUUID()] = {mode};
+            }
+            output.Lights2D.clear();
+            output.Casters2D.clear();
+            auto collectPlane = [&](auto* type, auto& items) {
+                using T = std::remove_pointer_t<decltype(type)>;
+                for (auto handle : m_Scene->m_Registry.view<T, TransformComponent, IDComponent>())
+                {
+                    Entity entity {handle, m_Scene};
+                    if (m_Scene->IsEntityActive(entity) && !hidden.count(entity.GetUUID()))
+                        items.push_back(
+                            {entity.GetUUID(), m_Scene->GetWorldTransform(entity), entity.GetComponent<T>()});
+                }
+            };
+            collectPlane(static_cast<Light2DComponent*>(nullptr), output.Lights2D);
+            if (!output.Lights2D.empty())
+            {
+                collectPlane(static_cast<ShadowCaster2DComponent*>(nullptr), output.Casters2D);
+                for (auto& source : output.Lights2D)
+                {
+                    auto rank = [&](uint32_t id) {
+                        return uint32_t(ResolveSortingLayer(KansFileSystem::Sorting(), id, ReportedSortingLayers));
+                    };
+                    for (auto& layer : source.Light.Layers)
+                        layer = rank(layer);
+                    for (auto& layer : source.Light.ShadowLayers)
+                        layer = rank(layer);
+                    source.Light.GlowLayer = rank(source.Light.GlowLayer);
+                }
+            }
             std::vector<ViewFogVolume> volumes;
             for (auto handle : m_Scene->m_Registry.view<FogVolumeComponent, TransformComponent, IDComponent>())
             {
@@ -1608,6 +1645,7 @@ namespace Kans
                 draw.EntityTransform = draw.Transform;
                 draw.Transform       = component.PictureTransform(draw.Transform);
             }
+            draw.Lighting          = component.Lighting;
             draw.PixelSnap         = component.PixelSnap;
             draw.RenderCustomDepth = component.RenderCustomDepth;
             draw.CustomStencil     = component.CustomStencil;
@@ -1704,6 +1742,7 @@ namespace Kans
                     draw.EntityTransform = record.Sprite->Transform;
                     draw.Transform    = displayed->Transform(draw.Transform, draw.FlipX, draw.FlipY, size);
                     draw.TextureAsset = displayed->Texture;
+                    draw.Maps            = displayed->Maps;
                     draw.UVRect       = displayed->UV();
                     draw.TilingFactor = 1;
                 }

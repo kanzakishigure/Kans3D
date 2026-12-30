@@ -218,6 +218,8 @@ void RenderWorld::CollectScriptAssets(uint64_t* words, int count)
         mark(registry.get<TrailComponent>(h).Material);
     for (auto h : registry.view<SpotLightComponent>())
         mark(registry.get<SpotLightComponent>(h).Cookie);
+    for (auto h : registry.view<Light2DComponent>())
+        mark(registry.get<Light2DComponent>(h).Sprite);
     for (auto h : registry.view<AreaLightComponent>())
         mark(registry.get<AreaLightComponent>(h).SourceTexture);
     for (auto h : registry.view<CameraComponent>())
@@ -264,7 +266,12 @@ void RenderWorld::CollectScriptAssets(uint64_t* words, int count)
             continue;
         auto& asset = *item.Asset;
         if (asset.GetAssetType() == AssetType::Sprite)
-            mark(static_cast<SpriteAsset&>(asset).Texture);
+        {
+            auto& sprite = static_cast<SpriteAsset&>(asset);
+            mark(sprite.Texture);
+            for (auto map : sprite.Maps)
+                mark(map);
+        }
         if (asset.GetAssetType() == AssetType::Material)
             for (auto& map : static_cast<MaterialDataAsset&>(asset).GetData().Textures)
                 mark(map.Texture);

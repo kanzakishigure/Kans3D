@@ -1020,6 +1020,10 @@ vec3 KansSixWayLighting(vec4 positiveAxes,
 #endif
 )"},
                 {
+                    "Kans3D/PlaneLighting.glsl",
+#include "KansPlaneLightingInclude.h"
+                },
+                {
                     "Kans3D/AreaLighting.glsl",
 #include "KansAreaLightingInclude.h"
                 },

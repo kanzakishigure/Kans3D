@@ -270,6 +270,16 @@ namespace Kans::ComponentEditors
         bool                                 changed = false;
         if (PropertyGrid::BeginGroup("Sprite"))
         {
+            if constexpr (std::is_same_v<Picture, SpriteRendererComponent>)
+            {
+                const char* modes[] = {"Material (3D)", "2D", "Both"};
+                int         mode    = int(c.Lighting);
+                if (PropertyGrid::Combo("Lighting", modes, 3, mode))
+                {
+                    c.Lighting = SpriteLighting(mode);
+                    changed    = true;
+                }
+            }
             changed |= ui.AssetPicker("Material", AssetType::Material, c.Material);
             if (c.Material.IsValid())
             {

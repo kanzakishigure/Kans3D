@@ -100,6 +100,9 @@ namespace Kans
         {
             return AssetError {AssetErrorCode::IoError, e.what()};
         }
+        for (const auto& file : pictures)
+            DiscoverSpriteMaps(file, found);
+        pictures.insert(found.ProductSources.begin(), found.ProductSources.end());
         found.ProductSources.assign(pictures.begin(), pictures.end());
         return found;
     }
@@ -232,6 +235,28 @@ namespace Kans
                           frame,
                           {item.X, item.Y, pad, item.Y + Aligned(r.w + 2 * pad, alignment)},
                           Aligned(r.z + 2 * pad, alignment));
+                for (size_t i = 0; i < 3; ++i)
+                {
+                    if (!frame.Maps[i])
+                        continue;
+                    auto& map = page.Maps[i];
+                    if (map.Mips.empty())
+                    {
+                        map.Width  = texture.Width;
+                        map.Height = texture.Height;
+                        map.Wrap   = texture.Wrap;
+                        map.Filter = texture.Filter;
+                        map.Usage  = i == 0 ? TextureUsage::Normal : i == 1 ? TextureUsage::Data : TextureUsage::Color;
+                        map.ColorSpace = i == 2 ? frame.Maps[i]->ColorSpace : TextureColorSpace::Linear;
+                        map.Mips.emplace_back().Pixels.resize(size_t(map.Width) * map.Height * 4);
+                    }
+                    auto secondary    = frame;
+                    secondary.Picture = frame.Maps[i];
+                    CopyFrame(map,
+                              secondary,
+                              {item.X, item.Y, pad, item.Y + Aligned(r.w + 2 * pad, alignment)},
+                              Aligned(r.z + 2 * pad, alignment));
+                }
                 r.x = item.X + pad;
                 r.y = item.Y + pad;
                 page.Used += uint64_t(r.z) * r.w;
@@ -262,7 +287,11 @@ namespace Kans
         const auto&                    s = std::get<SpriteAtlasSettings>(parsed);
         ImportResult                   out;
         std::vector<AtlasFrame>        frames;
-        std::map<AssetID, TextureData> images;
+        std::map<AssetID, TextureData> images, secondaryImages;
+        std::set<fs::path>             companions;
+        for (const auto& entry : c.ProductsBySource)
+            for (size_t i = 0; i < 3; ++i)
+                companions.insert(SpriteMapPath(entry.first, i));
         for (const auto& [file, id] : c.ProductsBySource)
         {
             if (!id.IsValid())
@@ -271,7 +300,8 @@ namespace Kans
             auto records = c.Settings.find("frames." + key);
             if (records == c.Settings.end() || records->second.empty())
             {
-                out.Warnings.push_back("No sprites in " + file.filename().u8string());
+                if (!companions.count(file))
+                    out.Warnings.push_back("No sprites in " + file.filename().u8string());
                 continue;
             }
             auto rows = ReadSpriteRecords(records->second);
@@ -292,6 +322,46 @@ namespace Kans
                     return *e;
                 image = std::get<TextureData>(std::move(decoded));
             }
+            std::array<const TextureData*, 3> maps {};
+            for (size_t i = 0; i < 3; ++i)
+            {
+                auto path   = SpriteMapPath(file, i);
+                auto source = c.ProductsBySource.find(path);
+                if (source == c.ProductsBySource.end() || !source->second.IsValid())
+                    continue;
+                auto data = c.ProductBytes.find(source->second);
+                if (data == c.ProductBytes.end())
+                    return AssetError {AssetErrorCode::NotFound, path.u8string()};
+                auto decoded = DecodeTextureProduct(data->second.data(), data->second.size());
+                if (auto* error = std::get_if<AssetError>(&decoded))
+                    return *error;
+                auto& map = secondaryImages[source->second];
+                map       = std::get<TextureData>(std::move(decoded));
+                if (IsBlockCompressed(map.Format))
+                {
+                    const bool twoChannelNormal = i == 0 && map.Format == TexturePixelFormat::BC5;
+                    auto       pixels           = DecodeTextureBlocks(map, 1);
+                    if (auto* error = std::get_if<AssetError>(&pixels))
+                        return *error;
+                    map = std::get<TextureData>(std::move(pixels));
+                    if (twoChannelNormal)
+                    {
+                        // BC5 stores XY only. Mip filtering needs the positive hemisphere, not blue = 0.
+                        auto& rgba = map.Mips.front().Pixels;
+                        for (size_t j = 0; j < rgba.size(); j += 4)
+                        {
+                            float x     = float(rgba[j]) / 127.5f - 1;
+                            float y     = float(rgba[j + 1]) / 127.5f - 1;
+                            float z     = std::sqrt((std::max)(0.f, 1 - x * x - y * y));
+                            rgba[j + 2] = std::byte(uint8_t(128 + z * 127));
+                        }
+                    }
+                }
+                if (map.Width == image.Width && map.Height == image.Height && map.Format == TexturePixelFormat::RGBA8)
+                    maps[i] = &map;
+                else
+                    out.Warnings.push_back(path.u8string() + " must match the sprite sheet size and format");
+            }
             float units = 100;
             if (auto found = c.Settings.find("units." + key); found != c.Settings.end())
             {
@@ -302,7 +372,7 @@ namespace Kans
             }
             for (auto& r : std::get<std::vector<SpriteRegion>>(rows))
                 if (!r.Removed)
-                    frames.push_back({{id.GetSourceID(), r.Local}, r, units, &image});
+                    frames.push_back({{id.GetSourceID(), r.Local}, r, units, &image, maps});
         }
         auto                     pages    = PackSprites(s, std::move(frames), out.Warnings);
         auto                     pageKey  = [](size_t index) { return "page:" + std::to_string(index); };
@@ -311,6 +381,9 @@ namespace Kans
         for (size_t i = 0; i < pages.size(); ++i)
         {
             keys.push_back(pageKey(i));
+            for (size_t j = 0; j < 3; ++j)
+                if (!pages[i].Maps[j].Mips.empty())
+                    keys.push_back(pageKey(i) + SpriteSuffixes[j]);
             for (auto& frame : pages[i].Frames)
                 keys.push_back(frameKey(frame.ID));
         }
@@ -334,12 +407,49 @@ namespace Kans
                 return *e;
             out.Products.push_back({local, AssetType::Texture, name, {}});
             const AssetID pageID {c.SourceID, local};
+            std::array<AssetID, 3> secondary {};
+            for (size_t j = 0; j < 3; ++j)
+            {
+                auto& map = page.Maps[j];
+                if (map.Mips.empty())
+                    continue;
+                if (s.Padding > 1)
+                {
+                    auto chain = GenerateTextureMips(map);
+                    if (auto* error = std::get_if<AssetError>(&chain))
+                        return *error;
+                    map          = std::get<TextureData>(std::move(chain));
+                    size_t count = 1;
+                    while ((1u << count) <= s.Padding && count < map.Mips.size())
+                        ++count;
+                    map.Mips.resize(count);
+                }
+                auto bytes = BuildTextureBytes(std::move(map), settings, 4);
+                if (auto* error = std::get_if<AssetError>(&bytes))
+                    return *error;
+                auto key       = out.LocalIDs.at(pageKey(i) + SpriteSuffixes[j]);
+                auto path      = std::to_string(key) + ".ktex";
+                auto persisted = WriteProductFile(c.StagingDirectory / path, std::get<std::vector<std::byte>>(bytes));
+                if (auto* error = std::get_if<AssetError>(&persisted))
+                    return *error;
+                out.Products.push_back({key, AssetType::Texture, path, {}});
+                secondary[j] = {c.SourceID, key};
+            }
             for (auto& frame : page.Frames)
             {
                 auto               alias = out.LocalIDs.at(frameKey(frame.ID));
                 auto               file  = std::to_string(alias) + ".kframe";
                 std::ostringstream stream;
                 stream.imbue(std::locale::classic());
+                std::vector<AssetID> dependencies {pageID};
+                auto                 maps = secondary;
+                for (size_t j = 0; j < 3; ++j)
+                    if (!frame.Maps[j])
+                        maps[j] = {};
+                auto header = SpriteMapHeader(maps, dependencies);
+                if (dependencies.size() > 1)
+                    stream << "KSPR3 " << header;
+                dependencies.push_back(frame.ID);
                 stream << "KSPR2 " << pageID.ToString() << ' ' << frame.ID.ToString() << ' ' << width << ' ' << height
                        << ' ' << std::setprecision(9) << frame.PixelsPerUnit << ' '
                        << WriteSpriteRecords({frame.Region});
@@ -349,7 +459,7 @@ namespace Kans
                     WriteProductFile(c.StagingDirectory / file, std::vector<std::byte>(data, data + text.size()));
                 if (auto* e = std::get_if<AssetError>(&saved))
                     return *e;
-                out.Products.push_back({alias, AssetType::Sprite, file, {pageID, frame.ID}});
+                out.Products.push_back({alias, AssetType::Sprite, file, dependencies});
             }
         }
         return out;

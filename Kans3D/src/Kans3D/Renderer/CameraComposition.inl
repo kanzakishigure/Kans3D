@@ -703,6 +703,8 @@ RenderResult Renderer::RenderCameras(RenderWorld& world, const RenderView& input
                     if (!outside)
                     {
                         use(sprite.TextureAsset);
+                        for (auto map : sprite.Maps)
+                            use(map);
                         material(sprite.Material);
                     }
                 }

@@ -97,6 +97,10 @@ namespace Kans
 
         if (PropertyGrid::BeginGroup("System"))
         {
+            const char* modes[] = {"Material", "2D", "Both"};
+            int mode = int(c.Lighting);
+            if (PropertyGrid::Combo("Sprite lighting", modes, 3, mode))
+                c.Lighting = SpriteLighting(mode);
             ui.AssetPicker("System", AssetType::VfxSystem, c.System);
             // All emitters use the particle entity as their spawn frame.
             const char* locations[] = {"Entity transform", "Surface anchor"};

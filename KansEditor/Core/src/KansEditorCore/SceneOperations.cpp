@@ -443,6 +443,8 @@ namespace Kans
             fill("MeshComponent", "SortingOrder", 0);
             fill("EditableMeshComponent", "SortingLayer", 0);
             fill("EditableMeshComponent", "SortingOrder", 0);
+            fill("TextComponent", "Lighting", 0);
+            fill("ParticleSystemComponent", "Lighting", 0);
             fill("TextComponent", "SortingLayer", 0);
             fill("TextComponent", "SortingOrder", 0);
             fill("TextComponent", "MaskInteraction", 0);
@@ -452,6 +454,10 @@ namespace Kans
             fill("ParticleSystemComponent", "SortingOrder", 0);
             fill("ParticleSystemComponent", "MaskInteraction", 0);
             fill("SpriteRendererComponent", "PivotOffset", std::vector<float> {0, 0, 0});
+            fill("SpriteRendererComponent", "Lighting", 0);
+            fill("Light2DComponent", "Sprite", AssetID {}.ToString());
+            fill("Light2DComponent", "Layers", YAML::Node(YAML::NodeType::Sequence));
+            fill("Light2DComponent", "ShadowLayers", YAML::Node(YAML::NodeType::Sequence));
             fill("SpriteRendererComponent", "SortingLayer", 0u);
             fill("SpriteRendererComponent", "MaskInteraction", 0);
             fill("SpriteRendererComponent", "SortByCentre", false);
@@ -1384,6 +1390,8 @@ namespace Kans
                      "Assign a skeleton and controller. In Play wait for AnimatorComponent.Ready, then read "
                      "AnimatorComponent.Playback or AnimatorComponent.Events for the last frame."},
                     {"AimConstraintComponent", "Rotate toward weighted targets."},
+                    {"Light2DComponent", "Light selected sorting layers."},
+                    {"ShadowCaster2DComponent", "Block 2D lights with a sprite or polygon."},
                     {"AreaLightComponent", "Emit light from a rectangle or disc."},
                     {"AudioListenerComponent", "Receive spatial sound."},
                     {"AudioReverbZoneComponent", "Blend reverb inside a box or sphere."},

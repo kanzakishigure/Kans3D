@@ -159,6 +159,18 @@ namespace Kans
                 pose[3]};
     }
 
+    struct ViewLight2D
+    {
+        UUID             Owner;
+        glm::mat4        Transform;
+        Light2DComponent Light;
+    };
+    struct ViewCaster2D
+    {
+        UUID                    Owner;
+        glm::mat4               Transform;
+        ShadowCaster2DComponent Caster;
+    };
     struct SpriteSurface
     {
         glm::vec4 Color, Rect;
@@ -175,10 +187,12 @@ namespace Kans
         glm::vec4 CustomValue {0};
         glm::vec3 DisplayCentre {0};
         SortPart  Part = SortPart::Sprite;
+        uint32_t  PlaneSlot = 0;
+        bool      Glow = false;
         glm::mat4 InstanceData(glm::vec3 normal) const
         {
             glm::vec4 tint  = Color, emission(0);
-            unsigned  flags = Unlit ? 2 : 1;
+            unsigned  flags = (Unlit ? 2 : 1) | (PlaneSlot << 6);
             if (Facing.FixedNormal && glm::dot(Facing.Normal, Facing.Normal) > 0)
                 flags |= 32;
             if (Parameters && !CustomWord)
@@ -306,6 +320,7 @@ namespace Kans
         std::shared_ptr<TextLayoutCache> Layout;
         Bounds                           WorldBounds;
         int                              MaskInteraction = 0;
+        uint32_t                         PlaneSlot = 0;
     };
     struct ViewReadyDraw
     {
@@ -339,6 +354,10 @@ namespace Kans
         std::optional<bool>                 PixelSnap;
         bool                                RenderCustomDepth = false;
         uint8_t                             CustomStencil     = 0;
+        SpriteLighting                        Lighting          = SpriteLighting::Material;
+        std::array<AssetID, 3>                Maps {};
+        bool                                  Glow      = false;
+        uint32_t                              PlaneSlot = 0;
         bool                                HardPixels() const;
     };
     struct ViewSpriteMask
@@ -574,9 +593,25 @@ namespace Kans
         uint32_t                                RenderLayers         = UINT32_MAX;
         ViewSorting                             Sorting;
         std::vector<ViewSpriteMask>             SpriteMasks;
+        std::vector<ViewLight2D>                Lights2D;
+        std::vector<ViewCaster2D>               Casters2D;
+        Ref<const std::vector<int32_t>>         PlaneData;
+        bool HasPlaneGlow = false;
+        struct ParticleReceiver
+        {
+            SpriteLighting Lighting;
+            uint32_t Slot = 0;
+        };
+        std::unordered_map<uint64_t, ParticleReceiver> ParticleReceivers;
         bool                                    SortingColours = false;
         ParticlePickSample* ParticlePick = nullptr;
-        SortingSubject                          SortingOwner(const ViewReadyDraw& item) const
+        // Depth-writing sprites retain their material state but share glow's sorted pass.
+        bool InSortedPass(const ViewReadyDraw& item) const
+        {
+            return item.Text || item.UI || IsTransparentMaterial(item.Render.AlphaMode) ||
+                   (HasPlaneGlow && Draws[item.DrawIndex].Sprite);
+        }
+        SortingSubject SortingOwner(const ViewReadyDraw& item) const
         {
             if (item.Text)
                 return {Texts[item.DrawIndex].EntityID, SortPart::Text};

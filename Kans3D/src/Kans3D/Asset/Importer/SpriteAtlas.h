@@ -21,12 +21,14 @@ namespace Kans
         SpriteRegion       Region;
         float              PixelsPerUnit;
         const TextureData* Picture;
+        std::array<const TextureData*, 3> Maps {};
     };
     struct AtlasPage
     {
         TextureData             Texture;
         std::vector<AtlasFrame> Frames;
         uint64_t                Used = 0;
+        std::array<TextureData, 3> Maps {};
     };
     std::vector<AtlasPage>
     PackSprites(const SpriteAtlasSettings&, std::vector<AtlasFrame>, std::vector<std::string>& warnings);
@@ -34,7 +36,7 @@ namespace Kans
     class SpriteAtlasImporter final : public AssetImporterBase
     {
     public:
-        uint32_t                               GetVersion() const override { return 2; }
+        uint32_t                               GetVersion() const override { return 4; }
         bool                                   RequiresProductBytes() const override { return true; }
         std::variant<ImportInputs, AssetError> DiscoverInputs(const ImportContext&) const override;
         std::variant<ImportResult, AssetError> Import(const ImportContext&) const override;

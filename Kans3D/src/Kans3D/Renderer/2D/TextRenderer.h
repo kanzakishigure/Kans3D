@@ -23,7 +23,8 @@ namespace Kans
                                                                           bool                                  point = false,
                                                                           const std::shared_ptr<FrameUniforms>& storage = {},
                                                                           uint32_t                              pickID = 0,
-                                                                          bool                                  pickDepth = false);
+                                                                          bool                                  pickDepth = false,
+                                                                          RenderHardware::Handle<RenderHardware::Buffer> lights = {});
         std::vector<RenderHardware::Handle<RenderHardware::Texture>> Textures() const;
         const GpuMesh&                                               BoundsQuad();
         MeshDraw BoundsDraw(const ViewTextDraw&, const RenderCamera&, uint32_t id);
@@ -46,7 +47,7 @@ namespace Kans
         uint64_t                                                  m_Frame = 0;
         std::map<const FontAsset*, std::unique_ptr<GpuFontAtlas>> m_Atlases;
         std::map<const TextLayoutCache*, Geometry>                m_Geometry;
-        RenderHardware::Handle<RenderHardware::BindGroupLayout>   m_Layout;
+        RenderHardware::Handle<RenderHardware::BindGroupLayout>   m_Layout, m_PlaneLayout;
         std::optional<GpuMesh>                                    m_BoundsQuad;
     };
 } // namespace Kans

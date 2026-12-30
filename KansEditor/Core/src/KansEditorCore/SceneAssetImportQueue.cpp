@@ -179,6 +179,8 @@ namespace Kans
                 };
                 if (entity.HasComponent<SpotLightComponent>())
                     remember(entity.GetComponent<SpotLightComponent>().Cookie);
+                if (entity.HasComponent<Light2DComponent>())
+                    remember(entity.GetComponent<Light2DComponent>().Sprite);
                 if (entity.HasComponent<AreaLightComponent>())
                     remember(entity.GetComponent<AreaLightComponent>().SourceTexture);
             }

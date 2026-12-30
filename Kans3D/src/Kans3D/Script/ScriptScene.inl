@@ -400,6 +400,10 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
                         return RemoveNative<SpriteAnimatorComponent>(e);
                     case Scripting::ComponentType::SortingGroupComponent:
                         return RemoveNative<SortingGroupComponent>(e);
+                    case Scripting::ComponentType::Light2DComponent:
+                        return RemoveNative<Light2DComponent>(e);
+                    case Scripting::ComponentType::ShadowCaster2DComponent:
+                        return RemoveNative<ShadowCaster2DComponent>(e);
                     case Scripting::ComponentType::SpriteMaskComponent:
                         return RemoveNative<SpriteMaskComponent>(e);
                     case Scripting::ComponentType::SpriteRendererComponent:

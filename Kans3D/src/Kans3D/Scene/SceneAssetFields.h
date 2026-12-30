@@ -14,6 +14,7 @@ namespace Kans::SceneFields
         {"AnimatorComponent.Controller", AssetType::AnimationController},
         {"AnimatorComponent.Skeleton", AssetType::Skeleton},
         {"AnimatorComponent.RetargetProfile", AssetType::RetargetProfile},
+        {"Light2DComponent.Sprite", AssetType::Sprite},
         {"AreaLightComponent.SourceTexture", AssetType::Texture},
         {"AudioSourceComponent.AttenuationAsset", AssetType::AudioAttenuation},
         {"AudioSourceComponent.Clip", AssetType::AudioClip},

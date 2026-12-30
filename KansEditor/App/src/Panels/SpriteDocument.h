@@ -28,6 +28,10 @@ namespace Kans
         std::filesystem::file_time_type m_Time {};
         TextureData                     m_Image;
         Ref<Texture2D>                  m_Preview[2];
+        Ref<Texture2D>                  m_LitPicture;
+        std::array<TextureData, 3>      m_Maps;
+        bool                            m_Light = false;
+        glm::vec2                       m_LightPosition {.5f};
         AssetDocument                   m_History;
         Frames                          m_Frames, m_Start;
         std::set<uint64_t>              m_Selection;
@@ -213,6 +217,9 @@ namespace Kans
             m_Time         = time;
             m_Preview[0].reset();
             m_Preview[1].reset();
+            m_LitPicture.reset();
+            m_Light    = false;
+            m_Maps     = {};
             m_Source   = std::move(source);
             m_Units    = settings.Sprites.PixelsPerUnit;
             m_Cut      = settings.Sprites;
@@ -480,6 +487,38 @@ namespace Kans
                                           "Pixels per unit") &&
                     ImGui::InputFloat("##units", &units, 0, 0, "%.4g"))
                     SetUnits(units, true);
+                if (m_Image.Format == TexturePixelFormat::RGBA8 && PropertyGrid::Checkbox("Preview light", m_Light) &&
+                    m_Light)
+                {
+                    m_Alpha = false;
+                    for (size_t i = 0; i < 3; ++i)
+                    {
+                        const auto      file = SpriteMapPath(m_File, i);
+                        std::error_code error;
+                        if (!std::filesystem::exists(file, error))
+                        {
+                            if (error)
+                                Fail(file.u8string() + " " + error.message());
+                            continue;
+                        }
+                        TextureImportSettings settings;
+                        settings.GenerateMips = false;
+                        settings.Usage        = i == 0 ? TextureUsage::Normal :
+                                                i == 1 ? TextureUsage::Data :
+                                                         TextureUsage::Color;
+                        TextureData map;
+                        if (!Read(ParseTextureSource(file, settings), map))
+                            continue;
+                        if (map.Width != m_Image.Width || map.Height != m_Image.Height ||
+                            map.Format != TexturePixelFormat::RGBA8)
+                        {
+                            Fail(file.filename().u8string() + " must match the sprite sheet.");
+                            continue;
+                        }
+                        m_Maps[i] = std::move(map);
+                    }
+                    m_LitPicture.reset();
+                }
                 PropertyGrid::EndGroup();
             }
             ImGui::Checkbox("New frame", &m_DrawNew);
@@ -639,6 +678,52 @@ namespace Kans
             }
             return Read(Texture2D::CreateFromProduct(alpha), texture);
         }
+        void PreviewLight(glm::vec2 position)
+        {
+            if (m_LitPicture && position == m_LightPosition)
+                return;
+            m_LightPosition = position;
+            TextureData preview;
+            // Limit the live preview to the scale of the panel. The source and cuts stay unchanged.
+            float scale        = (std::max)(1.f, float((std::max)(m_Image.Width, m_Image.Height)) / 768.f);
+            preview.Width      = (std::max)(1u, uint32_t(m_Image.Width / scale));
+            preview.Height     = (std::max)(1u, uint32_t(m_Image.Height / scale));
+            preview.Filter     = TextureFilter::Nearest;
+            preview.ColorSpace = m_Image.ColorSpace;
+            auto& pixels       = preview.Mips.emplace_back().Pixels;
+            pixels.resize(size_t(preview.Width) * preview.Height * 4);
+            for (uint32_t y = 0; y < preview.Height; ++y)
+                for (uint32_t x = 0; x < preview.Width; ++x)
+                {
+                    glm::vec2 p      = (glm::vec2(x, y) + .5f) / glm::vec2(preview.Width, preview.Height);
+                    auto      sample = [&](const TextureData& t, int channel, float fallback) {
+                        if (t.Mips.empty())
+                            return fallback;
+                        auto row = uint32_t(p.y * t.Height);
+                        if (t.Origin == TextureOrigin::BottomLeft)
+                            row = t.Height - 1 - row;
+                        auto index = size_t(row) * t.Width + uint32_t(p.x * t.Width);
+                        return float(t.Mips[0].Pixels[index * 4 + channel]) / 255.f;
+                    };
+                    glm::vec3 n(0, 0, 1);
+                    for (int i = 0; i < 3; ++i)
+                        n[i] = sample(m_Maps[0], i, n[i] * .5f + .5f) * 2 - 1;
+                    auto  dir     = glm::vec3((position - p) * glm::vec2(preview.Width, -float(preview.Height)),
+                                              .2f * preview.Height);
+                    float diffuse = glm::clamp(glm::dot(n, glm::normalize(dir)), 0.f, 1.f);
+                    float light   = glm::mix(1.f, .1f + diffuse, sample(m_Maps[1], 0, 1));
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        float colour = sample(m_Image, i, 1);
+                        if (i != 3)
+                            colour = colour * light + sample(m_Maps[2], i, 0);
+                        pixels[(size_t(y) * preview.Width + x) * 4 + i] =
+                            std::byte(uint8_t(glm::clamp(colour, 0.f, 1.f) * 255 + .5f));
+                    }
+                }
+            Read(Texture2D::CreateFromProduct(preview), m_LitPicture);
+        }
+
         void Canvas()
         {
             if (!Upload())
@@ -685,7 +770,11 @@ namespace Kans
                 for (float x = lo.x; x < hi.x; x += 12)
                     if ((int((y - lo.y) / 12) + int((x - lo.x) / 12)) % 2)
                         draw->AddRectFilled({x, y}, {x + 12, y + 12}, IM_COL32(116, 119, 123, 255));
-            draw->AddImage(ImTextureID(m_Preview[m_Alpha]->GetImGuiTextureID()), at, end, {0, 1}, {1, 0});
+            if (m_Light && !m_Alpha)
+                PreviewLight(hover ? glm::vec2((mouse.x - at.x) / (end.x - at.x), (mouse.y - at.y) / (end.y - at.y)) :
+                                     m_LightPosition);
+            const auto& displayed = m_Light && !m_Alpha && m_LitPicture ? m_LitPicture : m_Preview[m_Alpha];
+            draw->AddImage(ImTextureID(displayed->GetImGuiTextureID()), at, end, {0, 1}, {1, 0});
             if (m_Zoom >= 8)
             {
                 for (float x = at.x + std::ceil((lo.x - at.x) / m_Zoom) * m_Zoom; x < hi.x; x += m_Zoom)

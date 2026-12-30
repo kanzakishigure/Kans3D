@@ -158,10 +158,26 @@ void main()
                                           int(lighting.LightingInfo.z),
                                           int(lighting.LightingInfo.w));
         const int   lightCount = counts.x + counts.y + counts.z;
+        auto        device     = frame.GetDevice();
+        const auto& plane      = frame.View.PlaneData;
+        // Keep the published cluster header and the 3D grid intact. Counts.w is a
+        // one-based offset into Lists, so old and empty buffers need no sentinel write.
+        const size_t words = lightCount ? size_t(GridSize.x * GridSize.y * GridSize.z) * (3 + lightCount) : 0;
+        if (plane)
+        {
+            const auto offset   = EngineClusterLightHeaderBytes + words * sizeof(int32_t);
+            const auto size     = plane->size() * sizeof(int32_t);
+            frame.ClusterLights = device->CreateBuffer({offset + size, BufferUsage::Storage, MemoryUsage::Upload});
+            frame.ClusterLights->Write(offset, plane->data(), size);
+            if (!lightCount)
+            {
+                GridHeader header {};
+                header.Counts.w = 1;
+                frame.ClusterLights->Write(0, &header, sizeof(header));
+            }
+        }
         if (lightCount == 0)
             return;
-
-        auto         device  = frame.GetDevice();
         auto&        storage = frame.Output.GetClusterLightStorage();
         const size_t bytes   = EngineClusterLightHeaderBytes +
                                size_t(GridSize.x * GridSize.y * GridSize.z) *
@@ -203,7 +219,7 @@ void main()
         Inputs inputs {{projection * view,
                         -glm::transpose(view)[2],
                         {depthStart, step, 1.f / step, frame.View.UseFlatLightListsForTesting ? 0.f : 1.f},
-                        {counts, 0}},
+                        {counts, plane ? int(words + 1) : 0}},
                        inverseProjection,
                        glm::inverse(view),
                        {}};
@@ -241,7 +257,7 @@ void main()
         const size_t boundsOffset = sizeof(inputs) + ExtraPointCount * sizeof(ClusterPointLight);
         const size_t boundsBytes  = size_t(lightCount) * sizeof(LightBounds);
         const size_t uploadBytes  = boundsOffset + boundsBytes;
-        if (auto work = frame.View.SharedCameraWork)
+        if (auto work = frame.View.SharedCameraWork; work && !plane)
         {
             // Compare only initialized inputs, including every extra light and its mask.
             std::vector<unsigned char> key(uploadBytes);
@@ -265,16 +281,19 @@ void main()
             storage->Uploads.emplace_back();
             slot = std::prev(storage->Uploads.end());
         }
-        frame.ClusterLights = storage->BufferResource;
-        if (!slot->Buffer || slot->Buffer->GetDesc().Bytes < uploadBytes)
+        if (!plane)
+            frame.ClusterLights = storage->BufferResource;
+        ClusterLightStorage::UploadSlot transient;
+        auto*                           upload = plane ? &transient : &*slot;
+        if (!upload->Buffer || upload->Buffer->GetDesc().Bytes < uploadBytes)
         {
             auto buffer = device->CreateBuffer({uploadBytes, BufferUsage::Storage, MemoryUsage::Upload});
             auto group =
                 device->CreateBindGroup({storage->Build->GetDesc().GroupLayouts.front(),
                                          {{0, buffer}, {uint32_t(EngineBinding::ClusterLights), frame.ClusterLights}}});
-            *slot = {std::move(buffer), std::move(group)};
+            *upload = {std::move(buffer), std::move(group)};
         }
-        const auto& source = slot->Buffer;
+        const auto& source = upload->Buffer;
         source->Write(0, &inputs, sizeof(inputs));
         if (extraCount)
             source->Write(sizeof(inputs), extra.data(), extraCount * sizeof(ClusterPointLight));
@@ -283,7 +302,7 @@ void main()
                       GraphPassKind::Compute,
                       {{graph.ImportBuffer("Cluster light bounds", source), GraphAccess::StorageRead},
                        {graph.ImportBuffer("Cluster light lists", frame.ClusterLights), GraphAccess::StorageWrite}},
-                      [pipeline = storage->Build, group = slot->Group](auto& context) {
+                      [pipeline = storage->Build, group = upload->Group](auto& context) {
                           context.Commands.BindComputePipeline(pipeline);
                           context.Commands.BindGroup(group);
                           context.Commands.Dispatch(GridSize.x / 4, GridSize.y / 3, GridSize.z / 2);

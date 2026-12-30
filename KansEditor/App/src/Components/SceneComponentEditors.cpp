@@ -802,6 +802,116 @@ namespace Kans::ComponentEditors
                 c.ContactShadows = contact.Validated();
         });
     }
+    static void EditPlanePoints(Polygon2D& points)
+    {
+        ImGui::TextWrapped("Hold L over a point in the viewport to move it.");
+        for (size_t i = 0; i < points.size(); ++i)
+        {
+            ImGui::PushID(int(i));
+            auto label = "Point " + std::to_string(i + 1);
+            if (PropertyGrid::Row(label.c_str()))
+                ImGui::DragFloat2("##Position", &points[i].x, .01f);
+            ImGui::PopID();
+        }
+        if (ImGui::Button("Add point"))
+            points.push_back(points.empty() ? glm::vec2(0) : (points.front() + points.back()) * .5f);
+        if (points.size() > 3 && ImGui::Button("Remove last"))
+            points.pop_back();
+    }
+
+    void DrawLight2D(Entity entity, ComponentUI& ui)
+    {
+        auto        light  = entity.GetComponent<Light2DComponent>();
+        const auto& layers = KansFileSystem::Sorting().Layers;
+        auto        reach  = [&](const char* label, std::vector<uint32_t>& ids) {
+            if (!PropertyGrid::Row(label))
+                return;
+            ImGui::PushID(label);
+            auto preview = ids.empty() ? std::string("All") : std::to_string(ids.size()) + " selected";
+            if (ImGui::BeginCombo("##layers", preview.c_str()))
+            {
+                if (ImGui::Selectable("All", ids.empty()))
+                    ids.clear();
+                for (const auto& layer : layers)
+                {
+                    auto found = std::find(ids.begin(), ids.end(), layer.ID);
+                    if (ImGui::Selectable(layer.Name.c_str(), found != ids.end(), ImGuiSelectableFlags_DontClosePopups))
+                    {
+                        if (found != ids.end())
+                            ids.erase(found);
+                        else
+                            ids.push_back(layer.ID);
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            ImGui::PopID();
+        };
+        if (PropertyGrid::BeginGroup("Light"))
+        {
+            const char* shapes[] = {"Point or spot", "Whole layer", "Freeform", "Sprite"};
+            int         shape    = int(light.Shape);
+            if (PropertyGrid::Combo("Shape", shapes, 4, shape))
+                light.Shape = LightShape2D(shape);
+            PropertyGrid::Color3("Colour", light.Color);
+            PropertyGrid::Float("Strength", light.Strength, .01f, 0, FLT_MAX);
+            PropertyGrid::Checkbox("Multiply", light.Multiply);
+            reach("Sorting layers", light.Layers);
+            if (light.Shape != LightShape2D::Global)
+                PropertyGrid::Float("Height", light.Height, .01f, 0, FLT_MAX);
+            if (light.Shape == LightShape2D::Point)
+            {
+                PropertyGrid::Float("Radius", light.Radius, .01f, 0, FLT_MAX);
+                PropertyGrid::Float("Inner radius", light.InnerRadius, .01f, 0, light.Radius);
+                PropertyGrid::Float("Angle", light.Angle, .5f, 0, 360);
+                PropertyGrid::Float("Inner angle", light.InnerAngle, .5f, 0, light.Angle);
+            }
+            if (light.Shape == LightShape2D::Sprite)
+                ui.AssetPicker("Sprite", AssetType::Sprite, light.Sprite);
+            if (light.Shape == LightShape2D::Polygon)
+            {
+                PropertyGrid::Float("Falloff", light.Falloff, .01f, 0, FLT_MAX);
+                EditPlanePoints(light.Points);
+            }
+            PropertyGrid::EndGroup();
+        }
+        if (light.Shape != LightShape2D::Global && PropertyGrid::BeginGroup("Shadows and glow"))
+        {
+            PropertyGrid::Float("Shadow strength", light.ShadowStrength, .01f, 0, 1);
+            PropertyGrid::Float("Softness", light.Softness, .001f, 0, 1);
+            reach("Shadow layers", light.ShadowLayers);
+            PropertyGrid::Float("Glow", light.Glow, .01f, 0, FLT_MAX);
+            if (PropertyGrid::Row("In front of") &&
+                ImGui::BeginCombo("##glow", layers[KansFileSystem::Sorting().Rank(light.GlowLayer)].Name.c_str()))
+            {
+                for (auto& layer : layers)
+                    if (ImGui::Selectable(layer.Name.c_str(), light.GlowLayer == layer.ID))
+                        light.GlowLayer = layer.ID;
+                ImGui::EndCombo();
+            }
+            PropertyGrid::EndGroup();
+        }
+        if (!(light == entity.GetComponent<Light2DComponent>()))
+            entity.SetComponent(light);
+    }
+
+    void DrawCaster2D(Entity entity, ComponentUI&)
+    {
+        if (!PropertyGrid::BeginGroup("Shadow"))
+            return;
+        auto        caster   = entity.GetComponent<ShadowCaster2DComponent>();
+        int         shape    = int(caster.Shape);
+        const char* shapes[] = {"Sprite outline", "Polygon"};
+        if (PropertyGrid::Combo("Shape", shapes, 2, shape))
+            caster.Shape = ShadowShape2D(shape);
+        PropertyGrid::Checkbox("Self shadow", caster.SelfShadow);
+        if (caster.Shape == ShadowShape2D::Polygon)
+            EditPlanePoints(caster.Points);
+        PropertyGrid::EndGroup();
+        if (!(caster == entity.GetComponent<ShadowCaster2DComponent>()))
+            entity.SetComponent(caster);
+    }
+
     void DrawAreaLight(Entity entity, ComponentUI& ui)
     {
         SceneSettingsLink(ui);

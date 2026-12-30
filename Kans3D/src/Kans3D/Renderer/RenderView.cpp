@@ -162,7 +162,8 @@ namespace Kans
                 }
                 if (!draw.Ready || (draw.Sprite && draw.Sprite->Facing.ShadowOnly))
                     continue;
-                if (IsTransparentMaterial(draw.Render.AlphaMode))
+                ViewReadyDraw item {i, draw.Render, 0};
+                if (view.InSortedPass(item))
                 {
                     const auto center = draw.BoundsCentre();
                     const auto point  = draw.Sprite && view.Sorting.Active() &&
@@ -171,10 +172,11 @@ namespace Kans
                                         draw.Sprite && view.Sorting.Active() ? draw.Sprite->DisplayCentre :
                                                                                center;
                     const auto offset = point - view.Scene.sceneCamera.Position;
-                    transparent.push_back({i, draw.Render, view.Sorting.Distance(offset)});
+                    item.DistanceSquared = view.Sorting.Distance(offset);
+                    transparent.push_back(item);
                 }
                 else
-                    view.MaterialOrder.push_back({i, draw.Render, 0});
+                    view.MaterialOrder.push_back(item);
             }
             for (size_t i = 0; i < view.Texts.size(); ++i)
             {

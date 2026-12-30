@@ -3,6 +3,7 @@
 #include <thread>
 #include "Kans3D/Core/Math/Bounds.h"
 #include "TextLayout.h"
+#include "Kans3D/Scene/Light2D.h"
 
 namespace Kans
 {
@@ -48,10 +49,11 @@ namespace Kans
         uint32_t      SortingLayer    = 0;
         int           SortingOrder    = 0;
         int           MaskInteraction = 0;
+        SpriteLighting Lighting = SpriteLighting::Material;
     };
     inline bool operator==(const TextComponent& a, const TextComponent& b)
     {
-        return a.SortingLayer == b.SortingLayer && a.SortingOrder == b.SortingOrder &&
+        return a.Lighting == b.Lighting && a.SortingLayer == b.SortingLayer && a.SortingOrder == b.SortingOrder &&
                a.MaskInteraction == b.MaskInteraction && a.Text == b.Text && a.Language == b.Language &&
                a.Font == b.Font && a.Size == b.Size && a.Color == b.Color &&
                a.Alignment.Horizontal == b.Alignment.Horizontal && a.Alignment.Vertical == b.Alignment.Vertical &&

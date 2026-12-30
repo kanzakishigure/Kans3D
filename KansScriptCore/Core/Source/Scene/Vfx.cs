@@ -5,6 +5,7 @@ namespace Kans
 {
     public class ParticleSystem : Component
     {
+        public SpriteLighting Lighting { get => RenderAccess.Read<SpriteLighting>(this, 53); set => RenderAccess.Write(this, 53, value); }
         public uint? SeedOverride
         {
             get { long value = RenderAccess.Read<long>(this, 50); return value < 0 ? null : (uint)value; }

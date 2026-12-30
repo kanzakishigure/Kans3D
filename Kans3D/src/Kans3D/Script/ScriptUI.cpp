@@ -264,6 +264,10 @@ namespace Kans::ScriptUI
                         return Add<SpriteAnimatorComponent>(e);
                     case Scripting::ComponentType::SortingGroupComponent:
                         return Add<SortingGroupComponent>(e);
+                    case Scripting::ComponentType::Light2DComponent:
+                        return Add<Light2DComponent>(e);
+                    case Scripting::ComponentType::ShadowCaster2DComponent:
+                        return Add<ShadowCaster2DComponent>(e);
                     case Scripting::ComponentType::SpriteMaskComponent:
                         return Add<SpriteMaskComponent>(e);
                     case Scripting::ComponentType::SpriteRendererComponent:

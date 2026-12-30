@@ -838,7 +838,7 @@ namespace Kans
         const auto&                                          view      = context.View;
         const auto&                                          materials = view.MaterialOrder;
         if (DrawMaterials)
-            while (cursor < materials.size() && !IsTransparentMaterial(materials[cursor].Render.AlphaMode))
+            while (cursor < materials.size() && !view.InSortedPass(materials[cursor]))
                 ++cursor;
         for (const auto& draw : draws)
         {
@@ -1024,6 +1024,16 @@ namespace Kans
                         255.f;
                 }
                 EngineObjectUniforms object;
+                if (r.Kind == Vfx::RendererKind::Sprite && !pass.PickParticle)
+                {
+                    const auto receiver = view.ParticleReceivers.find(draw.Owner);
+                    if (receiver != view.ParticleReceivers.end() && receiver->second.Slot)
+                    {
+                        const auto& plane = receiver->second;
+                        object.NormalMatrix[3].x =
+                            -float((plane.Slot << 6) | (plane.Lighting == SpriteLighting::Plane ? 2u : 1u));
+                    }
+                }
                 object.MaterialRender = {float(bindings->Render.AlphaMode),
                                          bindings->Render.AlphaCutoff,
                                          float(bindings->Render.DoubleSided),

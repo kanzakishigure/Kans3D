@@ -786,7 +786,14 @@ namespace Kans
                 source = found->second.Value;
             }
             if (source->GetAssetType() == AssetType::Sprite)
-                return Preload(static_cast<const SpriteAsset&>(*source).Texture);
+            {
+                const auto& sprite = static_cast<const SpriteAsset&>(*source);
+                for (auto map : sprite.Maps)
+                    if (map.IsValid())
+                        if (auto status = Preload(map); !status.IsReady())
+                            return status;
+                return Preload(sprite.Texture);
+            }
             if (source->GetAssetType() == AssetType::SpriteAnimation)
                 for (const auto& movement : static_cast<const SpriteAnimation&>(*source).Animations)
                     for (const auto& frame : movement.Frames)

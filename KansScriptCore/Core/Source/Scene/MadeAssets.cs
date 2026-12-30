@@ -212,11 +212,20 @@ public sealed class RuntimeTexture : RuntimeAsset
         Vector2? pivot = null, Vector4 border = default, AssetLifetime lifetime = AssetLifetime.Scene,
         [CallerMemberName] string creator = "")
     {
+        return Sprite(name, x, y, width, height, default, default, default, pixelsPerUnit, pivot, border, lifetime, creator);
+    }
+
+    public unsafe RuntimeSprite Sprite(string name, int x, int y, int width, int height,
+        TextureAsset normal, TextureAsset mask, TextureAsset emission, float pixelsPerUnit = 100,
+        Vector2? pivot = null, Vector4 border = default, AssetLifetime lifetime = AssetLifetime.Scene,
+        [CallerMemberName] string creator = "")
+    {
         var p = pivot ?? new Vector2(.5f, .5f);
         float* values = stackalloc float[7] { p.X, p.Y, pixelsPerUnit, border.X, border.Y, border.Z, border.W };
-        ulong* w = stackalloc ulong[10] { 0, 0, (ulong)x, (ulong)y, (ulong)width, (ulong)height,
-            (ulong)values, (ulong)lifetime, 0, 0 };
-        Change(60016, w, 10, name);
+        ulong* w = stackalloc ulong[14] { 0, 0, (ulong)x, (ulong)y, (ulong)width, (ulong)height,
+            (ulong)values, (ulong)lifetime, normal.Handle.Source, normal.Handle.Local, mask.Handle.Source,
+            mask.Handle.Local, emission.Handle.Source, emission.Handle.Local };
+        Change(60016, w, normal.Handle.IsValid || mask.Handle.IsValid || emission.Handle.IsValid ? 14 : 10, name);
         return new(name, w, creator);
     }
 }

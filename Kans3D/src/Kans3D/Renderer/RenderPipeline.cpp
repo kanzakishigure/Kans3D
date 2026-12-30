@@ -1302,6 +1302,8 @@ namespace Kans
                         uses.push_back({image, GraphAccess::SampledRead});
                 }
         }
+        if (overlayText && frame.View.PlaneData)
+            ReadClusterLights(graph, frame, uses);
         if (overlayText)
             for (auto& image : frame.Services.GetTextRenderer().Textures())
             {
@@ -1344,7 +1346,19 @@ namespace Kans
                                                                 text.Transform,
                                                                 frame.View.Scene.sceneCamera.Position,
                                                                 frame.View.Scene.sceneCamera.viewMatrix);
-                            frame.Services.GetTextRenderer().Draw(c.Commands, text, worldProjection, target);
+                            frame.Services.GetTextRenderer().Draw(c.Commands,
+                                                                  text,
+                                                                  worldProjection,
+                                                                  target,
+                                                                  false,
+                                                                  {},
+                                                                  0,
+                                                                  0,
+                                                                  false,
+                                                                  frame.UniformStorage,
+                                                                  0,
+                                                                  false,
+                                                                  frame.ClusterLights);
                             ++frame.Stats.DrawCalls;
                             frame.Stats.Triangles += text.Layout->Get().Glyphs.size() * 2;
                         }

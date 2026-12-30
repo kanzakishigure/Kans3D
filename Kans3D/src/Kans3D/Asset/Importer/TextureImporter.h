@@ -5,6 +5,8 @@ namespace Kans
     class TextureImporter final : public AssetImporterBase
     {
     public:
+        bool                                   RequiresProductBytes() const override { return true; }
+        std::variant<ImportInputs, AssetError> DiscoverInputs(const ImportContext&) const override;
         ImportSettingsSchema GetSettingsSchema() const override;
         std::variant<std::monostate, AssetError>
         ValidateSettings(const std::map<std::string, std::string>&) const override;

@@ -1546,6 +1546,8 @@ namespace Kans
             n["SortingOrder"] = c.SortingOrder;
         if (c.MaskInteraction)
             n["MaskInteraction"] = c.MaskInteraction;
+        if (c.Lighting != SpriteLighting::Material)
+            n["Lighting"] = int(c.Lighting);
         n["FieldLayer"]        = c.FieldLayer;
         n["CollisionMask"]     = c.CollisionMask;
         if (c.KillUnderCover) n["KillUnderCover"] = true;
@@ -1577,6 +1579,7 @@ namespace Kans
         c.SortingLayer      = n["SortingLayer"].as<uint32_t>(0);
         c.SortingOrder      = n["SortingOrder"].as<int>(0);
         c.MaskInteraction   = n["MaskInteraction"].as<int>(0);
+        c.Lighting = SpriteLighting(n["Lighting"].as<int>(0));
         c.System            = AssetID::FromString(n["System"].as<std::string>());
         c.AutoActivate      = n["AutoActivate"].as<bool>(true);
         c.PreviewInEditMode = n["PreviewInEditMode"].as<bool>(true);

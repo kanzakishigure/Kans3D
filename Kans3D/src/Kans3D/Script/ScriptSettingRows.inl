@@ -1745,6 +1745,8 @@ case uint32_t(Scripting::ComponentType::ParticleSystemComponent): {
     if (!e.HasComponent<Native>())
         return false;
     auto& c = e.GetComponent<Native>();
+    if (field == 53)
+        return Setting<Native>(e, c.Lighting, data, write);
     if (field == 50)
     {
         auto& seed = *static_cast<int64_t*>(data);

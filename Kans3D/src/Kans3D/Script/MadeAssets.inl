@@ -406,7 +406,7 @@ static uint64_t MadeAssetOperation(ScriptPictures& state, uint64_t op, const cha
         state.Publish(library, name, w, sizeof(SpriteAnimation) + w[3] * sizeof(SpriteFrame), w[5] != 0, "Animation");
         return 1;
     }
-    if (op == 60016 && count == 10)
+    if (op == 60016 && (count == 10 || count == 14))
     {
         auto source = assets.GetLoaded<TextureAsset>(id);
         if (!source || source->Resident().RenderTexture || !w[6])
@@ -421,7 +421,25 @@ static uint64_t MadeAssetOperation(ScriptPictures& state, uint64_t op, const cha
                 return 0;
         if (rect[3] + rect[5] > float(w[4]) || rect[4] + rect[6] > float(w[5]))
             return 0;
-        auto sprite           = CreateRef<SpriteAsset>();
+        auto sprite = CreateRef<SpriteAsset>();
+        if (count == 14)
+            for (int i = 0; i < 3; ++i)
+            {
+                if (!w[8 + 2 * i] && !w[9 + 2 * i])
+                    continue;
+                auto        map     = assets.FromHandle(w[8 + 2 * i], w[9 + 2 * i]);
+                auto        image   = assets.GetLoaded<TextureAsset>(map);
+                const auto* logical = !image          ? nullptr :
+                                      image->Ranges() ? &image->Ranges()->Layout.Metadata :
+                                                        &image->Resident();
+                if (!logical || logical->RenderTexture || logical->Kind != TextureKind::Texture2D ||
+                    logical->Width != data.Width || logical->Height != data.Height)
+                {
+                    CORE_ERROR("{} needs secondary pictures the same size as the sprite sheet", name);
+                    return 0;
+                }
+                sprite->Maps[i] = map;
+            }
         sprite->Texture       = id;
         sprite->Picture       = {data.Width, data.Height};
         sprite->Region.Name   = name;

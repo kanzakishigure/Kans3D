@@ -192,6 +192,10 @@ namespace Kans::Player
                         const auto& picture = lookup(product.GetSourceID());
                         inputs.AddAtlasPicture(picture.first, picture.second, product);
                     }
+                if (inputs.Importer.Name == "TextureImporter")
+                    for (auto product : inputs.ProductInputs)
+                        inputs.ProductsBySource.emplace(lookup(product.GetSourceID()).second.lexically_normal(),
+                                                        product);
                 auto scannedPath     = [&](SourceAssetID input) {
                     const auto found = files.find(input);
                     return found == files.end() ? fs::path {} : found->second.second;

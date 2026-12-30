@@ -1,7 +1,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
-#include <cstring>
 #include <charconv>
+#include <cstring>
 #include <GLFW/glfw3.h>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -11,12 +11,14 @@
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/Project/RecentProjects.h"
 #include "Kans3D/Script/ScriptInput.h"
+#include "CaptureControls.h"
 #include "Components/ComponentEditors.h"
 #include "EditorLayer.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "KansEditorCore/Launcher/ProjectGrid.h"
 #include "Panels/FileDropTargets.h"
 #include "Panels/PanelFocus.h"
+#include "Panels/PlaneLightShape.h"
 #include "UI/BloomSettingsWidget.h"
 #include "UI/ClusterStatistics.h"
 #include "UI/EditorIcons.h"
@@ -70,7 +72,11 @@ namespace Kans
         viewport.Closable  = false;
         viewport.NoPadding = true;
         viewport.Flags     = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-        m_Panels.Register(viewport, [this] { m_ViewportPanel.Draw(); });
+        m_Panels.Register(viewport, [this] {
+            m_ViewportPanel.Draw();
+            if (m_ActiveScene && !PlayingHere() && !CaptureControls::HideOverlays)
+                DrawPlaneShape(m_ViewportPanel, *m_ActiveScene, m_HierarchyPanel.GetSelected());
+        });
         m_Panels.Register(spec("Scripts", "Scripts", ICON_FA_GEAR, PanelCategory::Scene, PanelDock::Bottom, false),
                           [this] { DrawProjectTests(); });
         m_Panels.Register(spec(PanelID::Hierarchy, "Hierarchy", ICON_FA_LIST, PanelCategory::Scene, PanelDock::Left, true),

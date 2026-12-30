@@ -91,22 +91,36 @@ namespace Kans
             m_Page = 0;
             if (!build)
                 return;
+            ReadPages(*build, m_Pages, m_Area, m_Status);
+        }
+
+    public:
+        static void ReadPages(const ProductBuildRecord&    build,
+                              std::vector<ProductRecord>&  pages,
+                              std::map<AssetID, uint64_t>& filled,
+                              std::string&                 status)
+        {
             // Each page filename carries the filled area so opening the editor does
             // not require a synchronous file read for every frame in the atlas.
-            for (const auto& product : build->Products)
+            for (const auto& product : build.Products)
                 if (product.Metadata.Type == AssetType::Texture)
                 {
-                    m_Pages.push_back(product);
                     const auto name      = product.Location.RelativeFile.GetPath().stem().u8string();
                     auto       separator = name.find('-');
+                    // Companion textures use just the local ID and share the colour page layout.
+                    if (separator == std::string::npos && name == std::to_string(product.Metadata.assetID.GetLocalID()))
+                        continue;
+                    pages.push_back(product);
                     uint64_t   area      = 0;
                     const auto end       = name.data() + name.size();
                     if (separator == std::string::npos ||
                         std::from_chars(name.data() + separator + 1, end, area).ptr != end || !area)
-                        m_Status = "Cannot read the filled area for " + name;
-                    m_Area[product.Metadata.assetID] = area;
+                        status = "Cannot read the filled area for " + name;
+                    filled[product.Metadata.assetID] = area;
                 }
         }
+
+    private:
         void ShowPage()
         {
             Refresh();

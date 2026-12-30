@@ -79,12 +79,18 @@ namespace Kans
             for (const auto& a : existing->Animations)
                 for (const auto& f : a.Frames)
                     used.insert(f.Sprite);
+        std::set<std::filesystem::path> companions;
+        if (files.empty())
+            for (const auto& source : sources)
+                if (source.Exists)
+                    for (size_t i = 0; i < 3; ++i)
+                        companions.insert(SpriteMapPath(source.Path.GetPath(), i));
         for (const auto& source : sources)
         {
             if (!source.Exists)
                 continue;
             const auto& path = source.Path.GetPath();
-            if (!files.empty() && !files.count(path))
+            if (companions.count(path) || (!files.empty() && !files.count(path)))
                 continue;
             auto relative = path.lexically_relative(folder);
             if (files.empty() && (relative.empty() || *relative.begin() == ".."))

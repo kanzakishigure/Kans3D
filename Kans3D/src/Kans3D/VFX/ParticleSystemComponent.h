@@ -1,5 +1,6 @@
 #pragma once
 #include "VfxAsset.h"
+#include "Kans3D/Scene/Light2D.h"
 namespace Kans
 {
     struct ParticleSystemComponent
@@ -18,7 +19,7 @@ namespace Kans
         uint32_t                CollisionMask = UINT32_MAX;
         bool                    operator==(const ParticleSystemComponent& b) const
         {
-            return SortingLayer == b.SortingLayer && SortingOrder == b.SortingOrder &&
+            return Lighting == b.Lighting && SortingLayer == b.SortingLayer && SortingOrder == b.SortingOrder &&
                    MaskInteraction == b.MaskInteraction && System == b.System && AutoActivate == b.AutoActivate &&
                    PreviewInEditMode == b.PreviewInEditMode && Loop == b.Loop && Prewarm == b.Prewarm &&
                    RandomSeed == b.RandomSeed && SeedOverride == b.SeedOverride && UserParameters == b.UserParameters &&
@@ -30,6 +31,7 @@ namespace Kans
         uint32_t SortingLayer    = 0;
         int      SortingOrder    = 0;
         int      MaskInteraction = 0;
+        SpriteLighting Lighting = SpriteLighting::Material;
     };
     YAML::Node              EncodeParticleSystem(const ParticleSystemComponent&);
     ParticleSystemComponent DecodeParticleSystem(const YAML::Node&);

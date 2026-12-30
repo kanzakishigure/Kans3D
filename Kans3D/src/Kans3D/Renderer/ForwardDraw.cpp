@@ -1109,8 +1109,7 @@ namespace Kans
         const auto   align       = [alignment](size_t n) { return (n + alignment - 1) / alignment * alignment; };
         const size_t frameStride = align(sizeof(frame)), objectStride = align(sizeof(EngineObjectUniforms));
         const auto   inPhase = [&](const ViewReadyDraw& item) {
-            return !transparentOnly ||
-                   *transparentOnly == (item.Text || item.UI || IsTransparentMaterial(item.Render.AlphaMode));
+            return !transparentOnly || *transparentOnly == view.InSortedPass(item);
         };
         // Ordered instances are consecutive. Split only the runs crossed by a particle.
         const auto overlapsRange = [&](const MeshInstanceBatches::Batch& batch) {
@@ -1158,7 +1157,7 @@ namespace Kans
                                         if (item.UI || item.Text)
                                             return true;
                                         const auto& draw = view.Draws[item.DrawIndex];
-                                        return draw.Sprite && draw.Sprite->Unlit &&
+                                        return draw.Sprite && draw.Sprite->Unlit && !draw.Sprite->PlaneSlot &&
                                                IsTransparentMaterial(item.Render.AlphaMode) &&
                                                !view.Sorting.Get({draw.EntityID, draw.Sprite->Part}).Interaction;
                                     });
@@ -1279,7 +1278,10 @@ namespace Kans
                                                 0,
                                                 0,
                                                 false,
-                                                UniformStorage);
+                                                UniformStorage,
+                                                0,
+                                                false,
+                                                ClusterLights);
                 ++Stats.DrawCalls;
                 Stats.Triangles += text.Layout->Get().Glyphs.size() * 2;
                 continue;
@@ -1474,7 +1476,8 @@ namespace Kans
             if ((draw.Sprite || draw.RibbonOrder) && primary)
             {
                 const SortingSubject owner {draw.EntityID, draw.Sprite ? draw.Sprite->Part : draw.Part};
-                pass.OrderedSprite   = view.Sorting.Active() && !IsTransparentMaterial(render.AlphaMode);
+                pass.OrderedSprite   = view.Sorting.Active() &&
+                                       (!IsTransparentMaterial(render.AlphaMode) || (draw.Sprite && draw.Sprite->Glow));
                 pass.MaskInteraction = view.Sorting.Get(owner).Interaction;
                 if (pass.MaskInteraction)
                 {

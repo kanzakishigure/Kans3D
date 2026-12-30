@@ -131,7 +131,18 @@ namespace Kans
                                                      "Text.Outline.Width",
                                                      "Text.Shadow.Color",
                                                      "Text.Shadow.Offset",
-                                                     "Text.Shadow.Softness"};
+                                                     "Text.Shadow.Softness",
+                                                     "Light2D.Color",
+                                                     "Light2D.Strength",
+                                                     "Light2D.Height",
+                                                     "Light2D.InnerRadius",
+                                                     "Light2D.Radius",
+                                                     "Light2D.InnerAngle",
+                                                     "Light2D.Angle",
+                                                     "Light2D.Falloff",
+                                                     "Light2D.ShadowStrength",
+                                                     "Light2D.Softness",
+                                                     "Light2D.Glow"};
         return paths;
     }
 
@@ -248,6 +259,8 @@ namespace Kans
             return e.HasComponent<PointLightComponent>();
         if (name == "SpotLightComponent")
             return e.HasComponent<SpotLightComponent>();
+        if (name == "Light2DComponent")
+            return e.HasComponent<Light2DComponent>();
         if (name == "AreaLightComponent")
             return e.HasComponent<AreaLightComponent>();
         if (name == "DirLightComponent")
@@ -880,6 +893,17 @@ namespace Kans
     LIGHT_PROPERTY(TYPE, PREFIX, Intensity) \
     LIGHT_PROPERTY(TYPE, PREFIX, Temperature) \
     LIGHT_PROPERTY(TYPE, PREFIX, DiffuseScale) LIGHT_PROPERTY(TYPE, PREFIX, SpecularScale)
+        LIGHT_PROPERTY(Light2DComponent, "Light2D", Color)
+        LIGHT_PROPERTY(Light2DComponent, "Light2D", Strength)
+        LIGHT_PROPERTY(Light2DComponent, "Light2D", Height)
+        LIGHT_PROPERTY(Light2DComponent, "Light2D", InnerRadius)
+        LIGHT_PROPERTY(Light2DComponent, "Light2D", Radius)
+        LIGHT_PROPERTY(Light2DComponent, "Light2D", InnerAngle)
+        LIGHT_PROPERTY(Light2DComponent, "Light2D", Angle)
+        LIGHT_PROPERTY(Light2DComponent, "Light2D", Falloff)
+        LIGHT_PROPERTY(Light2DComponent, "Light2D", ShadowStrength)
+        LIGHT_PROPERTY(Light2DComponent, "Light2D", Softness)
+        LIGHT_PROPERTY(Light2DComponent, "Light2D", Glow)
         EMISSION_PROPERTIES(PointLightComponent, "PointLight")
         EMISSION_PROPERTIES(DirLightComponent, "DirLight")
         EMISSION_PROPERTIES(SpotLightComponent, "SpotLight")

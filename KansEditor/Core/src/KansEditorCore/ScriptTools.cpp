@@ -248,6 +248,8 @@ namespace Kans::ScriptTools
             KANS_REFERENCE(DirectionalLight, DirLightComponent)
             KANS_REFERENCE(PointLight, PointLightComponent)
             KANS_REFERENCE(SpotLight, SpotLightComponent)
+            KANS_REFERENCE(Light2D, Light2DComponent)
+            KANS_REFERENCE(ShadowCaster2D, ShadowCaster2DComponent)
             KANS_REFERENCE(AreaLight, AreaLightComponent)
             KANS_REFERENCE(Light, DirLightComponent)
             KANS_REFERENCE(Light, PointLightComponent)

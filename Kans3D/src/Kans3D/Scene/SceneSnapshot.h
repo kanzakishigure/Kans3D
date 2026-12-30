@@ -54,6 +54,8 @@ namespace Kans
         std::optional<VolumeComponent>                Volume;
         std::optional<IrradianceVolumeComponent>                IrradianceVolume;
         std::optional<SpotLightComponent>                SpotLight;
+        std::optional<Light2DComponent>                         Light2D;
+        std::optional<ShadowCaster2DComponent>                  ShadowCaster2D;
         std::optional<AreaLightComponent>                AreaLight;
         std::optional<FogVolumeComponent>                FogVolume;
         std::optional<ScriptComponent>                   Script;
@@ -99,6 +101,8 @@ namespace Kans
         visit("DirLightComponent", &EntitySnapshot::DirLight);
         visit("PointLightComponent", &EntitySnapshot::PointLight);
         visit("SpotLightComponent", &EntitySnapshot::SpotLight);
+        visit("Light2DComponent", &EntitySnapshot::Light2D);
+        visit("ShadowCaster2DComponent", &EntitySnapshot::ShadowCaster2D);
         visit("AreaLightComponent", &EntitySnapshot::AreaLight);
         visit("FogVolumeComponent", &EntitySnapshot::FogVolume);
     }

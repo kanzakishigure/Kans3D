@@ -274,7 +274,7 @@ namespace Kans
                 for (const auto& [target, build] : state.Targets)
                     for (const auto& product : build.Products)
                     {
-                        if (product.Metadata.Type != AssetType::Sprite || product.Metadata.Dependencies.size() != 2 ||
+                        if (product.Metadata.Type != AssetType::Sprite || product.Metadata.Dependencies.size() < 2 ||
                             product.Location.RelativeFile.GetPath().extension() != ".kframe")
                         {
                             records.push_back(product);
@@ -294,7 +294,8 @@ namespace Kans
                         if (auto it = frames.find({record.Metadata.assetID, record.Target}); it != frames.end())
                         {
                             record.Location              = it->second.Location;
-                            record.Metadata.Dependencies = {it->second.Metadata.Dependencies.front()};
+                            record.Metadata.Dependencies = it->second.Metadata.Dependencies;
+                            record.Metadata.Dependencies.pop_back();
                         }
             auto registry = AssetRegistry::FromProducts(records);
             if (auto* error = std::get_if<AssetError>(&registry))

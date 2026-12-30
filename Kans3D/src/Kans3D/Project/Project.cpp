@@ -195,6 +195,9 @@ namespace Kans
             // Resolve product edges again even when the importer has no new source text to parse.
             auto* cache =
                 Options.TrackInput && inputs.Importer.Name != "ModelImporter" ? &ExportCache::For(project) : nullptr;
+            // A newly created companion has no prior digest to invalidate an empty discovery.
+            if (inputs.Importer.Name == "TextureImporter" && discovery.Settings.count("sprites"))
+                cache = nullptr;
             const auto& importer   = *inputs.Importer.Importer;
             auto        nestedPath = [&](SourceAssetID source) {
                 auto child = project.m_SourceAssetDatabase.FindByID(source);
@@ -273,19 +276,22 @@ namespace Kans
 
         // A later consumer can suggest import settings for an earlier root. Discover
         // the graph before publishing any source and reuse the results in BuildSource.
-        void Prepare(Project& project)
+        void Prepare(Project& project, const std::set<SourceAssetID>& roots)
         {
-            std::vector<SourceAssetID> queue(Tracked.begin(), Tracked.end());
+            std::vector<SourceAssetID> queue(roots.begin(), roots.end());
             for (size_t index = 0; index < queue.size(); ++index)
             {
                 if (Options.CancelRequested && Options.CancelRequested())
                     return;
                 const auto id = queue[index];
-                if (Pending.count(id))
+                // Deferred batch roots already have discovery data. Walk their edges once to
+                // apply texture usage hints to companions outside the selection.
+                if (Done.count(id) || (index >= roots.size() && Pending.count(id)))
                     continue;
                 try
                 {
-                    Pending.emplace(id, Discover(project, id));
+                    if (!Pending.count(id))
+                        Pending.emplace(id, Discover(project, id));
                 }
                 catch (const std::exception& error)
                 {
@@ -303,7 +309,8 @@ namespace Kans
                         const auto producer = *source;
                         queue.push_back(producer);
                         auto settings = found.ProductSourceSettings.find(input);
-                        if (settings == found.ProductSourceSettings.end() || settings->second.empty() || producer == id)
+                        if (settings == found.ProductSourceSettings.end() || settings->second.empty() ||
+                            producer == id || Done.count(producer))
                             continue;
                         const auto current = project.m_SourceAssetDatabase.FindByID(producer);
                         if (current.Import.Importer.empty() && current.Import.Settings.empty())
@@ -844,14 +851,25 @@ namespace Kans
 
         const bool pictureBatch = pictures || batchExistingSettings;
         if (!pictureBatch)
-            session.Prepare(*this);
+            session.Prepare(*this, session.Tracked);
+        else if (batchExistingSettings)
+        {
+            // On first checkout a companion can precede its sheet by several worker groups.
+            // Resolve usage hints before publishing any otherwise unconfigured pictures.
+            std::set<SourceAssetID> sheets;
+            for (auto source : sources)
+                if (m_SourceAssetDatabase.FindByID(source).Import.Settings.count("sprites"))
+                    sheets.insert(source);
+            session.Prepare(*this, sheets);
+        }
         std::vector<BuildOutcome> results;
         results.reserve(sources.size());
         SourcePublications publications;
         if (pictureBatch)
             session.Pictures = &publications;
-        // Pictures have no product inputs. Build a bounded group against the same snapshot,
-        // then commit settings and publish in selection order, including on cancellation.
+        // Only independent pictures can be built against the batch snapshot. Publish them
+        // before following companion edges, including edges across worker groups.
+        std::set<SourceAssetID>                      dependentPictures;
         std::map<SourceAssetID, SourceAssetMetadata> edits;
         auto                                         preparePictures = [&](size_t first) {
             struct Job
@@ -884,10 +902,18 @@ namespace Kans
                 }
                 try
                 {
-                    auto [entry, added] = session.Pending.emplace(id, session.Discover(*this, id, &metadata));
+                    auto entry = session.Pending.find(id);
+                    if (entry == session.Pending.end())
+                        entry = session.Pending.emplace(id, session.Discover(*this, id, &metadata)).first;
                     auto* prepared = std::get_if<BuildSession::Prepared>(&entry->second);
-                    if (!added || !prepared || prepared->Inputs.Importer.Name != "TextureImporter")
+                    if (!prepared || prepared->Inputs.Importer.Name != "TextureImporter" ||
+                        session.ReadyPictures.count(id))
                         continue;
+                    if (!prepared->Found.ProductSources.empty())
+                    {
+                        dependentPictures.insert(id);
+                        continue;
+                    }
                     auto& inputs            = prepared->Inputs;
                     inputs.PreviousLocalIDs = metadata.LocalIDs;
                     if (const auto stored = m_ProductStore->FindSource(id))
@@ -925,10 +951,21 @@ namespace Kans
             };
             RunImportJobs(jobs.size(), &build, [](void* data, size_t i) { (*static_cast<decltype(build)*>(data))(i); });
         };
+        auto buildRoot = [&](SourceAssetID source) -> BuildOutcome {
+            session.Order.clear();
+            auto built = BuildSource(source, session);
+            if (const auto* error = std::get_if<AssetError>(&built))
+                return *error;
+            AssetBuildGraphResult result;
+            result.Root = std::get<AssetBuildResult>(std::move(built));
+            if (!session.Order.empty())
+                session.Order.pop_back();
+            result.Dependencies = std::move(session.Order);
+            return result;
+        };
         for (size_t index = 0; index < sources.size(); ++index)
         {
             const auto source = sources[index];
-            session.Order.clear();
             if (pictureBatch && !(options.CancelRequested && options.CancelRequested()))
             {
                 if (index % ImportWorkerCount == 0)
@@ -952,18 +989,11 @@ namespace Kans
                         prepared->Inputs.Source = std::move(metadata);
                 }
             }
-            auto built = BuildSource(source, session);
-            if (const auto* error = std::get_if<AssetError>(&built))
-            {
-                results.emplace_back(*error);
-                continue;
-            }
-            AssetBuildGraphResult result;
-            result.Root = std::get<AssetBuildResult>(std::move(built));
-            if (!session.Order.empty())
-                session.Order.pop_back();
-            result.Dependencies = std::move(session.Order);
-            results.emplace_back(std::move(result));
+            // Reserve the selected position even when the graph must wait for later workers.
+            if (dependentPictures.count(source))
+                results.emplace_back(AssetBuildGraphResult {});
+            else
+                results.emplace_back(buildRoot(source));
         }
 
         session.Pictures = nullptr;
@@ -979,6 +1009,14 @@ namespace Kans
             }
             if (options.Progress)
                 options.Progress(PublicationPhase::Committed);
+        }
+        if (!dependentPictures.empty())
+        {
+            if (!batchExistingSettings)
+                session.Prepare(*this, dependentPictures);
+            for (size_t i = 0; i < sources.size(); ++i)
+                if (dependentPictures.count(sources[i]))
+                    results[i] = buildRoot(sources[i]);
         }
         for (size_t i = 0; i < additional.size(); ++i)
         {
@@ -1098,7 +1136,7 @@ namespace Kans
                 it = session.Dependents.erase(it);
             else
                 ++it;
-        session.Prepare(*this);
+        session.Prepare(*this, session.Tracked);
         result.Root.Disposition = AssetBuildDisposition::UpToDate;
         for (auto source : sources)
         {

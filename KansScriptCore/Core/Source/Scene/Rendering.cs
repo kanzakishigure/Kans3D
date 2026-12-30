@@ -158,6 +158,95 @@ public sealed class SpotLight : Light
     public float ContactShadowThickness { get => RenderAccess.Read<float>(this, 57); set => RenderAccess.Write(this, 57, value); }
 }
 
+public enum SpriteLighting { Material, Plane, Both }
+public enum LightShape2D { Point, Global, Polygon, Sprite }
+public enum ShadowShape2D { Outline, Polygon }
+
+public sealed class Light2D : Component
+{
+    public LightShape2D Shape { get => RenderAccess.Read<LightShape2D>(this, 1); set => RenderAccess.Write(this, 1, value); }
+    public Vector3 Color { get => RenderAccess.Read<Vector3>(this, 2); set => RenderAccess.Write(this, 2, value); }
+    public float Strength { get => RenderAccess.Read<float>(this, 3); set => RenderAccess.Write(this, 3, value); }
+    public float Height { get => RenderAccess.Read<float>(this, 4); set => RenderAccess.Write(this, 4, value); }
+    public float InnerRadius { get => RenderAccess.Read<float>(this, 5); set => RenderAccess.Write(this, 5, value); }
+    public float Radius { get => RenderAccess.Read<float>(this, 6); set => RenderAccess.Write(this, 6, value); }
+    public float InnerAngle { get => RenderAccess.Read<float>(this, 7); set => RenderAccess.Write(this, 7, value); }
+    public float Angle { get => RenderAccess.Read<float>(this, 8); set => RenderAccess.Write(this, 8, value); }
+    public float Falloff { get => RenderAccess.Read<float>(this, 9); set => RenderAccess.Write(this, 9, value); }
+    public bool Multiply { get => RenderAccess.Read<bool>(this, 10); set => RenderAccess.Write(this, 10, value); }
+    public SpriteAsset Sprite { get => RenderAccess.Read<SpriteAsset>(this, 11); set => RenderAccess.Write(this, 11, value); }
+    public float ShadowStrength { get => RenderAccess.Read<float>(this, 12); set => RenderAccess.Write(this, 12, value); }
+    public float Softness { get => RenderAccess.Read<float>(this, 13); set => RenderAccess.Write(this, 13, value); }
+    public float Glow { get => RenderAccess.Read<float>(this, 14); set => RenderAccess.Write(this, 14, value); }
+    public uint GlowLayer { get => RenderAccess.Read<uint>(this, 15); set => RenderAccess.Write(this, 15, value); }
+    public Vector2[] Points
+    {
+        get
+        {
+            var values = new Vector2[RenderAccess.Read<int>(this, 20)];
+            for (int i = 0; i < values.Length; ++i) values[i] = RenderAccess.Read<Vector2>(this, 21, index: i);
+            return values;
+        }
+        set
+        {
+            foreach (var item in value) RenderAccess.Finite(item);
+            RenderAccess.Write(this, 20, value.Length);
+            for (int i = 0; i < value.Length; ++i) RenderAccess.Write(this, 21, value[i], i);
+        }
+    }
+    public uint[] Layers
+    {
+        get
+        {
+            var values = new uint[RenderAccess.Read<int>(this, 22)];
+            for (int i = 0; i < values.Length; ++i) values[i] = RenderAccess.Read<uint>(this, 23, index: i);
+            return values;
+        }
+        set
+        {
+            foreach (var item in value) RenderAccess.Finite(item);
+            RenderAccess.Write(this, 22, value.Length);
+            for (int i = 0; i < value.Length; ++i) RenderAccess.Write(this, 23, value[i], i);
+        }
+    }
+    public uint[] ShadowLayers
+    {
+        get
+        {
+            var values = new uint[RenderAccess.Read<int>(this, 24)];
+            for (int i = 0; i < values.Length; ++i) values[i] = RenderAccess.Read<uint>(this, 25, index: i);
+            return values;
+        }
+        set
+        {
+            foreach (var item in value) RenderAccess.Finite(item);
+            RenderAccess.Write(this, 24, value.Length);
+            for (int i = 0; i < value.Length; ++i) RenderAccess.Write(this, 25, value[i], i);
+        }
+    }
+}
+
+public sealed class ShadowCaster2D : Component
+{
+    public ShadowShape2D Shape { get => RenderAccess.Read<ShadowShape2D>(this, 1); set => RenderAccess.Write(this, 1, value); }
+    public bool SelfShadow { get => RenderAccess.Read<bool>(this, 2); set => RenderAccess.Write(this, 2, value); }
+    public Vector2[] Points
+    {
+        get
+        {
+            var values = new Vector2[RenderAccess.Read<int>(this, 20)];
+            for (int i = 0; i < values.Length; ++i) values[i] = RenderAccess.Read<Vector2>(this, 21, index: i);
+            return values;
+        }
+        set
+        {
+            foreach (var item in value) RenderAccess.Finite(item);
+            RenderAccess.Write(this, 20, value.Length);
+            for (int i = 0; i < value.Length; ++i) RenderAccess.Write(this, 21, value[i], i);
+        }
+    }
+}
+
 /// <summary>Dimensions and range are in metres.</summary>
 public sealed class AreaLight : Light
 {
@@ -259,6 +348,7 @@ public sealed class MeshRenderer : Component
 /// <summary>The texture reference belongs to this instance. UV coordinates are normalized.</summary>
 public sealed partial class SpriteRenderer
 {
+    public SpriteLighting Lighting { get => RenderAccess.Read<SpriteLighting>(this, 5); set => RenderAccess.Write(this, 5, value); }
     public MaterialAsset Material { get => RenderAccess.Read<MaterialAsset>(this, 4); set => RenderAccess.Write(this, 4, value); }
     public SpriteAsset Sprite { get => RenderAccess.Read<SpriteAsset>(this, 3); set => RenderAccess.Write(this, 3, value); }
     public TextureAsset Texture { get => RenderAccess.Read<TextureAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
@@ -274,6 +364,7 @@ public sealed partial class TextRenderer
     public float LineSpacing { get => RenderAccess.Read<float>(this, 4); set => RenderAccess.Write(this, 4, value); }
     public float LetterSpacing { get => RenderAccess.Read<float>(this, 5); set => RenderAccess.Write(this, 5, value); }
     public TextOverflow Overflow { get => RenderAccess.Read<TextOverflow>(this, 6); set => RenderAccess.Write(this, 6, value); }
+    public SpriteLighting Lighting { get => RenderAccess.Read<SpriteLighting>(this, 10); set => RenderAccess.Write(this, 10, value); }
     public bool AlwaysOnTop { get => RenderAccess.Read<bool>(this, 7); set => RenderAccess.Write(this, 7, value); }
     public bool DoubleSided { get => RenderAccess.Read<bool>(this, 8); set => RenderAccess.Write(this, 8, value); }
     public bool CastShadows { get => RenderAccess.Read<bool>(this, 9); set => RenderAccess.Write(this, 9, value); }

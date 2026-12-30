@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include "Kans3D/Asset/Asset.h"
@@ -22,6 +23,7 @@ namespace Kans
         static AssetType GetStaticType() { return AssetType::Sprite; }
         AssetType        GetAssetType() const override { return GetStaticType(); }
         AssetID          Texture;
+        std::array<AssetID, 3> Maps {}; // Normal, light mask, emission. Same UV as Texture.
         SpriteRegion     Region;
         glm::uvec2       Picture {0};
         float            PixelsPerUnit = 100;

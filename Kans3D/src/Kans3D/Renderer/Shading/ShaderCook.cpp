@@ -697,11 +697,14 @@ namespace Kans
                                         {
                                             ConfigureMaskWrite(writer.Graphics, reference);
                                             cook.Pipelines.Add(writer, cook.Library);
-                                            if (cook.UsesSharpSprites() && samples == 1 && !invalidate && !masks)
+                                            if (cook.UsesSharpSprites() && samples == 1 && !masks)
                                             {
+                                                // The sharp redraw has no object ID attachment. A depth-writing
+                                                // cutout can still clear the prepass normal behind its mask.
                                                 auto sharp = writer;
-                                                sharp.Graphics.ColorFormats.resize(1);
-                                                sharp.Graphics.Blends.resize(1);
+                                                auto& formats = sharp.Graphics.ColorFormats;
+                                                formats.erase(formats.begin() + 1);
+                                                sharp.Graphics.Blends.resize(formats.size());
                                                 cook.Pipelines.Add(sharp, cook.Library);
                                             }
                                         }
@@ -805,11 +808,12 @@ namespace Kans
                             {
                                 const bool transparent = IsTransparentMaterial(render.AlphaMode);
                                 if ((scatter && (render.AlphaMode != MaterialAlphaMode::Opaque || count > 1)) ||
-                                    (invalidate && (count > 1 || particle || transparent)) ||
-                                    (temporal && count > 1) || (fog == 2 && (particle || transparent)) ||
+                                    (invalidate && (count > 1 || particle || transparent)) || (temporal && count > 1) ||
+                                    (fog == 2 && (particle || transparent)) ||
                                     (GameOnly && (!UsesSamples(count) || (fog && !Fog) || (temporal && !Temporal) ||
                                                   (colors == 1 && !particle &&
-                                                   (!SharpSprites || !Sprites || scatter || count > 1 || temporal || invalidate)))))
+                                                   (!SharpSprites || !Sprites || scatter || count > 1 || temporal ||
+                                                    (invalidate && !SpriteStates.count(CurrentShader)))))))
                                     continue;
                                 MaterialPassData data;
                                 data.Render                   = render;
@@ -936,6 +940,15 @@ namespace Kans
                                             {
                                                 variant.Graphics.DepthStencil.DepthCompare = CompareOp::LessEqual;
                                                 Pipelines.Add(variant, Library);
+                                            }
+                                            // Only glow uses equal depth for additive draws. Keep the ordinary
+                                            // sprite depth test for the masked variants below.
+                                            if (!pass && !particle && GlowState && CurrentShader == StandardShaderID() &&
+                                                matches(*GlowState))
+                                            {
+                                                auto glow                               = source;
+                                                glow.Graphics.DepthStencil.DepthCompare = CompareOp::LessEqual;
+                                                Pipelines.Add(std::move(glow), Library);
                                             }
                                             if (masked && (particle || !temporal ||
                                                            render.TemporalResponse == MaterialTemporalResponse::Composition))
@@ -1419,6 +1432,7 @@ namespace Kans
         bool authoredLight = false, disabledRay = false, animatedShadows = false;
         bool ribbons = false, prefabMesh = false;
         bool dynamicClear = false, outputTrack = false, lightweightCamera = false;
+        bool              planeLights = false;
         bool topText = false, dynamicMask = false, maskedSprite = false, maskedRibbon = false;
         bool animatedLineMask = false, animatedTrailMask = false;
         bool              scripts      = !plan.ScriptDigests.empty();
@@ -1492,8 +1506,11 @@ namespace Kans
                 SpriteMasks |= bool(entity["SpriteMaskComponent"]);
                 const auto transform = entity["TransformComponent"];
                 const bool inherited = transform && transform["MaskInteraction"].as<int>(0) != 0;
-                if (const auto text = entity["TextComponent"])
+                if (const YAML::Node text = entity["TextComponent"])
+                {
                     topText |= text["AlwaysOnTop"].as<bool>(false);
+                    PlaneText |= text["Lighting"].as<int>(0) != 0;
+                }
                 for (const char* name : {"TransformComponent",
                                          "MeshComponent",
                                          "EditableMeshComponent",
@@ -1534,6 +1551,9 @@ namespace Kans
                     Instances |= Mesh || prefab;
                     Mesh = true;
                 }
+                planeLights |=
+                    bool(entity["Light2DComponent"]) || (entity["SpriteRendererComponent"] &&
+                                                         entity["SpriteRendererComponent"]["Lighting"].as<int>(0) != 0);
                 if (entity["SpriteRendererComponent"])
                 {
                     Mesh = Instances = Sprites = true;
@@ -1577,6 +1597,8 @@ namespace Kans
                 if (const auto camera = entity["CameraComponent"])
                 {
                     includePost(camera["PostProcessOverride"]);
+                    // Older camera documents put bloom directly on the camera. DecodeBloom still accepts it.
+                    Bloom |= camera["Bloom"] && camera["Bloom"]["Enabled"].as<bool>(false);
                     includeCamera(AntiAliasing(camera["AntiAliasing"].as<unsigned>(unsigned(AntiAliasing::None))));
                     CameraCoverage |= camera["Clear"].as<unsigned>(0) != unsigned(CameraClear::Sky);
                     lightweightCamera |= !camera["FullQuality"].as<bool>(false);
@@ -1822,7 +1844,10 @@ namespace Kans
             maskedMaterials.insert(SpriteLitMaterialID());
         if (maskedRibbon)
             maskedMaterials.insert(RibbonBlendMaterialID());
-        SortedSprites = ribbons || SpriteMasks ||
+        planeLights |= uses("Light2D") || uses("set_Lighting");
+        if (planeLights)
+            Mesh = Instances = Sprites = true;
+        SortedSprites = planeLights || ribbons || SpriteMasks ||
                         (Sprites && (SortedSprites || uses("set_SortingLayer") || uses("set_SortingLayerID") ||
                                      uses("set_SortingOrder") || uses("SortingGroup") || uses("set_SortingGroup") ||
                                      uses("set_SortByCentre")));
@@ -1835,6 +1860,13 @@ namespace Kans
             SpriteStates[StandardShaderID()].push_back(state);
             if (maskedSprite)
                 MaskedStates[StandardShaderID()].push_back({state, {}});
+            if (planeLights)
+            {
+                state.AlphaMode = MaterialAlphaMode::Additive;
+                GlowState       = state;
+                includeState(StandardShaderID(), state);
+                SpriteStates[StandardShaderID()].push_back(state);
+            }
         }
         if (uses("RuntimeMesh") || uses("MeshRenderer"))
             Mesh = Instances = true;
@@ -1860,6 +1892,7 @@ namespace Kans
         AutomaticExposure |= productsOnly || uses("Exposure");
         Fog |= uses("Fog");
         Text |= uses("TextRenderer");
+        PlaneText |= uses("set_Lighting");
         Canvas |= uses("UIScreenComponent");
         Spot |= uses("SpotLight");
         Scatter |= uses("SetMaterialParameter") || uses("RuntimeMaterial");
@@ -1985,28 +2018,29 @@ namespace Kans
                      (family == &Shaders::Ssr && !Reflections) ||
                      ((family == &Shaders::Exposure || family == &Shaders::ExposureFrame) && !AutomaticExposure) ||
                      (family == &Shaders::Bloom && !Bloom) || (family == &Shaders::Dof && !Dof) ||
-                     ((family == &Shaders::Object || family == &Shaders::VelocityBindless) &&
-                      !Temporal && !TraceShadows && !Occlusion && !Reflections) ||
+                     ((family == &Shaders::Object || family == &Shaders::VelocityBindless) && !Temporal &&
+                      !TraceShadows && !Occlusion && !Reflections) ||
                      (family == &Shaders::ClearShadow && !ShadowLights) ||
                      (family == &Shaders::Object && (!Mesh || ((i & 4) && !Skin) || ((i & 2) && !Instances))) ||
                      (family == &Shaders::Diffusion && !Scatter) ||
-                     (family == &Shaders::Text && !Text) || (family == &Shaders::Sprite && !Sprites && !SpriteMasks) ||
+                     (family == &Shaders::Text && (!Text || (i == 2 && !PlaneText))) ||
+                     (family == &Shaders::Sprite && !Sprites && !SpriteMasks) ||
                      (family == &Shaders::VelocityBindless && (!Mesh || !Instances)) ||
                      (family == &Shaders::Gtao && !Occlusion) ||
                      (family == &Shaders::ParticleLighting && !ParticleVolume) ||
-                     (family == &Shaders::Cookie && !Spot) ||
-                     (family == &Shaders::Beam && (!Fog || !Spot)) ||
+                     (family == &Shaders::Cookie && !Spot) || (family == &Shaders::Beam && (!Fog || !Spot)) ||
                      ((family == &Shaders::Froxel || family == &Shaders::FogBackground) && !Fog) ||
                      (family == &Shaders::Injection && !VfxSystem) ||
-                     (family == &Shaders::HalfEffects && !Fog && !Effects) ||
-                     (family == &Shaders::Fsr && !Temporal) || (family == &Shaders::UIBlur && !Canvas) ||
-                     (family == &Shaders::VfxAuxiliary && !VfxSystem) || (family == &Shaders::Video && !Video) ||
-                     (family == &Shaders::RayAO && !TraceAO) || (family == &Shaders::ShadowFilters && !TraceShadows) ||
+                     (family == &Shaders::HalfEffects && !Fog && !Effects) || (family == &Shaders::Fsr && !Temporal) ||
+                     (family == &Shaders::UIBlur && !Canvas) || (family == &Shaders::VfxAuxiliary && !VfxSystem) ||
+                     (family == &Shaders::Video && !Video) || (family == &Shaders::RayAO && !TraceAO) ||
+                     (family == &Shaders::ShadowFilters && !TraceShadows) ||
                      (family == &Shaders::ProbeUpdates && !TraceGI) ||
                      ((family == &Shaders::ProbeCapture || family == &Shaders::ProbeFilter) && !CaptureProbes) ||
                      (family == &Shaders::SkinDeformation && !Skin) ||
                      (family == &Shaders::PostDeformation && !Skin && !Post) ||
-                     (family == &Shaders::PathDistribution) || (family == &Shaders::OpaqueShadow && (!Mesh || !ShadowLights)) ||
+                     (family == &Shaders::PathDistribution) ||
+                     (family == &Shaders::OpaqueShadow && (!Mesh || !ShadowLights)) ||
                      (family == &Shaders::UI && !Canvas)))
                     continue;
                 if (family == &Shaders::Beam && i < 2)
@@ -2028,7 +2062,7 @@ namespace Kans
                 {
                     const auto key = ShaderSourceKey(ShaderOperation::Graphics, source.Vertex, source.Fragment);
                     if (family == &Shaders::UI || family == &Shaders::Text || family == &Shaders::Sprite)
-                        CanvasPipelines(*this, key, false, *family, i != 0);
+                        CanvasPipelines(*this, key, false, *family, i != 0 && !(family == &Shaders::Text && i == 2));
                     else
                         FullscreenPipelines(*this, key, *family, i);
                 }

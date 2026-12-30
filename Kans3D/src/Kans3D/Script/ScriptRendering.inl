@@ -639,6 +639,75 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
                 RENDER_FIELD(7, AlwaysOnTop);
                 RENDER_FIELD(8, DoubleSided);
                 RENDER_FIELD(9, CastShadows);
+                RENDER_FIELD(10, Lighting);
+                default:
+                    return false;
+            }
+        }
+        case uint32_t(Scripting::ComponentType::Light2DComponent):
+        case uint32_t(Scripting::ComponentType::ShadowCaster2DComponent): {
+            auto collection = [&](auto& items, bool count) {
+                if (count)
+                {
+                    int size = int(items.size());
+                    if (TransferRenderValue(size, data, write))
+                    {
+                        if (size < 0)
+                            return false;
+                        items.resize(size);
+                    }
+                    return true;
+                }
+                if (size_t(index) >= items.size())
+                    return false;
+                TransferRenderValue(items[index], data, write);
+                return true;
+            };
+            if ((key >> 32) == uint32_t(Scripting::ComponentType::ShadowCaster2DComponent))
+            {
+                using Native = ShadowCaster2DComponent;
+                if (!e.HasComponent<Native>())
+                    return false;
+                switch (field)
+                {
+                    RENDER_FIELD(1, Shape);
+                    RENDER_FIELD(2, SelfShadow);
+                    case 20:
+                    case 21:
+                        return collection(e.GetComponent<Native>().Points, field == 20);
+                    default:
+                        return false;
+                }
+            }
+            using Native = Light2DComponent;
+            if (!e.HasComponent<Native>())
+                return false;
+            switch (field)
+            {
+                RENDER_FIELD(1, Shape);
+                RENDER_FIELD(2, Color);
+                RENDER_FIELD(3, Strength);
+                RENDER_FIELD(4, Height);
+                RENDER_FIELD(5, InnerRadius);
+                RENDER_FIELD(6, Radius);
+                RENDER_FIELD(7, InnerAngle);
+                RENDER_FIELD(8, Angle);
+                RENDER_FIELD(9, Falloff);
+                RENDER_FIELD(10, Multiply);
+                RENDER_FIELD(11, Sprite);
+                RENDER_FIELD(12, ShadowStrength);
+                RENDER_FIELD(13, Softness);
+                RENDER_FIELD(14, Glow);
+                RENDER_FIELD(15, GlowLayer);
+                case 20:
+                case 21:
+                    return collection(e.GetComponent<Native>().Points, field == 20);
+                case 22:
+                case 23:
+                    return collection(e.GetComponent<Native>().Layers, field == 22);
+                case 24:
+                case 25:
+                    return collection(e.GetComponent<Native>().ShadowLayers, field == 24);
                 default:
                     return false;
             }
@@ -775,6 +844,7 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
                 RENDER_FIELD(1, Texture);
                 RENDER_FIELD(2, TilingFactor);
                 RENDER_FIELD(4, Material);
+                RENDER_FIELD(5, Lighting);
                 case 3:
                     // View extraction reads the current frame directly. No proxy rebuild.
                     if (write && scene.GetAssetManager())

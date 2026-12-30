@@ -88,6 +88,8 @@ namespace Kans
                                                                 "DirLightComponent",
                                                                 "PointLightComponent",
                                                                 "SpotLightComponent",
+                                                                "Light2DComponent",
+                                                                "ShadowCaster2DComponent",
                                                                 "AreaLightComponent",
                                                                 "FogVolumeComponent",
                                                                 "ScriptComponent",
@@ -948,6 +950,8 @@ namespace Kans
                 n["SortingLayer"] = c.SortingLayer;
             if (c.SortingOrder)
                 n["SortingOrder"] = c.SortingOrder;
+            if (c.Lighting != SpriteLighting::Material)
+                n["Lighting"] = int(c.Lighting);
             if (c.MaskInteraction)
                 n["MaskInteraction"] = c.MaskInteraction;
             n["Text"]           = c.Text;
@@ -976,7 +980,7 @@ namespace Kans
         TextComponent DecodeText(const YAML::Node& n)
         {
             Keys(n,
-                 {"SortingLayer",   "SortingOrder",  "MaskInteraction", "Text",         "Font",         "Language",
+                 {"SortingLayer",   "SortingOrder",  "MaskInteraction", "Lighting", "Text",         "Font",         "Language",
                   "Size",           "Color",         "Horizontal",      "Vertical",     "WrapWidth",    "BoxHeight",
                   "LineSpacing",    "LetterSpacing", "Overflow",        "OutlineWidth", "OutlineColor", "ShadowOffset",
                   "ShadowSoftness", "ShadowColor",   "Billboard",       "AlwaysOnTop",  "DoubleSided",  "CastShadows"});
@@ -984,6 +988,7 @@ namespace Kans
             c.SortingLayer    = n["SortingLayer"].as<uint32_t>(0);
             c.SortingOrder    = n["SortingOrder"].as<int>(0);
             c.MaskInteraction = n["MaskInteraction"].as<int>(0);
+            c.Lighting = SpriteLighting(n["Lighting"].as<int>(0));
             Require(n["Text"].IsScalar(), "Missing text content");
             c.Text = n["Text"].as<std::string>();
             Require(c.Text.size() <= 1024 * 1024 && c.Text.find('\0') == std::string::npos, "Invalid text content");
@@ -2972,6 +2977,45 @@ namespace Kans
                 value["Shadows"]        = EncodeShadows(light.Shadows);
                 value["ContactShadows"] = EncodeContactShadows(light.ContactShadows);
             }
+            auto savePolygon = [&](const Polygon2D& points) {
+                value["Points"] = YAML::Node(YAML::NodeType::Sequence);
+                for (auto point : points)
+                    value["Points"].push_back(Vector(point, 2));
+            };
+            if (entity.HasComponent<Light2DComponent>())
+            {
+                const auto& light = entity.GetComponent<Light2DComponent>();
+                value.reset(node["Light2DComponent"]);
+                value["Shape"]          = int(light.Shape);
+                value["Color"]          = Vector(light.Color, 3);
+                value["Strength"]       = light.Strength;
+                value["Height"]         = light.Height;
+                value["InnerRadius"]    = light.InnerRadius;
+                value["Radius"]         = light.Radius;
+                value["InnerAngle"]     = light.InnerAngle;
+                value["Angle"]          = light.Angle;
+                value["Falloff"]        = light.Falloff;
+                value["ShadowStrength"] = light.ShadowStrength;
+                value["Softness"]       = light.Softness;
+                value["Glow"]           = light.Glow;
+                value["Multiply"]       = light.Multiply;
+                value["GlowLayer"]      = light.GlowLayer;
+                if (light.Sprite.IsValid())
+                    value["Sprite"] = IdentityText(light.Sprite);
+                for (auto layer : light.Layers)
+                    value["Layers"].push_back(layer);
+                for (auto layer : light.ShadowLayers)
+                    value["ShadowLayers"].push_back(layer);
+                savePolygon(light.Points);
+            }
+            if (entity.HasComponent<ShadowCaster2DComponent>())
+            {
+                const auto& caster = entity.GetComponent<ShadowCaster2DComponent>();
+                value.reset(node["ShadowCaster2DComponent"]);
+                value["Polygon"]    = caster.Shape == ShadowShape2D::Polygon;
+                value["SelfShadow"] = caster.SelfShadow;
+                savePolygon(caster.Points);
+            }
             if (entity.HasComponent<AreaLightComponent>())
             {
                 const auto& light = entity.GetComponent<AreaLightComponent>();
@@ -3088,6 +3132,8 @@ namespace Kans
             }
             auto saveSprite = [&](const char* key, const SpriteRendererComponent& sprite) {
                 value.reset(node[key]);
+                if (sprite.Lighting != SpriteLighting::Material)
+                    value["Lighting"] = int(sprite.Lighting);
                 if (sprite.SortingLayer)
                     value["SortingLayer"] = sprite.SortingLayer;
                 if (sprite.MaskInteraction)
@@ -4309,6 +4355,78 @@ namespace Kans
                                 glm::all(glm::lessThanEqual(c.Albedo, glm::vec3(1))),
                             "Invalid fog volume medium");
                 }
+                auto loadPolygon = [&](Polygon2D& points) {
+                    if (!value["Points"])
+                        return;
+                    points.clear();
+                    for (const YAML::Node p : value["Points"])
+                        points.push_back(UIVec2(p, glm::vec2(0)));
+                };
+                if (node["Light2DComponent"])
+                {
+                    value.reset(node["Light2DComponent"]);
+                    Keys(value,
+                         {"Shape",
+                          "Color",
+                          "Multiply",
+                          "GlowLayer",
+                          "Sprite",
+                          "Layers",
+                          "ShadowLayers",
+                          "Points",
+                          "Strength",
+                          "Height",
+                          "InnerRadius",
+                          "Radius",
+                          "InnerAngle",
+                          "Angle",
+                          "Falloff",
+                          "ShadowStrength",
+                          "Softness",
+                          "Glow"});
+                    auto& light = entity.AddComponent<Light2DComponent>();
+                    light.Shape = LightShape2D(value["Shape"].as<int>(0));
+                    if (value["Color"])
+                        light.Color = Vec3(value["Color"]);
+                    if (value["Strength"])
+                        light.Strength = Number(value["Strength"]);
+                    if (value["Height"])
+                        light.Height = Number(value["Height"]);
+                    if (value["InnerRadius"])
+                        light.InnerRadius = Number(value["InnerRadius"]);
+                    if (value["Radius"])
+                        light.Radius = Number(value["Radius"]);
+                    if (value["InnerAngle"])
+                        light.InnerAngle = Number(value["InnerAngle"]);
+                    if (value["Angle"])
+                        light.Angle = Number(value["Angle"]);
+                    if (value["Falloff"])
+                        light.Falloff = Number(value["Falloff"]);
+                    if (value["ShadowStrength"])
+                        light.ShadowStrength = Number(value["ShadowStrength"]);
+                    if (value["Softness"])
+                        light.Softness = Number(value["Softness"]);
+                    if (value["Glow"])
+                        light.Glow = Number(value["Glow"]);
+                    light.Multiply  = value["Multiply"].as<bool>(false);
+                    light.GlowLayer = value["GlowLayer"].as<uint32_t>(0);
+                    if (value["Sprite"])
+                        light.Sprite = Identity(value["Sprite"]);
+                    for (const YAML::Node layer : value["Layers"])
+                        light.Layers.push_back(layer.as<uint32_t>());
+                    for (const YAML::Node layer : value["ShadowLayers"])
+                        light.ShadowLayers.push_back(layer.as<uint32_t>());
+                    loadPolygon(light.Points);
+                }
+                if (node["ShadowCaster2DComponent"])
+                {
+                    value.reset(node["ShadowCaster2DComponent"]);
+                    Keys(value, {"Polygon", "SelfShadow", "Points"});
+                    auto& caster = entity.AddComponent<ShadowCaster2DComponent>();
+                    caster.Shape = value["Polygon"].as<bool>(false) ? ShadowShape2D::Polygon : ShadowShape2D::Outline;
+                    caster.SelfShadow = value["SelfShadow"].as<bool>(false);
+                    loadPolygon(caster.Points);
+                }
                 if (node["AreaLightComponent"])
                 {
                     value.reset(node["AreaLightComponent"]);
@@ -4480,6 +4598,7 @@ namespace Kans
                     Keys(value,
                          {"Color",
                           "TilingFactor",
+                          "Lighting",
                           "Texture",
                           "TextureAsset",
                           "Material",
@@ -4511,6 +4630,7 @@ namespace Kans
                           "PixelSnap",
                           "RenderCustomDepth",
                           "CustomStencil"});
+                    sprite.Lighting          = SpriteLighting(value["Lighting"].as<int>(0));
                     sprite.SortingLayer    = value["SortingLayer"].as<uint32_t>(0);
                     sprite.MaskInteraction = value["MaskInteraction"].as<int>(0);
                     sprite.SortByCentre    = value["SortByCentre"].as<bool>(false);

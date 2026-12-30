@@ -33,6 +33,9 @@ void main()
 )";
         const char* Fragment       = R"(#version 450
 #include <Kans3D/MSDF.glsl>
+#ifdef KANS_TEXT_PLANE
+#include <Kans3D/PlaneLighting.glsl>
+#endif
 layout(set=0,binding=0,std140) uniform Draw { mat4 MVP; mat4 World; vec4 Outline; vec4 Shadow; vec4 Effects; vec4 Light; } d;
 layout(set=0,binding=1) uniform sampler2D atlas;
 layout(location=0) in vec2 uv;
@@ -77,6 +80,10 @@ void main(){
         outputColor=unpackUnorm4x8(uint(d.Light.x) | (uint(d.Light.y) << 16));
     else
         outputColor=vec4((color.rgb*fa+d.Outline.rgb*oa+d.Shadow.rgb*sa)/a,a);
+#ifdef KANS_TEXT_PLANE
+    vec3 base=outputColor.rgb;
+    outputColor.rgb=base*d.Light.y+KansPlaneShade(int(d.Light.x),0,worldPosition.xy,vec3(0,0,1),base,1.);
+#endif
 }
 )";
         const char* ShadowFragment = R"(#version 450
@@ -223,18 +230,28 @@ void main(){
                             bool                                  point,
                             const std::shared_ptr<FrameUniforms>& storage,
                             uint32_t                              pickID,
-                            bool                                  pickDepth)
+                            bool                                  pickDepth,
+                            RH::Handle<RH::Buffer>                lights)
     {
         auto& g = Prepare(text);
         if (!g.Vertices)
             return;
         auto device = m_Renderer.GetDevice();
-        if (!m_Layout)
-            m_Layout = device->CreateBindGroupLayout(
-                {0, {{0, RH::BindingType::UniformBuffer}, {1, RH::BindingType::CombinedTextureSampler}}});
+        const bool plane  = !shadow && !pickID && text.PlaneSlot && lights;
+        auto&      layout = plane ? m_PlaneLayout : m_Layout;
+        if (!layout)
+        {
+            RH::BindGroupLayoutDesc desc {
+                0, {{0, RH::BindingType::UniformBuffer}, {1, RH::BindingType::CombinedTextureSampler}}};
+            if (plane)
+                desc.Entries.push_back({40, RH::BindingType::ReadOnlyStorageBuffer});
+            layout = device->CreateBindGroupLayout(desc);
+        }
+        if (plane)
+            pointLight = {float(text.PlaneSlot), float(text.Style.Lighting == SpriteLighting::Both), 0, 0};
         RH::PipelineDesc p;
-        p.Program                      = Shaders::Text(shadow).Program(m_Renderer);
-        p.GroupLayouts                 = {m_Layout};
+        p.Program                      = Shaders::Text(plane ? 2 : unsigned(shadow)).Program(m_Renderer);
+        p.GroupLayouts                 = {layout};
         p.Rasterizer.DepthBiasConstant = constantBias;
         p.Rasterizer.DepthBiasSlope    = slopeBias;
         p.HasDepthStencil              = bool(target.Depth.Target);
@@ -290,11 +307,16 @@ void main(){
             if (batch.Page >= atlas.Pages().size())
                 continue;
             RH::BindGroupDesc group;
-            group.Layout  = m_Layout;
+            group.Layout  = layout;
             group.Entries = {{0, buffer, 0, sizeof(data), {}, {}},
                              {1, {}, 0, 0, atlas.Pages()[batch.Page], atlas.Sampler()}};
+            if (plane)
+                group.Entries.push_back({40, lights});
             if (storage)
-                commands.BindGroup(storage->Group(*device, group), {uint32_t(upload.Offset)});
+            {
+                const uint32_t offsets[] = {uint32_t(upload.Offset), 0};
+                commands.BindGroup(storage->Group(*device, group), offsets, plane ? 2 : 1);
+            }
             else
                 commands.BindGroup(device->CreateBindGroup(group));
             commands.Draw(batch.Count, 1, batch.First);
@@ -344,7 +366,13 @@ void main(){
     }
 
 #ifndef KANS_COOKED_PLAYER
-    const Shaders::Family Shaders::Text {2, [](unsigned i) -> Shaders::Source {
+    const Shaders::Family Shaders::Text {3, [](unsigned i) -> Shaders::Source {
+                                             if (i == 2)
+                                             {
+                                                 std::string source = Fragment;
+                                                 source.insert(source.find('\n') + 1, "#define KANS_TEXT_PLANE\n");
+                                                 return {"Text2DLighting", Vertex, source};
+                                             }
                                              const bool shadow = i != 0;
                                              return {shadow ? "TextShadow" : "Text3D",
                                                      Vertex,

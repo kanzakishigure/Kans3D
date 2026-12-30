@@ -124,13 +124,17 @@ namespace Kans
         if (const auto stored = project.GetProductStore().FindSource(source.sourceAssetID))
             inputs.PreviousLocalIDs.insert(stored->LocalIDs.begin(), stored->LocalIDs.end());
         inputs.ProductInputs = build.ProductInputs;
-        if (inputs.Importer.Name == "SpriteAtlasImporter")
+        if (inputs.Importer.Name == "SpriteAtlasImporter" || inputs.Importer.Name == "TextureImporter")
             for (auto product : inputs.ProductInputs)
             {
                 const auto picture = project.GetSourceAssetDatabase().FindByID(product.GetSourceID());
                 if (!picture.Exists)
                     return true;
-                inputs.AddAtlasPicture(picture, project.ResolveSourcePath(picture.Path), product);
+                auto path = project.ResolveSourcePath(picture.Path);
+                if (inputs.Importer.Name == "SpriteAtlasImporter")
+                    inputs.AddAtlasPicture(picture, path, product);
+                else
+                    inputs.ProductsBySource.emplace(path.lexically_normal(), product);
             }
         FileDigestCache digests;
         AssetBuildOptions options;
