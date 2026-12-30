@@ -1,11 +1,12 @@
 #include "KansEditorCore/ViewportClient.h"
-#include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/Core/Application.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/RHI/DeviceLost.h"
 #include "Kans3D/Renderer/GameView.h"
 #include "Kans3D/Renderer/PictureCamera.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
+#include "KansEditorCore/Gizmo/Planar.h"
 #include "KansEditorCore/Renderer/EditorRenderFeatures.h"
 #include "KansEditorCore/ViewportImage.h"
 
@@ -140,7 +141,16 @@ namespace Kans
             view.ShadowMaskSlice = ShadowMaskSlice;
             view.PathTracer = PathTracer;
             view.Grid                         = m_Grid;
-            view.AntiAliasing                 = camera.GetAntiAliasing();
+            view.AntiAliasing                 = Planar ? AntiAliasing::None : camera.GetAntiAliasing();
+            view.UnlitSprites                 = UnlitSprites;
+            if (Planar && IsolatedLayer)
+                Gizmo::IsolateLayer(*m_Scene, view, *IsolatedLayer);
+            if (Planar)
+            {
+                view.Scene.sceneCamera.camera.SetAntiAliasing(AntiAliasing::None);
+                // Only picture composition has a second target for sharp sprites.
+                view.SeparatePixelSprites = false;
+            }
             view.Debug                        = m_Debug;
             // Orthographic front/back and side views get the grid plane they look at.
             if (camera.IsOrthographic())
@@ -403,13 +413,22 @@ namespace Kans
         return m_Scene && !m_Scene->GetPhysicsWorld() && m_LastWasEditor ? m_Last.View.HiddenHierarchy : empty;
     }
 
-    ScenePickHit ViewportClient::Pick(const glm::mat4& viewProjection, glm::uvec2 pixel, bool materialDrop)
+    ScenePickHit ViewportClient::Pick(const glm::mat4&           viewProjection,
+                                      glm::uvec2                 pixel,
+                                      bool                       materialDrop,
+                                      std::vector<ScenePickHit>* stack)
     {
         if (!m_Scene)
             return {};
         RenderView view;
         view.Assets                       = m_Assets;
         view.Highlights.Isolate           = m_LastEditorHighlights.Isolate;
+        if (Planar && m_LastWasEditor)
+        {
+            view.HiddenParts = m_Last.View.HiddenParts;
+            view.ShowOnly = m_Last.View.ShowOnly;
+            view.Time     = m_Last.View.Time;
+        }
         if (m_LastWasEditor)
             view.RenderLayers = VisibleRenderLayers;
         if (m_LastWasEditor && !m_Scene->GetPhysicsWorld())
@@ -430,7 +449,7 @@ namespace Kans
             local.y          = area.Size.y - 1 - local.y;
             const auto mode = materialDrop ? Renderer::PickMode::MaterialDrop :
                               m_LastWasEditor ? Renderer::PickMode::EditorSelection : Renderer::PickMode::Surface;
-            return m_Renderer->PickSceneSurface(world, view, local, mode);
+            return m_Renderer->PickSceneSurface(world, view, local, mode, stack);
         };
         if (m_LastWasEditor || SoloCamera)
         {

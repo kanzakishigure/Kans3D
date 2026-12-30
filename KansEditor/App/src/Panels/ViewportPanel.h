@@ -56,7 +56,8 @@ namespace Kans
             Move,
             Rotate,
             Scale,
-            Transform // Move, rotate and scale handles together.
+            Transform, // Move, rotate and scale handles together.
+            Rectangle
         };
         // Shows the scene's primary camera outside play mode (timeline camera cuts in preview).
         void SetPreviewSceneCamera(bool show) { m_PreviewSceneCamera = show; }
@@ -76,8 +77,8 @@ namespace Kans
         bool       IsFocused() const { return m_Focused; }
         // A dropped file and, for files dropped on the scene, where it should go.
         using FileDrop = std::function<void(const std::filesystem::path&, std::optional<glm::vec3>)>;
-        // The published model of a dragged file (invalid when it is not one, or not imported yet).
-        using ModelResolver = std::function<AssetID(const std::filesystem::path&)>;
+        // The published model or single sprite of a dragged file.
+        using AssetResolver = std::function<AssetID(const std::filesystem::path&)>;
 
         explicit ViewportPanel(HierarchyPanel& hierarchy) : m_Hierarchy(hierarchy) {}
 
@@ -85,7 +86,8 @@ namespace Kans
         void SetContext(Ref<Scene> scene, ViewportClient* client);
         std::function<void(AssetID, std::optional<glm::vec3>)> SpriteDrop;
         void SetFileDropCallback(FileDrop callback) { m_FileDrop = std::move(callback); }
-        void SetModelResolver(ModelResolver resolver) { m_ResolveModel = std::move(resolver); }
+        void SetModelResolver(AssetResolver resolver) { m_ResolveModel = std::move(resolver); }
+        void SetSpriteResolver(AssetResolver resolver) { m_ResolveSprite = std::move(resolver); }
         // Adds highlights other panels ask for (material slot rows) to the selection outline.
         using HighlightSource = std::function<void(ViewHighlights&)>;
         void SetHighlightSource(HighlightSource source) { m_HighlightSource = std::move(source); }
@@ -133,7 +135,7 @@ namespace Kans
         bool                                             ShowsOcclusionRays() const { return m_ShowOcclusionRays; }
         const AudioSpatialEditing::OcclusionRayRecorder& GetOcclusionRays() const { return m_OcclusionRays; }
         // The toolbar's gizmo size, pick radius and snapping (other viewports' handles use them).
-        Gizmo::Settings ToolbarSettings() const { return GizmoSettings(); }
+        Gizmo::Settings ToolbarSettings() const;
 
         void Draw();
 
@@ -143,8 +145,8 @@ namespace Kans
         // records undo steps after it and holds back its own shortcuts).
         bool IsGizmoDragging() const
         {
-            return m_Gizmo.IsDragging() || m_MeshTool.GetGizmo().IsDragging() || m_Modal.IsActive() || m_Handles.IsDragging() ||
-                   (m_VfxHandles && m_VfxHandles->IsDragging());
+            return m_Rect.Active() || m_Gizmo.IsDragging() || m_MeshTool.GetGizmo().IsDragging() ||
+                   m_Modal.IsActive() || m_Handles.IsDragging() || (m_VfxHandles && m_VfxHandles->IsDragging());
         }
         // The "input captured by drag" gate (UI/DragCapture.h): this viewport's shortcuts and the
         // editor's both ask it before acting on a key.
@@ -174,6 +176,29 @@ namespace Kans
         void          SetGizmoSnap(bool snap) { m_GizmoSnap = snap; }
         const Gizmo::TransformGizmo& GetGizmo() const { return m_Gizmo; }
         bool          IsNavigating() const { return m_Navigation != Navigation::None; }
+        bool                             Is2D() const { return m_ReturnCamera.has_value(); }
+        void                             Set2D(bool enabled);
+        void                             Place2D(Entity entity);
+        bool                             SnapPlacement() const;
+        std::optional<glm::vec3>         DropOrigin() const { return m_DropOrigin; }
+        void                             SnapPlaced(Entity entity, bool snap);
+        void                             EditRectangle(const std::vector<Entity>& targets,
+                                                       Gizmo::RectHit             hit,
+                                                       glm::vec2                  delta,
+                                                       bool                       snap,
+                                                       bool                       shift,
+                                                       bool                       alt);
+
+        void SetUnlitSprites(bool on) { m_UnlitSprites = on; }
+        bool UnlitSprites() const { return m_UnlitSprites; }
+        void IsolateLayer(std::optional<uint32_t> layer)
+        {
+            m_IsolatedLayer = layer;
+            m_Refresh.Valid = false;
+        }
+        std::optional<uint32_t> IsolatedLayer() const { return m_IsolatedLayer; }
+        void                    OrderSelection(Gizmo::OrderChange change);
+        std::vector<UUID>       PickStack(glm::vec2 pixel);
         EditorCamera& GetCamera() { return m_Camera; }
         // The toolbar's and its menus' settings, saved per project (EditorViewStateStore). The
         // grid, outline, stencil and debug-normal switches are the bound scene's RenderWorld
@@ -206,7 +231,13 @@ namespace Kans
         bool      UsesSceneCamera() const;
         glm::mat4 ViewProjection() const;
         // Draws of every model entity, with IDs indexing `entities` (ID - 1).
-        void                  PickAt(ImVec2 mouse);
+        void                     PickAt(ImVec2 mouse);
+        void                     Select2D(bool over);
+        std::optional<glm::vec2> m_Press2D;
+        bool                     m_ControlPress = false;
+        std::vector<UUID>        m_LastHits, m_MenuHits;
+        glm::vec2                m_LastPoint {};
+        size_t                   m_Cycle = 0;
         // The entity a click at `mouse` would select (icons first, then meshes).
         Entity EntityAt(ImVec2 mouse);
         MeshEditTool::View EditView();
@@ -260,7 +291,8 @@ namespace Kans
         // A dragged material: lights up the part slot under the cursor, assigns it on drop.
         void DragMaterial(const std::filesystem::path& file, bool delivered);
         // Where a model dragged to `mouse` lands (resting on the surface under it).
-        glm::vec3 DropPosition(ImVec2 mouse, AssetID model);
+        std::optional<glm::vec3> m_DropOrigin;
+        glm::vec3                DropPosition(ImVec2 mouse, AssetID model, AssetID sprite = {});
 
         HierarchyPanel&    m_Hierarchy;
         HighlightSource    m_HighlightSource;
@@ -272,11 +304,31 @@ namespace Kans
         Ref<Scene>         m_Scene;
         ViewportClient*    m_Client = nullptr;
         FileDrop           m_FileDrop;
-        ModelResolver      m_ResolveModel;
-        // The file being dragged over the viewport and its model, resolved once per drag.
+        AssetResolver      m_ResolveModel, m_ResolveSprite;
+        // Resolve published products once per drag.
         std::filesystem::path m_DragFile;
-        AssetID               m_DragModel;
+        AssetID               m_DragModel, m_DragSprite;
         EditorCamera       m_Camera;
+        std::optional<EditorCamera> m_ReturnCamera;
+        const char*                 m_ReturnView   = "Perspective";
+        bool                        m_UnlitSprites = false;
+        std::optional<uint32_t>     m_IsolatedLayer;
+        glm::vec2                   ImagePixel(ImVec2 point) const;
+        Gizmo::Snap2D               m_SnapPlane;
+        Gizmo::SnapIndex            m_SnapIndex;
+        Gizmo::Frame2D              m_StartFrame;
+        glm::bvec2                  m_MoveAxes {true, true};
+        Gizmo::Plane                Plane() const;
+        float                       SnapStep() const;
+        float                       GuideTolerance() const;
+        void                        StartSnap(const std::vector<Entity>& targets);
+        void                        DrawGuides();
+        void                        DrawRectangle(bool allowed);
+        Gizmo::RectDrag             m_Rect;
+        bool                        m_RectOwnsPointer = false;
+        std::vector<UUID>           m_RectSelection;
+        std::optional<glm::vec2>    m_RectPivot;
+        void                        ApplyTransform(Gizmo::Delta delta);
 
         ImVec2     m_Min {}, m_Max {};
         glm::uvec2 m_Size {0, 0};

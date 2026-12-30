@@ -13,10 +13,12 @@
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/SceneSerializer.h"
+#include "Kans3D/Scene/SortingOrder.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "EditorLayer.h"
 #include "KansEditorCore/Animation/ActionMarkerEditing.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/Gizmo/Planar.h"
 #include "KansEditorCore/SceneOperations.h"
 #include "KansEditorCore/SceneQueries.h"
 #include "KansEditorCore/SourceEditing.h"
@@ -79,7 +81,54 @@ namespace Kans
                      {"focus", {{"type", "array"}, {"items", num}, {"minItems", 3}, {"maxItems", 3}}},
                      {"orthographic", {{"type", "boolean"}}}});
                 add("viewport", "Read viewport options", true, empty);
-                add("set_viewport", "Change viewport options", false, {{"gizmo", str}, {"shading", str}});
+                Json flag = {{"type", "boolean"}}, entities = {{"type", "array"}, {"items", str}};
+                add("set_viewport",
+                    "Change viewport options, including the 2D view and rectangle tool",
+                    false,
+                    {{"gizmo", str},
+                     {"shading", str},
+                     {"twoD", flag},
+                     {"unlitSprites", flag},
+                     {"snap", flag},
+                     {"pixels", flag},
+                     {"neighbours", flag},
+                     {"grid", flag},
+                     {"pixelCells", flag},
+                     {"cell", num},
+                     {"enclose", flag},
+                     {"isolate", flag}});
+                add("pick_2d",
+                    "List visible objects front first at an image pixel from the top left",
+                    true,
+                    {{"x", num}, {"y", num}},
+                    {"x", "y"});
+                add("align_2d",
+                    "Align edges or centers. Use horizontal or vertical and start, center or end",
+                    false,
+                    {{"entities", entities}, {"axis", str}, {"edge", str}},
+                    {"axis"});
+                add("distribute_2d",
+                    "Space centers evenly along horizontal or vertical",
+                    false,
+                    {{"entities", entities}, {"axis", str}},
+                    {"axis"});
+                add("rectangle_2d",
+                    "Resize from a handle or offset the pivot by x,y units. Place sets the pivot to x,y.",
+                    false,
+                    {{"entities", entities},
+                     {"action", str},
+                     {"handle", str},
+                     {"x", num},
+                     {"y", num},
+                     {"snap", flag},
+                     {"keepRatio", flag},
+                     {"fromCenter", flag}},
+                    {"action", "x", "y"});
+                add("order_2d",
+                    "Move forward, backward, front or back within each layer",
+                    false,
+                    {{"entities", entities}, {"direction", str}},
+                    {"direction"});
                 add("panels", "Read panel visibility", true, empty);
                 add("show_panel", "Open a panel", false, {{"panel", str}}, {"panel"});
                 add("focus_panel", "Activate a panel", false, {{"panel", str}}, {"panel"});
@@ -662,7 +711,8 @@ namespace Kans
                 }
                 const bool showScene =
                     (op == "open" && !assetEdit) || op == "select" || op == "focus" || op == "camera" ||
-                    op == "set_camera" || op == "viewport" || op == "set_viewport" ||
+                    op == "set_camera" || op == "viewport" || op == "set_viewport" || op == "align_2d" ||
+                    op == "distribute_2d" || op == "rectangle_2d" || op == "order_2d" || op == "pick_2d" ||
                     (op == "capture" &&
                      (args.value("panel", "") == PanelID::Viewport || args.contains("size") || args.contains("out"))) ||
                     op == "play_start" || (m_Play.IsActive() && op != "play_state" && op.rfind("play_", 0) == 0);
@@ -1286,9 +1336,129 @@ namespace Kans
                     }
                     result["entity"] = selected ? J(std::to_string(uint64_t(selected.GetUUID()))) : J(nullptr);
                 }
+                else if (op == "pick_2d")
+                {
+                    auto& hits = result["hits"] = J::array();
+                    for (auto id : m_ViewportPanel.PickStack({args.at("x").get<float>(), args.at("y").get<float>()}))
+                        hits.push_back(std::to_string(uint64_t(id)));
+                    result["entity"] = hits.empty() ? J(nullptr) : hits.front();
+                }
+                else if (op == "align_2d" || op == "distribute_2d" || op == "rectangle_2d" || op == "order_2d")
+                {
+                    if (m_Play.IsActive() || m_ViewportPanel.IsGizmoDragging() || ImGui::IsAnyItemActive() ||
+                        !m_Viewport)
+                        throw std::runtime_error("Finish editing and stop Play first");
+                    auto targets = m_HierarchyPanel.TopMostSelected();
+                    if (args.contains("entities"))
+                    {
+                        targets.clear();
+                        std::unordered_set<UUID> ids;
+                        for (const J& key : args.at("entities"))
+                        {
+                            auto item = entity({{"entity", key}});
+                            if (ids.insert(item.GetUUID()).second)
+                                targets.push_back(item);
+                        }
+                        targets.erase(std::remove_if(targets.begin(),
+                                                     targets.end(),
+                                                     [&](Entity item) {
+                                                         for (auto p = scene.GetParent(item); p; p = scene.GetParent(p))
+                                                             if (ids.count(p.GetUUID()))
+                                                                 return true;
+                                                         return false;
+                                                     }),
+                                      targets.end());
+                    }
+                    if (targets.empty())
+                        throw std::runtime_error("Choose objects first");
+                    if (op == "rectangle_2d")
+                    {
+                        const auto action = args.at("action").get<std::string>();
+                        glm::vec2  delta(args.at("x").get<float>(), args.at("y").get<float>());
+                        if (!std::isfinite(delta.x) || !std::isfinite(delta.y))
+                            throw std::runtime_error("Enter finite coordinates");
+                        Gizmo::RectHit hit;
+                        if (action == "place")
+                        {
+                            hit.Action = Gizmo::RectAction::Move;
+                            delta -= Gizmo::SelectionFrame(scene,
+                                                           targets,
+                                                           {KansFileSystem::Sorting().PlaneXZ,
+                                                            &m_Viewport->GetLastResult().View.Scene.sceneCamera})
+                                         .Pivot;
+                        }
+                        else if (action == "pivot")
+                            hit.Action = Gizmo::RectAction::Pivot;
+                        else if (action == "resize")
+                        {
+                            const std::vector<std::string> names {"bottom_left",
+                                                                  "bottom",
+                                                                  "bottom_right",
+                                                                  "right",
+                                                                  "top_right",
+                                                                  "top",
+                                                                  "top_left",
+                                                                  "left"};
+                            auto at = std::find(names.begin(), names.end(), args.at("handle").get<std::string>());
+                            if (at == names.end())
+                                throw std::runtime_error("Choose an edge or corner handle");
+                            hit = {Gizmo::RectAction::Resize, Gizmo::RectHandles[at - names.begin()]};
+                        }
+                        else
+                            throw std::runtime_error("Choose resize, pivot or place");
+                        m_ViewportPanel.EditRectangle(targets,
+                                                      hit,
+                                                      delta,
+                                                      args.value("snap", m_ViewportPanel.GetViewOptions().Snap),
+                                                      args.value("keepRatio", false),
+                                                      args.value("fromCenter", false));
+                    }
+                    else if (op == "order_2d")
+                    {
+                        const std::map<std::string, Gizmo::OrderChange> changes = {
+                            {"front", Gizmo::OrderChange::Front},
+                            {"back", Gizmo::OrderChange::Back},
+                            {"forward", Gizmo::OrderChange::Forward},
+                            {"backward", Gizmo::OrderChange::Backward}};
+                        auto change = changes.find(args.at("direction").get<std::string>());
+                        if (change == changes.end())
+                            throw std::runtime_error("Unknown direction");
+                        Gizmo::ChangeOrder(scene,
+                                           targets,
+                                           m_Viewport->HiddenInEditor(),
+                                           m_Viewport->GetLastResult().View,
+                                           change->second);
+                    }
+                    else
+                    {
+                        auto axis = args.at("axis").get<std::string>();
+                        auto edge = args.value("edge", "center");
+                        if (axis != "horizontal" && axis != "vertical")
+                            throw std::runtime_error("Choose horizontal or vertical");
+                        if (edge != "start" && edge != "center" && edge != "end")
+                            throw std::runtime_error("Choose start, center or end");
+                        for (auto target : targets)
+                            if (!Gizmo::CanTransform(scene, target))
+                                throw std::runtime_error("Cannot arrange under a parent with zero scale");
+                        Gizmo::Arrange(
+                            scene,
+                            targets,
+                            {KansFileSystem::Sorting().PlaneXZ, &m_Viewport->GetLastResult().View.Scene.sceneCamera},
+                            axis == "vertical" ? 1 : 0,
+                            edge == "start" ? -1.f :
+                            edge == "end"   ? 1.f :
+                                              0.f,
+                            op == "distribute_2d");
+                    }
+                    LevelHistory().Record(scene);
+                    result["count"] = targets.size();
+                    if (before != LevelHistory().UndoStamp() && LevelHistory().CanUndo())
+                        row.Stamp = *LevelHistory().UndoStamp();
+                }
                 else if (op == "viewport" || op == "set_viewport")
                 {
-                    const std::vector<std::string> gizmos  = {"select", "move", "rotate", "scale", "transform"};
+                    const std::vector<std::string> gizmos = {
+                        "select", "move", "rotate", "scale", "transform", "rectangle"};
                     const std::vector<std::string> shading = {"lit",
                                                               "base_color",
                                                               "normals",
@@ -1312,9 +1482,56 @@ namespace Kans
                             options.Tool = uint8_t(index("gizmo", gizmos));
                         if (args.contains("shading"))
                             options.ViewMode = SceneViewMode(index("shading", shading));
+                        if (m_ViewportPanel.IsGizmoDragging())
+                            throw std::runtime_error("Finish the drag first");
+                        const bool planar = args.value("twoD", m_ViewportPanel.Is2D());
+                        if (!planar && options.Tool == uint8_t(ViewportPanel::Tool::Rectangle))
+                        {
+                            if (args.contains("gizmo"))
+                                throw std::runtime_error("Turn on the 2D view for Rectangle");
+                            options.Tool = uint8_t(ViewportPanel::Tool::Move);
+                        }
+                        options.Snap                 = args.value("snap", options.Snap);
+                        options.SnapPlane.Pixels     = args.value("pixels", options.SnapPlane.Pixels);
+                        options.SnapPlane.Grid       = args.value("grid", options.SnapPlane.Grid);
+                        options.SnapPlane.Neighbours = args.value("neighbours", options.SnapPlane.Neighbours);
+                        options.SnapPlane.PixelCells = args.value("pixelCells", options.SnapPlane.PixelCells);
+                        options.SnapPlane.Enclose    = args.value("enclose", options.SnapPlane.Enclose);
+                        options.SnapMove             = args.value("cell", options.SnapMove);
+                        if (!(options.SnapMove > 0 && std::isfinite(options.SnapMove)))
+                            throw std::runtime_error("Cell size must be positive");
+                        auto isolate = m_ViewportPanel.IsolatedLayer();
+                        if (args.contains("isolate"))
+                        {
+                            if (!args.at("isolate").get<bool>())
+                                isolate.reset();
+                            else if (selected)
+                                isolate = Gizmo::OuterLayer(scene, selected);
+                            else
+                                throw std::runtime_error("Select an object to isolate its layer");
+                        }
+                        m_ViewportPanel.SetUnlitSprites(args.value("unlitSprites", m_ViewportPanel.UnlitSprites()));
+                        m_ViewportPanel.Set2D(planar);
+                        m_ViewportPanel.IsolateLayer(isolate);
                         m_ViewportPanel.ApplyViewOptions(options);
                     }
-                    result = {{"gizmo", gizmos.at(options.Tool)}, {"shading", shading.at(size_t(options.ViewMode))}};
+                    auto size = m_ViewportPanel.GetRenderSize();
+                    result    = {{"gizmo", gizmos.at(options.Tool)},
+                                 {"shading", shading.at(size_t(options.ViewMode))},
+                                 {"twoD", m_ViewportPanel.Is2D()},
+                                 {"plane", KansFileSystem::Sorting().PlaneXZ ? "XZ" : "XY"},
+                                 {"pixelsPerUnit", KansFileSystem::Sorting().PixelsPerUnit},
+                                 {"width", size.x},
+                                 {"height", size.y},
+                                 {"unlitSprites", m_ViewportPanel.UnlitSprites()},
+                                 {"snap", options.Snap},
+                                 {"cell", options.SnapMove},
+                                 {"pixels", options.SnapPlane.Pixels},
+                                 {"grid", options.SnapPlane.Grid},
+                                 {"neighbours", options.SnapPlane.Neighbours},
+                                 {"pixelCells", options.SnapPlane.PixelCells},
+                                 {"enclose", options.SnapPlane.Enclose},
+                                 {"isolate", bool(m_ViewportPanel.IsolatedLayer())}};
                 }
                 else if (op == "camera" || op == "set_camera")
                 {
@@ -1331,6 +1548,11 @@ namespace Kans
                                 state.Focus[i] = args.at("focus").at(i).get<float>();
                         if (!camera.SetState(state))
                             throw std::runtime_error("Invalid camera");
+                        if (m_ViewportPanel.Is2D())
+                        {
+                            camera.SetPlane(KansFileSystem::Sorting().PlaneXZ);
+                            state = camera.GetState();
+                        }
                     }
                     result = {{"yaw", state.Yaw},
                               {"pitch", state.Pitch},

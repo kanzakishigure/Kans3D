@@ -563,6 +563,12 @@ namespace Kans
         std::optional<bool> PixelSnap;
         bool                RenderCustomDepth = false;
         uint8_t             CustomStencil     = 0;
+        // Instance pivot adjustment in local units. Leave the shared sprite and its animation frames intact.
+        glm::vec3 PivotOffset {0};
+        glm::mat4 PictureTransform(const glm::mat4& world) const
+        {
+            return PivotOffset == glm::vec3(0) ? world : glm::translate(world, -PivotOffset);
+        }
         SpriteDrawMode DrawMode = SpriteDrawMode::Simple;
         glm::vec2      Size {1};
         bool           Repeat = false;
@@ -585,7 +591,7 @@ namespace Kans
     };
     inline bool operator==(const SpriteRendererComponent& a, const SpriteRendererComponent& b)
     {
-        return a.RenderCustomDepth == b.RenderCustomDepth && a.CustomStencil == b.CustomStencil &&
+        return a.PivotOffset == b.PivotOffset && a.RenderCustomDepth == b.RenderCustomDepth && a.CustomStencil == b.CustomStencil &&
                a.SortingLayer == b.SortingLayer && a.MaskInteraction == b.MaskInteraction &&
                a.SortByCentre == b.SortByCentre && a.SpriteMask == b.SpriteMask && a.LimitMask == b.LimitMask &&
                a.MaskThreshold == b.MaskThreshold && a.MaskFrom == b.MaskFrom && a.MaskTo == b.MaskTo &&

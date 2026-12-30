@@ -477,7 +477,7 @@ namespace Kans::Gizmo
                         add(PlaneHandle(i), middle, edge, true);
                 }
             }
-            if (mode == Mode::Rotate || mode == Mode::Combined)
+            if ((!settings.Planar || i == 2) && (mode == Mode::Rotate || mode == Mode::Combined))
             {
                 // Only the camera-facing arc: the back half is neither drawn nor picked.
                 glm::vec3   at;
@@ -488,7 +488,7 @@ namespace Kans::Gizmo
         }
         if (mode != Mode::Rotate && mode != Mode::Scale && fromCentre <= std::max(pick, CenterRadius * settings.Size))
             add(Handle::Center, p, fromCentre);
-        if (mode == Mode::Rotate || mode == Mode::Combined)
+        if (!settings.Planar && (mode == Mode::Rotate || mode == Mode::Combined))
         {
             const float ring = ViewRingRadius * settings.Size;
             if (std::abs(fromCentre - ring) <= pick)
@@ -496,7 +496,7 @@ namespace Kans::Gizmo
         }
         if (hits.empty())
         {
-            if (mode == Mode::Rotate && fromCentre <= RingRadius * settings.Size)
+            if (!settings.Planar && mode == Mode::Rotate && fromCentre <= RingRadius * settings.Size)
                 return {Handle::Trackball, view.Depth(p), fromCentre};
             return {};
         }
@@ -906,7 +906,7 @@ namespace Kans::Gizmo
                     }
                 }
             }
-            if (m_Mode == Mode::Rotate || m_Mode == Mode::Combined)
+            if ((!settings.Planar || i == 2) && (m_Mode == Mode::Rotate || m_Mode == Mode::Combined))
             {
                 // Idle: the camera-facing arc only. Dragging: the whole active ring.
                 const Handle h = RingHandle(i);
@@ -943,7 +943,7 @@ namespace Kans::Gizmo
             }
         }
         // The outer view ring: thin and light. The trackball inside the rings has no drawing.
-        if ((m_Mode == Mode::Rotate || m_Mode == Mode::Combined) && shows(Handle::RingView))
+        if ((m_Mode == Mode::Rotate || m_Mode == Mode::Combined) && !settings.Planar && shows(Handle::RingView))
         {
             const float thickness = settings.ViewRingThickness * (hot(Handle::RingView) ? 1.5f : 1.0f);
             const float alpha     = hot(Handle::RingView) ? 0.9f : 0.5f;

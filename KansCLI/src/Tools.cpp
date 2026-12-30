@@ -148,7 +148,8 @@ namespace Kans::CLI
                  "scene_operation",
                  "Call a session operation. Start with search or describe. Use @open as scene for inspection, "
                  "validation or rendering unsaved changes. In editor mode use selection, select, focus, camera, "
-                 "set_camera, viewport, set_viewport, panels, show_panel, focus_panel, open_asset, play_state or "
+                 "set_camera, viewport, set_viewport, pick_2d, align_2d, distribute_2d, rectangle_2d, order_2d, panels, show_panel, "
+                 "focus_panel, open_asset, play_state or "
                  "capture.",
                  Schema({{"name", Field("string", "Operation name")}, {"args", Field("object", "Operation arguments")}},
                         {"name"})}};

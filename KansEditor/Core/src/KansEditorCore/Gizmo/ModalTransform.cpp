@@ -82,7 +82,7 @@ namespace Kans::Gizmo
         m_Orientation = orientation;
         m_Primary     = pivot.Axes;
         // The second press switches to global axes, or to local ones when the first were global.
-        m_Secondary = orientation == Orientation::World ? local : glm::mat3(1.0f);
+        m_Secondary = settings.Planar ? m_Primary : orientation == Orientation::World ? local : glm::mat3(1.0f);
         m_Settings  = settings;
         m_Snap      = settings.Snap;
         m_Trackball = false;
@@ -135,7 +135,10 @@ namespace Kans::Gizmo
             case 'X':
             case 'Y':
             case 'Z':
-                LockAxis(key.Key - 'X', key.Shift);
+                if (!m_Settings.Planar)
+                    LockAxis(key.Key - 'X', key.Shift);
+                else if (m_Op != Operation::Rotate && key.Key != 'Z')
+                    LockAxis(key.Key - 'X', false);
                 return;
             case 'G':
                 if (m_Op != Operation::Translate)
@@ -146,7 +149,7 @@ namespace Kans::Gizmo
                 // R again: the trackball (and back).
                 const bool trackball = m_Op == Operation::Rotate && !m_Trackball;
                 Restart(Operation::Rotate, m_Mouse);
-                m_Trackball = trackball;
+                m_Trackball = trackball && !m_Settings.Planar;
                 return;
             }
             case 'S':
@@ -197,7 +200,7 @@ namespace Kans::Gizmo
             Key(key);
 
         // Middle drag: the axis whose screen direction is nearest the pointer's motion.
-        if (input.MiddlePressed)
+        if (input.MiddlePressed && !(m_Settings.Planar && m_Op == Operation::Rotate))
         {
             m_MiddlePicking = true;
             m_MiddleStart   = input.Mouse;

@@ -108,6 +108,7 @@ namespace Kans::EditorMenus
                 {Item::Orthographic, "Orthographic", ICON_FA_VECTOR_SQUARE}}},
               {"Movement",
                {{Item::CameraSpeed, "Camera speed", ICON_FA_GAUGE_HIGH},
+                {Item::View2D, "2D view", ICON_FA_VECTOR_SQUARE, "F6"},
                 {Item::FrameSelected, "Frame selected", ICON_FA_CROSSHAIRS, "F"}}},
               {"Options",
                {{Item::GameView, "Game View", ICON_FA_GAMEPAD},

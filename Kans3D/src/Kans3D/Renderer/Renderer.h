@@ -109,7 +109,8 @@ namespace Kans
         ScenePickHit      PickSceneSurface(RenderWorld&      world,
                                           const RenderView& view,
                                           glm::uvec2        pixel,
-                                          PickMode          mode = PickMode::Surface);
+                                          PickMode          mode = PickMode::Surface,
+                                          std::vector<ScenePickHit>* stack = nullptr);
         void              AppendEntityDraws(RenderWorld&           world,
                                             const RenderView&      view,
                                             UUID                   entity,

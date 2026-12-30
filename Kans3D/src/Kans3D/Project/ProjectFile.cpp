@@ -273,6 +273,10 @@ namespace Kans
                 if (!settings.Find("Default"))
                     settings.Layers.insert(settings.Layers.begin(), {0, "Default"});
             }
+            project.Sorting.PlaneXZ = node["Plane2D"].as<std::string>("XY") == "XZ";
+            const float units = node["PixelsPerUnit"].as<float>(100);
+            if (units > 0 && std::isfinite(units))
+                project.Sorting.PixelsPerUnit = units;
             if (const YAML::Node axis = node["SortingAxis"])
             {
                 project.Sorting.Mode = SortingMode(axis[0].as<int>());
@@ -401,6 +405,10 @@ namespace Kans
             physics["Layers"] = p.CollisionMatrix;
             out << YAML::Key << "Physics2D" << YAML::Value << physics;
         }
+        if (project.Sorting.PlaneXZ)
+            out << YAML::Key << "Plane2D" << YAML::Value << "XZ";
+        if (project.Sorting.PixelsPerUnit != 100)
+            out << YAML::Key << "PixelsPerUnit" << YAML::Value << project.Sorting.PixelsPerUnit;
         if (project.Sorting.Mode != SortingMode::Distance || project.Sorting.Axis != glm::vec3(0, 1, 0))
             out << YAML::Key << "SortingAxis" << YAML::Value << YAML::Flow << YAML::BeginSeq
                 << int(project.Sorting.Mode) << project.Sorting.Axis.x << project.Sorting.Axis.y

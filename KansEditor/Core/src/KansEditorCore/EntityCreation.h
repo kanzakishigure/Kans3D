@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <optional>
 #include <string>
 #include <typeindex>
@@ -19,11 +20,13 @@ namespace Kans
     };
     Entity
     PlaceModel(Scene& scene, AssetID model, const std::string& name, UUID parent, std::optional<glm::vec3> position);
-    std::vector<Entity> PlaceDroppedAssets(Scene&                           scene,
-                                           SceneHistory&                    history,
-                                           Entity                           parent,
-                                           std::optional<glm::vec3>         position,
-                                           const std::vector<DroppedAsset>& assets);
+    std::vector<Entity> PlaceDroppedAssets(Scene&                             scene,
+                                           SceneHistory&                      history,
+                                           Entity                             parent,
+                                           std::optional<glm::vec3>           position,
+                                           const std::vector<DroppedAsset>&   assets,
+                                           bool                               topView = false,
+                                           const std::function<void(Entity)>& snap    = {});
     struct EntityPreset
     {
         std::type_index Type;

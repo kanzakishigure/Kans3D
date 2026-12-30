@@ -272,6 +272,19 @@ namespace Kans
                     }
                     if (mode == 2 && PropertyGrid::Vec3("Axis", sorting.Axis, 0, 0.01f))
                         m_RenderPending = m_SavePending = true;
+                    const char* planes[] = {"XY", "XZ"};
+                    int         plane    = sorting.PlaneXZ ? 1 : 0;
+                    if (PropertyGrid::Combo("2D plane", planes, 2, plane))
+                    {
+                        sorting.PlaneXZ = plane == 1;
+                        m_SavePending   = true;
+                    }
+                    float units = sorting.PixelsPerUnit;
+                    if (PropertyGrid::Float("Pixels per unit", units, 1) && units > 0 && std::isfinite(units))
+                    {
+                        sorting.PixelsPerUnit = units;
+                        m_SavePending         = true;
+                    }
                     size_t from = layers.size(), to = from, removeIndex = from;
                     for (size_t i = 0; i < layers.size(); ++i)
                     {

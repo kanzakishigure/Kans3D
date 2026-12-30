@@ -65,11 +65,13 @@ namespace Kans
         return entity;
     }
 
-    std::vector<Entity> PlaceDroppedAssets(Scene&                           scene,
-                                           SceneHistory&                    history,
-                                           Entity                           parent,
-                                           std::optional<glm::vec3>         position,
-                                           const std::vector<DroppedAsset>& assets)
+    std::vector<Entity> PlaceDroppedAssets(Scene&                             scene,
+                                           SceneHistory&                      history,
+                                           Entity                             parent,
+                                           std::optional<glm::vec3>           position,
+                                           const std::vector<DroppedAsset>&   assets,
+                                           bool                               topView,
+                                           const std::function<void(Entity)>& snap)
     {
         std::vector<Entity> placed;
         for (const auto& asset : assets)
@@ -86,6 +88,10 @@ namespace Kans
                     entity.AddComponent<VideoPlayerComponent>().Clip = asset.ID;
                 else
                 {
+                    if (topView)
+                        scene.SetWorldTransform(
+                            entity,
+                            glm::rotate(scene.GetWorldTransform(entity), -glm::half_pi<float>(), glm::vec3(1, 0, 0)));
                     AddEditorSprite(entity);
                     auto& sprite = entity.GetComponent<SpriteRendererComponent>();
                     (asset.Type == AssetType::Sprite ? sprite.Sprite : sprite.Texture) = asset.ID;
@@ -93,6 +99,10 @@ namespace Kans
                 placed.push_back(entity);
             }
         }
+        if (snap && position)
+            for (Entity entity : placed)
+                if (entity && entity.HasComponent<SpriteRendererComponent>())
+                    snap(entity);
         history.Record(scene);
         return placed;
     }

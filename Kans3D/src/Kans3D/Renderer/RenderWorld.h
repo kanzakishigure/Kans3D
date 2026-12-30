@@ -106,14 +106,18 @@ namespace Kans
         void                             PrepareVideoTextures(RenderAssetCache&);
         // Includes the ECS generation, so UUID reuse cannot inherit a destroyed entity's motion.
         uint64_t                         TemporalIdentity(UUID entity, UUID instanceRoot) const;
+        // The frame retained by extraction while a new sprite or its texture is loading.
+        Ref<const class SpriteAsset> DisplayedSprite(entt::entity entity) const;
         std::shared_ptr<TextLayoutCache> GetTextLayout(Entity entity) const;
         void                             CollectSprites(std::vector<ViewSprite>&        output,
                                                         const std::unordered_set<UUID>& hidden,
                                                         RenderAssetCache*               cache        = nullptr,
                                                         bool                            materialDrop = false,
                                                         const std::unordered_set<UUID>* shadowOnly   = nullptr,
-                                                        std::vector<ViewSpriteMask>*    masks        = nullptr) const;
-        std::vector<ViewTextDraw>        CollectTexts(const std::unordered_set<UUID>& hidden = {}) const;
+                                                        std::vector<ViewSpriteMask>*    masks        = nullptr,
+                                                        const RenderView*               view         = nullptr) const;
+        std::vector<ViewTextDraw>        CollectTexts(const std::unordered_set<UUID>& hidden = {},
+                                                      const RenderView*               view   = nullptr) const;
         std::shared_ptr<UIInstance>      GetUIInstance(Entity entity, bool world = false) const;
         std::vector<ViewUI> CollectUIs(const RenderCamera&, const std::unordered_set<UUID>& hidden = {}) const;
         void                          Extract(RenderView& output, const RenderResource& settings) const;

@@ -7,7 +7,7 @@ struct RibbonStreams
 };
 for (auto& [id, instance] : m_Scene->GetVfxWorld().Instances())
 {
-    if (hidden.count(id))
+    if (hidden.count(id) || output.HidesPart(id, SortPart::Particle))
         continue;
     for (size_t i = 0; i < instance->Emitters().size(); ++i)
     {
@@ -33,6 +33,7 @@ if (!output.ExtractWorld)
     return;
 auto submit = [&](Entity entity, const RibbonStyle& style, std::vector<glm::vec3>& points, bool closed, bool isTrail) {
     if (points.size() < 2 || !m_Scene->IsEntityActive(entity) || hidden.count(entity.GetUUID()) ||
+        output.HidesPart(entity.GetUUID(), isTrail ? SortPart::Trail : SortPart::Line) ||
         !(m_Scene->EffectiveRenderLayers(entity) & output.RenderLayers))
         return;
     const auto& camera      = output.Scene.sceneCamera;

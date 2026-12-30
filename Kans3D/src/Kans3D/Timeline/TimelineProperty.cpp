@@ -73,6 +73,8 @@ namespace Kans
                                                      "Trail.SortingOrder",
                                                      "Trail.MaskInteraction",
                                                      "Sprite.Sprite",
+                                                     "Sprite.Size",
+                                                     "Sprite.PivotOffset",
                                                      "Sprite.Color",
                                                      "Sprite.TilingFactor",
                                                      "Sprite.UVRect",
@@ -782,6 +784,10 @@ namespace Kans
             return component(TrailComponent {}, &TrailComponent::EndWidth);
         if (field == "Trail.Emitting")
             return component(TrailComponent {}, &TrailComponent::Emitting);
+        if (field == "Sprite.Size")
+            return component(SpriteRendererComponent {}, &SpriteRendererComponent::Size);
+        if (field == "Sprite.PivotOffset")
+            return component(SpriteRendererComponent {}, &SpriteRendererComponent::PivotOffset);
         if (field == "Sprite.Color")
             return component(SpriteRendererComponent {}, &SpriteRendererComponent::Color);
         if (field == "Volume.Weight")

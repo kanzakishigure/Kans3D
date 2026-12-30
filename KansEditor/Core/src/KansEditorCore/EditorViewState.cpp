@@ -109,6 +109,11 @@ namespace Kans
                 o.Tool = uint8_t(tool);
             ReadEnum(node, "Orientation", o.Orientation, 3);
             ReadEnum(node, "Pivot", o.Pivot, 2);
+            Read(node, "PlanePixelCells", o.SnapPlane.PixelCells);
+            Read(node, "PlanePixels", o.SnapPlane.Pixels);
+            Read(node, "PlaneGrid", o.SnapPlane.Grid);
+            Read(node, "PlaneNeighbours", o.SnapPlane.Neighbours);
+            Read(node, "PlaneEnclose", o.SnapPlane.Enclose);
             Read(node, "Snap", o.Snap);
             ReadFloat(node, "SnapMove", o.SnapMove, 0.01f, 360.0f);
             ReadFloat(node, "SnapRotate", o.SnapRotate, 0.01f, 360.0f);
@@ -144,6 +149,11 @@ namespace Kans
             out << YAML::Key << "Tool" << YAML::Value << int(o.Tool);
             out << YAML::Key << "Orientation" << YAML::Value << int(o.Orientation);
             out << YAML::Key << "Pivot" << YAML::Value << int(o.Pivot);
+            out << YAML::Key << "PlanePixelCells" << YAML::Value << o.SnapPlane.PixelCells;
+            out << YAML::Key << "PlanePixels" << YAML::Value << o.SnapPlane.Pixels;
+            out << YAML::Key << "PlaneGrid" << YAML::Value << o.SnapPlane.Grid;
+            out << YAML::Key << "PlaneNeighbours" << YAML::Value << o.SnapPlane.Neighbours;
+            out << YAML::Key << "PlaneEnclose" << YAML::Value << o.SnapPlane.Enclose;
             out << YAML::Key << "Snap" << YAML::Value << o.Snap;
             out << YAML::Key << "SnapMove" << YAML::Value << o.SnapMove;
             out << YAML::Key << "SnapRotate" << YAML::Value << o.SnapRotate;
@@ -152,7 +162,7 @@ namespace Kans
         }
 
         // A camera entry, or nothing when its position or angles cannot be read.
-        std::optional<EditorViewCamera> ReadCamera(const YAML::Node& node)
+        std::optional<EditorViewCamera> ReadCamera(const YAML::Node& node, bool nested = false)
         {
             if (!node || !node.IsMap())
                 return std::nullopt;
@@ -172,6 +182,13 @@ namespace Kans
             ReadFloat(node, "FlySpeed", c.FlySpeed, EditorCamera::MinFlySpeed, EditorCamera::MaxFlySpeed);
             Read(node, "Orthographic", c.Orthographic);
             Read(node, "View", camera.View);
+            if (!nested)
+                if (auto saved = ReadCamera(node["ReturnCamera"], true))
+                {
+                    camera.ReturnCamera = saved->Camera;
+                    camera.ReturnView   = saved->View;
+                    Read(node, "UnlitSprites", camera.UnlitSprites);
+                }
             return camera;
         }
     } // namespace
@@ -180,6 +197,10 @@ namespace Kans
     {
         const auto& x = a.Camera;
         const auto& y = b.Camera;
+        if (a.ReturnCamera.has_value() != b.ReturnCamera.has_value() || a.UnlitSprites != b.UnlitSprites ||
+            (a.ReturnCamera &&
+             EditorViewCamera {*a.ReturnCamera, a.ReturnView} != EditorViewCamera {*b.ReturnCamera, b.ReturnView}))
+            return false;
         return x.Focus == y.Focus && x.Distance == y.Distance && x.Yaw == y.Yaw && x.Pitch == y.Pitch &&
                x.FlySpeed == y.FlySpeed && x.Orthographic == y.Orthographic && a.View == b.View;
     }
@@ -196,7 +217,9 @@ namespace Kans
                a.ShowAllAudio == b.ShowAllAudio && a.ShowOcclusionRays == b.ShowOcclusionRays &&
                a.EditorCameraInPlay == b.EditorCameraInPlay && a.GameView == b.GameView && a.Tool == b.Tool &&
                a.Orientation == b.Orientation && a.Pivot == b.Pivot && a.Snap == b.Snap && a.SnapMove == b.SnapMove &&
-               a.SnapRotate == b.SnapRotate && a.SnapScale == b.SnapScale;
+               a.SnapPlane.PixelCells == b.SnapPlane.PixelCells && a.SnapPlane.Pixels == b.SnapPlane.Pixels &&
+               a.SnapPlane.Grid == b.SnapPlane.Grid && a.SnapPlane.Neighbours == b.SnapPlane.Neighbours &&
+               a.SnapPlane.Enclose == b.SnapPlane.Enclose && a.SnapRotate == b.SnapRotate && a.SnapScale == b.SnapScale;
     }
 
     EditorViewStateStore::EditorViewStateStore(std::filesystem::path file) : m_File(std::move(file)) {}
@@ -398,15 +421,23 @@ namespace Kans
             out << YAML::Key << "Cameras" << YAML::Value << YAML::BeginMap;
             for (const auto& [key, camera] : m_Cameras)
             {
-                const auto& c = camera.Camera;
                 out << YAML::Key << key << YAML::Value << YAML::BeginMap;
-                Write(out, "Focus", c.Focus);
-                out << YAML::Key << "Distance" << YAML::Value << c.Distance;
-                out << YAML::Key << "Yaw" << YAML::Value << c.Yaw;
-                out << YAML::Key << "Pitch" << YAML::Value << c.Pitch;
-                out << YAML::Key << "FlySpeed" << YAML::Value << c.FlySpeed;
-                out << YAML::Key << "Orthographic" << YAML::Value << c.Orthographic;
-                out << YAML::Key << "View" << YAML::Value << camera.View;
+                auto writeCamera = [&](const EditorCamera::State& c, const std::string& name) {
+                    Write(out, "Focus", c.Focus);
+                    out << YAML::Key << "Distance" << YAML::Value << c.Distance;
+                    out << YAML::Key << "Yaw" << YAML::Value << c.Yaw;
+                    out << YAML::Key << "Pitch" << YAML::Value << c.Pitch;
+                    out << YAML::Key << "FlySpeed" << YAML::Value << c.FlySpeed;
+                    out << YAML::Key << "Orthographic" << YAML::Value << c.Orthographic;
+                    out << YAML::Key << "View" << YAML::Value << name;
+                };
+                writeCamera(camera.Camera, camera.View);
+                if (camera.ReturnCamera)
+                {
+                    out << YAML::Key << "ReturnCamera" << YAML::Value << YAML::BeginMap;
+                    writeCamera(*camera.ReturnCamera, camera.ReturnView);
+                    out << YAML::EndMap << YAML::Key << "UnlitSprites" << YAML::Value << camera.UnlitSprites;
+                }
                 out << YAML::EndMap;
             }
             out << YAML::EndMap << YAML::EndMap;

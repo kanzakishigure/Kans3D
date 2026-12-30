@@ -852,7 +852,8 @@ namespace Kans
         record.Layout->Update(c, font);
         return record.Layout;
     }
-    std::vector<ViewTextDraw> RenderWorld::CollectTexts(const std::unordered_set<UUID>& hidden) const
+    std::vector<ViewTextDraw> RenderWorld::CollectTexts(const std::unordered_set<UUID>& hidden,
+                                                        const RenderView*               view) const
     {
         std::vector<ViewTextDraw> result;
         if (!m_Scene)
@@ -860,7 +861,8 @@ namespace Kans
         for (auto handle : m_Scene->m_Registry.view<TextComponent, TransformComponent, IDComponent>())
         {
             Entity entity {handle, m_Scene};
-            if (hidden.count(entity.GetUUID()) || !m_Scene->IsEntityActive(entity))
+            if (hidden.count(entity.GetUUID()) || !m_Scene->IsEntityActive(entity) ||
+                (view && view->HidesPart(entity.GetUUID(), SortPart::Text)))
                 continue;
             const auto& c      = entity.GetComponent<TextComponent>();
             auto        layout = GetTextLayout(entity);
@@ -1370,7 +1372,7 @@ namespace Kans
         }
         else
             output.FogVolumes = SelectFogVolumes(std::move(output.FogVolumes), output.Scene.sceneCamera.Position);
-        output.Texts = CollectTexts(hidden);
+        output.Texts = CollectTexts(hidden, &output);
         output.Draws.clear();
         output.Meshes.clear();
         output.UnresolvedMeshes.clear();
@@ -1388,7 +1390,8 @@ namespace Kans
             preview.Parameters = maskParameters;
         };
         for (const auto& proxy : m_ProceduralDraws)
-            if (!hidden.count(proxy.EntityID) && !hidden.count(proxy.InstanceRoot))
+            if (!hidden.count(proxy.EntityID) && !hidden.count(proxy.InstanceRoot) &&
+                !output.HidesPart(proxy.EntityID, SortPart::Mesh))
             {
                 output.Draws.push_back({proxy.Mesh,
                                         proxy.Transform,
@@ -1417,7 +1420,7 @@ namespace Kans
         const auto& state = settings.Piplinestate;
         for (const auto& [order, handle] : m_Order)
         {
-            if (hidden.count(order.EntityID))
+            if (hidden.count(order.EntityID) || output.HidesPart(order.EntityID, SortPart::Mesh))
                 continue;
             const auto& record     = m_Records.at(handle);
             auto        submission = *record.Mesh;
@@ -1548,7 +1551,8 @@ namespace Kans
         for (auto& ribbon : output.Ribbons)
             if (!ribbon.Particle)
                 output.Draws.push_back(std::move(ribbon.Draw));
-        CollectSprites(output.Sprites, hidden, output.Assets.get(), false, &output.ShadowOnly, &output.SpriteMasks);
+        CollectSprites(
+            output.Sprites, hidden, output.Assets.get(), false, &output.ShadowOnly, &output.SpriteMasks, &output);
         if (!output.Sprites.empty())
             output.ImmediateOrder.push_back({ViewImmediateKind::Sprites, 0});
         if (state.EnableGridShader)
@@ -1556,18 +1560,27 @@ namespace Kans
             output.Grids.push_back({});
         }
     }
+    Ref<const SpriteAsset> RenderWorld::DisplayedSprite(entt::entity entity) const
+    {
+        auto found = m_Records.find(entity);
+        return found == m_Records.end() ? nullptr : found->second.DisplayedSprite;
+    }
+
     void RenderWorld::CollectSprites(std::vector<ViewSprite>&        output,
                                      const std::unordered_set<UUID>& hidden,
                                      RenderAssetCache*               cache,
                                      bool                            materialDrop,
                                      const std::unordered_set<UUID>* shadowOnly,
-                                     std::vector<ViewSpriteMask>*    masks) const
+                                     std::vector<ViewSpriteMask>*    masks,
+                                     const RenderView*               view) const
     {
         if (!m_Scene)
             return;
         auto* assets = GetAssetManager();
         output.reserve(output.size() + m_SpriteOrder.size());
         const auto collect = [&](const Record& record, entt::entity handle, const SpriteRendererComponent& component) {
+            if (view && view->HidesPart(record.Sort.EntityID, SortPart::Sprite))
+                return;
             const bool  excluded  = hidden.count(record.Sort.EntityID);
             if (excluded && (!shadowOnly || !shadowOnly->count(record.Sort.EntityID) ||
                              !component.Material.IsValid() || !component.CastShadows))
@@ -1590,6 +1603,11 @@ namespace Kans
                 }
             }
             draw.LayerOwner = record.Sort.EntityID;
+            if (component.PivotOffset != glm::vec3(0))
+            {
+                draw.EntityTransform = draw.Transform;
+                draw.Transform       = component.PictureTransform(draw.Transform);
+            }
             draw.PixelSnap         = component.PixelSnap;
             draw.RenderCustomDepth = component.RenderCustomDepth;
             draw.CustomStencil     = component.CustomStencil;
@@ -1683,7 +1701,7 @@ namespace Kans
                             SpriteLayout {component.Size, size, border, tiled || component.Repeat});
                         size = component.Size;
                     }
-                    draw.EntityTransform = draw.Transform;
+                    draw.EntityTransform = record.Sprite->Transform;
                     draw.Transform    = displayed->Transform(draw.Transform, draw.FlipX, draw.FlipY, size);
                     draw.TextureAsset = displayed->Texture;
                     draw.UVRect       = displayed->UV();

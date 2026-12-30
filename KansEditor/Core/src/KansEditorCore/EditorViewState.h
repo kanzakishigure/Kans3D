@@ -7,6 +7,7 @@
 #include "Kans3D/Renderer/RenderView.h"
 #include "KansEditorCore/EditorCamera.h"
 #include "KansEditorCore/Gizmo/GizmoTargets.h"
+#include "KansEditorCore/Gizmo/Planar.h"
 #include "KansEditorCore/Gizmo/TransformGizmo.h"
 #include "Panels/TakeSettings.h"
 
@@ -18,6 +19,9 @@ namespace Kans
     {
         EditorCamera::State Camera;
         std::string         View = "Perspective";
+        std::optional<EditorCamera::State> ReturnCamera;
+        std::string                        ReturnView;
+        bool                               UnlitSprites = false;
     };
     bool        operator==(const EditorViewCamera& a, const EditorViewCamera& b);
     inline bool operator!=(const EditorViewCamera& a, const EditorViewCamera& b) { return !(a == b); }
@@ -46,6 +50,7 @@ namespace Kans
         uint8_t            Tool        = 1; // ViewportPanel::Tool (Move).
         Gizmo::Orientation Orientation = Gizmo::Orientation::Local;
         Gizmo::PivotMode   Pivot       = Gizmo::PivotMode::Median;
+        Gizmo::Snap2D      SnapPlane;
         bool               Snap        = false;
         float              SnapMove = 0.5f, SnapRotate = 15.0f, SnapScale = 0.1f;
     };

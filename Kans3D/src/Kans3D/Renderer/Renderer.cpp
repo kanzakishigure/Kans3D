@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Renderer.h"
+#include "SpritePlacement.h"
 #include <cstdlib>
 #include <iostream>
 #include <mutex>
@@ -691,7 +692,7 @@ namespace Kans
         sprite.EntityTransform = pose;
     }
 
-    static glm::mat4 PlaceSprite(ViewSprite& sprite, const RenderView& view)
+    glm::mat4 PlaceSprite(ViewSprite& sprite, const RenderView& view)
     {
         auto source = sprite.EntityTransform.value_or(sprite.Transform);
         OrientSprite(sprite, view);
@@ -804,20 +805,20 @@ namespace Kans
                         draw.InstanceRoot      = sprite.InstanceRoot;
                         draw.CastShadows       = !plain && sprite.CastShadows;
                         draw.ReceiveShadows    = sprite.ReceiveShadows;
-                        draw.Sprite =
-                            CreateRef<SpriteSurface>(SpriteSurface {sprite.Color,
-                                                                    rect,
-                                                                    repeat,
-                                                                    plain || sprite.Material == SpriteUnlitMaterialID(),
-                                                                    piece++,
-                                                                    sprite.EntityTransform.value_or(sprite.Transform),
-                                                                    sprite.Facing,
-                                                                    sourcePose,
-                                                                    packed ? sprite.Parameters : nullptr,
-                                                                    packed ? word : 0,
-                                                                    value,
-                                                                    glm::vec3(sprite.Transform[3]),
-                                                                    sprite.Part});
+                        draw.Sprite            = CreateRef<SpriteSurface>(
+                            SpriteSurface {sprite.Color,
+                                           rect,
+                                           repeat,
+                                           plain || view.UnlitSprites || sprite.Material == SpriteUnlitMaterialID(),
+                                           piece++,
+                                           sprite.EntityTransform.value_or(sprite.Transform),
+                                           sprite.Facing,
+                                           sourcePose,
+                                           packed ? sprite.Parameters : nullptr,
+                                           packed ? word : 0,
+                                           value,
+                                           glm::vec3(sprite.Transform[3]),
+                                           sprite.Part});
                         if (!packed)
                             draw.Parameters = sprite.Parameters;
                         const bool separate =
@@ -961,7 +962,7 @@ namespace Kans
         AssetRequestScope loadRequests(view.Assets ? &view.Assets->GetAssetManager() : nullptr, result.MissingAssets);
         const auto        hidden = world.ResolveVisibility(view);
         view.HiddenHierarchy = hidden;
-        const auto texts     = view.ExtractWorld ? world.CollectTexts(hidden) : view.Texts;
+        const auto texts     = view.ExtractWorld ? world.CollectTexts(hidden, &view) : view.Texts;
         if (!texts.empty())
         {
             GetTextRenderer().BeginFrame();
@@ -1059,6 +1060,13 @@ namespace Kans
             if (view.ExtractWorld && view.ExtractWorldUI)
             {
                 auto uis = world.CollectUIs(view.Scene.sceneCamera, view.HiddenHierarchy);
+                if (view.HiddenParts)
+                    uis.erase(std::remove_if(uis.begin(),
+                                             uis.end(),
+                                             [&](const ViewUI& ui) {
+                                                 return !ui.Screen && view.HidesPart(ui.EntityID, SortPart::UI);
+                                             }),
+                              uis.end());
                 view.UIs.insert(view.UIs.end(), uis.begin(), uis.end());
             }
             if (view.LayerColours)
@@ -1342,7 +1350,7 @@ namespace Kans
                             if (effects)
                                 for (const auto& [id, instance] : effects->Instances())
                                 {
-                                    if (hidden.count(id))
+                                    if (hidden.count(id) || view.HidesPart(id, SortPart::Particle))
                                         continue;
                                     for (const auto& emitter : instance->Emitters())
                                     {
@@ -1865,7 +1873,7 @@ namespace Kans
         world.Synchronize();
         std::vector<ViewSprite> sprites;
         SpriteSelection         context;
-        world.CollectSprites(sprites, view.HiddenHierarchy, view.Assets.get());
+        world.CollectSprites(sprites, view.HiddenHierarchy, view.Assets.get(), false, nullptr, nullptr, &view);
         for (auto& sprite : sprites)
             PlaceSprite(sprite, view);
         for (const auto& sprite : sprites)
@@ -1882,12 +1890,14 @@ namespace Kans
                 draw.DoubleSided = true;
                 draws.push_back(draw);
             }
-        for (const auto& text : world.CollectTexts(view.HiddenHierarchy))
+        for (const auto& text : world.CollectTexts(view.HiddenHierarchy, &view))
             if (!text.Style.Text.empty() && view.Highlights.Isolate.empty() &&
                 world.MatchesSubtree(text.EntityID, text.InstanceRoot, entity))
                 draws.push_back(GetTextRenderer().BoundsDraw(text, view.Scene.sceneCamera, id));
         for (const auto& proxy : world.CollectDraws(entity, view.HiddenHierarchy))
         {
+            if (view.HidesPart(proxy.EntityID, SortPart::Mesh))
+                continue;
             const auto  resource = view.MeshResources.find(proxy.Mesh);
             const auto* mesh     = resource != view.MeshResources.end() ? resource->second.get() :
                                    cache                                ? cache->GetMesh(proxy.Mesh, false) :
@@ -1907,9 +1917,14 @@ namespace Kans
             }
         }
     }
-    ScenePickHit
-    Renderer::PickSceneSurface(RenderWorld& world, const RenderView& view, glm::uvec2 pixel, PickMode mode)
+    ScenePickHit Renderer::PickSceneSurface(RenderWorld&               world,
+                                            const RenderView&          view,
+                                            glm::uvec2                 pixel,
+                                            PickMode                   mode,
+                                            std::vector<ScenePickHit>* stack)
     {
+        if (stack)
+            stack->clear();
         auto cache = view.Assets;
         if (!cache && world.GetAssetManager())
             cache = AcquireAssetCache(*world.GetAssetManager());
@@ -1920,6 +1935,7 @@ namespace Kans
         visibility.HiddenEntities                 = view.HiddenEntities;
         visibility.RenderLayers                   = view.RenderLayers;
         visibility.ShowOnly                       = view.ShowOnly;
+        visibility.HiddenParts = view.HiddenParts;
         visibility.Scene.sceneCamera.SourceEntity = view.Scene.sceneCamera.SourceEntity;
         const auto               hidden           = world.ResolveVisibility(visibility);
         auto                     sorting          = world.CollectSorting(view);
@@ -1976,7 +1992,7 @@ namespace Kans
             };
             const auto add = [&](UUID owner, const ViewUI* ui, ParticlePickSample* particle) {
                 float depth = 1;
-                if (hidden.count(owner))
+                if (hidden.count(owner) || view.HidesPart(owner, ui ? SortPart::UI : SortPart::Particle))
                     return;
                 if (!target)
                 {
@@ -2017,7 +2033,13 @@ namespace Kans
                         }
         }
         auto                  proxies   = world.CollectDraws(0, hidden);
-        const size_t          meshCount = proxies.size();
+        if (view.HiddenParts)
+            proxies.erase(
+                std::remove_if(proxies.begin(),
+                               proxies.end(),
+                               [&](const auto& proxy) { return view.HidesPart(proxy.EntityID, SortPart::Mesh); }),
+                proxies.end());
+        const size_t meshCount = proxies.size();
         std::vector<SortPart> strips;
         visibility.Scene.sceneCamera = view.Scene.sceneCamera;
         world.CollectRibbons(visibility, hidden);
@@ -2056,7 +2078,7 @@ namespace Kans
                                          RenderHardware::Handle<RenderHardware::Buffer>()});
             }
         }
-        auto texts = world.CollectTexts(hidden);
+        auto texts = world.CollectTexts(hidden, &view);
         if (view.Picture.SnapText)
             for (auto& text : texts)
                 SnapToPicture(text.Transform,
@@ -2106,10 +2128,10 @@ namespace Kans
             }
         std::vector<ViewSprite>     sprites;
         std::vector<ViewSpriteMask> masks;
-        world.CollectSprites(sprites, hidden, cache.get(), mode == PickMode::MaterialDrop, nullptr, &masks);
+        world.CollectSprites(sprites, hidden, cache.get(), mode == PickMode::MaterialDrop, nullptr, &masks, &view);
         // The legacy editor leaves texture-only quads to the material drop tool.
         // Surface queries and sorted stacks need their actual alpha coverage.
-        const bool pickPlain = mode != PickMode::EditorSelection || sorting.Active();
+        const bool pickPlain = stack || mode != PickMode::EditorSelection || sorting.Active();
         for (auto& sprite : sprites)
         {
             PlaceSprite(sprite, view);
@@ -2125,12 +2147,27 @@ namespace Kans
         SortSprites(sprites, view, sorting, true);
         SpriteSelection context;
         context.Sorted = sorting.Active();
+        const auto clipFromWorld =
+            view.Scene.sceneCamera.camera.GetProjectionMatrix() * view.Scene.sceneCamera.viewMatrix;
         for (size_t i = 0; i < sprites.size(); ++i)
         {
             const auto& sprite = sprites[i];
             if (!world.IsIsolated(view.Highlights, sprite.EntityID, sprite.InstanceRoot, 0) ||
                 (sprite.Material.IsValid() && sprite.Facing.ShadowOnly))
                 continue;
+            if (stack)
+            {
+                // Reject only a definite miss before resolving materials and nine-slice pieces.
+                const auto clip = clipFromWorld * sprite.Transform;
+                if (clip[0].w == 0 && clip[1].w == 0 && clip[3].w > 0)
+                {
+                    const auto scale  = .5f * glm::vec2(view.Viewport) / clip[3].w;
+                    const auto center = glm::vec2(clip[3]) * scale + .5f * glm::vec2(view.Viewport);
+                    const auto extent = .5f * (glm::abs(glm::vec2(clip[0])) + glm::abs(glm::vec2(clip[1]))) * scale;
+                    if (glm::any(glm::greaterThan(glm::abs(glm::vec2(pixel) + .5f - center), extent + 1.f)))
+                        continue;
+                }
+            }
             if (AppendSpriteCoverage(
                     *this, view, cache, sprite, uint32_t(proxies.size() + texts.size() + i + 1), context, draws))
                 continue;
@@ -2268,27 +2305,47 @@ namespace Kans
         }
         // Picking renders its own unjittered ID/depth target at view.Viewport (display size).
         // No scene-buffer readback occurs here, so display coordinates require no render-size mapping.
-        const auto hit = m_Picker.PickSurface(draws,
-                                              view.Scene.sceneCamera.camera.GetProjectionMatrix() *
-                                                  view.Scene.sceneCamera.viewMatrix,
-                                              view.Viewport,
-                                              pixel);
-        if (!hit.ID)
-            return {};
-        if (hit.ID > proxies.size())
-        {
-            auto index = hit.ID - proxies.size() - 1;
-            if (index >= texts.size())
+        const auto resolve = [&](const PickHit& hit) -> ScenePickHit {
+            if (!hit.ID)
+                return {};
+            if (hit.ID > proxies.size())
             {
-                index -= texts.size();
-                if (index >= sprites.size())
-                    return {};
-                return {sprites[index].EntityID, sprites[index].InstanceRoot, hit.Position, 0, {}};
+                auto index = hit.ID - proxies.size() - 1;
+                if (index >= texts.size())
+                {
+                    index -= texts.size();
+                    if (index >= sprites.size())
+                        return {};
+                    return {sprites[index].EntityID, sprites[index].InstanceRoot, hit.Position, 0, {}};
+                }
+                return {texts[index].EntityID, texts[index].InstanceRoot, hit.Position, {}, {}};
             }
-            return {texts[index].EntityID, texts[index].InstanceRoot, hit.Position, {}, {}};
+            const auto& proxy = proxies[hit.ID - 1];
+            return {proxy.EntityID, proxy.InstanceRoot, hit.Position, hit.MaterialSlot, hit.Section};
+        };
+        // Peel the sorted draws, preserving the same masks, geometry, text and UI coverage.
+        // Removing the entire owner also removes other slices and mesh sections.
+        for (;;)
+        {
+            const auto hit = resolve(m_Picker.PickSurface(draws, clipFromWorld, view.Viewport, pixel));
+            if (!stack)
+                return hit;
+            if (!hit.EntityID)
+                break;
+            stack->push_back(hit);
+            draws.erase(std::remove_if(draws.begin(),
+                                       draws.end(),
+                                       [&](const MeshDraw& draw) {
+                                           PickHit candidate;
+                                           candidate.ID = draw.ID;
+                                           return resolve(candidate).EntityID == hit.EntityID;
+                                       }),
+                        draws.end());
+            if (draws.empty())
+                break;
+            *context.Frame = {};
         }
-        const auto& proxy = proxies[hit.ID - 1];
-        return {proxy.EntityID, proxy.InstanceRoot, hit.Position, hit.MaterialSlot, hit.Section};
+        return stack->empty() ? ScenePickHit {} : stack->front();
     }
 } // namespace Kans
 

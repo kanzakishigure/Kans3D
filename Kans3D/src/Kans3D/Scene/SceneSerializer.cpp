@@ -3141,6 +3141,8 @@ namespace Kans
                     value["MaskTo"] = sprite.MaskTo;
                 if (sprite.DrawMode != SpriteDrawMode::Simple)
                     value["DrawMode"] = sprite.DrawMode == SpriteDrawMode::Sliced ? "Sliced" : "Tiled";
+                if (sprite.PivotOffset != glm::vec3(0))
+                    value["PivotOffset"] = Vector(sprite.PivotOffset, 3);
                 if (sprite.Size != glm::vec2(1))
                     value["Size"] = Vector(sprite.Size, 2);
                 if (sprite.Repeat)
@@ -4500,6 +4502,7 @@ namespace Kans
                           "MaskFrom",
                           "MaskTo",
                           "DrawMode",
+                          "PivotOffset",
                           "Size",
                           "Repeat",
                           "SortingLayer",
@@ -4556,6 +4559,8 @@ namespace Kans
                     sprite.DrawMode     = mode == "Sliced" ? SpriteDrawMode::Sliced :
                                           mode == "Tiled"  ? SpriteDrawMode::Tiled :
                                                              SpriteDrawMode::Simple;
+                    if (value["PivotOffset"])
+                        sprite.PivotOffset = Vec3(value["PivotOffset"]);
                     sprite.Size         = glm::abs(UIVec2(value["Size"], sprite.Size));
                     sprite.Repeat       = value["Repeat"].as<bool>(false);
                 };

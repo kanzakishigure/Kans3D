@@ -139,6 +139,7 @@ namespace Kans::Gizmo
         float     HoverBrighten = 0.45f; // Mix toward white.
         // Whether the drawing shows the negative half of each axis as a thin stub.
         bool NegativeStubs = true;
+        bool Planar        = false;
     };
 
     // The pointer this frame. `Allowed` is false when something else owns the pointer (another

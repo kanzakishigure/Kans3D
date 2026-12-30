@@ -48,6 +48,9 @@ namespace Kans
         // Moves toward (positive) or away from the focus; pushes the focus forward
         // when it gets too close.
         void Dolly(float steps);
+        void  SetPlane(bool xz);
+        void  ZoomAt(glm::vec2 pixel, float steps, float pixelsPerUnit);
+        float UnitsPerPixel() const;
         // Moves by `direction` (x right, y up, z forward) at the fly speed.
         void Fly(const glm::vec3& direction, float seconds);
         // Frames a sphere.

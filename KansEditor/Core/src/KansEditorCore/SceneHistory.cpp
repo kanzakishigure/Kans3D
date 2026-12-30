@@ -205,6 +205,19 @@ namespace Kans
             transform("TransformComponent.SortingAxis", &TransformComponent::SortingAxis);
             transform("TransformComponent.Mobility", &TransformComponent::RenderMobility);
             EntitySnapshot patched = *old;
+            if (patched.Sprite && item.Sprite)
+            {
+                // Recreating the scene can change submission order for sprites without sorting keys.
+                track("SpriteRendererComponent.SortingOrder",
+                      patched.Sprite->SortingOrder,
+                      item.Sprite->SortingOrder,
+                      [](Entity e, auto edit) {
+                          if (!e.HasComponent<SpriteRendererComponent>())
+                              throw std::invalid_argument("Sprite removed");
+                          e.PatchComponent<SpriteRendererComponent>([&](auto& sprite) { edit(sprite.SortingOrder); });
+                      });
+                patched.Sprite->SortingOrder = item.Sprite->SortingOrder;
+            }
             auto           light   = [&](auto member, const char* name) {
                 auto& before = patched.*member;
                 auto& after  = item.*member;

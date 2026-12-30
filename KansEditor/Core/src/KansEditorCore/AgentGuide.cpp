@@ -61,6 +61,16 @@ protected override void Awake()
 protected override void OnDestroy() { icon?.Release(); image?.Release(); })",
              "create",
              {{"kind", "spriteanim"}, {"path", "Hero.spriteanim"}, {"source", "Art/Hero"}}},
+            {"editing_2d",
+             "In the live editor use set_viewport with twoD true and gizmo rectangle. Set snap and pixels for pixel "
+             "placement. Read viewport for image dimensions. pick_2d takes x and y from the top left in image pixels "
+             "and returns hits front first. Pass entities to align_2d, distribute_2d or order_2d. Use rectangle_2d "
+             "with entities and "
+             "action resize (handle right, top_left etc.) or pivot for x,y offsets in units. Use action place for "
+             "absolute x,y and snap true to use viewport snapping. The vertical axis "
+             "points up, along Y in XY or negative Z in XZ. Set twoD false to restore the previous camera.",
+             "search",
+             {{"query", "2d"}}},
             {"sprite_animation",
              "Create a .spriteanim from pictures or imported sprites. Read value, write its YAML with the revision and "
              "save. Use "

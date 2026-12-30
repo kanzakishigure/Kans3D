@@ -451,6 +451,7 @@ namespace Kans
             fill("ParticleSystemComponent", "SortingLayer", 0);
             fill("ParticleSystemComponent", "SortingOrder", 0);
             fill("ParticleSystemComponent", "MaskInteraction", 0);
+            fill("SpriteRendererComponent", "PivotOffset", std::vector<float> {0, 0, 0});
             fill("SpriteRendererComponent", "SortingLayer", 0u);
             fill("SpriteRendererComponent", "MaskInteraction", 0);
             fill("SpriteRendererComponent", "SortByCentre", false);

@@ -92,7 +92,7 @@ namespace Kans::Gizmo
         return false;
     }
 
-    void GizmoTargets::Apply(const Delta& delta)
+    void GizmoTargets::Apply(const Delta& delta, bool scaleInFrame)
     {
         const glm::vec3 pivot = delta.Pivot.Position;
         const glm::mat3 axes  = delta.Pivot.Axes;
@@ -123,6 +123,22 @@ namespace Kans::Gizmo
                     // Positions scale about the pivot along its axes; each target scales along its own.
                     const glm::vec3 offset = glm::transpose(axes) * (start - pivot);
                     world                  = pivot + axes * (offset * delta.Scale);
+                    if (scaleInFrame)
+                    {
+                        if (delta.Scale == glm::vec3(1))
+                            entity.SetComponent(target.Start);
+                        else
+                        {
+                            // Scale each world basis vector in the same frame as the visible handles.
+                            auto matrix = target.World;
+                            for (int i = 0; i < 3; ++i)
+                                matrix[i] =
+                                    glm::vec4(axes * ((glm::transpose(axes) * glm::vec3(matrix[i])) * delta.Scale), 0);
+                            matrix[3] = glm::vec4(world, 1);
+                            m_Scene->SetWorldTransform(entity, matrix);
+                        }
+                        continue;
+                    }
                     next.Scale             = target.Start.Scale * delta.Scale;
                     break;
                 }

@@ -1752,7 +1752,8 @@ namespace Kans
             if (!current.IsValid())
             {
                 if (c.Material.IsValid() || c.Texture.IsValid())
-                    result.Expand(Bounds {{-.5f, -.5f, 0}, {.5f, .5f, 0}}.Transformed(GetWorldTransform(node)));
+                    result.Expand(Bounds {{-.5f, -.5f, 0}, {.5f, .5f, 0}}.Transformed(
+                        c.PictureTransform(GetWorldTransform(node))));
                 continue;
             }
             auto status = m_PrefabAssets->Request<SpriteAsset>(current);
@@ -1760,7 +1761,7 @@ namespace Kans
             {
                 Bounds local {{-0.5f, -0.5f, 0}, {0.5f, 0.5f, 0}};
                 result.Expand(local.Transformed(
-                    status.Asset->Transform(GetWorldTransform(node),
+                    status.Asset->Transform(c.PictureTransform(GetWorldTransform(node)),
                                             c.FlipX,
                                             c.FlipY,
                                             c.DrawMode == SpriteDrawMode::Simple ? status.Asset->Size() : c.Size)));

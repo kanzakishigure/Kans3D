@@ -240,6 +240,7 @@ namespace Kans
         AssetID          Material;
         SceneViewMode    ViewMode;
         ModelStencilMode Stencil;
+        glm::vec3 BoundsCentre() const { return glm::vec3(Transform * glm::vec4(LocalBounds.Center(), 1)); }
         // Prepared asset metadata only: extraction never resolves or uploads resources.
         Bounds              LocalBounds;
         MaterialRenderState Render;
@@ -298,6 +299,7 @@ namespace Kans
     };
     struct ViewTextDraw
     {
+        glm::vec3 SortingPoint(const RenderCamera& camera) const;
         TextComponent                    Style;
         glm::mat4                        Transform {1};
         UUID                             EntityID = 0, InstanceRoot = 0;
@@ -371,6 +373,7 @@ namespace Kans
     {
         bool     Enabled    = true;
         float    CellSize   = 1.0f;
+        bool FixedCells = false;
         uint32_t MajorEvery = 10;
         // Display-space RGB; alpha is line opacity (scene alpha is preserved).
         glm::vec4 MinorColor {.38f, .38f, .38f, .28f};
@@ -458,6 +461,7 @@ namespace Kans
     {
         PictureSettings                                Picture;
         bool                                           ConstrainPicture     = false;
+        bool UnlitSprites = false;
         bool                                           SeparatePixelSprites = false;
         bool                               GameCameras = false, LightweightCapture = false, SkipPostEffects = false;
         std::shared_ptr<struct CameraWork> SharedCameraWork;
@@ -584,6 +588,16 @@ namespace Kans
         bool                                    OverrideCameraLayers = false;
         bool                                    LayerColours = false, LayerLights = false;
         std::optional<std::unordered_set<UUID>> ShowOnly;
+        // Whole objects still use ShowOnly. Only mixed-layer objects need per-part exclusions.
+        using PartMask = std::unordered_map<UUID, uint32_t>;
+        Ref<const PartMask> HiddenParts;
+        bool HidesPart(UUID id, SortPart part) const
+        {
+            if (!HiddenParts)
+                return false;
+            auto found = HiddenParts->find(id);
+            return found != HiddenParts->end() && (found->second & (1u << unsigned(part)));
+        }
         std::unordered_set<UUID>                ShadowOnly;
         // Flattened once per extraction, also used by shadows, VFX and selection overlays.
         std::unordered_set<UUID>             HiddenHierarchy;

@@ -89,6 +89,8 @@ namespace Kans
         double PathSeconds() const { return m_Target->PathSeconds; }
         uint32_t ShadowMaskSlice = 0;
         bool UseProjectSpotShadows = true;
+        bool                    Planar = false, UnlitSprites = false;
+        std::optional<uint32_t> IsolatedLayer;
         bool               SortingColours        = false;
         bool               LayerColours          = false;
         uint32_t           VisibleRenderLayers   = UINT32_MAX;
@@ -136,7 +138,10 @@ namespace Kans
         // Snapshot shared by app-side overlay gatherers; includes descendants, empty in play/simulate.
         const std::unordered_set<UUID>& HiddenInEditor() const;
 
-        ScenePickHit        Pick(const glm::mat4& viewProjection, glm::uvec2 pixel, bool materialDrop = false);
+        ScenePickHit        Pick(const glm::mat4&           viewProjection,
+                                 glm::uvec2                 pixel,
+                                 bool                       materialDrop = false,
+                                 std::vector<ScenePickHit>* stack        = nullptr);
         const RenderResult& GetLastResult() const { return m_Last; }
         bool                IsOpeningScene() const { return m_Scene && m_Preparing.lock() == m_Scene; }
         void                BeginSceneRenderPreparation();

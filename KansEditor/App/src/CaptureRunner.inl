@@ -747,6 +747,16 @@ namespace Kans
             }
             else if (type == "scrollTo")
                 Scroll(s);
+            else if (type == "set2D")
+            {
+                CaptureControls::CameraID = 0;
+                vp.Set2D(s.at("enabled").get<bool>());
+                vp.SetUnlitSprites(s.value("unlit", false));
+                if (vp.Is2D() && s.value("rectangle", false))
+                    vp.SetTool(ViewportPanel::Tool::Rectangle);
+                if (s.value("frame", false))
+                    vp.FocusSelection();
+            }
             else if (type == "setViewMode")
             {
                 const std::vector<std::string> modes {"Lit",
@@ -769,6 +779,7 @@ namespace Kans
             }
             else if (type == "setCamera")
             {
+                vp.Set2D(false);
                 glm::mat4 transform;
                 if (s.contains("entity"))
                 {

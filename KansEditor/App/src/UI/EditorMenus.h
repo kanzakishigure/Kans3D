@@ -33,7 +33,7 @@ namespace Kans::EditorMenus
         ProjectSettings,
         Plugins,
         PluginCommands, // The enabled plugins' own commands.
-        // Tools.
+                        // Tools.
         CreateScriptProject,
         OpenScriptProject,
         CopyEditorPID,
@@ -62,6 +62,7 @@ namespace Kans::EditorMenus
         Orthographic,
         CameraSpeed,
         FrameSelected,
+        View2D,
         GameView,
         EditorCameraInPlay,
         // Viewport: View Mode.

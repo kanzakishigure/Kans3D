@@ -1396,11 +1396,28 @@ namespace Kans
         m_OutsideFiles.pop_front();
     }
 
+    AssetID EditorLayer::SingleSprite(AssetID texture) const
+    {
+        AssetID sprite;
+        if (texture.IsValid())
+            for (const auto& choice : m_PropertiesPanel.AssetChoices())
+                if (choice.Type == AssetType::Sprite && choice.ID.GetSourceID() == texture.GetSourceID())
+                {
+                    if (sprite.IsValid())
+                        return {};
+                    sprite = choice.ID;
+                }
+        return sprite;
+    }
+
     void EditorLayer::PlaceImported(const OutsideFiles& batch)
     {
         const auto parent = m_ActiveScene->GetEntityByUUID(batch.Parent || !m_EditingPrefab ? batch.Parent : m_EditingPrefab->Root);
         if (batch.Parent && !parent)
             return Record(AssetError {AssetErrorCode::NotFound, "The parent for the dropped files was deleted."});
+        if (batch.Position && m_ViewportPanel.Is2D() && parent &&
+            glm::determinant(m_ActiveScene->GetWorldTransform(parent)) == 0)
+            return Record(AssetError {AssetErrorCode::InvalidArgument, "Cannot place under a parent with zero scale."});
         std::vector<DroppedAsset> assets;
         for (const auto& file : batch.Files)
         {
@@ -1426,22 +1443,25 @@ namespace Kans
                 PlaceAsset(file, parent, batch.Position);
                 continue;
             }
-            AssetID sprite;
-            if (type == AssetType::Texture)
-                for (const auto& choice : m_PropertiesPanel.AssetChoices())
-                    if (choice.Type == AssetType::Sprite && choice.ID.GetSourceID() == id.GetSourceID())
-                    {
-                        if (sprite.IsValid())
-                        {
-                            sprite = {};
-                            break;
-                        }
-                        sprite = choice.ID;
-                    }
+            const auto sprite = type == AssetType::Texture ? SingleSprite(id) : AssetID {};
             assets.push_back(
                 {sprite.IsValid() ? AssetType::Sprite : type, sprite.IsValid() ? sprite : id, file.stem().u8string()});
         }
-        const auto placed = PlaceDroppedAssets(*m_ActiveScene, m_History, parent, batch.Position, assets);
+        const auto placed = PlaceDroppedAssets(*m_ActiveScene,
+                                               m_History,
+                                               parent,
+                                               batch.Position,
+                                               assets,
+                                               m_ViewportPanel.Is2D() && KansFileSystem::Sorting().PlaneXZ,
+                                               [&](Entity e) {
+                                                   if (batch.SpriteOrigin && Gizmo::CanTransform(*m_ActiveScene, e))
+                                                   {
+                                                       auto world = m_ActiveScene->GetWorldTransform(e);
+                                                       world[3]   = glm::vec4(*batch.SpriteOrigin, 1);
+                                                       m_ActiveScene->SetWorldTransform(e, world);
+                                                       m_ViewportPanel.SnapPlaced(e, true);
+                                                   }
+                                               });
         if (!placed.empty())
         {
             m_HierarchyPanel.SetSelected(placed.front());
@@ -1523,11 +1543,20 @@ namespace Kans
             return;
         if (!parent && m_EditingPrefab)
             parent = m_ActiveScene->GetEntityByUUID(m_EditingPrefab->Root);
+        if (position && m_ViewportPanel.Is2D() && parent &&
+            glm::determinant(m_ActiveScene->GetWorldTransform(parent)) == 0)
+            return Record(AssetError {AssetErrorCode::InvalidArgument, "Cannot place under a parent with zero scale."});
         for (const auto& choice : m_PropertiesPanel.AssetChoices())
             if (choice.Type == AssetType::Sprite && choice.ID == id)
             {
                 auto placed = PlaceDroppedAssets(
-                    *m_ActiveScene, m_History, parent, position, {{AssetType::Sprite, id, choice.Name}});
+                    *m_ActiveScene,
+                    m_History,
+                    parent,
+                    position && m_ViewportPanel.SnapPlacement() ? m_ViewportPanel.DropOrigin() : position,
+                    {{AssetType::Sprite, id, choice.Name}},
+                    m_ViewportPanel.Is2D() && KansFileSystem::Sorting().PlaneXZ,
+                    [&](Entity e) { m_ViewportPanel.SnapPlaced(e, m_ViewportPanel.SnapPlacement()); });
                 if (!placed.empty())
                     m_HierarchyPanel.SetSelected(placed.front());
                 return;
@@ -1550,6 +1579,8 @@ namespace Kans
         {
             m_SceneAssetImports.Request(files);
             m_FilePlacements.push_back({files, {}, true, parent ? parent.GetUUID() : UUID(0), position});
+            if (position && m_ViewportPanel.SnapPlacement())
+                m_FilePlacements.back().SpriteOrigin = m_ViewportPanel.DropOrigin();
             return;
         }
         if (files.size() == 1)

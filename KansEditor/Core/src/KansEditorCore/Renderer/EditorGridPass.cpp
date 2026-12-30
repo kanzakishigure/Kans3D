@@ -64,6 +64,7 @@ void main() {
     float cell = p.Settings.x*pow(10.0,floor(lod));
     vec4 grid = mix(layer(q,gradient,cell),layer(q,gradient,cell*10),
                     smoothstep(0,1,fract(lod)));
+    if (p.Origin.w > 0) grid = layer(q,gradient,p.Settings.x);
     float width = p.Settings.z*.75+.5;
     // U-axis is v=0; V-axis is u=0. Axis colour wins over grey lines.
     float u = clamp(width-abs(q.y)/gradient.y,0,1)*p.AxisU.a;
@@ -171,7 +172,7 @@ void main() {
                               view.Viewport.y,
                               coordinates.Depth == DepthRange::ZeroToOne ? 0.0f : -1.0f,
                               coordinates.Depth == DepthRange::ZeroToOne ? 1.0f : .5f};
-        data.Origin        = glm::vec4(grid.Origin, 0);
+        data.Origin        = glm::vec4(grid.Origin, view.Grid.FixedCells ? 1.f : 0.f);
         data.U             = grid.Surface == ViewGrid::Plane::YZ ? glm::vec4(0, 1, 0, 0) : glm::vec4(1, 0, 0, 0);
         data.V             = grid.Surface == ViewGrid::Plane::XY ? glm::vec4(0, 1, 0, 0) : glm::vec4(0, 0, 1, 0);
         data.Normal        = glm::vec4(glm::cross(glm::vec3(data.U), glm::vec3(data.V)), 0);

@@ -825,7 +825,11 @@ namespace Kans
     void HierarchyPanel::DrawCreateItems(Entity parent)
     {
         if (ImGui::MenuItem(Label(ICON_FA_VECTOR_SQUARE, "Empty Entity").c_str()))
-            Create("Entity", parent);
+        {
+            auto entity = Create("Entity", parent);
+            if (PlaceNew)
+                PlaceNew(entity);
+        }
         // Components offered by the registry, each creating a named entity with it, in sections:
         // objects, physics (wind zones, force fields, motion colliders), lights, audio, cameras.
         const auto section = [](const ComponentEntry& c) {
@@ -856,14 +860,25 @@ namespace Kans
             if (component->CreateItems.empty())
             {
                 if (ImGui::MenuItem(Label(component->Icon, component->CreateName.c_str()).c_str()))
-                    component->Create(Create(component->CreateName.c_str(), parent));
+                {
+                    auto entity = Create(component->CreateName.c_str(), parent);
+                    component->Create(entity);
+                    if (PlaceNew)
+                        PlaceNew(entity);
+                }
                 continue;
             }
             if (!ImGui::BeginMenu(Label(component->Icon, component->CreateMenu.c_str()).c_str()))
                 continue;
             for (const auto& item : component->CreateItems)
                 if (ImGui::MenuItem(Label(item.Icon ? item.Icon : component->Icon, item.Name.c_str()).c_str()))
-                    item.Create(Create(item.Name.c_str(), parent));
+                {
+                    auto entity = Create(item.Name.c_str(), parent);
+                    if (PlaceNew)
+                        PlaceNew(entity);
+                    // Shape creation offsets the base above the placement plane.
+                    item.Create(entity);
+                }
             ImGui::EndMenu();
         }
     }

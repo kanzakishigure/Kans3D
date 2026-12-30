@@ -878,6 +878,7 @@ namespace Kans::SceneFields
         {"SpriteRendererComponent.Normal", "vector"},
         {"SpriteRendererComponent.Color", "colour"},
         {"SpriteRendererComponent.DrawMode", "text"},
+        {"SpriteRendererComponent.PivotOffset", "vector"},
         {"SpriteRendererComponent.Size", "vector"},
         {"SpriteRendererComponent.Repeat", "boolean"},
         {"SpriteRendererComponent.FlipX", "boolean"},

@@ -116,8 +116,8 @@ namespace Kans
         for (const auto& [id, instance] : world->Instances())
             for (const auto& e : instance->Emitters())
             {
-                if (frame.View.HiddenHierarchy.count(id) || !e.Failure.empty() || e.HiddenByDistance ||
-                    !Vfx::GpuEmitter::CanDraw(e))
+                if (frame.View.HiddenHierarchy.count(id) || frame.View.HidesPart(id, SortPart::Particle) ||
+                    !e.Failure.empty() || e.HiddenByDistance || !Vfx::GpuEmitter::CanDraw(e))
                     continue;
                 const auto bounds = instance->ParticleBounds(e);
                 if (bounds.IsValid() && !frustum.Intersects(bounds))
@@ -295,8 +295,8 @@ namespace Kans
         for (const auto& [id, instance] : world->Instances())
             for (auto& e : instance->Emitters())
             {
-                if (frame.View.HiddenHierarchy.count(id) || !e.Failure.empty() || e.HiddenByDistance ||
-                    !Vfx::GpuEmitter::CanDraw(e))
+                if (frame.View.HiddenHierarchy.count(id) || frame.View.HidesPart(id, SortPart::Particle) ||
+                    !e.Failure.empty() || e.HiddenByDistance || !Vfx::GpuEmitter::CanDraw(e))
                     continue;
                 const auto first = graph.PassCount();
                 try
@@ -613,7 +613,8 @@ namespace Kans
         for (const auto& [id, instance] : world->Instances())
             for (auto& e : instance->Emitters())
             {
-                if (context.View.HiddenHierarchy.count(id) || !e.Failure.empty())
+                if (context.View.HiddenHierarchy.count(id) || context.View.HidesPart(id, SortPart::Particle) ||
+                    !e.Failure.empty())
                     continue;
                 if (context.View.ParticlePick && context.View.ParticlePick->Emitter != &e)
                     continue;
@@ -693,6 +694,7 @@ namespace Kans
                 IsTransparentMaterial(bindings->Render.AlphaMode) != (point == RenderExtensionPoint::AfterTransparent))
                 continue;
             if (context.View.HiddenHierarchy.count(draw.EntityID) ||
+                context.View.HidesPart(draw.EntityID, SortPart::Particle) ||
                 (context.View.ParticlePick && context.View.ParticlePick->Emitter != &emitter))
                 continue;
             const auto centre =

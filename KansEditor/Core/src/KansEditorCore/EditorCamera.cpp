@@ -81,6 +81,8 @@ namespace Kans
 
     glm::vec3 EditorCamera::Forward() const
     {
+        if (m_Pitch == -glm::half_pi<float>())
+            return {0, -1, 0};
         return glm::angleAxis(m_Yaw, glm::vec3(0, 1, 0)) * glm::angleAxis(m_Pitch, glm::vec3(1, 0, 0)) *
                glm::vec3(0, 0, -1);
     }
@@ -112,6 +114,33 @@ namespace Kans
         // World units per pixel at the focus distance.
         const float unitsPerPixel = 2.0f * m_Distance * std::tan(m_Fov * 0.5f) / float(std::max(m_Height, 1u));
         m_Focus += (-Right() * delta.x + Up() * delta.y) * unitsPerPixel;
+        UpdateView();
+    }
+
+    void EditorCamera::SetPlane(bool xz)
+    {
+        m_Yaw          = 0;
+        m_Pitch        = xz ? -glm::half_pi<float>() : 0;
+        m_Orthographic = true;
+        UpdateProjection();
+        UpdateView();
+    }
+
+    float EditorCamera::UnitsPerPixel() const { return 2 * m_Distance * std::tan(m_Fov * .5f) / float(m_Height); }
+
+    void EditorCamera::ZoomAt(glm::vec2 pixel, float steps, float pixelsPerUnit)
+    {
+        float before = UnitsPerPixel();
+        float factor = std::pow(.85f, steps);
+        // Land exactly on nearby integer magnifications, including 1:1.
+        float zoom  = 1 / (before * factor * pixelsPerUnit);
+        float whole = std::round(zoom);
+        if (whole > 0 && std::abs(zoom - whole) < .04f * whole && std::abs(whole * before * pixelsPerUnit - 1) > .0001f)
+            factor = 1 / (whole * before * pixelsPerUnit);
+        m_Distance  = glm::clamp(m_Distance * factor, MinDistance, m_Far * .5f);
+        auto offset = pixel - glm::vec2(m_Width, m_Height) * .5f;
+        m_Focus += (Right() * offset.x - Up() * offset.y) * (before - UnitsPerPixel());
+        UpdateProjection();
         UpdateView();
     }
 

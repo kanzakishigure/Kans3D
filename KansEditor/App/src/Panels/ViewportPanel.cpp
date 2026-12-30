@@ -50,6 +50,12 @@ namespace Kans
     {
         if (m_Scene != scene)
         {
+            m_Rect.End(true);
+            m_RectSelection.clear();
+            m_IsolatedLayer.reset();
+            m_Press2D.reset();
+            m_LastHits.clear();
+            m_MenuHits.clear();
             m_GizmoTargets.Restore();
             m_GizmoTargets.Clear();
             m_Gizmo.Reset();
@@ -106,6 +112,7 @@ namespace Kans
         o.Tool               = uint8_t(m_Tool);
         o.Orientation        = m_Orientation;
         o.Pivot              = m_PivotMode;
+        o.SnapPlane          = m_SnapPlane;
         o.Snap               = m_GizmoSnap;
         o.SnapMove           = m_SnapMove;
         o.SnapRotate         = m_SnapRotate;
@@ -144,21 +151,81 @@ namespace Kans
         m_ShowOcclusionRays     = o.ShowOcclusionRays;
         m_UseEditorCameraInPlay = o.EditorCameraInPlay;
         m_GameView              = o.GameView;
-        m_Tool                  = Tool((std::min)(o.Tool, uint8_t(Tool::Transform)));
+        m_Tool                  = Tool((std::min)(o.Tool, uint8_t(Tool::Rectangle)));
         m_Orientation           = o.Orientation;
         m_PivotMode             = o.Pivot;
+        m_SnapPlane             = o.SnapPlane;
         m_GizmoSnap             = o.Snap;
         m_SnapMove              = o.SnapMove;
         m_SnapRotate            = o.SnapRotate;
         m_SnapScale             = o.SnapScale;
     }
 
-    EditorViewCamera ViewportPanel::GetCameraState() const { return {m_Camera.GetState(), m_ViewName}; }
+    glm::vec2 ViewportPanel::ImagePixel(ImVec2 point) const
+    {
+        return (glm::vec2(point.x, point.y) - m_Image.Position) * glm::vec2(m_Size) / m_Image.Size;
+    }
+
+    void ViewportPanel::Set2D(bool enabled)
+    {
+        if (enabled == Is2D() || IsGizmoDragging())
+            return;
+        m_ViewCube = {};
+        m_Press2D.reset();
+        m_LastHits.clear();
+        if (enabled)
+        {
+            m_ReturnCamera = m_Camera;
+            m_ReturnView   = m_ViewName;
+            const bool xz  = KansFileSystem::Sorting().PlaneXZ;
+            m_Camera.SetPlane(xz);
+            m_ViewName = xz ? "Top" : "Front";
+        }
+        else
+        {
+            m_Camera = *m_ReturnCamera;
+            m_Camera.SetViewportSize(m_Size.x, m_Size.y);
+            m_ViewName = m_ReturnView;
+            m_ReturnCamera.reset();
+            if (m_Tool == Tool::Rectangle)
+                m_Tool = Tool::Move;
+        }
+        m_Refresh.Valid = false;
+    }
+
+    EditorViewCamera ViewportPanel::GetCameraState() const
+    {
+        EditorViewCamera state {m_Camera.GetState(), m_ViewName};
+        if (m_ReturnCamera)
+        {
+            state.ReturnCamera = m_ReturnCamera->GetState();
+            state.ReturnView   = m_ReturnView;
+            state.UnlitSprites = m_UnlitSprites;
+        }
+        return state;
+    }
 
     void ViewportPanel::SetCameraState(const EditorViewCamera& camera)
     {
         if (!m_Camera.SetState(camera.Camera))
             return;
+        m_ViewCube = {};
+        m_ReturnCamera.reset();
+        m_UnlitSprites = camera.UnlitSprites;
+        if (camera.ReturnCamera)
+        {
+            m_ReturnCamera = m_Camera;
+            if (!m_ReturnCamera->SetState(*camera.ReturnCamera))
+                m_ReturnCamera.reset();
+            m_ReturnView = ViewNames[0];
+            for (const char* name : ViewNames)
+                if (camera.ReturnView == name)
+                    m_ReturnView = name;
+            if (m_ReturnCamera)
+                m_Camera.SetPlane(KansFileSystem::Sorting().PlaneXZ);
+        }
+        if (!Is2D() && m_Tool == Tool::Rectangle)
+            m_Tool = Tool::Move;
         m_ViewName = ViewNames[0];
         for (const char* name : ViewNames)
             if (camera.View == name)
@@ -185,6 +252,13 @@ namespace Kans
                 aspect = GameImageAspect(m_Scene->GetPicture().Mode, camera.SceneCamera.GetAspectRatio());
         m_Image = FitViewportImage({m_Min.x, m_Min.y}, {size.x, size.y}, aspect);
         Resize({m_Image.Size.x, m_Image.Size.y});
+        if (Is2D() && !CaptureControls::CameraID)
+        {
+            const bool xz = KansFileSystem::Sorting().PlaneXZ;
+            if (m_Camera.Forward() != (xz ? glm::vec3(0, -1, 0) : glm::vec3(0, 0, -1)) || !m_Camera.IsOrthographic())
+                m_Camera.SetPlane(xz);
+            m_ViewName = xz ? "Top" : "Front";
+        }
         // Outline the selection with its descendants' meshes; the renderer resolves
         // them after this frame's asset updates.
         Entity selected = m_Hierarchy.GetSelected();
@@ -278,7 +352,7 @@ namespace Kans
         BeginHandles();
         DrawPhysicsOverlay();
         DrawAudioOverlay();
-        if (!m_Playing && !editing && selected && !UsesSceneCamera() && m_Scene->GetAssetManager() &&
+        if (!Is2D() && !m_Playing && !editing && selected && !UsesSceneCamera() && m_Scene->GetAssetManager() &&
             !m_Client->HiddenInEditor().count(selected.GetUUID()) && selected.HasComponent<SpriteRendererComponent>())
         {
             const auto& sprite = selected.GetComponent<SpriteRendererComponent>();
@@ -287,7 +361,7 @@ namespace Kans
                 auto status = m_Scene->GetAssetManager()->Request<SpriteAsset>(sprite.Sprite);
                 if (status.IsReady())
                 {
-                    const auto world = m_Scene->GetWorldTransform(selected);
+                    const auto world = sprite.PictureTransform(m_Scene->GetWorldTransform(selected));
                     auto       pivot = status.Asset->Region.Pivot;
                     if (sprite.FlipX)
                         pivot.x = 1 - pivot.x;
@@ -524,12 +598,129 @@ namespace Kans
         // Game View hides the grid (its look is an editor preference).
         GridSettings grid = m_Grid;
         grid.Enabled      = !m_GameView;
+        m_Client->Planar  = Is2D() && !UsesSceneCamera() && !CaptureControls::CameraID;
+        if (m_Client->Planar)
+        {
+            grid.FixedCells = true;
+            grid.CellSize   = m_SnapPlane.Cell(m_SnapMove, KansFileSystem::Sorting().PixelsPerUnit);
+        }
+        m_Client->IsolatedLayer = m_IsolatedLayer;
+        m_Client->UnlitSprites  = m_Client->Planar && m_UnlitSprites;
         m_Client->SetGrid(grid);
         if (!UsesSceneCamera() || !m_Client->RenderGame())
             m_Client->RenderEditor(m_Camera);
     }
 
     MeshEditTool::View ViewportPanel::EditView() { return {m_Min, m_Max, &m_Camera, m_Scene.get()}; }
+
+    std::vector<UUID> ViewportPanel::PickStack(glm::vec2 pixel)
+    {
+        std::vector<UUID> result;
+        if (!m_Client || !m_Size.x || !m_Size.y ||
+            !(pixel.x >= 0 && pixel.y >= 0 && pixel.x < m_Size.x && pixel.y < m_Size.y))
+            return result;
+        const auto screen = m_Image.Position + pixel * m_Image.Size / glm::vec2(m_Size);
+        for (const auto& [center, id] : m_Icons)
+            if (glm::distance(screen, glm::vec2(center.x, center.y)) < EditorTheme::Px(14))
+                result.push_back(id);
+        std::vector<ScenePickHit> stack;
+        m_Client->Pick(ViewProjection(), {uint32_t(pixel.x), m_Size.y - 1 - uint32_t(pixel.y)}, false, &stack);
+        for (const auto& hit : stack)
+            if (std::find(result.begin(), result.end(), hit.EntityID) == result.end())
+                result.push_back(hit.EntityID);
+        return result;
+    }
+
+    void ViewportPanel::Select2D(bool over)
+    {
+        const auto& io = ImGui::GetIO();
+        glm::vec2   mouse(io.MousePos.x, io.MousePos.y);
+        if (over && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+        {
+            // A background press otherwise starts an ImGui window move. Its repeated
+            // focus requests dismiss the list while the button is still held.
+            ImGui::SetWindowFocus();
+            ImGui::SetKeyOwner(ImGuiKey_MouseLeft, ImGui::GetID("##PlanePress"));
+            m_Press2D      = mouse;
+            m_ControlPress = m_RectOwnsPointer || m_Gizmo.IsDragging();
+        }
+        if (m_ControlPress && io.MouseDragMaxDistanceSqr[0] > 0)
+            m_Press2D.reset();
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsMouseClicked(ImGuiMouseButton_Right))
+            m_Press2D.reset();
+        if (m_Press2D)
+        {
+            auto start  = *m_Press2D;
+            auto select = [&](UUID id) {
+                auto entity = m_Scene->GetEntityByUUID(id);
+                if (io.KeyCtrl)
+                    m_Hierarchy.ToggleSelected(entity);
+                else
+                    m_Hierarchy.SetSelected(entity);
+            };
+            if (glm::distance(start, mouse) > EditorTheme::Px(4))
+            {
+                auto       draw = ImGui::GetWindowDrawList();
+                const auto low = glm::min(start, mouse), high = glm::max(start, mouse);
+                draw->AddRectFilled({low.x, low.y}, {high.x, high.y}, IM_COL32(80, 170, 245, 40));
+                draw->AddRect({low.x, low.y}, {high.x, high.y}, IM_COL32(80, 170, 245, 230));
+                if (ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+                {
+                    const auto plane = Plane();
+                    auto       view  = GizmoView();
+                    auto       a = plane.Project(view.RayAt(start).Origin), b = plane.Project(view.RayAt(mouse).Origin);
+                    if (!io.KeyCtrl)
+                        m_Hierarchy.SetSelected({});
+                    for (auto e : Gizmo::PlanarObjects(*m_Scene, m_Client->HiddenInEditor()))
+                        if (Gizmo::ObjectFrame(*m_Scene, e, plane).Touches(a, b, m_SnapPlane.Enclose))
+                            m_Hierarchy.ToggleSelected(e);
+                    m_LastHits.clear();
+                }
+            }
+            else if ((io.KeyAlt && !m_Rect.Active()) || io.MouseDownDuration[0] > .45f || ImGui::IsMouseReleased(0))
+            {
+                auto hits = PickStack(ImagePixel({start.x, start.y}));
+                if (io.KeyAlt || io.MouseDownDuration[0] > .45f)
+                {
+                    if (m_ControlPress)
+                    {
+                        m_Rect.End(true);
+                        m_Gizmo.Reset();
+                        m_GizmoTargets.Clear();
+                    }
+                    m_MenuHits = std::move(hits);
+                    if (!m_MenuHits.empty())
+                        ImGui::OpenPopup("Under pointer");
+                }
+                else
+                {
+                    m_Cycle =
+                        !hits.empty() && hits == m_LastHits && glm::distance(m_LastPoint, start) <= EditorTheme::Px(3) ?
+                            (m_Cycle + 1) % hits.size() :
+                            0;
+                    m_LastPoint = start;
+                    m_LastHits  = std::move(hits);
+                    if (!m_ControlPress || !m_LastHits.empty())
+                        select(m_LastHits.empty() ? UUID(0) : m_LastHits[m_Cycle]);
+                }
+                m_Press2D.reset();
+            }
+            if (!ImGui::IsMouseDown(0))
+                m_Press2D.reset();
+        }
+        if (ImGui::BeginPopup("Under pointer"))
+        {
+            for (UUID id : m_MenuHits)
+                if (auto e = m_Scene->GetEntityByUUID(id))
+                {
+                    ImGui::PushID(std::to_string(uint64_t(id)).c_str());
+                    if (ImGui::MenuItem(e.GetComponent<TagComponent>().Tag.c_str()))
+                        m_Hierarchy.SetSelected(e);
+                    ImGui::PopID();
+                }
+            ImGui::EndPopup();
+        }
+    }
 
     void ViewportPanel::PickAt(ImVec2 mouse)
     {
@@ -580,13 +771,19 @@ namespace Kans
             m_DropSlot.reset();
             return;
         }
-        if (const auto* payload = Kans::AcceptPanelDrop("sprite_asset"); payload && SpriteDrop)
+        if (const auto* payload = Kans::AcceptPanelDrop("sprite_asset", ImGuiDragDropFlags_AcceptBeforeDelivery);
+            payload && SpriteDrop)
         {
+            auto id = AssetID::FromString(std::string(static_cast<const char*>(payload->Data), payload->DataSize));
             std::optional<glm::vec3> position;
             if (!UsesSceneCamera())
-                position = DropPosition(ImGui::GetMousePos(), {});
-            SpriteDrop(AssetID::FromString(std::string(static_cast<const char*>(payload->Data), payload->DataSize)),
-                       position);
+            {
+                position = DropPosition(ImGui::GetMousePos(), {}, id);
+                if (SnapPlacement())
+                    DrawGuides();
+            }
+            if (payload->IsDelivery())
+                SpriteDrop(id, position);
         }
         // Accepted every frame of the hover, so the model can be previewed where it would land.
         const auto* data = Kans::AcceptPanelDrop("asset_payload",
@@ -605,11 +802,14 @@ namespace Kans
             {
                 m_DragFile  = file;
                 m_DragModel = m_ResolveModel && file.extension() != ".kans" ? m_ResolveModel(file) : AssetID {};
+                m_DragSprite = Is2D() && m_ResolveSprite && !m_DragModel.IsValid() ? m_ResolveSprite(file) : AssetID {};
             }
             std::optional<glm::vec3> position;
             if (file.extension() != ".kans" && !UsesSceneCamera())
             {
-                position = DropPosition(ImGui::GetMousePos(), m_DragModel);
+                position = DropPosition(ImGui::GetMousePos(), m_DragModel, m_DragSprite);
+                if (SnapPlacement())
+                    DrawGuides();
                 if (m_DragModel.IsValid())
                     m_Client->SetPreview(m_DragModel, glm::translate(glm::mat4(1.0f), *position));
             }
@@ -667,8 +867,30 @@ namespace Kans
         }
     }
 
-    glm::vec3 ViewportPanel::DropPosition(ImVec2 mouse, AssetID model)
+    glm::vec3 ViewportPanel::DropPosition(ImVec2 mouse, AssetID model, AssetID sprite)
     {
+        m_DropOrigin.reset();
+        if (Is2D())
+        {
+            const auto plane = Plane();
+            auto       point = plane.Project(GizmoView().RayAt({mouse.x, mouse.y}).Origin);
+            m_DropOrigin     = plane.World(point);
+            if (SnapPlacement())
+            {
+                if (m_SnapPlane.Neighbours)
+                    m_SnapIndex.Build(*m_Scene, {}, plane, m_Client->HiddenInEditor());
+                Gizmo::Frame2D frame {point, point, glm::mat2(0)};
+                if (sprite.IsValid() && m_Scene->GetAssetManager())
+                    if (auto data = m_Scene->GetAssetManager()->Request<SpriteAsset>(sprite); data.IsReady())
+                    {
+                        const auto size = data.Asset->Size();
+                        frame.Center += data.Asset->Center(false, false);
+                        frame.Axes = {{size.x, 0}, {0, size.y}};
+                    }
+                point += m_SnapIndex.Move(frame, {}, SnapStep(), GuideTolerance());
+            }
+            return plane.World(point);
+        }
         const glm::vec2 pixel(mouse.x - m_Min.x, mouse.y - m_Min.y);
         const auto [origin, direction] = m_Camera.ScreenRay(pixel);
         // The surface under the cursor.
@@ -681,26 +903,90 @@ namespace Kans
 
     // ---------------------------------------------------------------------- navigation
 
+    bool ViewportPanel::SnapPlacement() const
+    {
+        return Is2D() && !UsesSceneCamera() && m_GizmoSnap != ImGui::GetIO().KeyCtrl;
+    }
+
+    void ViewportPanel::SnapPlaced(Entity entity, bool snap)
+    {
+        if (!snap || !m_Scene || !m_Client || !entity || !Gizmo::CanTransform(*m_Scene, entity))
+            return;
+        const auto plane = Plane();
+        if (m_SnapPlane.Neighbours)
+            m_SnapIndex.Build(*m_Scene, {entity}, plane, m_Client->HiddenInEditor());
+        const auto frame = Gizmo::ObjectFrame(*m_Scene, entity, plane, true);
+        auto       world = m_Scene->GetWorldTransform(entity);
+        world[3] += glm::vec4(plane.World(m_SnapIndex.Move(frame, {}, SnapStep(), GuideTolerance())), 0);
+        m_Scene->SetWorldTransform(entity, world);
+    }
+
+    void ViewportPanel::Place2D(Entity entity)
+    {
+        if (!Is2D() || !m_Scene || UsesSceneCamera() || !entity || !Gizmo::CanTransform(*m_Scene, entity))
+            return;
+        auto plane = Plane();
+        auto world = glm::translate(glm::mat4(1), plane.World(plane.Project(m_Camera.GetFocus())));
+        if (plane.XZ)
+            world = glm::rotate(world, -glm::half_pi<float>(), glm::vec3(1, 0, 0));
+        m_Scene->SetWorldTransform(entity, world);
+        SnapPlaced(entity, SnapPlacement());
+    }
+
+    void ViewportPanel::EditRectangle(const std::vector<Entity>& targets,
+                                      Gizmo::RectHit             hit,
+                                      glm::vec2                  delta,
+                                      bool                       snap,
+                                      bool                       shift,
+                                      bool                       alt)
+    {
+        if (!m_Scene || !m_Client || UsesSceneCamera() || !Is2D())
+            throw std::runtime_error("Open the 2D scene view first");
+        for (auto e : targets)
+        {
+            if (m_Client->HiddenInEditor().count(e.GetUUID()) || !Gizmo::HasFrame(*m_Scene, e) ||
+                !Gizmo::CanTransform(*m_Scene, e))
+                throw std::runtime_error("Choose visible objects with a movable parent");
+        }
+        if (hit.Action == Gizmo::RectAction::Pivot &&
+            (targets.size() != 1 || !targets.front().HasComponent<SpriteRendererComponent>() ||
+             glm::determinant(m_Scene->GetWorldTransform(targets.front())) == 0))
+            throw std::runtime_error("Choose one sprite with nonzero scale for a saved pivot");
+        StartSnap(targets);
+        if (hit.Action == Gizmo::RectAction::Resize && !glm::determinant(m_StartFrame.Axes))
+            throw std::runtime_error("The rectangle has no width or height in this view");
+        Gizmo::RectDrag drag;
+        drag.Begin(*m_Scene, targets, Plane(), m_StartFrame, hit, {});
+        drag.Update(delta, shift, alt, snap ? &m_SnapIndex : nullptr, SnapStep(), GuideTolerance(), m_SnapRotate);
+        drag.End(false);
+    }
+
     void ViewportPanel::HandleNavigation()
     {
         const ImGuiIO& io        = ImGui::GetIO();
         const bool     overCube  = ImGui::IsMouseHoveringRect(m_CubeMin, m_CubeMax, false);
         const bool     overImage = m_ImageHovered && !ImGui::IsAnyItemHovered() && !overCube;
+        const bool     planar =
+            Is2D() && !UsesSceneCamera() && !m_MeshTool.IsEditing(m_Hierarchy.GetSelected()) && !IsPaintingCloth();
+        if (planar)
+            Select2D(
+                overImage && !m_ModalThisFrame && (!m_Handles.WantsPointer() || m_Handles.Hot() == GizmoHandleId) &&
+                m_Navigation == Navigation::None && (!IsGizmoDragging() || m_Gizmo.IsDragging() || m_RectOwnsPointer));
         // A modal transform owns the buttons (its clicks confirm or cancel it).
         if (m_Navigation == Navigation::None && overImage && !m_ModalThisFrame)
         {
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !m_SwallowRightClick)
-                m_Navigation = Navigation::Look;
+                m_Navigation = Is2D() ? Navigation::Pan : Navigation::Look;
             else if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle))
                 m_Navigation = Navigation::Pan;
-            else if (io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            else if (!Is2D() && io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
                 m_Navigation = Navigation::Orbit;
             if (m_Navigation == Navigation::Look)
                 Input::SetCursorMode(CursorMode::Disable);
             if (m_Navigation != Navigation::None)
                 ImGui::SetWindowFocus();
             // A plain left click selects what is under the cursor.
-            else if (!io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !m_Gizmo.WantsPointer() &&
+            else if (!planar && !io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !m_Gizmo.WantsPointer() &&
                      !m_MeshTool.GetGizmo().WantsPointer() && !m_Handles.WantsPointer())
             {
                 if (m_MeshTool.IsEditing(m_Hierarchy.GetSelected()) && !UsesSceneCamera())
@@ -735,15 +1021,37 @@ namespace Kans
                 }
                 break;
             case Navigation::Pan:
-                if (ImGui::IsMouseDown(ImGuiMouseButton_Middle))
+                if (ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
+                    (Is2D() && ImGui::IsMouseDown(ImGuiMouseButton_Right)))
                 {
-                    m_Camera.Pan({io.MouseDelta.x, io.MouseDelta.y});
+                    glm::vec2 delta(io.MouseDelta.x, io.MouseDelta.y);
+                    if (Is2D())
+                    {
+                        const auto view = GizmoView();
+                        delta *= view.UnitsPerPixel(m_Camera.GetFocus()) / m_Camera.UnitsPerPixel();
+                    }
+                    m_Camera.Pan(delta);
                     return;
                 }
                 break;
             case Navigation::None:
                 if (overImage && io.MouseWheel != 0.0f)
-                    m_Camera.Dolly(io.MouseWheel);
+                {
+                    if (Is2D())
+                    {
+                        glm::vec2 pixel = ImagePixel(io.MousePos);
+                        if (m_Client->ShowPixels)
+                        {
+                            auto view   = GizmoView();
+                            auto anchor = Plane().Project(view.RayAt({io.MousePos.x, io.MousePos.y}).Origin);
+                            auto offset = (anchor - Plane().Project(m_Camera.GetFocus())) / m_Camera.UnitsPerPixel();
+                            pixel       = glm::vec2(m_Size) * .5f + offset * glm::vec2(1, -1);
+                        }
+                        m_Camera.ZoomAt(pixel, io.MouseWheel, KansFileSystem::Sorting().PixelsPerUnit);
+                    }
+                    else
+                        m_Camera.Dolly(io.MouseWheel);
+                }
                 return;
         }
         // The navigating button was released.
@@ -763,6 +1071,16 @@ namespace Kans
                 if (d.Id == m_Handles.Hot() && d.Interactive && d.What == VfxGizmos::Kind::Point)
                     capture.AxisHandleHot = true;
         return capture;
+    }
+
+    void ViewportPanel::OrderSelection(Gizmo::OrderChange change)
+    {
+        if (m_Client && m_Scene && !IsGizmoDragging())
+            Gizmo::ChangeOrder(*m_Scene,
+                               m_Hierarchy.GetSelection(),
+                               m_Client->HiddenInEditor(),
+                               m_Client->GetLastResult().View,
+                               change);
     }
 
     void ViewportPanel::HandleShortcuts()
@@ -807,6 +1125,15 @@ namespace Kans
             else
                 m_Hierarchy.ToggleSelectionVisibility();
         }
+        if (!io.KeyAlt && !io.KeyShift && pressed(ImGuiKey_F6) && !UsesSceneCamera() && !m_Playing)
+            Set2D(!Is2D());
+        if (Is2D() && !UsesSceneCamera() && !m_Playing && !io.KeyAlt)
+        {
+            if (pressed(ImGuiKey_RightBracket))
+                OrderSelection(io.KeyShift ? Gizmo::OrderChange::Front : Gizmo::OrderChange::Forward);
+            if (pressed(ImGuiKey_LeftBracket))
+                OrderSelection(io.KeyShift ? Gizmo::OrderChange::Back : Gizmo::OrderChange::Backward);
+        }
         if (pressed(ImGuiKey_Q))
             m_Tool = Tool::Select;
         if (pressed(ImGuiKey_W))
@@ -816,10 +1143,31 @@ namespace Kans
         // Over the view R rotates modally (Blender); elsewhere, or by preference, it picks the scale tool.
         if (pressed(ImGuiKey_R) && (m_RPicksScaleTool || !m_ImageHovered))
             m_Tool = Tool::Scale;
+        if (Is2D() && !m_Playing && !UsesSceneCamera() && pressed(ImGuiKey_T) && !io.KeyShift && !io.KeyAlt)
+            m_Tool = Tool::Rectangle;
         if (pressed(ImGuiKey_Y))
             m_Tool = Tool::Transform;
         if (pressed(ImGuiKey_F))
             FocusSelection();
+    }
+
+    static std::vector<Entity>
+    TransformSelection(HierarchyPanel& hierarchy, Scene& scene, const ViewportClient& client, bool planar)
+    {
+        auto targets = hierarchy.TopMostSelected();
+        if (planar)
+        {
+            const auto& hidden = client.HiddenInEditor();
+            targets.erase(std::remove_if(targets.begin(),
+                                         targets.end(),
+                                         [&](Entity e) {
+                                             if (hidden.count(e.GetUUID()))
+                                                 return true;
+                                             return !Gizmo::HasFrame(scene, e) || !Gizmo::CanTransform(scene, e);
+                                         }),
+                          targets.end());
+        }
+        return targets;
     }
 
     void ViewportPanel::FocusSelection()
@@ -841,7 +1189,19 @@ namespace Kans
             for (Entity child : m_Scene->GetChildren(entity))
                 visit(child);
         };
-        visit(selected);
+        if (Is2D())
+        {
+            for (auto e : m_Hierarchy.TopMostSelected())
+            {
+                visit(e);
+                auto frame = Gizmo::ObjectFrame(*m_Scene, e, Plane());
+                auto depth = Plane().Depth(m_Scene->GetWorldTransform(e)[3]);
+                bounds.Expand(Plane().World(frame.Center - frame.Extent(), depth));
+                bounds.Expand(Plane().World(frame.Center + frame.Extent(), depth));
+            }
+        }
+        else
+            visit(selected);
         m_Camera.Focus(bounds.Center(), std::max(bounds.Radius(), 0.5f));
     }
 
@@ -1304,6 +1664,8 @@ namespace Kans
         using EditorTheme::Px;
         m_CubeMin = m_CubeMax = {};
         const ImGuiIO& io = ImGui::GetIO();
+        if (Is2D())
+            return;
         if (UsesSceneCamera())
         {
             // Hidden, but an alignment in progress still finishes.
@@ -1429,7 +1791,7 @@ namespace Kans
 
     // ---------------------------------------------------------------------- gizmo and toolbar
 
-    Gizmo::Settings ViewportPanel::GizmoSettings() const
+    Gizmo::Settings ViewportPanel::ToolbarSettings() const
     {
         Gizmo::Settings settings;
         settings.Size          = EditorTheme::Px(m_GizmoSize);
@@ -1438,6 +1800,17 @@ namespace Kans
         settings.TranslateStep = m_SnapMove;
         settings.RotateStep    = m_SnapRotate;
         settings.ScaleStep     = m_SnapScale;
+        return settings;
+    }
+
+    Gizmo::Settings ViewportPanel::GizmoSettings() const
+    {
+        auto settings = ToolbarSettings();
+        if (Is2D())
+        {
+            settings.Planar        = true;
+            settings.TranslateStep = 0;
+        }
         return settings;
     }
 
@@ -1472,7 +1845,8 @@ namespace Kans
         input.Allowed = m_ImageHovered && !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive() && !io.KeyAlt &&
                         m_Navigation == Navigation::None && !m_ViewCube.IsPressed() &&
                         !ImGui::IsMouseHoveringRect(m_CubeMin, m_CubeMax, false) && !m_Modal.IsActive() &&
-                        !m_Gizmo.IsDragging() && !m_MeshTool.GetGizmo().IsDragging() && !UsesSceneCamera();
+                        !m_Gizmo.IsDragging() && !m_MeshTool.GetGizmo().IsDragging() && !UsesSceneCamera() &&
+                        !(Is2D() && m_Tool == Tool::Rectangle);
         m_Handles.Begin(GizmoView(), input, GizmoSettings());
         m_HandleInput         = input;
         m_HandlesWereDragging = m_Handles.IsDragging() || (m_VfxHandles && m_VfxHandles->IsDragging());
@@ -1538,16 +1912,21 @@ namespace Kans
         }
         else
         {
-            const auto targets = m_Hierarchy.TopMostSelected();
+            const auto targets = TransformSelection(m_Hierarchy, *m_Scene, *m_Client, Is2D());
             if (extrude || targets.empty())
                 return false;
             pivot = Gizmo::SelectionPivot(*m_Scene, targets, selected, m_PivotMode, m_Orientation, view);
             local = Gizmo::ResolveAxes(Gizmo::Orientation::Local, m_Scene->GetWorldTransform(selected), view);
             m_GizmoTargets.Begin(*m_Scene, targets);
+            if (Is2D())
+                StartSnap(targets);
             m_ModalTarget = ModalTarget::Entities;
         }
         m_Gizmo.Reset();
-        m_Modal.Start(op, view, pivot, m_Orientation, local, GizmoSettings(), mouse);
+        if (Is2D())
+            local = pivot.Axes = Gizmo::ResolveAxes(Gizmo::Orientation::View, glm::mat4(1), view);
+        m_Modal.Start(
+            op, view, pivot, Is2D() ? Gizmo::Orientation::View : m_Orientation, local, GizmoSettings(), mouse);
         return true;
     }
 
@@ -1596,7 +1975,7 @@ namespace Kans
             case Gizmo::Event::Dragged:
             case Gizmo::Event::Committed:
                 if (m_ModalTarget == ModalTarget::Entities)
-                    m_GizmoTargets.Apply(delta);
+                    ApplyTransform(delta);
                 else if (m_ModalTarget == ModalTarget::Mesh)
                     m_MeshTool.ApplyDelta(selected, EditView(), delta);
                 if (event == Gizmo::Event::Committed)
@@ -1632,6 +2011,172 @@ namespace Kans
                                           EditorTheme::Px(1.0f));
     }
 
+    Gizmo::Plane ViewportPanel::Plane() const
+    {
+        return {KansFileSystem::Sorting().PlaneXZ,
+                m_Client ? &m_Client->GetLastResult().View.Scene.sceneCamera : nullptr};
+    }
+
+    float ViewportPanel::SnapStep() const
+    {
+        return m_SnapPlane.Step(m_SnapMove, KansFileSystem::Sorting().PixelsPerUnit);
+    }
+
+    float ViewportPanel::GuideTolerance() const
+    {
+        return m_SnapPlane.Neighbours ? EditorTheme::Px(5) * GizmoView().UnitsPerPixel(m_Camera.GetFocus()) : 0;
+    }
+
+    void ViewportPanel::StartSnap(const std::vector<Entity>& targets)
+    {
+        m_SnapIndex.Guide[0].reset();
+        m_SnapIndex.Guide[1].reset();
+        m_StartFrame = Gizmo::SelectionFrame(*m_Scene, targets, Plane());
+        m_MoveAxes   = {m_Gizmo.GetActive() != Gizmo::Handle::Y, m_Gizmo.GetActive() != Gizmo::Handle::X};
+        if (m_SnapPlane.Neighbours)
+            m_SnapIndex.Build(*m_Scene, targets, Plane(), m_Client->HiddenInEditor());
+    }
+
+    void ViewportPanel::DrawGuides()
+    {
+        for (int axis = 0; axis < 2; ++axis)
+            if (auto line = m_SnapIndex.Guide[axis])
+            {
+                glm::vec2 p(0);
+                p[axis] = *line;
+                auto at = GizmoView().ToScreen(Plane().World(p));
+                if (!at)
+                    continue;
+                ImVec2 a = m_Min, b = m_Max;
+                if (axis == 0)
+                    a.x = b.x = at->x;
+                else
+                    a.y = b.y = at->y;
+                ImGui::GetWindowDrawList()->AddLine(a, b, IM_COL32(250, 93, 200, 240));
+            }
+    }
+
+    void ViewportPanel::ApplyTransform(Gizmo::Delta delta)
+    {
+        if (Is2D())
+        {
+            const auto plane = Plane();
+            if (delta.Op == Gizmo::Operation::Translate)
+            {
+                auto       d     = plane.Project(delta.Translation);
+                const bool modal = m_ModalTarget == ModalTarget::Entities;
+                if (d != glm::vec2(0) && m_GizmoSnap != ImGui::GetIO().KeyCtrl && !(modal && m_Modal.IsNumeric()))
+                {
+                    const auto& constraint = m_Modal.GetConstraint();
+                    auto        axes       = m_MoveAxes;
+                    if (modal && !constraint.IsFree() && !constraint.Plane)
+                        axes = {constraint.Axis == 0, constraint.Axis == 1};
+                    d = m_SnapIndex.Move(m_StartFrame, d, SnapStep(), GuideTolerance(), axes);
+                    DrawGuides();
+                }
+                delta.Translation = plane.World(d);
+            }
+            if (delta.Op == Gizmo::Operation::Scale)
+                delta.Scale.z = 1;
+        }
+        m_GizmoTargets.Apply(delta, Is2D());
+    }
+
+    void ViewportPanel::DrawRectangle(bool allowed)
+    {
+        const auto&       io      = ImGui::GetIO();
+        const auto        view    = GizmoView();
+        const auto        plane   = Plane();
+        auto              targets = TransformSelection(m_Hierarchy, *m_Scene, *m_Client, Is2D());
+        std::vector<UUID> ids;
+        for (Entity e : targets)
+            ids.push_back(e.GetUUID());
+        if (ids != m_RectSelection)
+        {
+            m_Rect.End(true);
+            m_RectSelection = ids;
+            m_RectPivot.reset();
+        }
+        if (targets.empty())
+            return;
+        auto       frame     = Gizmo::SelectionFrame(*m_Scene, targets, plane);
+        const bool temporary = targets.size() > 1 || !targets.front().HasComponent<SpriteRendererComponent>();
+        if (temporary && m_RectPivot)
+            frame.Pivot += frame.Axes * *m_RectPivot;
+        const glm::vec2 mouse(io.MousePos.x, io.MousePos.y);
+        auto            point  = plane.Project(view.RayAt(mouse).Origin);
+        const float     radius = EditorTheme::Px(6);
+        const auto      hit    = Gizmo::HitRect(frame, point, radius * view.UnitsPerPixel(plane.World(point)));
+        bool            busy   = m_Rect.Active();
+        if (!busy && allowed && hit.Action != Gizmo::RectAction::None &&
+            (!io.KeyAlt || hit.Action == Gizmo::RectAction::Resize))
+        {
+            ImGui::SetMouseCursor(hit.Action == Gizmo::RectAction::Move ?
+                                      ImGuiMouseCursor_ResizeAll :
+                                  hit.Action == Gizmo::RectAction::Resize ?
+                                      (hit.Handle.x == 0               ? ImGuiMouseCursor_ResizeNS :
+                                       hit.Handle.y == 0               ? ImGuiMouseCursor_ResizeEW :
+                                       hit.Handle.x * hit.Handle.y < 0 ? ImGuiMouseCursor_ResizeNWSE :
+                                                                         ImGuiMouseCursor_ResizeNESW) :
+                                      ImGuiMouseCursor_Hand);
+            if (ImGui::IsMouseClicked(0))
+            {
+                StartSnap(targets);
+                m_Rect.Begin(*m_Scene, targets, plane, frame, hit, point);
+            }
+        }
+        m_RectOwnsPointer = m_Rect.Active();
+        if (busy)
+        {
+            const bool cancel = ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsMouseClicked(1);
+            if (!cancel && io.MouseDragMaxDistanceSqr[0] > 0)
+            {
+                bool snap  = m_GizmoSnap != io.KeyCtrl;
+                auto label = m_Rect.Update(point,
+                                           io.KeyShift,
+                                           io.KeyAlt,
+                                           snap ? &m_SnapIndex : nullptr,
+                                           SnapStep(),
+                                           GuideTolerance(),
+                                           m_SnapRotate);
+                if (snap)
+                    DrawGuides();
+                DrawGizmoReadout(label, mouse + glm::vec2(EditorTheme::Px(14)));
+            }
+            if (cancel || !ImGui::IsMouseDown(0))
+            {
+                m_Rect.End(cancel);
+                m_SwallowRightClick = cancel;
+            }
+            frame = Gizmo::SelectionFrame(*m_Scene, targets, plane);
+            if (temporary && glm::determinant(frame.Axes) != 0)
+            {
+                m_RectPivot = glm::inverse(frame.Axes) * (m_Rect.PivotPosition() - frame.Pivot);
+                frame.Pivot = m_Rect.PivotPosition();
+            }
+        }
+        auto draw   = ImGui::GetWindowDrawList();
+        auto screen = [&](glm::vec2 p) {
+            auto s = view.ToScreen(plane.World(p)).value_or(view.Min);
+            return ImVec2(s.x, s.y);
+        };
+        constexpr auto color = IM_COL32(65, 196, 255, 255);
+        for (int i = 0; i < 8; i += 2)
+            draw->AddLine(screen(frame.At(Gizmo::RectHandles[i])),
+                          screen(frame.At(Gizmo::RectHandles[(i + 2) % 8])),
+                          color,
+                          1.5f);
+        float size = radius * .67f;
+        for (auto handle : Gizmo::RectHandles)
+        {
+            ImVec2 p = screen(frame.At(handle));
+            draw->AddRectFilled({p.x - size, p.y - size}, {p.x + size, p.y + size}, IM_COL32_WHITE);
+            draw->AddRect({p.x - size, p.y - size}, {p.x + size, p.y + size}, color);
+        }
+        draw->AddCircle(screen(frame.Pivot), radius, IM_COL32(20, 24, 30, 200), 0, 4);
+        draw->AddCircle(screen(frame.Pivot), radius, IM_COL32(255, 204, 65, 255), 0, 2);
+    }
+
     void ViewportPanel::DrawGizmo()
     {
         m_SwallowRightClick = false;
@@ -1643,9 +2188,18 @@ namespace Kans
         const bool             modal    = UpdateModal(draws);
         Entity                 selected = m_Hierarchy.GetSelected();
         // While a modal transform runs the gizmo hides, as in Blender.
-        const bool shown = !modal && selected && !m_Client->HiddenInEditor().count(selected.GetUUID()) &&
-                           (!m_Gizmo.IsDragging() || m_GizmoTargets.IsActive()) &&
-                           m_Tool != Tool::Select && !UsesSceneCamera() && !IsPaintingCloth();
+        const bool shown       = !modal && selected && !m_Client->HiddenInEditor().count(selected.GetUUID()) &&
+                                 (!m_Gizmo.IsDragging() || m_GizmoTargets.IsActive()) && m_Tool != Tool::Select &&
+                                 m_Tool != Tool::Rectangle && !UsesSceneCamera() && !IsPaintingCloth();
+        m_RectOwnsPointer      = false;
+        const bool rectangular = Is2D() && m_Tool == Tool::Rectangle && !UsesSceneCamera() && !modal &&
+                                 !IsPaintingCloth() && selected &&
+                                 !m_Client->HiddenInEditor().count(selected.GetUUID());
+        if (rectangular)
+            DrawRectangle(m_ImageHovered && !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive() &&
+                          m_Navigation == Navigation::None);
+        else if (m_Rect.Active())
+            m_Rect.End(true);
         if (!shown)
         {
             // The selection went away (or the tool changed) mid-drag: put things back.
@@ -1690,15 +2244,23 @@ namespace Kans
             EndVfxHandles(draws);
             input.Allowed = input.Allowed && !m_Handles.IsDragging();
             // In element modes the gizmo moves the selected vertices, edges or faces.
-            m_MeshTool.Manipulate(selected, EditView(), mode, m_Orientation, settings, input, io.KeyShift);
+            m_MeshTool.Manipulate(selected,
+                                  EditView(),
+                                  mode,
+                                  Is2D() ? Gizmo::Orientation::View : m_Orientation,
+                                  settings,
+                                  input,
+                                  io.KeyShift);
             m_MeshTool.AppendGizmoDraws(draws);
             gizmo = &m_MeshTool.GetGizmo();
         }
         else
         {
             // Entities scale along their own axes, so the scale handles follow the active entity.
-            const auto orientation = mode == Gizmo::Mode::Scale ? Gizmo::Orientation::Local : m_Orientation;
-            const auto targets     = m_Hierarchy.TopMostSelected();
+            const auto orientation = Is2D()                     ? Gizmo::Orientation::View :
+                                     mode == Gizmo::Mode::Scale ? Gizmo::Orientation::Local :
+                                                                  m_Orientation;
+            const auto targets     = TransformSelection(m_Hierarchy, *m_Scene, *m_Client, Is2D());
             const auto pivot       = Gizmo::SelectionPivot(*m_Scene, targets, selected, m_PivotMode, orientation, view);
             // The gizmo takes part in the handles' hover resolution: one of them is hot.
             if (!m_Gizmo.IsDragging() && input.Allowed)
@@ -1716,13 +2278,17 @@ namespace Kans
             {
                 case Gizmo::Event::Began:
                     m_GizmoTargets.Begin(*m_Scene, targets);
+                    if (Is2D())
+                        StartSnap(targets);
                     break;
                 case Gizmo::Event::Dragged:
-                    m_GizmoTargets.Apply(m_Gizmo.GetDelta());
+                    if (!Is2D() || io.MouseDragMaxDistanceSqr[0] > 0)
+                        ApplyTransform(m_Gizmo.GetDelta());
                     break;
                 case Gizmo::Event::Committed:
                     // The editor records the step once the button is up (EditorLayer::TrackSceneEdits).
-                    m_GizmoTargets.Apply(m_Gizmo.GetDelta());
+                    if (!Is2D() || io.MouseDragMaxDistanceSqr[0] > 0)
+                        ApplyTransform(m_Gizmo.GetDelta());
                     m_GizmoTargets.Clear();
                     break;
                 case Gizmo::Event::Cancelled:
@@ -1810,64 +2376,88 @@ namespace Kans
                                   ICON_FA_SCALE,
                                   "Scale (R away from the view; S over it scales from the pointer)"},
                                  {Tool::Transform, "##TransformTool", ICON_FA_EXPAND, "Move, rotate and scale (Y)"},
+                                 {Tool::Rectangle,
+                                  "##RectangleTool",
+                                  ICON_FA_VECTOR_SQUARE,
+                                  "Rectangle (T)  Shift keeps ratio, Alt resizes from center"},
                              };
-                             bool first = true;
                              for (const auto& [type, id, icon, tooltip] : tools)
                              {
-                                 if (!first)
+                                 if (type == Tool::Rectangle && !Is2D())
+                                     continue;
+                                 if (type != Tool::Select)
                                      ImGui::SameLine();
-                                 first = false;
                                  if (ToolButton(id, icon, tooltip, m_Tool == type, !IsGizmoDragging()))
                                      m_Tool = type;
                              }
+                             ImGui::SameLine();
+                             if (ToolButton("##Planar",
+                                            "2D",
+                                            "2D view (F6)",
+                                            Is2D(),
+                                            !IsGizmoDragging() && !UsesSceneCamera() && !m_Playing))
+                                 Set2D(!Is2D());
                          }) +
             gap;
-        x = OverlayGroup({x, top}, [&] {
-            // Orientation: local, world, view (each click moves to the next).
-            const auto orientation = m_Orientation;
-            const char* icon  = orientation == Gizmo::Orientation::Local ? ICON_FA_CUBE :
-                                orientation == Gizmo::Orientation::World ? ICON_FA_GLOBE :
-                                                                           ICON_FA_VIDEO;
-            const char* label = orientation == Gizmo::Orientation::Local ? "Local" :
-                                orientation == Gizmo::Orientation::World ? "World" :
-                                                                           "View";
-            const char* tip   = orientation == Gizmo::Orientation::Local ? "Local axes (click for world)" :
-                                orientation == Gizmo::Orientation::World ? "World axes (click for view)" :
-                                                                           "View axes (click for local)";
-            const bool clicked = tight ? ToolButton("##Orientation", icon, tip) : Widgets::TextButton(icon, label, tip);
-            if (clicked && !IsGizmoDragging())
-                m_Orientation = orientation == Gizmo::Orientation::Local ? Gizmo::Orientation::World :
-                                orientation == Gizmo::Orientation::World ? Gizmo::Orientation::View :
-                                                                           Gizmo::Orientation::Local;
-            ImGui::SameLine();
-            // Pivot: the selection's median point or the active entity.
-            const bool median = m_PivotMode == Gizmo::PivotMode::Median;
-            if (ToolButton("##Pivot",
-                           median ? ICON_FA_CIRCLE_DOT : ICON_FA_THUMBTACK,
-                           median ? "Pivot: the selection's median point (click for the active entity)" :
-                                    "Pivot: the active entity (click for the median point)",
-                           false,
-                           !IsGizmoDragging()))
-                m_PivotMode = median ? Gizmo::PivotMode::Active : Gizmo::PivotMode::Median;
-            ImGui::SameLine();
-            if (ToolButton("##Snap", ICON_FA_MAGNET, "Snap (or hold Ctrl while dragging)", m_GizmoSnap))
-                m_GizmoSnap = !m_GizmoSnap;
-            ImGui::SameLine();
-            float*      snapStep = m_Tool == Tool::Rotate ? &m_SnapRotate :
-                                   m_Tool == Tool::Scale  ? &m_SnapScale :
-                                                            &m_SnapMove;
-            const char* format   = m_Tool == Tool::Rotate ? "%.0f°" : "%.2f";
-            ImGui::SetNextItemWidth(tight ? Px(48.0f) : Px(64.0f));
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {tight ? Px(4.0f) : Px(6.0f), (Px(26.0f) - ImGui::GetFontSize()) * 0.5f});
-            ImGui::DragFloat("##snap", snapStep, 0.05f, 0.01f, 360.0f, format);
-            ImGui::PopStyleVar();
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Snap step for the current tool");
-            ImGui::SameLine();
-            opens(ToolButton("##TransformMenu", ICON_FA_CARET_DOWN, "Transform: gizmo options and transform tools"),
-                  ViewportMenu::Transform,
-                  "##ViewportTransform");
-        }) + gap;
+        x = OverlayGroup(
+                {x, top},
+                [&] {
+                    if (Is2D())
+                    {
+                        if (ToolButton("##UnlitSprites", ICON_FA_SUN, "Show sprites unlit", m_UnlitSprites))
+                            m_UnlitSprites = !m_UnlitSprites;
+                    }
+                    else
+                    {
+                        // Orientation: local, world, view (each click moves to the next).
+                        const auto  orientation = m_Orientation;
+                        const char* icon        = orientation == Gizmo::Orientation::Local ? ICON_FA_CUBE :
+                                                  orientation == Gizmo::Orientation::World ? ICON_FA_GLOBE :
+                                                                                             ICON_FA_VIDEO;
+                        const char* label       = orientation == Gizmo::Orientation::Local ? "Local" :
+                                                  orientation == Gizmo::Orientation::World ? "World" :
+                                                                                             "View";
+                        const char* tip = orientation == Gizmo::Orientation::Local ? "Local axes (click for world)" :
+                                          orientation == Gizmo::Orientation::World ? "World axes (click for view)" :
+                                                                                     "View axes (click for local)";
+                        const bool  clicked =
+                            tight ? ToolButton("##Orientation", icon, tip) : Widgets::TextButton(icon, label, tip);
+                        if (clicked && !IsGizmoDragging())
+                            m_Orientation = orientation == Gizmo::Orientation::Local ? Gizmo::Orientation::World :
+                                            orientation == Gizmo::Orientation::World ? Gizmo::Orientation::View :
+                                                                                       Gizmo::Orientation::Local;
+                    }
+                    ImGui::SameLine();
+                    const bool median = m_PivotMode == Gizmo::PivotMode::Median;
+                    if (ToolButton("##Pivot",
+                                   median ? ICON_FA_CIRCLE_DOT : ICON_FA_THUMBTACK,
+                                   median ? "Pivot: the selection's median point (click for the active entity)" :
+                                            "Pivot: the active entity (click for the median point)",
+                                   false,
+                                   !IsGizmoDragging()))
+                        m_PivotMode = median ? Gizmo::PivotMode::Active : Gizmo::PivotMode::Median;
+                    ImGui::SameLine();
+                    if (ToolButton("##Snap", ICON_FA_MAGNET, "Snap (or hold Ctrl while dragging)", m_GizmoSnap))
+                        m_GizmoSnap = !m_GizmoSnap;
+                    ImGui::SameLine();
+                    float*      snapStep = m_Tool == Tool::Rotate ? &m_SnapRotate :
+                                           m_Tool == Tool::Scale  ? &m_SnapScale :
+                                                                    &m_SnapMove;
+                    const char* format   = m_Tool == Tool::Rotate ? "%.0f°" : "%.2f";
+                    ImGui::SetNextItemWidth(tight ? Px(48.0f) : Px(64.0f));
+                    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,
+                                        {tight ? Px(4.0f) : Px(6.0f), (Px(26.0f) - ImGui::GetFontSize()) * 0.5f});
+                    ImGui::DragFloat("##snap", snapStep, 0.05f, 0.01f, 360.0f, format);
+                    ImGui::PopStyleVar();
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Snap step for the current tool");
+                    ImGui::SameLine();
+                    opens(ToolButton(
+                              "##TransformMenu", ICON_FA_CARET_DOWN, "Transform: gizmo options and transform tools"),
+                          ViewportMenu::Transform,
+                          "##ViewportTransform");
+                }) +
+            gap;
         // Secondary motion: spring bones and cloth run on the edit scene's animated pose.
         const auto motion = [&] {
             const bool previewing = m_Scene->IsSecondaryMotionPreviewEnabled();
@@ -2019,6 +2609,30 @@ namespace Kans
         if (!ImGui::BeginPopup(id))
             return;
         Widgets::PushMenuStyle();
+        if (Is2D() && !UsesSceneCamera() && menu == EditorMenus::ViewportMenu::Transform)
+        {
+            if (ImGui::MenuItem("Rectangle", "T", m_Tool == Tool::Rectangle))
+                m_Tool = Tool::Rectangle;
+            ImGui::SeparatorText("Sorting layer");
+            auto selected = m_Hierarchy.GetSelected();
+            if (ImGui::MenuItem("Move forward", "]", false, selected && !m_Playing))
+                OrderSelection(Gizmo::OrderChange::Forward);
+            if (ImGui::MenuItem("Move back", "[", false, selected && !m_Playing))
+                OrderSelection(Gizmo::OrderChange::Backward);
+            if (ImGui::MenuItem("Bring to front", "Shift+]", false, selected && !m_Playing))
+                OrderSelection(Gizmo::OrderChange::Front);
+            if (ImGui::MenuItem("Send to back", "Shift+[", false, selected && !m_Playing))
+                OrderSelection(Gizmo::OrderChange::Back);
+            if (ImGui::MenuItem("Isolate layer", nullptr, bool(m_IsolatedLayer), selected || m_IsolatedLayer))
+                IsolateLayer(m_IsolatedLayer ? std::nullopt :
+                                               std::optional<uint32_t>(Gizmo::OuterLayer(*m_Scene, selected)));
+            ImGui::SeparatorText("2D snapping");
+            ImGui::MenuItem("Grid in pixels", nullptr, &m_SnapPlane.PixelCells);
+            ImGui::MenuItem("Snap to grid", nullptr, &m_SnapPlane.Grid);
+            ImGui::MenuItem("Snap to pixels", nullptr, &m_SnapPlane.Pixels);
+            ImGui::MenuItem("Edges and pivots", nullptr, &m_SnapPlane.Neighbours);
+            ImGui::MenuItem("Enclose to select", nullptr, &m_SnapPlane.Enclose);
+        }
         if (m_Client && menu == EditorMenus::ViewportMenu::ViewMode)
         {
             if (ImGui::MenuItem("Layers", nullptr, &m_Client->LayerColours))
@@ -2099,7 +2713,7 @@ namespace Kans
                 const size_t index    = size_t(entry.Id) - size_t(Item::ViewPerspective);
                 const bool   selected = index == 0 ? !m_Camera.IsOrthographic() :
                                                      m_Camera.IsOrthographic() && m_ViewName == ViewNames[index];
-                if (DrawItem(entry, selected))
+                if (DrawItem(entry, selected, !Is2D()))
                 {
                     m_Camera.SetView(EditorCamera::View(index));
                     m_ViewName = ViewNames[index];
@@ -2107,7 +2721,7 @@ namespace Kans
                 break;
             }
             case Item::Orthographic:
-                if (bool orthographic = m_Camera.IsOrthographic(); DrawItem(entry, orthographic))
+                if (bool orthographic = m_Camera.IsOrthographic(); DrawItem(entry, orthographic, !Is2D()))
                     m_Camera.SetOrthographic(!orthographic);
                 break;
             case Item::CameraSpeed:
@@ -2124,6 +2738,10 @@ namespace Kans
                     ImGui::SetTooltip("Fly speed (right mouse + WASD/QE, Shift for faster); the wheel adjusts it while flying");
                 break;
             }
+            case Item::View2D:
+                if (DrawItem(entry, Is2D(), !m_Playing && !UsesSceneCamera() && !IsGizmoDragging()))
+                    Set2D(!Is2D());
+                break;
             case Item::FrameSelected:
                 if (DrawItem(entry, false, bool(m_Hierarchy.GetSelected())))
                     FocusSelection();

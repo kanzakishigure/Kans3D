@@ -128,6 +128,13 @@ namespace Kans
         }
         return true;
     }
+    glm::vec3 ViewTextDraw::SortingPoint(const RenderCamera& camera) const
+    {
+        const auto world = TextWorldTransform(Style, Transform, camera.Position, camera.viewMatrix);
+        const auto local = Layout->LocalBounds();
+        return local.IsValid() ? glm::vec3(world * glm::vec4(local.Center(), 1)) : glm::vec3(world[3]);
+    }
+
     void ExtractDrawLists(RenderView& view, const Frustum* frustum)
     {
         view.Culling                = {};
@@ -157,7 +164,7 @@ namespace Kans
                     continue;
                 if (IsTransparentMaterial(draw.Render.AlphaMode))
                 {
-                    const auto center = glm::vec3(draw.Transform * glm::vec4(draw.LocalBounds.Center(), 1));
+                    const auto center = draw.BoundsCentre();
                     const auto point  = draw.Sprite && view.Sorting.Active() &&
                                                !view.Sorting.Get({draw.EntityID, draw.Sprite->Part}).Centre ?
                                             glm::vec3(draw.Sprite->EntityTransform[3]) :
@@ -176,12 +183,7 @@ namespace Kans
                     continue;
                 if (text.Style.Text.empty() || !view.Highlights.Isolate.empty())
                     continue;
-                const auto transform = TextWorldTransform(
-                    text.Style, text.Transform, view.Scene.sceneCamera.Position, view.Scene.sceneCamera.viewMatrix);
-                const auto local = text.Layout->LocalBounds();
-                const auto center =
-                    local.IsValid() ? glm::vec3(transform * glm::vec4(local.Center(), 1)) : glm::vec3(transform[3]);
-                const auto          offset = center - view.Scene.sceneCamera.Position;
+                const auto offset = text.SortingPoint(view.Scene.sceneCamera) - view.Scene.sceneCamera.Position;
                 MaterialRenderState render;
                 render.AlphaMode = MaterialAlphaMode::Blend;
                 transparent.push_back({i, render, view.Sorting.Distance(offset), true, text.Style.AlwaysOnTop});

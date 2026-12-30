@@ -281,7 +281,10 @@ namespace Kans
         m_ViewportPanel.OutsideDrop = [this](auto files, auto position) {
             m_OutsideFiles.push_back(
                 {std::move(files), m_ContentBrowserPanel.GetCurrentFolder(), !PlayingHere(), 0, position});
+            if (position && m_ViewportPanel.SnapPlacement())
+                m_OutsideFiles.back().SpriteOrigin = m_ViewportPanel.DropOrigin();
         };
+        m_HierarchyPanel.PlaceNew  = [this](Entity entity) { m_ViewportPanel.Place2D(entity); };
         m_ViewportPanel.SpriteDrop = [this](AssetID id, std::optional<glm::vec3> position) {
             DropSprite(id, {}, position);
         };
@@ -300,6 +303,9 @@ namespace Kans
                                    file.filename().u8string() + " is not a material of the project."});
             else if (m_ActiveScene)
                 AssignMaterial(*m_ActiveScene, part, slot, material);
+        });
+        m_ViewportPanel.SetSpriteResolver([this](const std::filesystem::path& file) {
+            return SingleSprite(FindPublished(file, AssetType::Texture));
         });
         m_ViewportPanel.SetModelResolver([this](const std::filesystem::path& file) {
             const auto source = file.has_extension() ? FindModelSource(file, true) : std::nullopt;

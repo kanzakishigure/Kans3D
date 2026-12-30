@@ -48,6 +48,7 @@ namespace Kans
         std::function<void()> DrawAlignment;
         std::function<bool()> TransformCaptured;
         // Selects only this entity and reveals it in the tree.
+        std::function<void(Entity)> PlaceNew;
         void SetSelected(Entity entity);
         // Ctrl-click: adds the entity to the selection or removes it.
         void ToggleSelected(Entity entity);

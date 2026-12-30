@@ -26,6 +26,9 @@ namespace Kans
         SortingMode               Mode = SortingMode::Distance;
         glm::vec3                 Axis {0, 1, 0};
 
+        bool PlaneXZ = false;
+        float PixelsPerUnit = 100;
+
         // Session-only tombstones suppress duplicate warnings from views after a named removal.
         std::unordered_set<uint32_t> Removed;
         std::string                  Remove(size_t index)

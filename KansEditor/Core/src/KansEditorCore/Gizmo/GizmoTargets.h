@@ -31,7 +31,7 @@ namespace Kans::Gizmo
     {
     public:
         void Begin(Scene& scene, const std::vector<Entity>& targets);
-        void Apply(const Delta& delta);
+        void Apply(const Delta& delta, bool scaleInFrame = false);
         // Every target back to its start transform, bit for bit.
         void Restore();
         void Clear()

@@ -100,6 +100,8 @@ namespace Kans::Capture
                     if (!(value > 0 && value <= 8))
                         throw std::runtime_error("invalid scale");
                 }
+                else if (type == "set2D")
+                    step.at("enabled").get<bool>();
                 else if (type == "setViewMode")
                     Required(step, "mode");
                 else if (type == "setCamera")
