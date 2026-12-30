@@ -3,6 +3,10 @@
 #include "Window.h"
 #ifdef _WIN32
 #include <windows.h>
+
+#include <shellapi.h>
+#include "Setup/Maintenance.h"
+#include "Setup/Registration.h"
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 #else
 int main()
@@ -11,7 +15,32 @@ int main()
     namespace fs = std::filesystem;
     try
     {
-        return Kans::Hub::RunWindow(Kans::KansFileSystem::GetExecutableDirectory() / "HubResources");
+        using namespace Kans::Hub;
+        const auto    resources = Kans::KansFileSystem::GetExecutableDirectory() / "HubResources";
+        WindowOptions options;
+#ifdef _WIN32
+        int  count = 0;
+        auto argv  = CommandLineToArgvW(GetCommandLineW(), &count);
+        if (!argv)
+            throw std::runtime_error("Cannot read Hub arguments.");
+        Names args;
+        for (int i = 1; i < count; ++i)
+            args.push_back(fs::path(argv[i]).u8string());
+        LocalFree(argv);
+        if (args.size() >= 2 && args[0] == "/bundle")
+            return Setup::Start(fs::u8path(args[1]), resources, Names(args.begin() + 2, args.end()));
+        auto test = Setup::TestRoot();
+        if (!test.empty())
+            options.Home = test / "Home";
+        if (args.size() == 2 && args[0] == "--project")
+        {
+            Library(options.Home).Open(fs::u8path(args[1]));
+            return 0;
+        }
+        if (args.size() == 2 && args[0] == "/ready")
+            options.ReadyVersion = args[1];
+#endif
+        return RunWindow(resources, {}, 0, options);
     }
     catch (const std::exception& e)
     {

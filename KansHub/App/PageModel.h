@@ -45,6 +45,8 @@ namespace Kans::Hub
     public:
         explicit PageModel(fs::path home = {}, std::string publicKey = {});
         ~PageModel();
+        const BundleInstall*            Package = nullptr;
+        void                            ReadyForProject(const std::string& version);
         void                            Start(const fs::path& adjacent = {});
         void                            Refresh(bool verify = false);
         void                            CheckUpdates();
@@ -96,6 +98,8 @@ namespace Kans::Hub
         std::optional<ProjectInfo> Removed, Menu;
         std::vector<Job>           Jobs;
         Json                       Catalog;
+        std::optional<Json>        LocalRelease;
+        fs::path                   HubSetup;
         std::string                Id, FolderPath, Name, Parent, RemoveId;
         std::string                FreeSpace;
         fs::path                   Source;

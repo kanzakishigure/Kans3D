@@ -9,11 +9,23 @@
 struct GLFWwindow;
 namespace Kans::Hub
 {
+    namespace Setup
+    {
+        struct Maintenance;
+    }
     class Pages : public PageModel
     {
     public:
         Pages(GLFWwindow* window, const fs::path& resources, const fs::path& home, const std::string& publicKey);
         ~Pages();
+        Setup::Maintenance* Installer = nullptr;
+#ifdef _WIN32
+        void BeginInstaller(Setup::Maintenance& job);
+        void StartInstaller();
+        void PollInstaller();
+        bool InstallerStatus();
+        void ManageHub(bool remove);
+#endif
         void                Draw(float scale, bool maximizeHover, bool maximizePressed);
         bool                Redraw     = false;
         float               Scale      = 1;

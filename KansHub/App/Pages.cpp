@@ -3,6 +3,7 @@
 #include <cmath>
 #include <fstream>
 #include <utility>
+#include "Setup/Maintenance.h"
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -15,7 +16,7 @@
 namespace Kans::Hub
 {
     Pages::Pages(GLFWwindow* window, const fs::path& resources, const fs::path& home, const std::string& publicKey) :
-        PageModel(home, publicKey), Window(window), Logo(resources / "KanslogoW.png")
+        PageModel(home, publicKey), Window(window), Logo(resources / "KansTitlebar.png")
     {
         auto fonts = LoadFonts(resources / "Fonts", Message);
         Regular    = fonts.Regular;
@@ -332,7 +333,7 @@ namespace Kans::Hub
 #ifdef _WIN32
         const float w = Style::CaptionWidth, h = Style::CaptionHeight;
         Box(0, 0, Width, h, Style::Caption, 0);
-        Picture(Logo, Style::Pad, Style::Gap, Style::Symbol, Style::Symbol, 0);
+        Picture(Logo, Style::Pad, (h - Style::ButtonSymbol) / 2, Style::ButtonSymbol, Style::ButtonSymbol, 0);
         Text(40, (h - Style::Detail) / 2, FirstStart ? "Kans Hub Setup" : "Kans Hub", Style::Detail, Style::Secondary);
         if (Button("minimize", Width - 3 * w, 0, w, "", Icon::Minus, 0, h, Style::Secondary))
             glfwIconifyWindow(Window);
@@ -364,10 +365,15 @@ namespace Kans::Hub
         Box(0, Top - 1 / Scale, Width, 1 / Scale, Line, 0);
         if (setup)
         {
-            float x    = Left;
-            int   step = int(Current) - int(Page::Setup);
-            int   i    = 0;
-            for (auto label : {"Installation options", "Download", "Open or create a project"})
+            float      x        = Left;
+            int        step     = int(Current) - int(Page::Setup);
+            int        i        = 0;
+            const bool removing = Installer && Installer->Mode == "/uninstall";
+            for (auto label : {removing ? "Review files" : "Installation options",
+                               removing  ? "Uninstall" :
+                               Installer ? "Install" :
+                                           "Download",
+                               Installer ? "Finish" : "Open or create a project"})
             {
                 const bool  active = i == step, done = i < step;
                 const float length = 34 + Measure(label, Style::Body, true);
@@ -624,11 +630,11 @@ namespace Kans::Hub
                 Command     = {};
                 action();
             }
-            if (ImGui::Shortcut(ImGuiKey_F5))
+            if (!Installer && ImGui::Shortcut(ImGuiKey_F5))
                 Refresh();
-            if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_O))
+            if (!Installer && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_O))
                 BrowseProject();
-            if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_N))
+            if (!Installer && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_N))
                 NewProject();
             if (Removed && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z))
                 Undo();
@@ -649,7 +655,8 @@ namespace Kans::Hub
             Symbol(Left, Top + Style::Gap, Icon::Warning, Style::Symbol, Danger);
             Text(Left + 28,
                  Top + 10,
-                 "The editor needs a Vulkan 1.3 graphics card and driver. You can still use the Hub.",
+                 Installer ? "The editor needs a Vulkan 1.3 graphics card and driver. You can still install." :
+                             "The editor needs a Vulkan 1.3 graphics card and driver. You can still use the Hub.",
                  Style::Body,
                  Danger,
                  false,

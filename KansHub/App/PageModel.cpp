@@ -52,12 +52,22 @@ namespace Kans::Hub
             Fetching.wait();
     }
 
+    void PageModel::ReadyForProject(const std::string& version)
+    {
+        CompletedId = version;
+        FirstStart  = true;
+        Navigate(Page::Ready);
+    }
+
     void PageModel::Start(const fs::path& adjacent)
     {
         Adjacent = adjacent;
         try
         {
             BaseUrl = Client.Base();
+#ifdef _WIN32
+            HubSetup = fs::u8path(State(Home).value("hub", Json::object()).value("setup", ""));
+#endif
             if (fs::exists(Home / "preferences.json"))
             {
                 auto settings  = Json::parse(Read(Home / "preferences.json"));
@@ -198,6 +208,8 @@ namespace Kans::Hub
             if (Starting)
             {
                 Starting = false;
+                if (Current == Page::New && !CompletedId.empty() && Id == CompletedId && Templates.empty())
+                    LoadTemplates();
                 if (Versions.empty() && Projects.empty() && Jobs.empty() && Message.empty() &&
                     !fs::exists(Home / "preferences.json"))
                 {
@@ -576,6 +588,8 @@ namespace Kans::Hub
 
     const Json* PageModel::Release() const
     {
+        if (LocalRelease && Repair && LocalRelease->at("id") == Id)
+            return &*LocalRelease;
         if (Catalog.contains("versions"))
             for (const auto& release : Catalog.at("versions"))
                 if (release.at("id") == Id)
@@ -589,6 +603,16 @@ namespace Kans::Hub
         Repair     = repair;
         Id         = std::move(id);
         Components = {"engine"};
+        if (repair)
+        {
+            if (auto release = Client.OfflineRelease(Id))
+            {
+                LocalRelease = std::move(*release);
+                SelectVersion(Id);
+                return;
+            }
+        }
+        LocalRelease.reset();
         if (Catalog.empty())
             CheckUpdates();
         else
@@ -627,7 +651,8 @@ namespace Kans::Hub
     {
         Space = {};
         if (auto release = Release())
-            Space = Client.Preview(*release, fs::u8path(FolderPath), Names(Components.begin(), Components.end()));
+            Space =
+                Client.Preview(*release, fs::u8path(FolderPath), Names(Components.begin(), Components.end()), Package);
         else
             Space.Problem = "This version is not available.";
     }

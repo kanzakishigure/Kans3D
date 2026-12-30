@@ -1,5 +1,7 @@
+#include <GLFW/glfw3.h>
 #include "KansEditorCore/Launcher/LauncherModel.h"
 #include "Pages.h"
+#include "Setup/Maintenance.h"
 
 namespace Kans::Hub
 {
@@ -39,7 +41,18 @@ namespace Kans::Hub
     void Pages::SetupPage()
     {
         float x = Left, right = Left + Span;
-        auto  cancel = [this] {
+#ifdef _WIN32
+        if (Installer && InstallerStatus())
+            return;
+#endif
+        const bool hubOnly  = Installer && Installer->Engine.empty();
+        const bool packaged = LocalRelease.has_value() && Repair;
+        auto       cancel   = [this] {
+            if (Installer)
+            {
+                glfwSetWindowShouldClose(Window, 1);
+                return;
+            }
             FirstStart = false;
             Navigate(Page::Engines);
             SavePreferences(false);
@@ -75,7 +88,11 @@ namespace Kans::Hub
         const float tight = std::clamp((486 - (Height - Top)) / 66.f, 0.f, 1.f);
         const float field = 107 - 25 * tight, cards = 198 - 35 * tight, pitch = 82 - 13 * tight,
                     cardHeight = 69 - 8 * tight;
-        Text(x, Style::TitleY - 16 * tight, Repair ? "Manage components" : "Install Kans3D", Style::Title, Ink, true);
+        const char* title      = hubOnly   ? (Repair ? "Manage Kans Hub" : "Install Kans Hub") :
+                                 Repair    ? "Manage components" :
+                                 Installer ? "Install Kans3D and Kans Hub" :
+                                             "Install Kans3D";
+        Text(x, Style::TitleY - 16 * tight, title, Style::Title, Ink, true);
         if (!Release())
         {
             Empty(Style::ContentY,
@@ -89,12 +106,12 @@ namespace Kans::Hub
                   !Offline.empty() ? Offline : "You can also locate an existing installation on the Engines page.");
             if (!LoadingCatalog() && Button("retry", x, 208, 148, "Check again", Icon::Sync, Blue))
                 CheckUpdates();
-            if (Button("cancel", right - 144, 208, 144, "Go to engines"))
+            if (Button("cancel", right - 144, 208, 144, Installer ? "Cancel" : "Go to engines"))
                 cancel();
             EndContent(244);
             return;
         }
-        Text(x, field - 26, "Engine version", Style::Body, Ink, true);
+        Text(x, field - 26, hubOnly ? "Hub version" : "Engine version", Style::Body, Ink, true);
         Text(x + 250, field - 26, "Install folder", Style::Body, Ink, true);
         if (Space.Problem.empty())
         {
@@ -109,16 +126,19 @@ namespace Kans::Hub
                  true);
         }
         Names versions;
-        for (const auto& release : Catalog.at("versions"))
-        {
-            auto id = release.at("id").get<std::string>();
-            if (!HasRelease(id))
-                versions.push_back(id);
-        }
+        if (!packaged)
+            for (const auto& release : Catalog.at("versions"))
+            {
+                auto id = release.at("id").get<std::string>();
+                if (!HasRelease(id))
+                    versions.push_back(id);
+            }
         FolderPath = DisplayPath(fs::u8path(FolderPath));
-        ImGui::BeginDisabled(Repair);
+        ImGui::BeginDisabled(Repair || Installer != nullptr);
         auto selection = VersionField(x, field, 230, versions);
-        bool changed   = Input("##install", x + 250, field, Span - 374, FolderPath);
+        ImGui::EndDisabled();
+        ImGui::BeginDisabled(Repair);
+        bool changed = Input("##install", x + 250, field, Span - 374, FolderPath);
         if (Button("browse", right - 112, field, 112, "Browse…", Icon::Open))
         {
             Command = [this] {
@@ -178,8 +198,9 @@ namespace Kans::Hub
                 Symbol(px + 13, center - 9, Icon::Check, Style::ButtonSymbol, required ? Muted : Accent);
             const auto  amount    = Bytes(size);
             const float available = w - 68 - Measure(amount, Style::Detail);
-            Text(px + 44, center - 19, ComponentName(key), Style::Body, Ink, true, available);
-            auto help = key == "engine"    ? "Required to open and create projects" :
+            Text(px + 44, center - 19, hubOnly ? "Kans Hub" : ComponentName(key), Style::Body, Ink, true, available);
+            auto help = hubOnly            ? "Manage engines and projects" :
+                        key == "engine"    ? "Required to open and create projects" :
                         key == "symbols"   ? "Debug code and read crash reports" :
                         key == "samples"   ? "Example projects for Kans3D" :
                         key == "nativeaot" ? "Build native apps with NativeAOT" :
@@ -189,8 +210,24 @@ namespace Kans::Hub
             ++i;
         }
         float y = cards + ((i + 1) / 2) * pitch + 10 - 6 * tight;
-        Text(x, y, "Download", 15, Muted);
-        Text(x + Measure("Download", Style::Body) + Style::Pad, y, Bytes(Space.Download), Style::Body, Ink, true);
+        if (Installer && Installer->ManageHub)
+        {
+            auto& enabled = Installer->Bundle.Desktop;
+            if (Hit("desktop", x, y - 6, 222, 30))
+                enabled = !enabled;
+            Box(x, y - 2, 20, 20, enabled ? Blue : Dark, 3, Style::Outline);
+            if (enabled)
+                Symbol(x + 1, y - 1, Icon::Check, Style::ButtonSymbol, Style::White);
+            Text(x + 30, y, "Hub desktop shortcut", Style::Body, Ink);
+            if (Installer->Foreign)
+                Text(x + 236, y, "Default app stays the same", Style::Detail, Muted);
+        }
+        else
+        {
+            auto label = packaged || Installer ? "Package" : "Download";
+            Text(x, y, label, 15, Muted);
+            Text(x + Measure(label, Style::Body) + Style::Pad, y, Bytes(Space.Download), Style::Body, Ink, true);
+        }
         Text(right - Measure(Bytes(Space.Required), Style::Body, true) - Style::Pad,
              y,
              "Space required",
@@ -206,11 +243,22 @@ namespace Kans::Hub
         if (Button("cancel", right - 288, y + 16, 76, "Cancel"))
             cancel();
         ImGui::BeginDisabled(!Space.Problem.empty() || Busy());
-        if (Button("install", right - 200, y + 16, 200, "Download and install", Icon::Download, Blue))
+        auto action = Installer || packaged ? (Repair ? "Apply and repair" : "Install") : "Download and install";
+        if (Button("install", right - 200, y + 16, 200, action, Icon::Download, Blue))
             Command = [this] {
                 Validate();
                 if (!Space.Problem.empty())
                     return;
+#ifdef _WIN32
+                if (Installer)
+                {
+                    if (Installer->Older && !Installer->AllowOlder)
+                        Installer->Confirming = true;
+                    else
+                        StartInstaller();
+                    return;
+                }
+#endif
                 Jobs.push_back({Id, FolderPath, Names(Components.begin(), Components.end()), Repair});
                 Run(Jobs.size() - 1);
                 Navigate(Page::Installing);

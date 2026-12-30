@@ -70,10 +70,22 @@ namespace Kans::Hub
     {
         uint64_t    Download = 0, Required = 0, Free = 0;
         std::string Problem;
+        Code        Failure = Code::Io;
     };
 
     using ProjectHistory = std::vector<std::pair<fs::path, RecentProjectEntry>>;
     using EditorExit     = std::function<std::optional<int>()>;
+
+    struct BundleInstall
+    {
+        fs::path    CacheFolder;
+        uint64_t    CacheBytes = 0;
+        std::string PreviousToken, SetupHash;
+        fs::path    Setup, HubFolder;
+        Json        HubPart, Release;
+        std::string Version;
+        bool        Desktop = false;
+    };
 
     class Library
     {
@@ -97,13 +109,22 @@ namespace Kans::Hub
         std::string              Base() const;
         void                     SetBase(const std::string& url) const;
         Json                     Available(const Callback& report = {}) const;
-        Plan    Preview(const Json& release, const fs::path& destination, const Names& components) const;
-        Version Install(const std::string& id,
-                        const fs::path&    destination,
-                        Names              components = {},
-                        const Callback&    report     = {}) const;
+        Plan                     Preview(const Json&          release,
+                                         const fs::path&      destination,
+                                         const Names&         components,
+                                         const BundleInstall* bundle = nullptr) const;
+        Version                  Install(const std::string& id,
+                                         const fs::path&    destination,
+                                         Names              components = {},
+                                         const Callback&    report     = {}) const;
         Version Repair(const std::string& id, Names components = {}, const Callback& report = {}) const;
 
+        Version                                 InstallBundle(const BundleInstall& bundle,
+                                                              const fs::path&      destination,
+                                                              Names                components,
+                                                              const Callback&      report = {}) const;
+        fs::path                                RemoveHub(const Callback& report = {}) const;
+        std::optional<Json>                     OfflineRelease(const std::string& id) const;
         std::function<void(const std::string&)> Warning;
 
     private:

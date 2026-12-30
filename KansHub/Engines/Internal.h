@@ -7,7 +7,7 @@ namespace Kans::Hub
 {
     std::string             Read(const fs::path& file);
     void                    Write(const fs::path& file, const std::string& bytes, bool replace = true);
-    Scope<ProductStoreLock> Lock(const fs::path& file);
+    Scope<ProductStoreLock> Lock(const fs::path& file, bool transient = false);
     Json                    State(const fs::path& home);
     void                    Save(const fs::path& home, const Json& data);
     void                    Notify(const Callback& report, const Progress& progress);

@@ -1,6 +1,8 @@
-# Run after building KansEditor, KansHubApp, KansCLI and KansPlayer in Release.
+# Run after building KansEditor, KansSetup, KansHubApp, KansCLI and KansPlayer in Release.
 # .\script\Distribute.ps1 -Destination 'D:\Engine' -Components 'D:\dist-deps' -SdkVersion <10.0.x> -RuntimeVersion <10.0.x> -VCVersion <14.x.x.x>
 # Or pass -Dotnet and -VCRedist directly. Supply -VCLicense if it is separate from the DLLs.
+# -Packages writes both installers and the portable ZIP. -VCNotice supplies the Microsoft runtime terms.
+# -NativeAOT accepts a restored NuGet packages directory. Only the matching win-x64 tools are copied.
 # -EngineOnly makes a preview without script compilation. -RuntimeGame can supply runtime files.
 [CmdletBinding(DefaultParameterSetName='Complete')]
 param(
@@ -15,6 +17,11 @@ param(
     [Parameter(Mandatory,ParameterSetName='Complete')][Parameter(Mandatory,ParameterSetName='Separate')]
     [ValidatePattern('^14\.\d+\.\d+\.\d+$')][string]$VCVersion,
     [string]$VCLicense,
+    [string]$VCNotice,
+    [string]$Packages,
+    [string]$Samples,
+    [string]$NativeAOT,
+    [switch]$Symbols,
     [Parameter(Mandatory,ParameterSetName='Preview')][switch]$EngineOnly,
     [Parameter(ParameterSetName='Preview')][string]$RuntimeGame,
     [string]$Build = 'build\kansdev'
@@ -47,7 +54,10 @@ if (!$EngineOnly) {
     if (!$VCLicense -and [IO.File]::Exists("$vc\license.txt")) { $VCLicense = "$vc\license.txt" }
 }
 if ($VCLicense) { $VCLicense = (Get-Item -LiteralPath $VCLicense).FullName }
-else { Write-Warning 'Missing Visual C++ redistribution licence. This folder is incomplete.' }
+elseif ($VCNotice) {
+    $noticeText = [IO.File]::ReadAllText((Get-Item -LiteralPath $VCNotice).FullName)
+    if (!$noticeText.Trim()) { throw 'The Visual C++ notice is empty' }
+} else { Write-Warning 'Missing Visual C++ redistribution notice. This folder is incomplete.' }
 if (Test-Path -LiteralPath $destination) { throw 'Choose a new destination' }
 $null = [IO.Directory]::CreateDirectory($destination)
 function Copy-EngineFile([string]$source,[string]$name) {
@@ -55,15 +65,16 @@ function Copy-EngineFile([string]$source,[string]$name) {
     $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
     [IO.File]::Copy($source, $target)
 }
-function Copy-EngineTree([string]$source,[string]$name) {
+function Copy-EngineTree([string]$source,[string]$name,[switch]$AllFiles) {
     foreach ($item in Get-ChildItem -LiteralPath $source -Force) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link in package input $item" }
         $relative = "$name\$($item.Name)"
         if ($item.PSIsContainer) {
-            if ($relative -notin @('Resources\Scripts','Resources\Cache') -and $item.Name -ne '.git') {
-                Copy-EngineTree $item.FullName $relative
+            if ($relative -notin @('Resources\Scripts','Resources\Cache') -and $item.Name -ne '.git' -and
+                $relative -notmatch '^Templates\\[^\\]+\\Cache$') {
+                Copy-EngineTree $item.FullName $relative -AllFiles:$AllFiles
             }
-        } elseif ($item.Extension -notin @('.pdb','.ilk','.exp','.lib')) {
+        } elseif ($AllFiles -or $item.Extension -notin @('.pdb','.ilk','.exp','.lib')) {
             Copy-EngineFile $item.FullName $relative
         }
     }
@@ -77,7 +88,7 @@ foreach ($dll in Get-ChildItem -LiteralPath $editor -Filter '*.dll') {
     }
 }
 Copy-EngineFile "$editor\KansHub.exe" 'KansHub.exe'
-foreach ($resource in @('KanslogoW.png','Fonts\Fluent\Fluent.ttf','Fonts\Fluent\LICENSE',
+foreach ($resource in @('KansTitlebar.png','Fonts\Fluent\Fluent.ttf','Fonts\Fluent\LICENSE',
                         'Fonts\Roboto\Roboto-Regular.ttf','Fonts\Roboto\Roboto-Bold.ttf',
                         'Fonts\NotoSansCJK\NotoSansCJK-Regular.ttc')) {
     Copy-EngineFile "$editor\HubResources\$resource" "HubResources\$resource"
@@ -127,6 +138,10 @@ if (!$EngineOnly) {
     if (![IO.Directory]::Exists("$destination\dotnet\host\fxr")) { throw 'This export has no .NET runtime' }
 }
 if ($VCLicense) { Copy-EngineFile $VCLicense 'Licenses\VisualC++.txt' }
+elseif ($VCNotice) {
+    [IO.File]::WriteAllText("$destination\Licenses\VisualC++.txt",
+        "Microsoft Visual C++ Runtime $VCVersion (x64) - Microsoft Corporation`r`n`r`n$noticeText",$utf8)
+}
 foreach ($library in @('SPIRV-Cross','SPIRV-Tools','Vulkan-Loader')) {
     Copy-EngineFile "$vendor\json\LICENSES\Apache-2.0.txt" "Licenses\$library.txt"
 }
@@ -139,13 +154,53 @@ foreach ($notice in @('assimp/LICENSE','bc7enc_rdo/LICENSE','entt/LICENSE','ffmp
     'SPIRV-Cross.txt','SPIRV-Tools.txt','Vulkan-Loader.txt')) {
     if (![IO.File]::Exists("$destination\Licenses\$notice")) { throw "Missing licence $notice" }
 }
+if ($Samples) { Copy-EngineTree (Get-Item -LiteralPath $Samples).FullName 'Samples' }
+if ($NativeAOT) {
+    $NativeAOT = (Get-Item -LiteralPath $NativeAOT).FullName
+    if ($EngineOnly) { throw 'NativeAOT requires the bundled SDK' }
+    foreach ($ref in @('Microsoft.WindowsDesktop.App.Ref','Microsoft.AspNetCore.App.Ref')) {
+        Copy-EngineTree "$sdk\packs\$ref\$runtime" "dotnet\packs\$ref\$runtime"
+    }
+    $tools = @{
+        'microsoft.dotnet.ilcompiler' = 'build\Microsoft.NETCore.Native.targets'
+        'runtime.win-x64.microsoft.dotnet.ilcompiler' = 'tools\ilc.exe'
+        'microsoft.netcore.app.runtime.win-x64' = 'data\RuntimeList.xml'
+        'microsoft.netcore.app.runtime.nativeaot.win-x64' = 'data\RuntimeList.xml'
+        'microsoft.windowsdesktop.app.runtime.win-x64' = 'data\RuntimeList.xml'
+        'microsoft.aspnetcore.app.runtime.win-x64' = 'data\RuntimeList.xml'
+        'microsoft.net.illink.tasks' = 'build\Microsoft.NET.ILLink.targets'
+    }
+    foreach ($id in $tools.Keys) {
+        $pack = "$NativeAOT\$id\$runtime"
+        foreach ($file in @($tools[$id],'.nupkg.metadata',"$id.$runtime.nupkg.sha512","$id.nuspec")) {
+            if (![IO.File]::Exists("$pack\$file")) { throw "Missing NativeAOT file $pack\$file" }
+        }
+        Copy-EngineTree $pack "dotnet\nativeaot\$id\$runtime" -AllFiles
+    }
+}
 $patterns = Get-DistributionPatterns $roots
 $inventory = [Collections.Generic.List[object]]::new()
 $sizes = [ordered]@{}
 function Add-EngineRecord([string]$name) {
     $file = "$destination\$name"
-    $bytes = [IO.File]::ReadAllBytes($file)
-    if ($name -match '^(Kans(Editor|Hub|Player|CLI)\.exe|Resources/Scripts/.*\.dll)$') {
+    $length = [IO.FileInfo]::new($file).Length
+    # Scan large inputs in overlapping windows. A build path may straddle a boundary.
+    if ($length -ge 512MB) {
+        $stream = [IO.File]::OpenRead($file)
+        try {
+            $buffer = [byte[]]::new(8MB)
+            $overlap = ($patterns | Measure-Object -Property Length -Maximum).Maximum
+            while ($stream.Position -lt $length) {
+                $count = $stream.Read($buffer,0,$buffer.Length)
+                if (!$count) { throw "Short read $file" }
+                if ($count -lt $buffer.Length) { [Array]::Clear($buffer,$count,$buffer.Length-$count) }
+                Assert-DistributionPaths $name $buffer $patterns
+                if ($stream.Position -lt $length) { $stream.Position -= $overlap }
+            }
+        } finally { $stream.Dispose() }
+        $bytes = $null
+    } else { $bytes = [IO.File]::ReadAllBytes($file) }
+    if ($null -ne $bytes -and $name -match '^(Kans(Editor|Hub|Player|CLI)\.exe|Resources/Scripts/.*\.dll)$') {
         # MSVC profiling strings have explicit lengths. Preserve byte counts, PE offsets and PDB identifiers.
         $text = $binary.GetString($bytes)
         foreach ($spelling in @($root,$root.Replace('\','/'))) {
@@ -165,22 +220,28 @@ function Add-EngineRecord([string]$name) {
                     $token -eq 'b03f5f7f11d50a3a' -and
                     $hash -eq (Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
     }
-    Assert-DistributionPaths $name $bytes $patterns -VerifiedMSBuild:$verified
-    $inventory.Add([ordered]@{file=$name; bytes=$bytes.LongLength; sha256=$hash})
+    if ($null -ne $bytes) { Assert-DistributionPaths $name $bytes $patterns -VerifiedMSBuild:$verified }
+    $inventory.Add([ordered]@{file=$name; bytes=$length; sha256=$hash})
     $part = $name.Split('/')[0]
     if ($part -eq $name) { $part = 'Programs' }
-    $sizes[$part] += $bytes.LongLength
+    $sizes[$part] += $length
 }
 $names = [string[]]@(Get-ChildItem -LiteralPath $destination -Recurse -File -Force |
     ForEach-Object { $_.FullName.Substring($destination.Length + 1).Replace('\','/') })
 [Array]::Sort($names, [StringComparer]::Ordinal)
 foreach ($name in $names) { Add-EngineRecord $name }
-$info = [ordered]@{version=$identity.version; build=$identity.build; complete=(!$EngineOnly -and !!$VCLicense); componentBytes=$sizes}
+$info = [ordered]@{version=$identity.version; build=$identity.build; complete=(!$EngineOnly -and (!!$VCLicense -or !!$VCNotice)); componentBytes=$sizes}
 if ($EngineOnly) { $info['missing'] = @('.NET 10 SDK') }
 else { $info['components'] = [ordered]@{sdk=$version; runtime=$runtime; visualCpp=$VCVersion} }
-if (!$VCLicense) { $info['missing'] = @($info['missing'] + @('Visual C++ redistribution licence')) }
+if (!$VCLicense -and !$VCNotice) { $info['missing'] = @($info['missing'] + @('Visual C++ redistribution licence')) }
 if ($EngineOnly -and !$RuntimeGame) { $info['missing'] += 'Visual C++ runtime' }
 [IO.File]::WriteAllText("$destination\version", ($info | ConvertTo-Json),$utf8)
 Add-EngineRecord 'version'
 [IO.File]::WriteAllText("$destination\files.json", (ConvertTo-Json -InputObject $inventory -Depth 4),$utf8)
 Write-Output "Packaged $($inventory.Count) files in $destination"
+
+if ($Packages) {
+    if (!$info.complete) { throw 'Setup requires a complete engine folder' }
+    . "$PSScriptRoot\SetupPackages.ps1"
+    New-KansPackages $Packages "$buildRoot\KansHub\Release\KansSetup.exe" $destination $identity.version
+}

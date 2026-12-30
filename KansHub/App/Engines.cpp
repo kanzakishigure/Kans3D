@@ -123,12 +123,12 @@ namespace Kans::Hub
         {
             const auto version = Find(RemoveId);
             const bool managed = version && version->Managed;
-            if (auto remove =
-                    Confirm("Remove version?",
-                            managed ? "Installed engine files will be deleted." : "The files will stay on disk.",
-                            "Kans3D " + RemoveId,
-                            "Remove",
-                            managed))
+            if (auto remove = Confirm("Remove version?",
+                                      managed ? "Your projects, settings, recent list and own files stay." :
+                                                "The files will stay on disk.",
+                                      "Kans3D " + RemoveId,
+                                      "Remove",
+                                      managed))
             {
                 if (*remove)
                     Command = [this, id = RemoveId] { RemoveVersion(id); };
@@ -365,6 +365,15 @@ namespace Kans::Hub
         Text(x, y + 48, "The Hub only installs versions you choose.", Style::Detail, Muted);
         if (Button("save", right - 144, y + 88, 144, "Save settings", Icon::None, Blue))
             SaveSettings();
+#ifdef _WIN32
+        if (!HubSetup.empty())
+        {
+            if (Button("manageHub", Left, y + 88, 168, "Change or repair", Icon::Settings))
+                Command = [this] { ManageHub(false); };
+            if (Button("removeHub", Left + 180, y + 88, 160, "Uninstall Hub", Icon::Minus))
+                Command = [this] { ManageHub(true); };
+        }
+#endif
         EndContent(y + 124);
     }
 } // namespace Kans::Hub

@@ -74,16 +74,31 @@ namespace Kans
                     return value;
                 return {};
             };
-            auto packages = env(L"NUGET_PACKAGES");
+            auto       packages = dotnet / "nativeaot";
+            const bool bundled  = fs::is_directory(packages);
+            if (!bundled)
+                packages = env(L"NUGET_PACKAGES");
             if (packages.empty())
                 packages = env(L"USERPROFILE") / ".nuget/packages";
+            if (bundled)
+            {
+                for (const auto* pack : {"microsoft.netcore.app.runtime.nativeaot.win-x64",
+                                         "microsoft.windowsdesktop.app.runtime.win-x64",
+                                         "microsoft.aspnetcore.app.runtime.win-x64"})
+                    if (!fs::is_regular_file(packages / pack / version / "data/RuntimeList.xml"))
+                        return "Repair the NativeAOT export component in Kans Hub.";
+            }
             if (!fs::is_regular_file(packages / "microsoft.dotnet.ilcompiler" / version /
                                      "build/Microsoft.NETCore.Native.targets") ||
                 !fs::is_regular_file(packages / "runtime.win-x64.microsoft.dotnet.ilcompiler" / version /
                                      "tools/ilc.exe") ||
                 !fs::is_regular_file(packages / "microsoft.netcore.app.runtime.win-x64" / version /
-                                     "data/RuntimeList.xml"))
-                return "Restore the NativeAOT compiler and win-x64 runtime packs " + version + " from NuGet.org.";
+                                     "data/RuntimeList.xml") ||
+                (bundled && !fs::is_regular_file(packages / "microsoft.net.illink.tasks" / version /
+                                                 "build/Microsoft.NET.ILLink.targets")))
+                return bundled ?
+                           "Repair the NativeAOT export component in Kans Hub." :
+                           "Restore the NativeAOT compiler and win-x64 runtime packs " + version + " from NuGet.org.";
             auto vs = env(L"VSINSTALLDIR");
             if (vs.empty())
                 vs = EngineInstallation().VisualStudio;

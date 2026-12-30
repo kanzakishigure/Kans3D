@@ -37,7 +37,13 @@ target_include_directories(KansHub PUBLIC . "${VENDOR_DIR}/json/include" PRIVATE
 target_link_libraries(KansHub PUBLIC KansHubProjects)
 kans_set_output_dirs(KansHub)
 if(WIN32)
-    target_link_libraries(KansHub PRIVATE winhttp)
+    target_sources(KansHub PRIVATE Setup/Registration.cpp)
+    target_link_libraries(KansHub PRIVATE winhttp advapi32)
+    add_executable(KansSetup WIN32 Setup/Bootstrap.cpp "${KANSEDITOR_DIR}/App/res/KansEditor.rc")
+    target_include_directories(KansSetup PRIVATE "${VENDOR_DIR}/assimp/contrib/zip/src")
+    target_compile_definitions(KansSetup PRIVATE NOMINMAX)
+    target_link_libraries(KansSetup PRIVATE bcrypt shell32 ole32)
+    set_target_properties(KansSetup PROPERTIES FOLDER "Hub" MSVC_RUNTIME_LIBRARY "MultiThreaded")
 else()
     find_package(OpenSSL REQUIRED)
     find_package(CURL REQUIRED)
@@ -59,6 +65,7 @@ set_target_properties(KansHubApp PROPERTIES OUTPUT_NAME KansHub
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/KansEditor")
 target_link_libraries(KansHubApp PRIVATE KansHubUI)
 if(WIN32)
+    target_sources(KansHubUI PRIVATE Setup/Maintenance.cpp Setup/InstallerPage.cpp)
     target_sources(KansHubApp PRIVATE "${KANSEDITOR_DIR}/App/res/KansEditor.rc")
     target_sources(KansHubUI PRIVATE "${KANS3D_DIR}/src/Kans3D/Platform/Windows/Win32WindowFrame.cpp"
         "${KANS3D_DIR}/src/Kans3D/Core/WindowGeometry.cpp")
@@ -71,9 +78,10 @@ endif()
 set(hub_resources "${KANSEDITOR_DIR}/Resources")
 add_custom_command(TARGET KansHubApp POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:KansHubApp>/HubResources/Fonts/FontAwesome"
+    COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_FILE_DIR:KansHubApp>/HubResources/KanslogoW.png"
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:KansHubApp>/HubResources"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${hub_resources}/Icon/KanslogoW.png" "$<TARGET_FILE_DIR:KansHubApp>/HubResources" VERBATIM)
+        "${hub_resources}/Icon/KansTitlebar.png" "$<TARGET_FILE_DIR:KansHubApp>/HubResources" VERBATIM)
 add_custom_command(TARGET KansHubApp POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/App/UI/Fluent"
         "$<TARGET_FILE_DIR:KansHubApp>/HubResources/Fonts/Fluent" VERBATIM)

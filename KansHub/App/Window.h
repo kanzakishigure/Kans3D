@@ -6,6 +6,10 @@ struct GLFWwindow;
 namespace Kans::Hub
 {
     class Pages;
+    namespace Setup
+    {
+        struct Maintenance;
+    }
     using FrameObserver = std::function<void(GLFWwindow*, Pages&)>;
     struct WindowOptions
     {
@@ -13,6 +17,8 @@ namespace Kans::Hub
         std::string           PublicKey;
         int                   WorkWidth = 0, WorkHeight = 0;
         bool                  WaitForEvents = false;
+        Setup::Maintenance*   Installer     = nullptr;
+        std::string           ReadyVersion;
     };
     int  RunWindow(const std::filesystem::path& resources,
                    const FrameObserver&         observe      = {},

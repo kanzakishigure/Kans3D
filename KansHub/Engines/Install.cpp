@@ -1,4 +1,8 @@
+#include <fstream>
 #include <set>
+#ifdef _WIN32
+#include "Setup/Registration.h"
+#endif
 #include "Kans3D/Core/FileSystem/PathResolution.h"
 #include "Distribution.h"
 #include "Internal.h"
@@ -121,6 +125,10 @@ namespace Kans::Hub
             CheckIdle(row);
             const auto&           files = row.at("files");
             std::vector<fs::path> directories;
+            std::set<std::string> installedDirectories;
+            for (const auto& [file, metadata] : files.items())
+                for (auto pos = file.find('/'); pos != std::string::npos; pos = file.find('/', pos + 1))
+                    installedDirectories.insert(file.substr(0, pos));
             for (fs::recursive_directory_iterator it(root), end; it != end; ++it)
             {
                 const auto path = it->path();
@@ -134,7 +142,10 @@ namespace Kans::Hub
                 }
                 if (it->is_directory())
                 {
-                    directories.push_back(path);
+                    if (installedDirectories.count(name))
+                        directories.push_back(path);
+                    else
+                        it.disable_recursion_pending();
                     continue;
                 }
                 if (!it->is_regular_file() || !files.contains(name))
@@ -175,10 +186,26 @@ namespace Kans::Hub
             const auto  change   = Json::parse(Read(journal));
             const auto  id       = change.at("id").get<std::string>();
             const auto& versions = data.at("versions");
-            auto        current  = versions.value(id, Json::object());
+            auto        current =
+                change.value("hub", false) ? data.value("hub", Json::object()) : versions.value(id, Json::object());
+#ifdef _WIN32
+            // If Windows was updated but hub.json was not committed, put the previous
+            // entries back before retiring any generation. Replaying this is safe.
+            if (change.value("registering", false))
+            {
+                const auto& rows = change.at("generations");
+                if (current.value("token", "") == rows.at(0).value("token", ""))
+                {
+                    Setup::Register(id, rows.at(1), rows.at(0));
+                    if (rows.size() == 4)
+                        Setup::Register("", rows.at(3), rows.at(2));
+                }
+            }
+#endif
             for (const auto& row : change.at("generations"))
             {
-                if (!row.contains("token") || row.at("token") == current.value("token", ""))
+                const auto& live = row.contains("hubVersion") ? data.value("hub", Json::object()) : current;
+                if (!row.contains("token") || row.at("token") == live.value("token", ""))
                     continue;
                 auto path = fs::u8path(row.at("folder").get<std::string>());
                 if (path.filename() != fs::u8path("Kans-" + row.at("token").get<std::string>()))
@@ -192,15 +219,89 @@ namespace Kans::Hub
                         throw Error(Code::Invalid, "Unexpected staging folder " + stage.u8string());
                     CleanStage(stage);
                 }
-                preserved = Retire(row, path);
+                auto remaining = Retire(row, path);
+#ifdef _WIN32
+                Setup::ClearUnusedPackage(row, data);
+#endif
+                if (!remaining.empty())
+                    preserved = remaining;
             }
             fs::remove(journal);
             return preserved;
         }
 
-        void Journal(const fs::path& home, const std::string& id, const Json& old, const Json& next)
+        void Journal(const fs::path&    home,
+                     const std::string& id,
+                     const Json&        old,
+                     const Json&        next,
+                     const Json&        oldHub = {},
+                     const Json&        hub    = {})
         {
-            Write(home / "install.json", Json {{"id", id}, {"generations", Json::array({old, next})}}.dump());
+            Write(
+                home / "install.json",
+                Json {{"id", id},
+                      {"hub", id.empty()},
+                      {"generations", hub.is_null() ? Json::array({old, next}) : Json::array({old, next, oldHub, hub})}}
+                    .dump());
+        }
+
+        void Commit(const fs::path&    home,
+                    const Json&        state,
+                    const std::string& id,
+                    const Json&        old,
+                    const Json&        next,
+                    const Json&        oldHub = {},
+                    const Json&        hub    = {})
+        {
+#ifdef _WIN32
+            if (old.contains("setup") || next.contains("setup"))
+            {
+                auto journal          = home / "install.json";
+                auto change           = Json::parse(Read(journal));
+                change["registering"] = true;
+                Write(journal, change.dump());
+                Setup::Register(id, old, next);
+                if (!hub.is_null())
+                    Setup::Register("", oldHub, hub);
+            }
+#endif
+            Save(home, state);
+        }
+
+        void CopyPart(const fs::path& setup, const Json& part, const fs::path& target, const Callback& report)
+        {
+            auto file = setup.parent_path() / "Payload.bin";
+            if (part.contains("file"))
+            {
+                auto name = fs::u8path(part.at("file").get<std::string>());
+                if (name != name.filename() || name == ".." || name == ".")
+                    throw Error(Code::Invalid, "Invalid package part name.");
+                file = setup.parent_path() / name;
+            }
+            std::ifstream input(file, std::ios::binary);
+            auto          size   = part.at("size").get<uint64_t>();
+            auto          offset = part.value("offset", uint64_t {0});
+            if (!input || !input.seekg(offset))
+                throw Error(Code::Io, "Cannot read " + file.u8string());
+            ContentHasher     hash;
+            std::ofstream     output(target, std::ios::binary);
+            std::vector<char> buffer(256 * 1024);
+            for (uint64_t done = 0; done < size;)
+            {
+                auto count = size - done < buffer.size() ? size - done : buffer.size();
+                if (!input.read(buffer.data(), count))
+                    throw Error(Code::Invalid, "Incomplete package " + file.u8string());
+                if (!output.write(buffer.data(), count))
+                    throw Error(Code::Io, "Cannot write " + target.u8string());
+                hash.Update(buffer.data(), count);
+                done += count;
+                Notify(report, {"verify", file.u8string(), done, size});
+            }
+            output.close();
+            if (!output)
+                throw Error(Code::Io, "Cannot finish " + target.u8string());
+            if (hash.Finish() != part.at("sha256").get<std::string>())
+                throw Error(Code::Invalid, "Damaged package " + file.u8string());
         }
 
         void Charge(uint64_t& available, uint64_t amount, const fs::path& folder)
@@ -218,11 +319,12 @@ namespace Kans::Hub
             throw Error(Code::Invalid, "Version is not available: " + id);
         }
 
-        Json CheckSpace(const Json&     release,
-                        const fs::path& parent,
-                        const fs::path& cache,
-                        const Names&    components,
-                        Plan&           plan)
+        Json CheckSpace(const Json&          release,
+                        const fs::path&      parent,
+                        const fs::path&      cache,
+                        const Names&         components,
+                        Plan&                plan,
+                        const BundleInstall* bundle)
         {
             std::set<std::string> selected(components.begin(), components.end());
             selected.insert("engine");
@@ -233,45 +335,89 @@ namespace Kans::Hub
                     throw Error(Code::Io, "Choose an existing drive and a folder.");
                 return folder;
             };
-            auto disk = existing(parent), cacheDisk = existing(cache);
-            plan.Free      = fs::space(disk).available;
-            auto available = plan.Free, downloads = fs::space(cacheDisk).available;
-            bool shared = SameVolume(disk, cacheDisk);
-            Json parts  = Json::array();
+            // Physical volumes may be shared by the target, staging cache, Hub and repair media.
+            auto disk = existing(parent);
+            plan.Free = fs::space(disk).available;
+            std::vector<std::pair<fs::path, uint64_t>> disks {{disk, plan.Free}};
+            auto                                       reserve = [&](const fs::path& folder, uint64_t bytes) {
+                auto path = existing(folder);
+                for (auto& [volume, available] : disks)
+                    if (SameVolume(volume, path))
+                    {
+                        Charge(available, bytes, folder);
+                        if (volume == disk)
+                            plan.Required += bytes;
+                        return;
+                    }
+                auto available = fs::space(path).available;
+                Charge(available, bytes, folder);
+                disks.emplace_back(path, available);
+            };
+            if (bundle && bundle->CacheBytes)
+                reserve(bundle->CacheFolder, bundle->CacheBytes);
+            Json parts = Json::array();
             for (const auto& name : selected)
             {
                 if (!release.at("components").contains(name))
                     throw Error(Code::Invalid, "Unknown component " + name);
                 for (const auto& part : release.at("components").at(name))
                 {
-                    auto path     = cache / part.at("sha256").get<std::string>();
+                    const auto digest = part.at("sha256").get<std::string>();
+                    if (!IsContentDigest(digest))
+                        throw Error(Code::Invalid, "Invalid component hash.");
+                    auto path     = cache / digest;
                     auto total    = part.at("size").get<uint64_t>();
                     auto have     = fs::exists(path) ? fs::file_size(path) : 0;
                     auto needed   = have <= total ? total - have : total;
                     auto unpacked = part.at("unpacked").get<uint64_t>();
-                    Charge(shared ? available : downloads, needed, cache);
-                    Charge(available, unpacked, parent);
+                    reserve(cache, needed);
+                    reserve(parent, unpacked);
                     plan.Download += needed;
-                    plan.Required += unpacked + (shared ? needed : 0);
                     parts.push_back(part);
                 }
+            }
+            if (bundle && !bundle->HubPart.empty() && !bundle->Release.at("id").get<std::string>().empty())
+            {
+                reserve(cache, bundle->HubPart.at("size").get<uint64_t>());
+                reserve(bundle->HubFolder.empty() ? parent : bundle->HubFolder,
+                        bundle->HubPart.at("unpacked").get<uint64_t>());
+                parts.push_back(bundle->HubPart);
             }
             return parts;
         }
 
-        Version Deploy(const Library&     library,
-                       const fs::path&    home,
-                       const std::string& id,
-                       const fs::path&    destination,
-                       Names              components,
-                       const Callback&    report,
-                       bool               repair)
+        Version Deploy(const Library&       library,
+                       const fs::path&      home,
+                       const std::string&   id,
+                       const fs::path&      destination,
+                       Names                components,
+                       const Callback&      report,
+                       bool                 repair,
+                       const BundleInstall* bundle = nullptr)
         {
             auto lock = Lock(home / "hub.lock");
             Recover(home);
-            auto     state    = State(home);
-            auto&    versions = state.at("versions");
-            auto     old      = versions.value(id, Json::object());
+            auto       state    = State(home);
+            auto&      versions = state.at("versions");
+            const bool hubOnly  = bundle && id.empty();
+            const bool together = bundle && !hubOnly && !bundle->HubPart.empty();
+            auto       oldHub   = state.value("hub", Json::object());
+            auto       old      = hubOnly ? oldHub : versions.value(id, Json::object());
+            if (bundle)
+            {
+                if ((together || hubOnly) && oldHub.value("token", "") != bundle->PreviousToken)
+                    throw Error(Code::Busy, "Kans Hub changed. Reopen setup to review the installed version.");
+                repair = old.contains("token");
+            }
+            if (together)
+            {
+                CheckIdle(oldHub);
+                auto resolved = Absolute(fs::weakly_canonical(bundle->HubFolder));
+                for (const auto& [installed, record] : versions.items())
+                    if (record.contains("token") &&
+                        !RelativePathWithin(resolved, fs::u8path(record.at("folder").get<std::string>())).empty())
+                        throw Error(Code::Invalid, "Choose a Hub folder outside the installation of " + installed);
+            }
             fs::path parent;
             if (repair)
             {
@@ -280,22 +426,29 @@ namespace Kans::Hub
                 auto folder = fs::u8path(old.at("folder").get<std::string>());
                 CheckIdle(old);
                 parent = folder.parent_path();
+                if (bundle && parent != destination && !fs::equivalent(parent, destination))
+                    throw Error(Code::Busy, "The installation folder changed. Reopen setup.");
                 if (components.empty())
                     components = old.at("components").get<Names>();
             }
             else
             {
-                if (versions.contains(id) || destination.empty())
+                if ((!hubOnly && versions.contains(id)) || destination.empty())
                     throw Error(Code::Invalid, "Choose a new version and a destination");
                 parent        = Absolute(destination);
                 auto resolved = Absolute(fs::weakly_canonical(parent));
+                if (oldHub.contains("token") &&
+                    !RelativePathWithin(resolved, fs::u8path(oldHub.at("folder").get<std::string>())).empty())
+                    throw Error(Code::Invalid, "Choose a folder outside the Hub installation.");
                 for (const auto& [installed, record] : versions.items())
                     if (record.contains("token") &&
                         !RelativePathWithin(resolved, fs::u8path(record.at("folder").get<std::string>())).empty())
                         throw Error(Code::Invalid, "Choose a folder outside the installation of " + installed);
             }
-            auto        catalog = library.Available(report);
-            const auto& release = Release(catalog, id);
+            Json        offline = bundle ? bundle->Release : old.value("offline", Json());
+            const bool  local   = !offline.is_null();
+            auto        catalog = local ? Json() : library.Available(report);
+            const auto& release = local ? offline : Release(catalog, id);
             CheckPlatform(release);
             const auto            base = library.Base();
             std::set<std::string> selected(components.begin(), components.end());
@@ -306,14 +459,51 @@ namespace Kans::Hub
             fs::create_directories(cache);
             Notify(report, {"space", parent.u8string()});
             Plan plan;
-            auto parts  = CheckSpace(release, parent, cache, components, plan);
+            auto parts  = CheckSpace(release, parent, cache, components, plan, bundle);
             auto token  = SourceAssetID::Generate().ToString();
             auto folder = Absolute(parent / ("Kans-" + token));
             auto stage  = folder;
             stage += ".stage";
             Json next = {
                 {"folder", folder.u8string()}, {"token", token}, {"components", selected}, {"files", Json::object()}};
-            auto purge = [&] {
+            Json     hub;
+            fs::path hubPath, hubStage;
+            if (bundle)
+                next["setup"] = bundle->Setup.u8string();
+            else if (old.contains("setup"))
+                next["setup"] = old.at("setup");
+            else if (oldHub.contains("setup"))
+                next["setup"] = oldHub.at("setup");
+            if (next.contains("setup"))
+                next["setupHash"] = bundle && !bundle->SetupHash.empty() ?
+                                        bundle->SetupHash :
+                                        (old.contains("setup") ? old : oldHub).value("setupHash", "");
+            if (local && !hubOnly)
+                next["offline"] = offline;
+            if (hubOnly || together)
+            {
+                auto& record = hubOnly ? next : hub;
+                if (together)
+                {
+                    auto hubToken = SourceAssetID::Generate().ToString();
+                    fs::create_directories(bundle->HubFolder);
+                    hubPath  = Absolute(fs::canonical(bundle->HubFolder) / ("Kans-" + hubToken));
+                    hubStage = hubPath;
+                    hubStage += ".stage";
+                    record = {{"token", hubToken}, {"folder", hubPath.u8string()}, {"files", Json::object()}};
+                }
+                if (together)
+                    for (const auto& group : offline.at("components"))
+                        for (const auto& part : group)
+                            if (part.contains("file"))
+                                record["external"].push_back(part);
+                record["setup"]      = bundle->Setup.u8string();
+                record["setupHash"]  = bundle->SetupHash;
+                record["hubVersion"] = bundle->Version;
+                record["desktop"]    = bundle->Desktop;
+            }
+            auto journal = [&] { Journal(home, id, old, next, together ? oldHub : Json(), hub); };
+            auto purge   = [&] {
                 for (const auto& part : parts)
                     fs::remove(cache / part.at("sha256").get<std::string>());
             };
@@ -328,29 +518,44 @@ namespace Kans::Hub
                 uint64_t downloaded = 0;
                 for (const auto& part : parts)
                 {
-                    Download(part,
-                             Address(base, part.at("url").get<std::string>()),
-                             cache / part.at("sha256").get<std::string>(),
-                             [&](Progress progress) {
-                                 progress.Bytes += downloaded;
-                                 progress.Total = downloadTotal;
-                                 return report ? report(progress) : Action::Continue;
-                             });
+                    auto progressForPart = [&](Progress progress) {
+                        progress.Bytes += downloaded;
+                        progress.Total = downloadTotal;
+                        return report ? report(progress) : Action::Continue;
+                    };
+                    if (local)
+                        CopyPart(fs::u8path(next.at("setup").get<std::string>()),
+                                 part,
+                                 cache / part.at("sha256").get<std::string>(),
+                                 progressForPart);
+                    else
+                        Download(part,
+                                 Address(base, part.at("url").get<std::string>()),
+                                 cache / part.at("sha256").get<std::string>(),
+                                 progressForPart);
                     downloaded += part.at("size").get<uint64_t>();
                 }
                 if (fs::exists(folder) || fs::exists(stage))
                     throw Error(Code::Io, "Installation folder is occupied: " + folder.u8string());
-                Journal(home, id, old, next);
+                journal();
                 if (!fs::create_directory(stage))
                     throw Error(Code::Io, "Cannot stage in " + stage.u8string());
                 Write(stage / ".kans-hub", token, false);
+                if (together)
+                {
+                    if (!fs::create_directory(hubStage))
+                        throw Error(Code::Io, "Cannot create " + hubStage.u8string());
+                    Write(hubStage / ".kans-hub", hub.at("token").get<std::string>(), false);
+                }
                 Notify(report, {"stage", stage.u8string()});
                 uint64_t extracted = 0, entryStart = 0;
                 for (const auto& part : parts)
+                {
+                    const bool forHub = together && &part == &parts.back();
                     Extract(cache / part.at("sha256").get<std::string>(),
-                            stage,
+                            forHub ? hubStage : stage,
                             part.at("unpacked").get<uint64_t>(),
-                            next["files"],
+                            (forHub ? hub : next)["files"],
                             [&](Progress progress) {
                                 if (!progress.Bytes)
                                     entryStart = extracted;
@@ -359,39 +564,62 @@ namespace Kans::Hub
                                 progress.Total = unpackTotal;
                                 return report ? report(progress) : Action::Continue;
                             });
-                Distribution::ValidateEditor(stage);
-                if (Distribution::VersionFile(stage) != id)
+                }
+                if ((together || hubOnly) && !fs::is_regular_file((together ? hubStage : stage) / "KansHub.exe"))
+                    throw Error(Code::Invalid, "Missing Kans Hub program.");
+                if (!hubOnly)
+                    Distribution::ValidateEditor(stage);
+                if (!hubOnly && Distribution::VersionFile(stage) != id)
                     throw Error(Code::Invalid, "Missing editor or incorrect version for " + id);
                 // Record the complete manifest before the folder becomes visible.
-                Journal(home, id, old, next);
+                journal();
                 Notify(report, {"publish", folder.u8string()});
                 fs::rename(stage, folder);
+                if (together)
+                    fs::rename(hubStage, hubPath);
                 Notify(report, {"commit", folder.u8string()});
                 auto launching = Lock(home / "launch.lock");
                 CheckIdle(old);
-                versions[id] = next;
-                Save(home, state);
+                if (together)
+                {
+                    CheckIdle(oldHub);
+                    state["hub"] = hub;
+                }
+                if (hubOnly)
+                    state["hub"] = next;
+                else
+                    versions[id] = next;
+                Commit(home, state, id, old, next, together ? oldHub : Json(), hub);
             }
             catch (const Error& error)
             {
                 Recover(home);
-                if (error.Reason == Code::Cancelled)
+                if (local || error.Reason == Code::Cancelled)
                     purge();
                 throw;
             }
             catch (...)
             {
                 Recover(home);
+                if (local)
+                    purge();
                 throw;
             }
-            auto result            = Inspect(id, next, false);
+            Version result;
+            if (hubOnly)
+                result.Folder = folder;
+            else
+                result = Inspect(id, next, false);
             result.PreservedFolder = Recover(home);
             purge();
             return result;
         }
     } // namespace
 
-    Plan Library::Preview(const Json& release, const fs::path& destination, const Names& components) const
+    Plan Library::Preview(const Json&          release,
+                          const fs::path&      destination,
+                          const Names&         components,
+                          const BundleInstall* bundle) const
     {
         Plan plan;
         try
@@ -400,7 +628,7 @@ namespace Kans::Hub
                 throw Error(Code::Invalid, "Choose a full folder path.");
             CheckPlatform(release);
             auto parent = Absolute(destination);
-            CheckSpace(release, parent, Home / "Downloads", components, plan);
+            CheckSpace(release, parent, Home / "Downloads", components, plan, bundle);
             // Test real create permission without leaving a project or installation behind.
             for (auto folder : {parent, Home / "Downloads"})
             {
@@ -416,6 +644,8 @@ namespace Kans::Hub
         }
         catch (const std::exception& error)
         {
+            if (auto failure = dynamic_cast<const Error*>(&error))
+                plan.Failure = failure->Reason;
             plan.Problem = error.what();
         }
         return plan;
@@ -432,6 +662,47 @@ namespace Kans::Hub
         return Deploy(*this, Home, id, {}, std::move(components), report, true);
     }
 
+    Version Library::InstallBundle(const BundleInstall& bundle,
+                                   const fs::path&      destination,
+                                   Names                components,
+                                   const Callback&      report) const
+    {
+        auto id = bundle.Release.at("id").get<std::string>();
+        return Deploy(*this, Home, id, destination, std::move(components), report, false, &bundle);
+    }
+
+    std::optional<Json> Library::OfflineRelease(const std::string& id) const
+    {
+        auto row = State(Home).at("versions").value(id, Json::object());
+        if (row.contains("offline"))
+            return row.at("offline");
+        return {};
+    }
+
+    fs::path Library::RemoveHub(const Callback& report) const
+    {
+        auto lock = Lock(Home / "hub.lock");
+        Recover(Home);
+        auto state = State(Home);
+        if (!state.contains("hub"))
+            throw Error(Code::Invalid, "Kans Hub is not installed.");
+        auto row = state.at("hub");
+        Notify(report, {"remove", "Kans Hub"});
+        CheckIdle(row);
+        Journal(Home, "", row, Json::object());
+        state.erase("hub");
+        try
+        {
+            Commit(Home, state, "", row, Json::object());
+        }
+        catch (...)
+        {
+            Recover(Home);
+            throw;
+        }
+        return Recover(Home);
+    }
+
     fs::path Library::Remove(const std::string& id, const Callback& report) const
     {
         auto lock = Lock(Home / "hub.lock");
@@ -446,7 +717,15 @@ namespace Kans::Hub
         CheckIdle(row);
         Journal(Home, id, row, Json::object());
         versions.erase(id);
-        Save(Home, state);
+        try
+        {
+            Commit(Home, state, id, row, Json::object());
+        }
+        catch (...)
+        {
+            Recover(Home);
+            throw;
+        }
         return Recover(Home);
     }
 } // namespace Kans::Hub

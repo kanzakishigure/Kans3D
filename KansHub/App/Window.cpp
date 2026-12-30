@@ -92,6 +92,10 @@ namespace Kans::Hub
         ImGui_ImplOpenGL2_Init();
         {
             Pages pages(window, resources, options.Home, options.PublicKey);
+#ifdef _WIN32
+            if (options.Installer)
+                pages.BeginInstaller(*options.Installer);
+#endif
             bool  first = true, compact = false;
             int   previousWidth = width, previousHeight = height, previousX = x, previousY = y;
             float lastScale  = 0;
@@ -110,7 +114,9 @@ namespace Kans::Hub
             // layout and popup positioning. Idle windows sleep in GLFW.
             while (!glfwWindowShouldClose(window))
             {
-                if ((!observe || options.WaitForEvents) && settle == 0 && !pages.Redraw)
+                if (options.Installer && pages.Current == Page::Installing)
+                    glfwWaitEventsTimeout(0.04);
+                else if ((!observe || options.WaitForEvents) && settle == 0 && !pages.Redraw)
                 {
                     if (pages.Busy() || pages.WatchingEditors())
                     {
@@ -129,11 +135,17 @@ namespace Kans::Hub
                 }
                 else
                     glfwPollEvents();
+#ifdef _WIN32
+                if (options.Installer)
+                    pages.PollInstaller();
+#endif
                 if (glfwWindowShouldClose(window))
                     break;
                 glfwGetWindowSize(window, &width, &height);
                 if (width <= 0 || height <= 0 || glfwGetWindowAttrib(window, GLFW_ICONIFIED))
                 {
+                    if (options.Installer && pages.Current == Page::Installing)
+                        continue; // The installer already waited at the top of the loop.
                     if (pages.Busy() || pages.WatchingEditors())
                     {
                         glfwWaitEventsTimeout(0.08);
@@ -211,7 +223,14 @@ namespace Kans::Hub
                     glfwShowWindow(window);
                     first            = false;
                     pages.Compatible = EditorSupported();
-                    pages.Start(resources.parent_path());
+                    if (!options.Installer)
+                    {
+                        pages.Start(resources.parent_path());
+                        if (!options.ReadyVersion.empty())
+                        {
+                            pages.ReadyForProject(options.ReadyVersion);
+                        }
+                    }
                 }
                 if (settle > 0)
                     --settle;

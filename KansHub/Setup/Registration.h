@@ -1,0 +1,9 @@
+#pragma once
+#include "Engines/Hub.h"
+namespace Kans::Hub::Setup
+{
+    fs::path TestRoot();
+    bool     OtherAssociation();
+    void     ClearUnusedPackage(const Json& row, const Json& state);
+    void     Register(const std::string& id, const Json& old, const Json& next);
+} // namespace Kans::Hub::Setup

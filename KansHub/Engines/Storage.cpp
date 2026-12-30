@@ -37,11 +37,11 @@ namespace Kans::Hub
         }
     }
 
-    Scope<ProductStoreLock> Lock(const fs::path& file)
+    Scope<ProductStoreLock> Lock(const fs::path& file, bool transient)
     {
         fs::create_directories(file.parent_path());
         bool busy = false;
-        auto lock = ProductStoreLock::Acquire(file, &busy);
+        auto lock = ProductStoreLock::Acquire(file, &busy, transient);
         if (auto failure = std::get_if<AssetError>(&lock))
             throw Error(busy ? Code::Busy : Code::Io,
                         busy ? "Another Hub is using " + file.u8string() : failure->Message);

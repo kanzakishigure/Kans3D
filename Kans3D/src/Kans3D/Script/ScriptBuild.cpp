@@ -477,6 +477,13 @@ namespace Kans
                          "-p:PublishReadyToRun=false"});
             if (!publication->NativeProject.empty())
             {
+                // The compiler project has only SDK dependencies. Keep the game's own NuGet sources intact.
+                auto packages = fs::u8path(args.front()).parent_path() / "nativeaot";
+                if (fs::is_directory(packages))
+                {
+                    args.push_back("-p:RestorePackagesPath=" + packages.u8string());
+                    args.push_back("-p:RestoreSources=" + packages.u8string());
+                }
                 args.push_back("-p:KansImages=" + (working.parent_path() / "images").u8string());
                 args[2] = fs::absolute(publication->NativeProject).u8string();
             }
