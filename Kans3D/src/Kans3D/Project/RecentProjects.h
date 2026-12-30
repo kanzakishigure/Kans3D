@@ -17,7 +17,7 @@ namespace Kans
     class RecentProjects
     {
     public:
-        explicit RecentProjects(std::filesystem::path storageFile);
+        explicit RecentProjects(std::filesystem::path storageFile, size_t visible = 20);
         [[nodiscard]] std::optional<AssetError> Load();
         [[nodiscard]] std::optional<AssetError> Save() const;
         void Touch(const std::filesystem::path& kproj, const std::string& name, int64_t now);
@@ -27,7 +27,11 @@ namespace Kans
         static std::filesystem::path           DefaultStorageFile();
 
     private:
-        std::filesystem::path           m_StorageFile;
-        std::vector<RecentProjectEntry> m_Entries;
+        std::optional<AssetError> Read();
+        std::filesystem::path     m_StorageFile;
+        size_t                    m_Visible;
+        // Only replay this client's edits. An empty name denotes removal.
+        mutable std::vector<RecentProjectEntry> m_Changes;
+        std::vector<RecentProjectEntry>         m_Entries;
     };
 } // namespace Kans

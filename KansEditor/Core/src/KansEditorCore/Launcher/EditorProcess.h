@@ -11,6 +11,11 @@ namespace Kans::EditorProcess
 {
     // Command-line arguments as UTF-8 (on Windows from the wide command line, not the ANSI argv).
     std::vector<std::string> Arguments(int argc, char** argv);
+#if defined(_WIN32)
+    std::wstring QuoteArgument(const std::wstring& argument);
+#endif
+    std::optional<std::string> SpawnEditor(const std::filesystem::path&                executable,
+                                           const std::optional<std::filesystem::path>& project);
     // Starts another editor process for `project`; returns an error message on failure.
     std::optional<std::string> LaunchWithProject(const std::filesystem::path& project);
     // Starts another editor process without a project, which is the project Hub.

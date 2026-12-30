@@ -1,10 +1,18 @@
 #include "RecentProjects.h"
-#include "ProjectFile.h"
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include "Kans3D/Core/FileSystem/PathResolution.h"
+#include "Paths.h"
+#include "ProjectFile.h"
 #include "ProjectYaml.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace Kans
 {
@@ -15,25 +23,61 @@ namespace Kans
         {
             std::error_code ec;
             auto            path = ResolvePath(file, ec);
-            return ec ? fs::absolute(file).lexically_normal() : path;
+            return Hub::Absolute(ec ? fs::absolute(file).lexically_normal() : path);
         }
 
-        bool SameProjectFile(const fs::path& left, const fs::path& right)
+        std::string ProjectKey(const fs::path& path)
         {
-            if (left == right)
-                return true;
 #ifdef _WIN32
-            std::error_code error;
-            return fs::equivalent(left, right, error);
-#else
-            return false;
+            // Preserve filesystem equivalence (case aliases and hard links)
+            // without comparing every pair in a large list.
+            auto handle = CreateFileW(path.c_str(),
+                                      0,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      nullptr,
+                                      OPEN_EXISTING,
+                                      FILE_ATTRIBUTE_NORMAL,
+                                      nullptr);
+            if (handle != INVALID_HANDLE_VALUE)
+            {
+                BY_HANDLE_FILE_INFORMATION info {};
+                auto                       valid = GetFileInformationByHandle(handle, &info);
+                CloseHandle(handle);
+                if (valid && (info.nFileIndexHigh || info.nFileIndexLow))
+                    return std::to_string(info.dwVolumeSerialNumber) + ":" + std::to_string(info.nFileIndexHigh) + ":" +
+                           std::to_string(info.nFileIndexLow);
+            }
 #endif
+            return path.u8string();
+        }
+
+        auto Lock(const fs::path& file)
+        {
+            auto path = file;
+            path += ".lock";
+            for (;;)
+            {
+                bool busy   = false;
+                auto result = ProductStoreLock::Acquire(path, &busy);
+                if (!busy)
+                    return result;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
         }
     } // namespace
 
-    RecentProjects::RecentProjects(fs::path storageFile) : m_StorageFile(std::move(storageFile)) {}
+    RecentProjects::RecentProjects(fs::path storageFile, size_t visible) :
+        m_StorageFile(std::move(storageFile)), m_Visible(visible)
+    {}
 
     std::optional<AssetError> RecentProjects::Load()
+    {
+        m_Changes.clear();
+        // Atomic replacement lets readers take a snapshot without holding up a writer.
+        return Read();
+    }
+
+    std::optional<AssetError> RecentProjects::Read()
     {
         m_Entries.clear();
         try
@@ -46,9 +90,11 @@ namespace Kans
             const auto node = YAML::Load(input);
             if (input.bad())
                 return ProjectYaml::Error(AssetErrorCode::IoError, m_StorageFile, "Cannot read recent projects");
+            input.close();
             if (!node.IsSequence())
                 return ProjectYaml::Error(
                     AssetErrorCode::InvalidData, m_StorageFile, "Expected recent projects sequence");
+            std::unordered_map<fs::path, fs::path> parents;
             for (const auto& item : node)
             {
                 try
@@ -60,7 +106,21 @@ namespace Kans
                                               item["LastOpened"].as<int64_t>()};
                     if (entry.ProjectFile.empty() || entry.Name.empty() || !IsProjectFileName(entry.ProjectFile))
                         continue;
-                    entry.ProjectFile = Identity(entry.ProjectFile);
+                    auto& file = entry.ProjectFile;
+                    file.make_preferred();
+                    // Many projects may share a parent. Resolve that prefix once,
+                    // retaining canonical identities for individual file links.
+                    if (file.has_parent_path())
+                    {
+                        auto parent   = file.parent_path();
+                        auto inserted = parents.try_emplace(parent);
+                        if (inserted.second)
+                            inserted.first->second = Identity(parent);
+                        file = Hub::Absolute(inserted.first->second / file.filename());
+                    }
+                    std::error_code ec;
+                    if (!file.is_absolute() || fs::is_symlink(file, ec))
+                        file = Identity(file);
                     m_Entries.push_back(std::move(entry));
                 }
                 catch (const YAML::Exception&)
@@ -69,14 +129,15 @@ namespace Kans
             std::stable_sort(m_Entries.begin(), m_Entries.end(), [](const auto& a, const auto& b) {
                 return a.LastOpened > b.LastOpened;
             });
-            std::vector<RecentProjectEntry> unique;
-            for (auto& entry : m_Entries)
-                if (std::none_of(unique.begin(),
-                                 unique.end(),
-                                 [&](const auto& other) { return SameProjectFile(other.ProjectFile, entry.ProjectFile); }) &&
-                    unique.size() < 20)
-                    unique.push_back(std::move(entry));
-            m_Entries = std::move(unique);
+            std::unordered_set<std::string> seen;
+            m_Entries.erase(std::remove_if(m_Entries.begin(),
+                                           m_Entries.end(),
+                                           [&](const RecentProjectEntry& entry) {
+                                               return !seen.insert(ProjectKey(entry.ProjectFile)).second;
+                                           }),
+                            m_Entries.end());
+            if (m_Visible && m_Entries.size() > m_Visible)
+                m_Entries.resize(m_Visible);
             return std::nullopt;
         }
         catch (const YAML::Exception& e)
@@ -95,14 +156,37 @@ namespace Kans
         {
             if (!m_StorageFile.parent_path().empty())
                 fs::create_directories(m_StorageFile.parent_path());
+            auto lock = Lock(m_StorageFile);
+            if (auto error = std::get_if<AssetError>(&lock))
+                return *error;
+            RecentProjects current(m_StorageFile, 0);
+            if (auto error = current.Read())
+                return error;
+            std::unordered_map<std::string, size_t> changed;
+            std::vector<RecentProjectEntry>         merged;
+            for (auto it = m_Changes.rbegin(); it != m_Changes.rend(); ++it)
+                if (changed.emplace(ProjectKey(it->ProjectFile), it->Name.empty() ? SIZE_MAX : merged.size()).second &&
+                    !it->Name.empty())
+                    merged.push_back(*it);
+            for (const auto& entry : current.m_Entries)
+            {
+                const auto found = changed.find(ProjectKey(entry.ProjectFile));
+                if (found == changed.end())
+                    merged.push_back(entry);
+                else if (found->second != SIZE_MAX && merged[found->second].LastOpened < entry.LastOpened)
+                    merged[found->second].LastOpened = entry.LastOpened;
+            }
             YAML::Emitter out;
             out << YAML::BeginSeq;
-            for (const auto& entry : m_Entries)
-                out << YAML::BeginMap << YAML::Key << "ProjectFile" << YAML::Value
-                    << entry.ProjectFile.generic_u8string() << YAML::Key << "Name" << YAML::Value << entry.Name
-                    << YAML::Key << "LastOpened" << YAML::Value << entry.LastOpened << YAML::EndMap;
+            for (const auto& entry : merged)
+                out << YAML::BeginMap << YAML::Key << "ProjectFile" << YAML::Value << entry.ProjectFile.u8string()
+                    << YAML::Key << "Name" << YAML::Value << entry.Name << YAML::Key << "LastOpened" << YAML::Value
+                    << entry.LastOpened << YAML::EndMap;
             out << YAML::EndSeq;
-            return ProjectYaml::Save(m_StorageFile, out);
+            auto error = ProjectYaml::Save(m_StorageFile, out);
+            if (!error)
+                m_Changes.clear();
+            return error;
         }
         catch (const fs::filesystem_error& e)
         {
@@ -115,18 +199,19 @@ namespace Kans
         const auto path = Identity(kproj);
         Remove(path);
         m_Entries.insert(m_Entries.begin(), {path, name, now});
-        if (m_Entries.size() > 20)
-            m_Entries.resize(20);
+        m_Changes.back() = m_Entries.front();
+        if (m_Visible && m_Entries.size() > m_Visible)
+            m_Entries.resize(m_Visible);
     }
 
     void RecentProjects::Remove(const fs::path& kproj)
     {
         const auto path = Identity(kproj);
+        m_Changes.push_back({path, {}, 0});
+        const auto key = ProjectKey(path);
         m_Entries.erase(std::remove_if(m_Entries.begin(),
                                        m_Entries.end(),
-                                       [&](const auto& entry) {
-                                           return SameProjectFile(Identity(entry.ProjectFile), path);
-                                       }),
+                                       [&](const auto& entry) { return ProjectKey(entry.ProjectFile) == key; }),
                         m_Entries.end());
     }
 

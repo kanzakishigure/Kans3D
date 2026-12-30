@@ -12,6 +12,7 @@ if(NOT WIN32)
     list(FILTER KANS3D_SOURCES EXCLUDE REGEX "/Win32WindowFrame\\.cpp$")
 endif()
 
+list(REMOVE_ITEM KANS3D_SOURCES ${KANS_PROJECT_SOURCES})
 add_library(Kans3D STATIC
     ${KANS3D_HEADERS}
     ${KANS3D_SOURCES}
@@ -108,6 +109,7 @@ target_include_directories(Kans3D PUBLIC
 
 # ---- Link vendor dependencies (all defined in vendor/CMakeLists.txt) ----
 target_link_libraries(Kans3D PUBLIC
+    KansHubProjects
     glfw
     ImGuiBackends
     spdlog

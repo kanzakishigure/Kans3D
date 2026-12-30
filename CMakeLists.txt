@@ -234,6 +234,8 @@ set_target_properties(meshoptimizer PROPERTIES POSITION_INDEPENDENT_CODE ON FOLD
 # ============================================================
 include("${KANS3D_DIR}/cmake/VideoFFmpeg.cmake")
 include("${KANS3D_DIR}/cmake/SteamAudio.cmake")
+option(KANS_BUILD_HUB "Build KansHub, its CLI and signing tool" ON)
+add_subdirectory(KansHub)
 add_subdirectory(${KANS3D_DIR})
 
 # ============================================================
@@ -280,6 +282,9 @@ if(KANS_BUILD_TESTS)
         endif()
         if(GTest_FOUND)
             add_subdirectory(test)
+            if(KANS_BUILD_HUB)
+                add_subdirectory(KansHub/tests)
+            endif()
             get_property(KANS_TEST_TARGETS DIRECTORY test PROPERTY BUILDSYSTEM_TARGETS)
             foreach(test_target IN LISTS KANS_TEST_TARGETS)
                 set_target_properties(${test_target} PROPERTIES FOLDER "Tests")
