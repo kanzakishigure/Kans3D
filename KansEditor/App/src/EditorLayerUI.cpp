@@ -6,9 +6,14 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Audio/AudioSystem.h"
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/Input/Input.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
+#include "Kans3D/Core/WorkCancellation.h"
+#include "Kans3D/Project/ProjectSelection.h"
+#include "Kans3D/Scene/SceneSerializer.h"
+#include "KansEditorCore/Launcher/LauncherModel.h"
 #include "Kans3D/Project/RecentProjects.h"
 #include "Kans3D/Script/ScriptInput.h"
 #include "CaptureControls.h"
@@ -634,6 +639,263 @@ namespace Kans
                             (m_ViewportPanel.IsFocused() || m_ViewportPanel.IsHovered()));
     }
 
+    void EditorLayer::BeginUpgrade(bool keepCopy)
+    {
+        m_CancelScan = false;
+        m_VersionNotice.clear();
+        try
+        {
+            m_Upgrade         = std::async(std::launch::async, [this, keepCopy] {
+                WorkCancellation cancel(m_CancelScan);
+                return UpgradeProject(m_ProjectFile, m_SavedVersion, keepCopy, m_UpgradeCopy);
+            });
+            m_UpgradeProgress = m_Progress.Begin(EditorProgressCategory::Import,
+                                                 keepCopy ? "Copying and upgrading project" : "Upgrading project",
+                                                 [this] { m_CancelScan = true; });
+        }
+        catch (const std::system_error& error)
+        {
+            m_VersionNotice = error.what();
+        }
+    }
+
+    EditorProgressState EditorLayer::PollUpgrade()
+    {
+        if (m_Upgrade.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return EditorProgressState::Running;
+        const auto error = m_Upgrade.get();
+        const auto state = !error       ? EditorProgressState::Succeeded :
+                           m_CancelScan ? EditorProgressState::Cancelled :
+                                          EditorProgressState::Failed;
+        m_CancelScan     = false;
+        m_Progress.Finish(m_UpgradeProgress, state);
+        m_Progress.Dismiss(m_UpgradeProgress);
+        if (error)
+        {
+            m_VersionNotice = state == EditorProgressState::Cancelled ? "Upgrade cancelled." : error->Message;
+            return state;
+        }
+        m_SavedVersion  = EngineVersion;
+        m_VersionNotice = m_UpgradeCopy.empty() ? "" : "Copy saved in " + m_UpgradeCopy.u8string();
+        return state;
+    }
+
+    // Inspection never starts an editing session. No project lock, imports, scripts, autosave or recovery.
+    bool EditorLayer::OpenInspection()
+    {
+        auto loaded = LoadProjectFile(m_ProjectFile);
+        if (const auto* error = std::get_if<AssetError>(&loaded))
+        {
+            m_VersionNotice = "This editor cannot read the project. " + error->Message;
+            return false;
+        }
+        const auto& file = std::get<ProjectFile>(loaded);
+        if (file.SavedEngineVersion != m_SavedVersion)
+        {
+            m_VersionNotice = "The project version changed. Open it again.";
+            return false;
+        }
+        auto scanned = AssetScanner::Scan(m_ProjectFile.parent_path() / file.AssetDirectory, true);
+        if (const auto* error = std::get_if<AssetError>(&scanned))
+        {
+            m_VersionNotice = error->Message;
+            return false;
+        }
+        const auto& scan = std::get<AssetScanResult>(scanned);
+        auto&       view = m_Inspection.emplace();
+        view.Name        = file.Name;
+        for (const auto& source : scan.Database.GetAllSources())
+            view.Assets.push_back(file.AssetDirectory / source.Path.GetPath());
+        // Files without sidecars can still be inspected directly. Never generate identities for them.
+        for (const auto& path : scan.Skipped)
+            view.Assets.push_back(file.AssetDirectory / path.GetPath());
+        std::sort(view.Assets.begin(), view.Assets.end());
+        if (!file.StartupScene.empty())
+            InspectAsset(file.StartupScene);
+        return true;
+    }
+
+    void EditorLayer::InspectAsset(const std::filesystem::path& asset)
+    {
+        auto& view    = *m_Inspection;
+        view.Selected = asset;
+        view.Level.reset();
+        view.Picture.reset();
+        const auto      path = m_ProjectFile.parent_path() / asset;
+        std::error_code error;
+        const auto      bytes = std::filesystem::file_size(path, error);
+        if (error)
+        {
+            view.Detail = error.message();
+            return;
+        }
+        view.Detail          = std::to_string(bytes) + " bytes";
+        const auto extension = asset.extension();
+        if (extension == ".kans")
+        {
+            auto scene = SceneSerializer::DeserializeChecked(path);
+            if (const auto* failure = std::get_if<AssetError>(&scene))
+                view.Detail = failure->Message;
+            else
+                view.Level = std::get<Ref<Scene>>(scene);
+        }
+        else if (extension == ".png" || extension == ".jpg" || extension == ".jpeg")
+            view.Picture = Texture2D::Create(TextureSpecification {}, path);
+    }
+
+    void EditorLayer::DrawInspection()
+    {
+        const auto& view = *m_Inspection;
+        ImGui::Text("%s   (read-only)", view.Name.c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+            Application::Get().Close();
+        ImGui::Separator();
+        ImGui::BeginChild("Assets",
+                          {ImGui::GetContentRegionAvail().x * 0.35f, 0},
+                          ImGuiChildFlags_Borders,
+                          ImGuiWindowFlags_HorizontalScrollbar);
+        ImGui::TextUnformatted("Assets");
+        for (const auto& asset : view.Assets)
+            if (ImGui::Selectable(asset.generic_u8string().c_str(), view.Selected == asset))
+                InspectAsset(asset);
+        ImGui::EndChild();
+        ImGui::SameLine();
+        ImGui::BeginChild("Inspector", {}, ImGuiChildFlags_Borders);
+        ImGui::TextUnformatted(view.Selected.generic_u8string().c_str());
+        ImGui::TextWrapped("%s", view.Detail.c_str());
+        if (view.Level)
+        {
+            ImGui::SeparatorText(view.Level->GetName().c_str());
+            const auto draw = [&](auto& self, Entity entity) -> void {
+                if (!ImGui::TreeNodeEx(reinterpret_cast<void*>(uintptr_t(uint32_t(entity))),
+                                       ImGuiTreeNodeFlags_None,
+                                       "%s",
+                                       entity.GetComponent<TagComponent>().Tag.c_str()))
+                    return;
+                const auto& transform = entity.GetComponent<TransformComponent>();
+                const auto  vector    = [](const char* label, const glm::vec3& value) {
+                    ImGui::TextUnformatted(label);
+                    ImGui::SameLine(EditorTheme::Px(104));
+                    ImGui::Text("%.3f   %.3f   %.3f", value.x, value.y, value.z);
+                };
+                vector("Position", transform.Position);
+                vector("Rotation", transform.Rotation);
+                vector("Scale", transform.Scale);
+                for (auto child : view.Level->GetChildren(entity))
+                    self(self, child);
+                ImGui::TreePop();
+            };
+            for (auto entity : view.Level->GetRootEntities())
+                draw(draw, entity);
+        }
+        if (view.Picture)
+        {
+            const auto size = ImGui::GetContentRegionAvail();
+            const auto w = float(view.Picture->GetWidth()), h = float(view.Picture->GetHeight());
+            const auto scale = std::min(size.x / w, size.y / h);
+            if (scale > 0)
+                ImGui::Image(static_cast<ImTextureID>(uintptr_t(view.Picture->GetImGuiTextureID())),
+                             {w * scale, h * scale});
+        }
+        ImGui::EndChild();
+    }
+
+    bool EditorLayer::DrawProjectVersion()
+    {
+        if (m_Inspection)
+        {
+            DrawInspection();
+            return true;
+        }
+        if (!m_ProjectChecked)
+        {
+            m_ProjectChecked = true;
+            auto loaded      = ReadProject(m_ProjectFile, ProjectRead::Version);
+            if (const auto* file = std::get_if<ProjectFile>(&loaded))
+                if (ProjectVersionProblem(*file))
+                {
+                    m_SavedVersion = file->SavedEngineVersion;
+                    Application::Get().SetExitCode(3);
+                }
+        }
+        if (m_SavedVersion.empty())
+            return false;
+
+        constexpr auto title = "Project version";
+        if (!ImGui::IsPopupOpen(title))
+            ImGui::OpenPopup(title);
+        if (!ImGui::BeginPopupModal(
+                title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+            return true;
+        auto row = [](const char* label, const char* value) {
+            ImGui::TextUnformatted(label);
+            ImGui::SameLine(EditorTheme::Px(104));
+            ImGui::TextUnformatted(value);
+        };
+        row("Project", m_SavedVersion.c_str());
+        row("Editor", EngineVersion);
+        ImGui::Separator();
+        auto&      app    = Application::Get();
+        const auto status = CompareProjectVersion(m_SavedVersion);
+        if (status == ProjectVersion::Compatible)
+        {
+            ImGui::TextUnformatted("The project now records this engine version and build.");
+            ImGui::TextUnformatted("Check your plugins and scripts after opening.");
+            if (!m_VersionNotice.empty())
+                ImGui::TextWrapped("%s", m_VersionNotice.c_str());
+            if (ImGui::Button("Continue"))
+            {
+                m_SavedVersion.clear();
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        else if (m_Upgrade.valid())
+        {
+            ImGui::TextUnformatted(m_Progress.Tasks().at(m_UpgradeProgress).Title.c_str());
+            ImGui::ProgressBar(-float(ImGui::GetTime()), {EditorTheme::Px(320), 0}, "");
+            if (m_CancelScan)
+                ImGui::TextUnformatted("Cancelling...");
+            else if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+                m_Progress.Cancel(m_UpgradeProgress);
+            const auto state = PollUpgrade();
+            if (state != EditorProgressState::Running)
+                app.SetExitCode(state == EditorProgressState::Succeeded ? 0 :
+                                state == EditorProgressState::Cancelled ? 3 :
+                                                                          1);
+        }
+        else
+        {
+            if (status == ProjectVersion::Newer)
+            {
+                ImGui::TextUnformatted("This project needs a newer editor.");
+                if (ImGui::Button("Open read-only") && OpenInspection())
+                {
+                    app.SetExitCode(0);
+                    ImGui::CloseCurrentPopup();
+                }
+            }
+            else
+            {
+                ImGui::TextUnformatted("This project uses an older engine. Upgrading updates the project file.");
+                ImGui::TextUnformatted("You can keep a copy beside the original.");
+                if (ImGui::Button("Copy and upgrade"))
+                    BeginUpgrade(true);
+                ImGui::SameLine();
+                if (ImGui::Button("Upgrade"))
+                    BeginUpgrade(false);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+                app.Close();
+            ImGui::SetItemDefaultFocus();
+            if (!m_VersionNotice.empty())
+                ImGui::TextWrapped("%s", m_VersionNotice.c_str());
+        }
+        ImGui::EndPopup();
+        return true;
+    }
+
     void EditorLayer::DrawStartupSplash()
     {
         using EditorTheme::Px;
@@ -659,9 +921,15 @@ namespace Kans
         if (m_Titlebar.IsCustom())
         {
             auto&             window = Application::Get().GetWindow();
-            const std::string title  = name + " \xE2\x80\x94 Kans3D Editor";
+            const std::string title  = name + " \xE2\x80\x94 Kans3D Editor " + EngineLabel();
             RunTitlebarButton(
                 DrawWindowTitlebar(m_Titlebar, title.c_str(), window.IsMaximized(), window.GetTitlebarButtonState()));
+        }
+
+        if (DrawProjectVersion())
+        {
+            ImGui::End();
+            return;
         }
 
         // One column in the middle of the window, a little above the centre.
@@ -744,6 +1012,8 @@ namespace Kans
             Application::Get().SubmitPostFrame([this] {
                 m_StartupStepQueued = false;
                 m_Startup.RunNext();
+                if (m_Startup.Failed())
+                    Application::Get().SetExitCode(1);
                 if (m_Startup.Finished())
                     CORE_INFO("Editor started: {}", m_ProjectFile.u8string());
             });
@@ -1708,7 +1978,19 @@ namespace Kans
         std::error_code ec;
         if (std::filesystem::equivalent(project, m_ProjectFile, ec))
             return;
-        const auto launch = [this, project] {
+        const auto selection = Launcher::ResolveSelection(project);
+        if (const auto* error = std::get_if<AssetError>(&selection))
+        {
+            Record(*error);
+            return;
+        }
+        const auto* file = std::get_if<std::filesystem::path>(&selection);
+        if (!file)
+        {
+            Record(AssetError {AssetErrorCode::NotFound, "Missing project file in " + project.u8string()});
+            return;
+        }
+        const auto launch = [this, project = *file] {
             // Before the next editor starts, so it opens where this one is.
             if (m_Placements)
                 m_Placements->Remember(Application::Get().GetWindow().GetPlacement());
@@ -1853,7 +2135,7 @@ namespace Kans
 
         // Right side: the last error, import progress and the scene name (in the titlebar
         // the scene is named next to the project instead).
-        std::string status = custom ? m_ProjectName : ICON_FA_CUBE "  " + sceneName;
+        std::string status = custom ? m_ProjectName + "  " + EngineVersion : ICON_FA_CUBE "  " + sceneName;
         if (m_Play.IsActive())
         {
             char clock[64];

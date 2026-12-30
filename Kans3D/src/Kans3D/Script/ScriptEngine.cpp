@@ -46,16 +46,6 @@ namespace Kans
         std::vector<uint64_t>                  s_UpdateOrder;
         std::string                            s_Error;
         uint64_t                               s_UpdateTransitions = 0;
-        std::filesystem::path                  ExecutableDirectory()
-        {
-#if defined(_WIN32)
-            std::vector<wchar_t> path(32768);
-            auto                 length = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
-            return std::filesystem::path(std::wstring(path.data(), length)).parent_path();
-#else
-            return std::filesystem::canonical("/proc/self/exe").parent_path();
-#endif
-        }
         void* OpenLibrary(const std::filesystem::path& path)
         {
 #if defined(_WIN32)
@@ -93,7 +83,7 @@ namespace Kans
             }
             privateHost = packaged;
 #if defined(_WIN32)
-            const auto host   = ExecutableDirectory() / "nethost.dll";
+            const auto host   = KansFileSystem::GetExecutableDirectory() / "nethost.dll";
             auto       module = OpenLibrary(host);
             auto       locate =
                 module ? reinterpret_cast<decltype(&get_hostfxr_path)>(Symbol(module, "get_hostfxr_path")) : nullptr;
@@ -102,7 +92,7 @@ namespace Kans
 #else
             auto locate = &get_hostfxr_path;
 #endif
-            std::filesystem::path  root = ExecutableDirectory() / "dotnet";
+            std::filesystem::path  root = KansFileSystem::GetExecutableDirectory() / "dotnet";
             std::vector<char_t>    hostPath(32768);
             size_t                 size = hostPath.size();
             get_hostfxr_parameters parameters {sizeof(get_hostfxr_parameters), nullptr, root.c_str()};

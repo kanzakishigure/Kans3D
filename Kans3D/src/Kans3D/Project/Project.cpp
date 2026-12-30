@@ -401,6 +401,17 @@ namespace Kans
             if (!RelativePathWithin(project->m_SourceAssetCachePath, resolved.AssetDirectory).empty())
                 return AssetError {AssetErrorCode::InvalidArgument,
                                    "Source asset cache must be outside the asset directory"};
+            const auto manifest = FindProjectFile(resolved.RootDirectory);
+            if (const auto* file = std::get_if<fs::path>(&manifest))
+            {
+                auto loaded = LoadProjectFile(*file);
+                if (const auto* error = std::get_if<AssetError>(&loaded))
+                    return *error;
+                if (auto error = ProjectVersionProblem(std::get<ProjectFile>(loaded)))
+                    return *error;
+            }
+            else if (std::get<AssetError>(manifest).Code != AssetErrorCode::NotFound)
+                return std::get<AssetError>(manifest);
             bool inUse;
             auto lock = ProductStoreLock::Acquire(resolved.RootDirectory / ".kans-project.lock", &inUse);
             if (auto* error = std::get_if<AssetError>(&lock))

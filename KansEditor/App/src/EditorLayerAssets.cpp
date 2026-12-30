@@ -9,6 +9,7 @@
 #include "Kans3D/Asset/Storage/AssetProvider.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Audio/AudioSystem.h"
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -202,6 +203,8 @@ namespace Kans
             return "Cannot load the project: " + error->Message;
         }
         const auto& file = std::get<ProjectFile>(loaded);
+        if (auto error = ProjectVersionProblem(file))
+            return error->Message;
         const auto config = MakeProjectConfig(m_ProjectFile.parent_path(), file);
         m_ProjectConfig   = config;
         m_StartupScene = file.StartupScene;
@@ -215,7 +218,7 @@ namespace Kans
         KansFileSystem::SetProject(config);
         m_ProjectName = file.Name;
         m_LayoutFile  = Launcher::LayoutFile(config.RootDirectory, config.CacheDirectory);
-        Application::Get().GetWindow().SetTitle(file.Name + " - Kans3D Editor");
+        Application::Get().GetWindow().SetTitle(file.Name + " - Kans3D Editor " + EngineLabel());
         if (!OffscreenSession::Current)
         {
             RecentProjects recent(RecentProjects::DefaultStorageFile());
@@ -2748,6 +2751,8 @@ namespace Kans
 
     void EditorLayer::SaveCurrentScene()
     {
+        if (m_Inspection)
+            return;
         if (auto* doc = CurrentPrefab(); m_EditingPrefab && doc)
         {
             doc->Save();

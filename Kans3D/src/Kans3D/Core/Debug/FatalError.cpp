@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "FatalError.h"
+#include "Kans3D/Core/Engine.h"
 
 #include <atomic>
 #include <cerrno>
@@ -328,9 +329,9 @@ namespace Kans::FatalError
                              const std::vector<std::string>& frames)
     {
         std::ostringstream report;
-        report << "\n[critical] Kans3D fatal error\nType: " << type << "\nMessage: " << message
-               << "\nLog: " << (logPath.empty() ? "unavailable" : logPath.u8string()) << "\nDump: " << dumpPath
-               << "\nStack trace:\n";
+        report << "\n[critical] Kans3D fatal error\nEngine: " << EngineLabel() << "\nType: " << type
+               << "\nMessage: " << message << "\nLog: " << (logPath.empty() ? "unavailable" : logPath.u8string())
+               << "\nDump: " << dumpPath << "\nStack trace:\n";
         for (size_t i = 0; i < frames.size(); ++i)
             report << "  #" << i << " " << frames[i] << '\n';
         if (frames.empty())

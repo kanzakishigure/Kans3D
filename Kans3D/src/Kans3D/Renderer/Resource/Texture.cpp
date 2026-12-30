@@ -317,9 +317,9 @@ namespace Kans
         {
             if (Log::GetCoreLogger())
                 CORE_ERROR(
-                    "Cannot load texture '{}': {}. Using magenta checker fallback.", path.string(), error->Message);
+                    "Cannot load texture '{}': {}. Using magenta checker fallback.", path.u8string(), error->Message);
             else
-                std::cerr << "Cannot load texture '" << path.string() << "': " << error->Message
+                std::cerr << "Cannot load texture '" << path.u8string() << "': " << error->Message
                           << ". Using magenta checker fallback.\n";
             auto fallbackSpec  = spec;
             fallbackSpec.Width = fallbackSpec.Height = 2;

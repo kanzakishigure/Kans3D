@@ -57,6 +57,8 @@ namespace Kans
         // Runs `task` after the current frame, outside layer iteration (e.g. to swap layers).
         void SubmitPostFrame(std::function<void()> task) { m_PostFrame.push_back(std::move(task)); }
         void Close() { m_Running = false; }
+        void SetExitCode(int code) { m_ExitCode = code; }
+        int  ExitCode() const { return m_ExitCode; }
         void SetCloseRequestHandler(std::function<bool()> handler) { m_CloseRequestHandler = std::move(handler); }
         // While set, the loop sleeps on window events between frames (see EventWait); clear it
         // to poll every frame again. Call between frames or from layer callbacks.
@@ -111,6 +113,7 @@ namespace Kans
         std::optional<EventWait>           m_EventWait;
         EventWaitGate                      m_EventGate;
         uint64_t                           m_EventCount = 0;
+        int                                m_ExitCode   = 0;
         bool          m_Running   = true;
         bool          m_Minimized = false;
 

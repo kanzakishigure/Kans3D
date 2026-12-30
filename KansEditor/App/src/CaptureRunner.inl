@@ -987,6 +987,11 @@ namespace Kans
                 auto project = fs::canonical(script.parent_path() / fs::u8path(steps[0]["path"].get<std::string>()));
                 if (!IsProjectFileName(project))
                     throw std::runtime_error("expected .kproj");
+                const auto selected = LoadProjectFile(project);
+                if (const auto* error = std::get_if<AssetError>(&selected))
+                    throw std::runtime_error(error->Message);
+                if (auto error = ProjectVersionProblem(std::get<ProjectFile>(selected)))
+                    throw std::runtime_error(error->Message);
                 runner.original = project.parent_path();
                 // Never let output files become part of the project, even via an existing junction.
                 for (size_t n = 0; n < steps.size(); ++n)

@@ -8,7 +8,7 @@
 #include <ctime>
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/ImGui/EditorTheme.h"
-#include "Kans3D/Project/ProjectFile.h"
+#include "Kans3D/Project/ProjectSelection.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
@@ -152,13 +152,15 @@ namespace Kans
         m_Error.clear();
         m_ProjectFile     = projectFile;
         m_ProjectRoot     = projectFile.parent_path();
-        auto       loaded = LoadProjectFile(projectFile);
+        auto       loaded = LoadCompatibleProject(projectFile);
         const auto project =
             std::holds_alternative<ProjectFile>(loaded) ? std::get<ProjectFile>(loaded) : ProjectFile {};
         if (const auto* error = std::get_if<AssetError>(&loaded))
             m_Error = error->Message;
         m_ProjectName  = project.Name.empty() ? projectFile.stem().u8string() : project.Name;
         m_SettingsFile = Benchmark::HubSettingsFile(m_ProjectRoot, project.CacheDirectory);
+        if (!m_Error.empty())
+            m_SettingsFile.clear();
         m_Settings     = Benchmark::LoadHubSettings(m_SettingsFile);
         m_Scenes       = Benchmark::ListScenes(m_ProjectRoot, project.AssetDirectory);
         if (m_Settings.Scene != Benchmark::ComplexScene &&
@@ -183,11 +185,16 @@ namespace Kans
 
     void BenchmarkWindow::RefreshHistory()
     {
+        m_History.clear();
+        if (m_SettingsFile.empty())
+            return;
         m_History = Benchmark::ListHistory(Benchmark::BenchmarksDirectory(m_ProjectRoot));
     }
 
     void BenchmarkWindow::SaveSettings()
     {
+        if (m_SettingsFile.empty())
+            return;
         if (auto error = Benchmark::SaveHubSettings(m_SettingsFile, m_Settings))
             m_Error = *error;
     }
@@ -209,6 +216,8 @@ namespace Kans
 
     bool BenchmarkWindow::DeleteResult(const fs::path& folder)
     {
+        if (m_SettingsFile.empty())
+            return false;
         if (auto error = Benchmark::RemoveHistoryResult(m_ProjectRoot, folder))
         {
             m_Error = std::move(*error);
@@ -231,6 +240,8 @@ namespace Kans
 
     void BenchmarkWindow::Start()
     {
+        if (m_SettingsFile.empty())
+            return;
         SaveSettings();
         m_Error.clear();
         if (auto error = m_Session.Start({m_Program, m_ProjectFile, m_Settings}))

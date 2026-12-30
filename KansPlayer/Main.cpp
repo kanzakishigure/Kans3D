@@ -15,6 +15,7 @@
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/Core/Debug/FatalError.h"
 #include "Kans3D/Core/Debug/Profiler.h"
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/Events/KeyEvent.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/FileSystem/UserCache.h"
@@ -1019,6 +1020,11 @@ namespace Kans::Player
         OpeningWindow opening(!testing);
         bool          trace = false;
 #endif
+        if (args.size() == 1 && args.front() == "--version")
+        {
+            std::cout << EngineLabel() << std::endl;
+            return 0;
+        }
         Log::Init();
         FatalError::SetShowDialog(false);
         fs::path log;

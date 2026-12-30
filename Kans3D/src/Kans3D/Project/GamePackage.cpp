@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "GamePackage.h"
+#include "Kans3D/Core/Engine.h"
 #include "ScriptPaths.h"
 #ifdef _WIN32
 #include <yaml-cpp/yaml.h>
@@ -196,6 +197,8 @@ namespace Kans
         manifest["ShaderIdentity"] = ComputeContentDigest(indexBytes) + ComputeContentDigest(recordsBytes);
         artifact("Shaders/Library", std::move(indexBytes));
         artifact("Shaders/Pipelines", std::move(recordsBytes));
+        // EngineVersion is the numeric package ABI in existing games.
+        manifest["EngineRelease"] = EngineVersion;
         manifest["EngineVersion"] = GameEngineVersion;
         manifest["ShaderKeyABI"]  = ShaderKeyABI;
         manifest["ShaderLibrary"] = GetEngineShaderDigest();

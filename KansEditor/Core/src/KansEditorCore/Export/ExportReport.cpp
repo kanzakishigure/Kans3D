@@ -65,6 +65,7 @@ namespace Kans
         Phase({});
         Data["format"]        = 1;
         Data["engineVersion"] = PluginEngineVersion;
+        Data["engineBuild"]   = EngineBuildId();
         Data["milliseconds"]  = std::chrono::duration_cast<std::chrono::milliseconds>(m_Last - m_Start).count();
         Data["phases"]        = m_Times;
         Data["status"]        = result.Cancelled ? "cancelled" : result.Error.empty() ? "succeeded" : "failed";
@@ -106,7 +107,10 @@ namespace Kans
         {
             try
             {
-                auto file = Player::UserDirectory("Kans3D") / "Export" / "LastExport.json";
+                auto folder = Player::UserDirectory("Kans3D") / "Export";
+                if (!EngineInstallation().Source)
+                    folder /= EngineVersion;
+                auto file = folder / "LastExport.json";
                 std::filesystem::create_directories(file.parent_path());
                 Data["report"] = file.u8string();
                 WriteExportFile(file, Data.dump(2, ' ', false, Json::error_handler_t::replace), true);

@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ScriptPublish.h"
+#include "Kans3D/Core/Engine.h"
 #ifdef _WIN32
 #include <Windows.h>
 #include <fstream>
@@ -64,7 +65,8 @@ namespace Kans
             auto args =
                 ScriptBuild::Arguments(projectRoot / "Scripts/GameScripts.csproj", ScriptBuild::Config::Release);
             if (args.empty())
-                return "Install the .NET 10 SDK";
+                return EngineInstallation().Source ? "Install the .NET 10 SDK from dotnet.microsoft.com/download." :
+                                                     "Restore the bundled .NET SDK in the engine's dotnet folder.";
             auto dotnet  = fs::u8path(args.front()).parent_path();
             auto version = ScriptRuntimeVersion(dotnet / "sdk" / Latest(dotnet / "sdk", "MSBuild.dll"));
             auto env     = [](const wchar_t* key) -> fs::path {
@@ -75,22 +77,27 @@ namespace Kans
             auto packages = env(L"NUGET_PACKAGES");
             if (packages.empty())
                 packages = env(L"USERPROFILE") / ".nuget/packages";
-            RequireFile(packages / "microsoft.dotnet.ilcompiler" / version / "build/Microsoft.NETCore.Native.targets");
-            RequireFile(packages / "runtime.win-x64.microsoft.dotnet.ilcompiler" / version / "tools/ilc.exe");
-            RequireFile(packages / "microsoft.netcore.app.runtime.win-x64" / version / "data/RuntimeList.xml");
+            if (!fs::is_regular_file(packages / "microsoft.dotnet.ilcompiler" / version /
+                                     "build/Microsoft.NETCore.Native.targets") ||
+                !fs::is_regular_file(packages / "runtime.win-x64.microsoft.dotnet.ilcompiler" / version /
+                                     "tools/ilc.exe") ||
+                !fs::is_regular_file(packages / "microsoft.netcore.app.runtime.win-x64" / version /
+                                     "data/RuntimeList.xml"))
+                return "Restore the NativeAOT compiler and win-x64 runtime packs " + version + " from NuGet.org.";
             auto vs = env(L"VSINSTALLDIR");
             if (vs.empty())
-                vs = fs::u8path(KANS_VS_ROOT);
+                vs = EngineInstallation().VisualStudio;
             auto tools    = vs / "VC/Tools/MSVC";
             bool compiler = false;
-            if (fs::is_directory(tools))
+            if (!vs.empty() && fs::is_directory(tools))
                 for (const auto& entry : fs::directory_iterator(tools))
                 {
                     auto bin = entry.path() / "bin/Hostx64/x64";
                     compiler |= fs::is_regular_file(bin / "cl.exe") && fs::is_regular_file(bin / "link.exe");
                 }
             if (!compiler)
-                return "Install the Visual Studio x64 C++ compiler and linker";
+                return "Install Desktop development with C++ in Visual Studio Installer and start the editor from the "
+                       "x64 Developer Command Prompt.";
             auto kits = env(L"WindowsSdkDir");
             if (kits.empty())
             {
@@ -110,7 +117,7 @@ namespace Kans
                     if (fs::is_regular_file(entry.path() / "um/x64/kernel32.lib") &&
                         fs::is_regular_file(entry.path() / "ucrt/x64/ucrt.lib"))
                         return {};
-            return "Install the Windows SDK for x64";
+            return "Install the x64 Windows SDK from Visual Studio Installer.";
         }
         catch (const std::exception& error)
         {
@@ -141,7 +148,9 @@ namespace Kans
         RequireFile(core / "KansScriptCore.Generators.dll");
         auto args = ScriptBuild::Arguments(project, ScriptBuild::Config::Release, core);
         if (args.empty())
-            throw std::runtime_error("Install the .NET 10 SDK to build GameScripts.csproj");
+            throw std::runtime_error(EngineInstallation().Source ?
+                                         "Install the .NET 10 SDK to build GameScripts.csproj" :
+                                         "Restore the bundled .NET SDK in the engine's dotnet folder.");
         result.Dotnet  = fs::u8path(args.front()).parent_path();
         auto sdk       = Latest(result.Dotnet / "sdk", "MSBuild.dll");
         result.Version = ScriptRuntimeVersion(result.Dotnet / "sdk" / sdk);

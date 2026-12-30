@@ -3,7 +3,7 @@
 #include <deque>
 #include <fstream>
 #include <thread>
-#include "Kans3D/Project/ProjectFile.h"
+#include "Kans3D/Project/ProjectSelection.h"
 
 namespace Kans::Launcher
 {
@@ -67,7 +67,7 @@ namespace Kans::Launcher
         const auto root = request.ProjectFile.parent_path();
         if (auto problem = Benchmark::SettingsProblem(request.Settings, root))
             return problem;
-        auto loaded = LoadProjectFile(request.ProjectFile);
+        auto loaded = LoadCompatibleProject(request.ProjectFile);
         if (const auto* error = std::get_if<AssetError>(&loaded))
             return error->Message;
         const auto& project = std::get<ProjectFile>(loaded);

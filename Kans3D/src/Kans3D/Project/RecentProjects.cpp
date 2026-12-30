@@ -6,6 +6,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/PathResolution.h"
 #include "Paths.h"
 #include "ProjectFile.h"
@@ -223,16 +224,20 @@ namespace Kans
 
     fs::path RecentProjects::DefaultStorageFile()
     {
+        fs::path relative = "Kans3D";
+        if (!EngineInstallation().Source)
+            relative /= EngineVersion;
+        relative /= "recent-projects.yaml";
 #ifdef _WIN32
         if (const auto* appdata = _wgetenv(L"APPDATA"); appdata && *appdata)
-            return fs::path(appdata) / "Kans3D/recent-projects.yaml";
+            return fs::path(appdata) / relative;
         if (const auto* home = _wgetenv(L"HOME"); home && *home)
-            return fs::path(home) / ".config/Kans3D/recent-projects.yaml";
+            return fs::path(home) / ".config" / relative;
 #else
         if (const auto* config = std::getenv("XDG_CONFIG_HOME"); config && *config)
-            return fs::u8path(config) / "Kans3D/recent-projects.yaml";
+            return fs::u8path(config) / relative;
         if (const auto* homeDirectory = std::getenv("HOME"); homeDirectory && *homeDirectory)
-            return fs::u8path(homeDirectory) / ".config/Kans3D/recent-projects.yaml";
+            return fs::u8path(homeDirectory) / ".config" / relative;
 #endif
         return fs::path(".config/Kans3D/recent-projects.yaml");
     }

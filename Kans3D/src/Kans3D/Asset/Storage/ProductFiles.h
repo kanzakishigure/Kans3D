@@ -16,12 +16,15 @@ namespace Kans
         ~ProductStoreLock();
         ProductStoreLock(const ProductStoreLock&)                                                   = delete;
         ProductStoreLock&                                        operator=(const ProductStoreLock&) = delete;
-        static std::variant<Scope<ProductStoreLock>, AssetError> Acquire(const std::filesystem::path& file,
-                                                                         bool* inUse = nullptr);
+        static std::variant<Scope<ProductStoreLock>, AssetError>
+        Acquire(const std::filesystem::path& file, bool* inUse = nullptr, bool transient = false);
 
     private:
         explicit ProductStoreLock(intptr_t handle) : m_Handle(handle) {}
         intptr_t m_Handle = -1;
+#ifndef _WIN32
+        std::filesystem::path m_Transient;
+#endif
     };
 
     [[nodiscard]] std::variant<std::monostate, AssetError> WriteProductFile(const std::filesystem::path&  path,

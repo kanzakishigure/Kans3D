@@ -11,6 +11,7 @@ endif()
 kans_copy_ffmpeg_runtime(KansCLI)
 kans_copy_steam_audio_runtime(KansCLI)
 add_custom_target(KansCLIData
+    COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different "${KANSEDITOR_DIR}/Templates" "$<TARGET_FILE_DIR:KansCLI>/Templates"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${KANSEDITOR_DIR}/Resources" "$<TARGET_FILE_DIR:KansCLI>/Resources"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${KANSEDITOR_DIR}/KansEditor.ini" "$<TARGET_FILE_DIR:KansCLI>"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${PROJECT_SOURCE_DIR}/Plugins" "$<TARGET_FILE_DIR:KansCLI>/Plugins"

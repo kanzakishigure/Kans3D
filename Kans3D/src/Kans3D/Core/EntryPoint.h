@@ -18,6 +18,7 @@ namespace Kans
         FatalError::Install();
         RenderHardware::SetStartupArguments(argc, argv);
 
+        int        exitCode  = 0;
         const auto lifecycle = [&] {
             Application* app;
             {
@@ -25,6 +26,7 @@ namespace Kans
                 app = Kans::createApplication(argc, argv);
             }
             app->run();
+            exitCode = app->ExitCode();
             {
                 KANS_PROFILE_SCOPE("Shutdown");
                 delete app;
@@ -33,7 +35,6 @@ namespace Kans
         // No catch here: an exception nothing handles reaches std::terminate (FatalError's handler)
         // before the stack unwinds, so the report and the minidump show the throw site, and a
         // debugger still stops there.
-        int exitCode = 0;
 #ifdef KANS_ENTRY_HOOK
         if (const auto result = KANS_ENTRY_HOOK(argc, argv))
             exitCode = *result;

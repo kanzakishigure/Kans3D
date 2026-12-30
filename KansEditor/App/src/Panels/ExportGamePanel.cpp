@@ -5,6 +5,7 @@
 #include <cstring>
 #include <set>
 #include <misc/cpp/imgui_stdlib.h>
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Project/PlayerAssets.h"
@@ -109,7 +110,8 @@ namespace Kans
                 if (Settings.Scripts == ScriptBackend::NativeAot)
                     Tools = NativeScriptIssue(File.parent_path());
                 else if (ScriptBuild::Arguments(scripts, ScriptBuild::Config::Release).empty())
-                    Tools = "Install the .NET 10 SDK";
+                    Tools = EngineInstallation().Source ? "Install the .NET 10 SDK" :
+                                                          "Restore the bundled .NET SDK in the engine's dotnet folder.";
             }
         }
         catch (const std::exception& error)

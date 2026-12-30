@@ -4,6 +4,7 @@
 #include <Windows.h>
 #include <fstream>
 #include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Project/PlayerAssets.h"
 
 namespace Kans
@@ -15,10 +16,11 @@ namespace Kans
         // and CodeView. Keep offsets intact, including pooled substring references.
         void RemoveBuildRoot(const fs::path& executable)
         {
-            auto root = fs::path(__FILE__);
-            while (root.has_filename() && root.filename() != "KansEditor")
-                root = root.parent_path();
-            root = root.parent_path();
+            // Distribute.ps1 already cleaned and checked the installed template.
+            const auto& paths = EngineInstallation();
+            if (!paths.Source)
+                return;
+            const auto root = paths.Vendor.parent_path().parent_path();
             if (!root.is_absolute() || root == root.root_path())
                 throw std::runtime_error("Cannot identify the player build folder");
             auto             data = Player::Require(ReadProductFile(executable), executable);

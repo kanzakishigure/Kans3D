@@ -6,10 +6,11 @@
 #include <variant>
 #include <vector>
 #include "Kans3D/Asset/AssetError.h"
+#include "Kans3D/Core/Engine.h"
 
 namespace Kans
 {
-    inline constexpr const char* PluginEngineVersion = "1.0.0";
+    inline constexpr const char* PluginEngineVersion = EngineVersion;
     enum class PluginType
     {
         Runtime,

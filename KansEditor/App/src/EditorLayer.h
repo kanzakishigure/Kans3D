@@ -151,6 +151,26 @@ namespace Kans
         // them now: before a scene is left and when the editor closes.
         void SaveViewState();
         void DrawStartupSplash();
+        bool        DrawProjectVersion();
+        std::string m_SavedVersion, m_VersionNotice;
+        struct Inspection
+        {
+            std::string                        Name, Detail;
+            std::vector<std::filesystem::path> Assets;
+            std::filesystem::path              Selected;
+            Ref<Scene>                         Level;
+            Ref<Texture2D>                     Picture;
+        };
+        std::optional<Inspection>              m_Inspection;
+        bool                                   OpenInspection();
+        void                                   InspectAsset(const std::filesystem::path& asset);
+        void                                   DrawInspection();
+        void                                   BeginUpgrade(bool keepCopy);
+        EditorProgressState                    PollUpgrade();
+        EditorProgressID                       m_UpgradeProgress = 0;
+        std::future<std::optional<AssetError>> m_Upgrade;
+        std::filesystem::path                  m_UpgradeCopy;
+        bool                                   m_ProjectChecked = false;
         // The Hub after a failed startup: in this process or a new one; this editor closes.
         void                                     BackToProjects();
         EditorStartup                            m_Startup;

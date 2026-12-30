@@ -49,12 +49,28 @@ namespace Kans
         GameWindowMode WindowMode = GameWindowMode::Windowed;
         std::string           Name;
         uint32_t              FormatVersion = 1;
+        std::string             SavedEngineVersion, SavedEngineBuild;
         std::filesystem::path StartupScene;
         std::vector<ExportRoot> AlwaysInclude;
         std::string             ExportKeyId;
         std::filesystem::path AssetDirectory = "assets";
         std::filesystem::path CacheDirectory = "Cache";
     };
+
+    enum class ProjectVersion
+    {
+        Legacy,
+        Compatible,
+        Older,
+        Newer
+    };
+    ProjectVersion            CompareProjectVersion(const std::string& version);
+    std::optional<AssetError> ProjectVersionProblem(const ProjectFile& project);
+    // The caller must explicitly choose whether to preserve a sibling copy.
+    [[nodiscard]] std::optional<AssetError> UpgradeProject(const std::filesystem::path& file,
+                                                           const std::string&           expectedVersion,
+                                                           bool                         keepCopy,
+                                                           std::filesystem::path&       copy);
 
     // Usable as a folder and file name on every platform (no separators or Windows-reserved characters).
     bool IsValidProjectName(const std::string& name);

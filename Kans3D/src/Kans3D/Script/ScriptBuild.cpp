@@ -5,6 +5,7 @@
 #include <fstream>
 #include <regex>
 #include <set>
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #if defined(_WIN32)
 #include <Windows.h>
@@ -17,30 +18,40 @@
 #include <sys/wait.h>
 extern char** environ;
 #endif
-#ifndef KANS_DOTNET_EXECUTABLE
-#define KANS_DOTNET_EXECUTABLE "dotnet"
-#endif
 
 namespace Kans
 {
     namespace
     {
         // .NET tools localise their output; English keeps it ASCII for the editor console.
-        constexpr std::pair<const char*, const char*> DotnetEnvironment[] = {{"DOTNET_CLI_UI_LANGUAGE", "en"},
-                                                                             {"VSLANG", "1033"}};
+        constexpr std::pair<const char*, const char*> DotnetEnvironment[] = {
+            {"DOTNET_CLI_UI_LANGUAGE", "en"},
+            {"VSLANG", "1033"},
+            {"DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE", "true"},
+            {"DOTNET_NOLOGO", "1"}};
 
 #if defined(_WIN32)
         // The current environment block with DotnetEnvironment replacing any inherited values.
-        std::wstring ChildEnvironment()
+        std::wstring ChildEnvironment(const std::filesystem::path& host)
         {
             std::wstring block;
+            std::map<std::string, std::string> variables(std::begin(DotnetEnvironment), std::end(DotnetEnvironment));
+            if (host.parent_path() == EngineInstallation().Root / "dotnet")
+            {
+                const auto root               = host.parent_path().u8string();
+                variables["DOTNET_ROOT"]      = root;
+                variables["DOTNET_ROOT_X64"]  = root;
+                variables["DOTNET_HOST_PATH"] = host.u8string();
+                const auto* path              = _wgetenv(L"PATH");
+                variables["PATH"]             = root + ";" + (path ? std::filesystem::path(path).u8string() : "");
+            }
             if (auto* inherited = GetEnvironmentStringsW())
             {
                 for (const wchar_t* entry = inherited; *entry; entry += wcslen(entry) + 1)
                 {
                     std::wstring_view variable(entry);
                     bool              overridden = false;
-                    for (const auto& [name, value] : DotnetEnvironment)
+                    for (const auto& [name, value] : variables)
                     {
                         const auto prefix = std::filesystem::u8path(std::string(name) + "=").wstring();
                         overridden |= variable.size() >= prefix.size() && CompareStringOrdinal(variable.data(),
@@ -54,7 +65,7 @@ namespace Kans
                 }
                 FreeEnvironmentStringsW(inherited);
             }
-            for (const auto& [name, value] : DotnetEnvironment)
+            for (const auto& [name, value] : variables)
                 block.append(std::filesystem::u8path(std::string(name) + "=" + value).wstring()).push_back(L'\0');
             block.push_back(L'\0');
             return block;
@@ -153,7 +164,20 @@ namespace Kans
         STARTUPINFOW start {};
         start.cb = sizeof(start);
         PROCESS_INFORMATION info {};
-        if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &start, &info))
+        // IDE tasks launched from an installed editor also need to find the private SDK.
+        const auto      host = EngineInstallation().Root / "dotnet/dotnet.exe";
+        std::error_code error;
+        auto environment = std::filesystem::is_regular_file(host, error) ? ChildEnvironment(host) : std::wstring {};
+        if (!CreateProcessW(exe.c_str(),
+                            command.data(),
+                            nullptr,
+                            nullptr,
+                            FALSE,
+                            CREATE_UNICODE_ENVIRONMENT,
+                            environment.empty() ? nullptr : environment.data(),
+                            nullptr,
+                            &start,
+                            &info))
             return false;
         CloseHandle(info.hProcess);
         CloseHandle(info.hThread);
@@ -207,7 +231,7 @@ namespace Kans
         constexpr char separator = ':';
         const auto     host      = "dotnet";
 #endif
-        std::vector<fs::path> roots {directory};
+        std::vector<fs::path> roots {directory / "dotnet", directory};
         if (const auto root = environment.find("DOTNET_ROOT"); root != environment.end())
             roots.push_back(fs::u8path(root->second));
         if (const auto path = environment.find("PATH"); path != environment.end())
@@ -223,6 +247,10 @@ namespace Kans
             }
         }
         roots.insert(roots.end(), defaults.begin(), defaults.end());
+        // A distribution must never succeed by borrowing an SDK from the developer's machine.
+        const bool installed = fs::exists(directory / "version");
+        if (installed)
+            roots.resize(1);
         std::set<fs::path> visited;
         error.clear();
         std::string checked;
@@ -255,6 +283,12 @@ namespace Kans
                     return executable;
             }
         }
+        if (installed)
+        {
+            error = "The bundled .NET SDK " + std::to_string(major) +
+                    " is missing or incomplete. Restore the dotnet folder in " + directory.u8string();
+            return {};
+        }
         error = ".NET SDK " + std::to_string(major) +
                 "+ missing. Install and retry. Checked editor, DOTNET_ROOT, PATH and system folders: " + checked;
         return {};
@@ -280,6 +314,9 @@ namespace Kans
                     major = version;
             }
         }
+        const auto& engine = EngineInstallation();
+        if (!engine.Source)
+            return ScriptBuild::FindSdk(engine.Root, {}, {}, major, error);
         std::map<std::string, std::string> environment;
         std::vector<fs::path>              defaults;
 #ifdef _WIN32
@@ -305,14 +342,15 @@ namespace Kans
                                 "/snap/dotnet-sdk/current"})
             defaults.emplace_back(dir);
 #endif
-        defaults.push_back(fs::u8path(KANS_DOTNET_EXECUTABLE).parent_path());
+        defaults.push_back(EngineInstallation().Dotnet);
         return ScriptBuild::FindSdk(KansFileSystem::GetExecutableDirectory(), environment, defaults, major, error);
     }
 
     static std::vector<std::string> BuildArguments(const std::filesystem::path& csproj,
                                                    ScriptBuild::Config          config,
                                                    const std::filesystem::path& scriptCoreDir,
-                                                   std::string&                 error)
+                                                   std::string&                 error,
+                                                   bool                         native = false)
     {
         const auto sdk = ProjectSdk(csproj, error);
         if (sdk.empty())
@@ -327,6 +365,9 @@ namespace Kans
                                        "--nologo",
                                        "-p:UseSharedCompilation=false",
                                        "-p:NuGetAudit=false"};
+        // A normal script build must not restore the optional NativeAOT linker pack.
+        if (!native && sdk.parent_path() == EngineInstallation().Root / "dotnet")
+            args.push_back("-p:IsAotCompatible=false");
         if (!scriptCoreDir.empty())
             args.push_back("-p:KansScriptCoreDir=" + std::filesystem::absolute(scriptCoreDir).generic_u8string());
         return args;
@@ -366,7 +407,8 @@ namespace Kans
                                            const Publication*           publication)
     {
         Result result;
-        auto   args = BuildArguments(csproj, config, scriptCoreDir, result.Output);
+        auto   args = BuildArguments(
+            csproj, config, scriptCoreDir, result.Output, publication && !publication->NativeProject.empty());
         if (args.empty())
         {
             result.ErrorCount = 1;
@@ -519,7 +561,7 @@ namespace Kans
         startup.hStdInput  = GetStdHandle(STD_INPUT_HANDLE);
         PROCESS_INFORMATION process {};
         auto                executable  = std::filesystem::u8path(args[0]).wstring();
-        auto                environment = ChildEnvironment();
+        auto                environment = ChildEnvironment(executable);
         bool                started     = CreateProcessW(executable.c_str(),
                                       command.data(),
                                       nullptr,

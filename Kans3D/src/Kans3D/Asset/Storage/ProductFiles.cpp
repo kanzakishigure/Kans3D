@@ -52,23 +52,42 @@ namespace Kans
             CloseHandle(reinterpret_cast<HANDLE>(m_Handle));
 #else
         if (m_Handle != -1)
+        {
+            if (!m_Transient.empty())
+                unlink(m_Transient.c_str());
             close(static_cast<int>(m_Handle));
+        }
 #endif
     }
 
-    std::variant<Scope<ProductStoreLock>, AssetError> ProductStoreLock::Acquire(const std::filesystem::path& file,
-                                                                               bool* inUse)
+    std::variant<Scope<ProductStoreLock>, AssetError>
+    ProductStoreLock::Acquire(const std::filesystem::path& file, bool* inUse, bool transient)
     {
         if (inUse)
             *inUse = false;
 #ifdef _WIN32
-        const HANDLE handle = CreateFileW(file.c_str(),
-                                          GENERIC_READ | GENERIC_WRITE,
-                                          0,
-                                          nullptr,
-                                          OPEN_ALWAYS,
-                                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
-                                          nullptr);
+        // A failed upgrade must leave no new lock file. Never remove an existing lock.
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        if (transient)
+        {
+            handle = CreateFileW(file.c_str(),
+                                 GENERIC_READ | GENERIC_WRITE | DELETE,
+                                 0,
+                                 nullptr,
+                                 CREATE_NEW,
+                                 FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT,
+                                 nullptr);
+            if (handle == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS)
+                return FileError(file, "create temporary writer lock", GetLastError());
+        }
+        if (handle == INVALID_HANDLE_VALUE)
+            handle = CreateFileW(file.c_str(),
+                                 GENERIC_READ | GENERIC_WRITE,
+                                 0,
+                                 nullptr,
+                                 transient ? OPEN_EXISTING : OPEN_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                                 nullptr);
         if (handle == INVALID_HANDLE_VALUE)
         {
             const auto error = GetLastError();
@@ -84,7 +103,11 @@ namespace Kans
         }
         return Scope<ProductStoreLock>(new ProductStoreLock(reinterpret_cast<intptr_t>(handle)));
 #else
-        const int handle = open(file.c_str(), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        constexpr int flags   = O_RDWR | O_CLOEXEC | O_NOFOLLOW;
+        int           handle  = open(file.c_str(), flags | O_CREAT | (transient ? O_EXCL : 0), 0600);
+        const bool    created = transient && handle >= 0;
+        if (transient && handle < 0 && errno == EEXIST)
+            handle = open(file.c_str(), flags);
         if (handle < 0)
             return FileError(file, "open writer lock", errno);
         if (flock(handle, LOCK_EX | LOCK_NB) != 0)
@@ -95,7 +118,10 @@ namespace Kans
             close(handle);
             return FileError(file, "acquire exclusive writer lock", error);
         }
-        return Scope<ProductStoreLock>(new ProductStoreLock(handle));
+        auto result = Scope<ProductStoreLock>(new ProductStoreLock(handle));
+        if (created)
+            result->m_Transient = file;
+        return result;
 #endif
     }
 

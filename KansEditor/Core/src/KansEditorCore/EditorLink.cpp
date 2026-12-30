@@ -2,9 +2,10 @@
 #include <algorithm>
 #include <fstream>
 #include <list>
-#include <thread>
 #include <random>
 #include <stdexcept>
+#include <thread>
+#include "Kans3D/Core/Engine.h"
 #ifdef _WIN32
 #include <Windows.h>
 #include <sddl.h>
@@ -239,7 +240,7 @@ namespace Kans
         d.Listener = Listen(d.Address);
         if (d.Listener == Invalid)
             throw std::runtime_error("Cannot listen for local tools");
-        Json record = {{"address", d.Address}, {"token", d.Token}};
+        Json record = {{"address", d.Address}, {"token", d.Token}, {"engineVersion", EngineVersion}};
         if (!project.empty())
             record["project"] = fs::canonical(project).generic_u8string();
         Publish(d.Path, record.dump());
@@ -461,6 +462,8 @@ namespace Kans
             throw std::runtime_error("Cannot read editor discovery file");
         if (record.is_object() && record["address"].is_string() && record["token"].is_string())
         {
+            if (record.contains("engineVersion") && record.at("engineVersion") != EngineVersion)
+                throw std::runtime_error("Use the KansCLI version that matches the open editor.");
             Data->Token = record["token"].get<std::string>();
             Data->Pipe  = Connect(record["address"].get<std::string>());
             if (Connected() && !project.empty() &&

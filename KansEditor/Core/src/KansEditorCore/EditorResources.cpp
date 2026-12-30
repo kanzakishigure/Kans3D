@@ -162,7 +162,7 @@ namespace Kans
         spec.Maxf         = RenderHardware::Filter::Linear;
         spec.Wrap         = RenderHardware::AddressMode::ClampToEdge;
         spec.GenerateMips = true;
-        return Texture2D::Create(spec, resourcePath.string());
+        return Texture2D::Create(spec, resourcePath);
     }
 
 } // namespace Kans

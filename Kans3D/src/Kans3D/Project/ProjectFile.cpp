@@ -1,9 +1,12 @@
-#include "ProjectFile.h"
+#include "ProjectSelection.h"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <sstream>
 #include <string_view>
+#include "Kans3D/Core/Engine.h"
+#include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
 #include "Kans3D/Renderer/PictureYaml.h"
 #include "ProjectYaml.h"
@@ -111,6 +114,118 @@ namespace Kans
         }
     } // namespace
 
+    ProjectVersion CompareProjectVersion(const std::string& version)
+    {
+        if (version.empty())
+            return ProjectVersion::Legacy;
+        if (version.find_first_not_of("0123456789.") != version.npos || !IsPluginVersion(version))
+            throw std::invalid_argument("Expected EngineVersion in major.minor.patch form");
+        const std::string current = EngineVersion;
+        if (version.substr(0, version.rfind('.')) == current.substr(0, current.rfind('.')))
+            return ProjectVersion::Compatible;
+        return PluginVersionMatches(version, "<" + current) ? ProjectVersion::Older : ProjectVersion::Newer;
+    }
+
+    std::optional<AssetError> ProjectVersionProblem(const ProjectFile& project)
+    {
+        const auto status = CompareProjectVersion(project.SavedEngineVersion);
+        if (status == ProjectVersion::Older)
+            return AssetError {AssetErrorCode::UnsupportedVersion,
+                               "This project uses engine " + project.SavedEngineVersion +
+                                   ". Open it in the editor or run KansCLI project upgrade first."};
+        if (status == ProjectVersion::Newer)
+            return AssetError {AssetErrorCode::UnsupportedVersion,
+                               "This project needs engine " + project.SavedEngineVersion + " or later."};
+        return std::nullopt;
+    }
+
+    std::optional<AssetError>
+    UpgradeProject(const fs::path& file, const std::string& expectedVersion, bool keepCopy, fs::path& copy)
+    {
+        copy.clear();
+        try
+        {
+            const auto root   = fs::absolute(file).parent_path();
+            auto       loaded = LoadProjectFile(file);
+            if (const auto* error = std::get_if<AssetError>(&loaded))
+                return *error;
+            const auto& settings = std::get<ProjectFile>(loaded);
+            if (settings.SavedEngineVersion != expectedVersion)
+                throw std::runtime_error("The project version changed. Check it again.");
+            const auto status = CompareProjectVersion(expectedVersion);
+            if (status == ProjectVersion::Newer)
+                return ProjectVersionProblem(settings);
+            if (status == ProjectVersion::Compatible)
+                return std::nullopt;
+            if (fs::is_symlink(file) || fs::exists(root / ".kans-source-transaction"))
+                throw std::runtime_error("Resolve the project link or unfinished source transaction before upgrading.");
+            auto lock = ProductStoreLock::Acquire(root / ".kans-project.lock", nullptr, true);
+            if (auto* error = std::get_if<AssetError>(&lock))
+                return *error;
+            // Retain keys from plugins and older editors. Only the version fields change.
+            const auto read = [&] {
+                std::ifstream input(file, std::ios::binary);
+                if (!input)
+                    throw std::runtime_error("Cannot read project");
+                return std::string(std::istreambuf_iterator<char>(input), {});
+            };
+            const auto         original = read();
+            std::istringstream input(original);
+            auto               current = ReadProjectSource(file, input);
+            if (const auto* error = std::get_if<AssetError>(&current))
+                return *error;
+            if (std::get<ProjectFile>(current).SavedEngineVersion != expectedVersion)
+                throw std::runtime_error("The project version changed. Check it again.");
+            YAML::Node node = YAML::Load(original);
+            node.remove("EngineVersion");
+            node.remove("EngineBuild");
+            node["EngineVersion"] = EngineVersion;
+            node["EngineBuild"]   = EngineBuildId();
+            YAML::Emitter out;
+            out << node;
+            if (keepCopy)
+            {
+                const auto destination =
+                    root.parent_path() / fs::u8path(root.filename().u8string() + " - " +
+                                                    (expectedVersion.empty() ? "original" : expectedVersion));
+                if (!fs::create_directory(destination))
+                    throw std::runtime_error("A copy already exists at " + destination.u8string());
+                try
+                {
+                    for (const auto& entry : fs::recursive_directory_iterator(root))
+                    {
+                        WorkCancellation::Check();
+                        const auto relative = entry.path().lexically_relative(root);
+                        if (relative == ".kans-project.lock")
+                            continue;
+                        const auto target = destination / relative;
+                        if (entry.is_symlink())
+                            fs::copy_symlink(entry.path(), target);
+                        else if (entry.is_directory())
+                            fs::create_directory(target);
+                        else
+                            fs::copy_file(entry.path(), target);
+                    }
+                    WorkCancellation::Check();
+                    copy = destination;
+                }
+                catch (...)
+                {
+                    fs::remove_all(destination);
+                    throw;
+                }
+            }
+            WorkCancellation::Check();
+            if (read() != original)
+                throw std::runtime_error("The project changed during the upgrade. Check it again.");
+            return ProjectYaml::Save(file, out);
+        }
+        catch (const std::exception& error)
+        {
+            return ProjectYaml::Error(AssetErrorCode::IoError, file, error.what());
+        }
+    }
+
     bool IsValidProjectName(const std::string& name)
     {
         if (name.empty() || name.back() == '.' || name.back() == ' ' ||
@@ -125,26 +240,48 @@ namespace Kans
         for (auto& c : stem)
             if (c >= 'a' && c <= 'z')
                 c = char(c - 'a' + 'A');
-        if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
-            stem == "CONIN$" || stem == "CONOUT$")
+        if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" || stem == "CONIN$" || stem == "CONOUT$")
             return false;
         if (stem.compare(0, 3, "COM") == 0 || stem.compare(0, 3, "LPT") == 0)
         {
             const auto suffix = stem.substr(3);
-            if ((suffix.size() == 1 && suffix[0] >= '1' && suffix[0] <= '9') ||
-                suffix == "\xc2\xb9" || suffix == "\xc2\xb2" || suffix == "\xc2\xb3")
+            if ((suffix.size() == 1 && suffix[0] >= '1' && suffix[0] <= '9') || suffix == "\xc2\xb9" ||
+                suffix == "\xc2\xb2" || suffix == "\xc2\xb3")
                 return false;
         }
         return true;
     }
 
+    static std::variant<ProjectFile, AssetError>
+    DecodeProject(const fs::path& kproj, std::istream& input, ProjectRead mode);
+
+    std::variant<ProjectFile, AssetError> ReadProject(const fs::path& file, ProjectRead mode)
+    {
+        std::ifstream input(file);
+        return DecodeProject(file, input, mode);
+    }
+
+    std::variant<ProjectFile, AssetError> LoadCompatibleProject(const fs::path& file)
+    {
+        auto loaded = ReadProject(file, ProjectRead::Selection);
+        if (const auto* project = std::get_if<ProjectFile>(&loaded))
+            if (auto problem = ProjectVersionProblem(*project))
+                return *problem;
+        return loaded;
+    }
+
     std::variant<ProjectFile, AssetError> LoadProjectFile(const fs::path& kproj)
     {
-        std::ifstream input(kproj);
-        return ReadProjectSource(kproj, input);
+        return ReadProject(kproj, ProjectRead::Full);
     }
 
     std::variant<ProjectFile, AssetError> ReadProjectSource(const fs::path& kproj, std::istream& input)
+    {
+        return DecodeProject(kproj, input, ProjectRead::Full);
+    }
+
+    static std::variant<ProjectFile, AssetError>
+    DecodeProject(const fs::path& kproj, std::istream& input, ProjectRead mode)
     {
         try
         {
@@ -161,6 +298,19 @@ namespace Kans
                 if (!pair.first.IsScalar() || !keys.insert(pair.first.as<std::string>()).second)
                     return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid or duplicate project key");
             ProjectFile project;
+            // Game.kpak predates the project version field and uses EngineVersion for its numeric ABI.
+            const bool package = !IsProjectFileName(kproj) && node["PackageVersion"];
+            if (const YAML::Node version = node[package ? "EngineRelease" : "EngineVersion"])
+            {
+                project.SavedEngineVersion = version.as<std::string>();
+                if (project.SavedEngineVersion.empty())
+                    throw std::invalid_argument("Empty EngineVersion");
+                CompareProjectVersion(project.SavedEngineVersion);
+            }
+            if (const YAML::Node build = node["EngineBuild"])
+                project.SavedEngineBuild = build.as<std::string>();
+            if (mode == ProjectRead::Version || (mode == ProjectRead::Selection && ProjectVersionProblem(project)))
+                return project;
             project.Name = node["Name"].as<std::string>();
             if (node["FormatVersion"])
                 project.FormatVersion = node["FormatVersion"].as<uint32_t>();
@@ -366,7 +516,8 @@ namespace Kans
         out.SetDoublePrecision(std::numeric_limits<double>::max_digits10);
         out << YAML::BeginMap << YAML::Key << "PhysicsSettings" << YAML::Value << PhysicsYaml::Encode(project.Physics)
             << YAML::Key << "Name" << YAML::Value << project.Name << YAML::Key << "FormatVersion" << YAML::Value
-            << project.FormatVersion << YAML::Key << "StartupScene" << YAML::Value
+            << project.FormatVersion << YAML::Key << "EngineVersion" << YAML::Value << EngineVersion << YAML::Key
+            << "EngineBuild" << YAML::Value << EngineBuildId() << YAML::Key << "StartupScene" << YAML::Value
             << project.StartupScene.generic_u8string() << YAML::Key << "AssetDirectory" << YAML::Value
             << project.AssetDirectory.generic_u8string() << YAML::Key << "CacheDirectory" << YAML::Value
             << project.CacheDirectory.generic_u8string();
@@ -481,6 +632,17 @@ namespace Kans
     {
         if (auto error = Validate(kproj, project))
             return error;
+        if (auto error = ProjectVersionProblem(project))
+            return error;
+        std::error_code ec;
+        if (mode == ProjectFileMode::Save && fs::is_regular_file(kproj, ec))
+        {
+            const auto existing = LoadProjectFile(kproj);
+            if (const auto* error = std::get_if<AssetError>(&existing))
+                return *error;
+            if (auto error = ProjectVersionProblem(std::get<ProjectFile>(existing)))
+                return error;
+        }
         try
         {
             PhysicsYaml::Encode(project.Physics);
@@ -587,6 +749,8 @@ namespace Kans
             if (auto* error = std::get_if<AssetError>(&loaded))
                 return *error;
             auto       project         = std::get<ProjectFile>(loaded);
+            if (auto error = ProjectVersionProblem(project))
+                return *error;
             const auto sourceRoot      = fs::canonical(templateDir);
             const auto destinationRoot = fs::weakly_canonical(fs::absolute(target));
             if (auto error = ProjectAncestorProblem(destinationRoot))

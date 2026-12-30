@@ -23,6 +23,8 @@ namespace Kans
         const auto loaded = LoadProjectFile(*file);
         if (const auto* error = std::get_if<AssetError>(&loaded))
             throw std::runtime_error(error->Message);
+        if (auto error = ProjectVersionProblem(std::get<ProjectFile>(loaded)))
+            throw std::runtime_error(error->Message);
         const auto editorRoot =
             KansFileSystem::FindEditorRoot(KansFileSystem::GetExecutableDirectory(), fs::current_path());
         if (!editorRoot)
@@ -83,7 +85,7 @@ namespace Kans
             options.AsynchronousHeadlessFrames = true;
             RH::DeviceDesc desc;
             desc.FramesInFlight = framesInFlight;
-            const auto backend  = RH::ResolveStartupBackend(m_ConfigFile.string());
+            const auto backend  = RH::ResolveStartupBackend(m_ConfigFile.u8string());
             RH::InitializeHeadlessDevice(backend, RH::CreateVulkanDevice(desc, options));
             m_Device = RH::GetSharedDevice();
         }

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Core/Engine.h"
 
 namespace Kans
 {
@@ -23,7 +24,7 @@ namespace Kans
                 return path;
         }
         if (const auto* appData = _wgetenv(L"LOCALAPPDATA"); appData && std::filesystem::path(appData).is_absolute())
-            return std::filesystem::path(appData) / "Kans3D" / "Cache";
+            return std::filesystem::path(appData) / "Kans3D" / "Cache" / EngineVersion;
 #else
         if (const auto* overridden = std::getenv("KANS_USER_CACHE"); overridden && *overridden)
         {
@@ -33,9 +34,9 @@ namespace Kans
                 return path;
         }
         if (const auto* xdg = std::getenv("XDG_CACHE_HOME"); xdg && std::filesystem::path(xdg).is_absolute())
-            return std::filesystem::path(xdg) / "Kans3D";
+            return std::filesystem::path(xdg) / "Kans3D" / EngineVersion;
         if (const auto* home = std::getenv("HOME"); home && std::filesystem::path(home).is_absolute())
-            return std::filesystem::path(home) / ".cache" / "Kans3D";
+            return std::filesystem::path(home) / ".cache" / "Kans3D" / EngineVersion;
 #endif
         return {};
     }

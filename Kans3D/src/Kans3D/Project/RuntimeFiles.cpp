@@ -1,6 +1,7 @@
 #include "kspch.h"
-#include "Kans3D/Core/WorkCancellation.h"
 #include "RuntimeFiles.h"
+#include "Kans3D/Core/Engine.h"
+#include "Kans3D/Core/WorkCancellation.h"
 #ifdef _WIN32
 #include <Windows.h>
 #include <fstream>
@@ -64,7 +65,10 @@ namespace Kans
         }
         Path Redist()
         {
-            auto root = fs::u8path(KANS_VS_ROOT) / "VC/Redist/MSVC";
+            const auto& paths = EngineInstallation();
+            if (!paths.Source)
+                return paths.Root;
+            auto root = paths.VisualStudio / "VC/Redist/MSVC";
             Path result;
             if (fs::is_directory(root))
                 for (const auto& version : fs::directory_iterator(root))
@@ -165,7 +169,7 @@ namespace Kans
             throw std::runtime_error("Player version, configuration or scripting support does not match " +
                                      player.u8string());
         auto folder   = player.parent_path();
-        auto vendor   = fs::u8path(KANS_VENDOR_ROOT);
+        auto vendor   = EngineInstallation().Vendor;
         auto licenses = vendor / "json/LICENSES";
         list.Add(vendor / "imgui/LICENSE.txt", "Licenses/ImGui.txt", "ImGui licence");
         list.Add(vendor / "yaml-cpp/LICENSE", "Licenses/yaml-cpp.txt", "yaml-cpp licence");
@@ -196,7 +200,7 @@ namespace Kans
                 throw std::runtime_error("This player was built without FFmpeg video support");
             for (std::string name; std::getline(names, name, '|');)
                 list.Add(folder / name, name, "video playback", notice, true);
-            list.Add(fs::u8path(KANS_VIDEO_ROOT) / "LICENSE.txt", notice, "FFmpeg licence");
+            list.Add(EngineInstallation().Video / "LICENSE.txt", notice, "FFmpeg licence");
             list.Add(licenses / "GPL-3.0-only.txt", "Licenses/GPL-3.0.txt", "FFmpeg licence terms");
         }
 #if KANS_HAS_STEAM_AUDIO
@@ -260,7 +264,8 @@ namespace Kans
                 else if (name == "vcomp140.dll")
                 {
                     auto openmp = crt;
-                    openmp.replace_extension(".OpenMP");
+                    if (EngineInstallation().Source)
+                        openmp.replace_extension(".OpenMP");
                     list.Add(openmp / name, name, "Visual C++ OpenMP runtime", {}, true);
                 }
                 else if (!windows.count(name) &&

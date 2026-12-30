@@ -2,9 +2,11 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include <mutex>
 #include <thread>
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/FileTrace.h"
 #include "Kans3D/Project/Project.h"
 #include "Kans3D/UI/UIAsset.h"
+#include "UserCache.h"
 #if defined(_WIN32)
 #include <Windows.h>
 #endif
@@ -122,7 +124,7 @@ namespace Kans
         std::ifstream stream(path, std::ios::binary | std::ios::ate);
         if (stream)
             FileTrace::Opened(path);
-        CORE_ASSERT(stream, "Load file Byte stream fail : " + path.string());
+        CORE_ASSERT(stream, "Load file Byte stream fail : " + path.u8string());
 
         std::streampos end = stream.tellg();
         stream.seekg(0, std::ios::beg);
@@ -141,7 +143,7 @@ namespace Kans
 
         if (stream)
             FileTrace::Opened(path);
-        CORE_ASSERT(stream, "Load file Byte stream fail : " + path.string());
+        CORE_ASSERT(stream, "Load file Byte stream fail : " + path.u8string());
 
         stream.seekg(0, std::ios::end);
         auto filesize = stream.tellg();
@@ -234,6 +236,11 @@ namespace Kans
         m_ResoucesDir = resolve(m_ResoucesDir.empty() ? "Resources" : m_ResoucesDir);
         m_FontsPath = resolve(m_FontsPath.empty() ? "Resources/Fonts" : m_FontsPath);
         m_ShaderCachePath = resolve(m_ShaderCachePath.empty() ? "Resources/Cache/Shader" : m_ShaderCachePath);
+        if (!EngineInstallation().Source && root == EngineInstallation().Root)
+        {
+            const auto cache  = GetUserCacheDirectory();
+            m_ShaderCachePath = cache.empty() ? cache : cache / "Shader";
+        }
         m_ScriptAssemblyPath = resolve(m_ScriptAssemblyPath.empty() ? "Resources/Scripts/ScriptCore.dll" : m_ScriptAssemblyPath);
     }
 

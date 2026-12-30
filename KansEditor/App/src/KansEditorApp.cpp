@@ -1,3 +1,5 @@
+#include <iostream>
+#include "Kans3D/Core/Engine.h"
 #include <Kans3D.h>
 #include <Kans3D/Core/FileSystem/FileSystem.h>
 #include <Kans3D/RHI/Backend.h>
@@ -28,6 +30,17 @@ namespace
         using namespace Kans;
         namespace fs    = std::filesystem;
         const auto utf8 = EditorProcess::Arguments(argc, argv);
+        if (utf8.size() == 2 && utf8[1] == "--version")
+        {
+            std::cout << EngineLabel() << std::endl;
+            return 0;
+        }
+        if (utf8.size() == 2 && utf8[1] == "--help")
+        {
+            std::cout << "KansEditor --project PATH   Open a .kproj or its folder.\n"
+                         "Exit codes: 0 closed, 1 open failed, 2 invalid arguments or path, 3 cancelled.\n";
+            return 0;
+        }
         if (std::find(utf8.begin(), utf8.end(), "--capture-script") != utf8.end())
             return CaptureRunner::Run(utf8);
         if (std::none_of(
@@ -44,9 +57,9 @@ namespace
             if (!args.Error.empty())
                 throw std::invalid_argument(args.Error);
             const auto& options     = *args.Benchmark;
+            HeadlessSession           session(args.Project);
             Benchmark::ProgressWriter progress(options.Progress);
             progress.Report(Benchmark::Phase::Loading, 0, 0);
-            HeadlessSession session(args.Project);
             const auto&     device = session.Device(options.FramesInFlight);
             YAML::Node report;
             if (options.Scene == Benchmark::ComplexScene)
@@ -159,15 +172,17 @@ Kans::Application* Kans::createApplication(int argc, char** argv)
     const auto editorRoot = KansFileSystem::FindEditorRoot(executableDir, currentDir);
     if (!editorRoot)
     {
-        CORE_ERROR("Editor root not found: required Resources/ and KansEditor.ini. Searched '{}' and '{}' and its parents.",
-                   executableDir.string(), currentDir.string());
+        CORE_ERROR(
+            "Editor root not found: required Resources/ and KansEditor.ini. Searched '{}' and '{}' and its parents.",
+            executableDir.u8string(),
+            currentDir.u8string());
         std::exit(EXIT_FAILURE);
     }
     const auto arguments = Launcher::ParseLaunchArguments(int(utf8.size()), pointers.data());
     if (!arguments.Error.empty())
     {
         CORE_ERROR("{}", arguments.Error);
-        std::exit(EXIT_FAILURE);
+        std::exit(2);
     }
     // A valid project opens straight away; anything else goes to the launcher,
     // which explains the problem or offers to create the missing project file.
@@ -177,6 +192,13 @@ Kans::Application* Kans::createApplication(int argc, char** argv)
         auto selection = Launcher::ResolveSelection(request);
         if (auto* file = std::get_if<std::filesystem::path>(&selection))
             project = *file;
+        else if (const auto* error = std::get_if<AssetError>(&selection))
+            CORE_ERROR("{}", error->Message);
+    }
+    if (project.empty() && std::find(utf8.begin(), utf8.end(), "--project") != utf8.end())
+    {
+        CORE_ERROR("Cannot open project {}", request.u8string());
+        std::exit(2);
     }
     const auto absoluteEditorRoot = std::filesystem::absolute(*editorRoot);
     std::filesystem::current_path(absoluteEditorRoot);

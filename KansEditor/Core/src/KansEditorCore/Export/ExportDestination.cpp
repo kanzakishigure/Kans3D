@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ExportDestination.h"
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/UserCache.h"
 #include "Kans3D/Project/ProjectFile.h"
 #ifdef _WIN32
@@ -380,6 +381,8 @@ namespace Kans
     {
         Resolve(project, folder, player);
         const auto settings = Player::Require(LoadProjectFile(project), project);
+        if (auto error = ProjectVersionProblem(settings))
+            throw std::runtime_error(error->Message);
         m_Project           = ProjectIdentity(project, settings.ExportKeyId);
         auto parent         = m_Output.parent_path();
         if (!fs::exists(parent))
@@ -413,6 +416,8 @@ namespace Kans
                 Sizes[item.key()] = item.value().at("bytes");
         Json record = {{"format", 1},
                        {"producer", "Kans3D"},
+                       {"engineVersion", EngineVersion},
+                       {"engineBuild", EngineBuildId()},
                        {"project", m_Project},
                        {"buildId", m_Build},
                        {"files", std::move(files)}};

@@ -147,7 +147,7 @@ set_target_properties(Kans3D PROPERTIES
 )
 
 if(DOTNET)
-    target_compile_definitions(Kans3D PRIVATE KANS_HAS_DOTNET=1 KANS_DOTNET_EXECUTABLE="${DOTNET}")
+    target_compile_definitions(Kans3D PRIVATE KANS_HAS_DOTNET=1)
     if(WIN32)
         # Resolve nethost only when requested. Native and script-free games have no .NET imports.
         target_include_directories(Kans3D PRIVATE "${KANS_NETHOST_DIR}")
@@ -170,12 +170,8 @@ if(WIN32)
         endforeach()
     endif()
     list(JOIN video_names "|" video_names)
-    set_property(SOURCE "${KANS3D_SRC}/Kans3D/Project/ScriptPublish.cpp"
-                        "${KANS3D_SRC}/Kans3D/Project/RuntimeFiles.cpp"
-        APPEND PROPERTY COMPILE_DEFINITIONS KANS_VS_ROOT="${CMAKE_GENERATOR_INSTANCE}")
     set_property(SOURCE "${KANS3D_SRC}/Kans3D/Project/RuntimeFiles.cpp" APPEND PROPERTY COMPILE_DEFINITIONS
-        KANS_VIDEO_FILES="${video_names}" KANS_VIDEO_ROOT="${KANS_FFMPEG_ROOT}"
-        KANS_VENDOR_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/vendor" KANS_HAS_STEAM_AUDIO=$<BOOL:${KANS_STEAM_AUDIO}>)
+        KANS_VIDEO_FILES="${video_names}" KANS_HAS_STEAM_AUDIO=$<BOOL:${KANS_STEAM_AUDIO}>)
 endif()
 
 # Embed the same renderer-agnostic include used by resource shaders into the
@@ -192,3 +188,10 @@ target_link_libraries(Kans3D PRIVATE box2d PhysX PhysXCooking PhysXExtensions
 file(GLOB_RECURSE KANS_PHYSX_IMPLEMENTATION CONFIGURE_DEPENDS
     "${KANS3D_SRC}/Kans3D/Physics/PhysX/*.cpp")
 kans_use_physx_sdk(${KANS_PHYSX_IMPLEMENTATION})
+
+add_custom_target(KansBuildId
+    COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/script/BuildId.cmake"
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+    BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/KansBuild.h"
+    VERBATIM)
+add_dependencies(Kans3D KansBuildId)

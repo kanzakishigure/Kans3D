@@ -2,6 +2,7 @@
 #include "Log.h"
 #include <deque>
 #include <spdlog/sinks/base_sink.h>
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Project/RecentProjects.h"
 #include "spdlog/sinks/basic_file_sink.h"
 #include "spdlog/sinks/stdout_color_sinks.h"
@@ -174,7 +175,13 @@ namespace Kans
 #endif
         }
         if (directory.empty() && explicitFile.empty())
-            directories.emplace_back("Logs");
+        {
+            if (EngineInstallation().Source)
+                directories.emplace_back("Logs");
+            else
+                for (auto& candidate : directories)
+                    candidate /= EngineVersion;
+        }
         for (const auto& candidate : directories)
         {
             std::filesystem::path path;

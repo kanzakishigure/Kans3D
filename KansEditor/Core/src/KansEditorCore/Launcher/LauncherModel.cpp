@@ -8,7 +8,7 @@
 #include <set>
 #include <sstream>
 #include <string_view>
-#include "Kans3D/Project/ProjectFile.h"
+#include "Kans3D/Project/ProjectSelection.h"
 
 namespace Kans::Launcher
 {
@@ -93,7 +93,7 @@ namespace Kans::Launcher
         auto       unique = FindProjectFile(file.parent_path());
         if (auto* error = std::get_if<AssetError>(&unique))
             return *error;
-        auto loaded = LoadProjectFile(path);
+        auto loaded = ReadProject(path, ProjectRead::Selection);
         if (auto* error = std::get_if<AssetError>(&loaded))
             return *error;
         if (auto problem = NestingProblem(file.parent_path()))

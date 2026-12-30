@@ -18,21 +18,21 @@ namespace Kans
             config.OversampleV = 1;
             // AddFontFromFileTTF asserts when reading fails. Read first so missing/unreadable resources can fall back.
             size_t bytes = 0;
-            void*  data  = ImFileLoadToMemory(path.generic_string().c_str(), "rb", &bytes);
+            void*  data  = ImFileLoadToMemory(path.generic_u8string().c_str(), "rb", &bytes);
             if (!data || bytes == 0 || bytes > size_t(INT_MAX))
             {
                 if (data)
                     ImGui::MemFree(data);
                 if (Log::GetCoreLogger())
                     CORE_ERROR("Cannot load editor font '{}'; using built-in text font or omitting optional icons.",
-                               path.string());
+                               path.u8string());
                 else
-                    std::cerr << "Cannot load editor font '" << path.string()
+                    std::cerr << "Cannot load editor font '" << path.u8string()
                               << "'; using built-in text font or omitting optional icons.\n";
                 return nullptr;
             }
             ImFormatString(
-                config.Name, IM_ARRAYSIZE(config.Name), "%s, %.0fpx", path.filename().string().c_str(), size);
+                config.Name, IM_ARRAYSIZE(config.Name), "%s, %.0fpx", path.filename().u8string().c_str(), size);
             return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(data, int(bytes), size, &config, ranges);
         }
     } // namespace

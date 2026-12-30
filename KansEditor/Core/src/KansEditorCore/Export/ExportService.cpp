@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include "Kans3D/Asset/Product/ContentDigest.h"
+#include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/Project/PlayerSettings.h"
@@ -99,6 +100,8 @@ namespace Kans
                                               bool               confirmed)
     {
         auto       settings = Player::Require(LoadProjectFile(project), project);
+        if (auto error = ProjectVersionProblem(settings))
+            throw std::runtime_error(error->Message);
         auto       identity = ExportDestination::ProjectIdentity(project, settings.ExportKeyId);
         auto       lock     = JobLock(identity);
         Assignment current(
@@ -406,7 +409,7 @@ namespace Kans
     {
         auto bin     = KansFileSystem::GetExecutableDirectory();
         auto program = bin / "KansPlayer.exe";
-        if (!fs::exists(program))
+        if (EngineInstallation().Source && !fs::exists(program))
             program = bin.parent_path().parent_path() / "KansPlayer" / bin.filename() / "KansPlayer.exe";
         return program;
     }

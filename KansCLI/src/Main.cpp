@@ -1,3 +1,6 @@
+#include "Kans3D/Core/Engine.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/Project/ProjectFile.h"
 #include "KansEditorCore/EditorLink.h"
 #include "Tools.h"
 
@@ -9,6 +12,7 @@
 #include <thread>
 #include "Kans3D/Core/Log/Log.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
+#include "Kans3D/Project/ProjectSelection.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
 #include "KansEditorCore/Profiling/BenchmarkProgress.h"
 #include "KansEditorCore/Profiling/BenchmarkRun.h"
@@ -18,7 +22,6 @@
 #include <io.h>
 #include <Windows.h>
 #include "KansEditorCore/Export/ExportService.h"
-#include "Kans3D/Core/FileSystem/FileSystem.h"
 #else
 #include <unistd.h>
 #endif
@@ -28,7 +31,11 @@ namespace Kans::CLI
     namespace
     {
         constexpr auto Usage =
+            "KansCLI --version\n"
             "KansCLI project info <project>\n"
+            "KansCLI project version|check <project>   Check exits 1 when an upgrade or newer editor is needed.\n"
+            "KansCLI project upgrade <project> [--copy]   Keep a sibling copy with --copy.\n"
+            "KansCLI project create <new folder>\n"
             "KansCLI export plan <project>\n"
 #ifdef _WIN32
             "KansCLI export check <folder> [--frames count] [--input events.json] [--trace-files]\n"
@@ -98,9 +105,9 @@ namespace Kans::CLI
         Json Bench(const Launcher::LaunchArguments& args)
         {
             const auto&               options = *args.Benchmark;
+            HeadlessSession           session(args.Project);
             Benchmark::ProgressWriter progress(options.Progress);
             progress.Report(Benchmark::Phase::Loading, 0, 0);
-            HeadlessSession session(args.Project);
             const auto&     device = session.Device(options.FramesInFlight);
             auto            report =
                 options.Scene == Benchmark::ComplexScene ?
@@ -512,6 +519,65 @@ namespace Kans::CLI
                 throw std::invalid_argument("Expected a command. See --help.");
             const auto& command    = args[1];
             const auto  subcommand = args.size() > 2 ? args[2] : std::string();
+            if (command == "project" && subcommand == "create")
+            {
+                if (args.size() != 4)
+                    throw std::invalid_argument("Expected project create <new folder>");
+                usage     = false;
+                auto path = fs::absolute(fs::u8path(args[3])).lexically_normal();
+                if (!path.has_filename())
+                    path = path.parent_path();
+                auto created = CreateProjectFromTemplate(KansFileSystem::GetExecutableDirectory() / "Templates/Blank",
+                                                         path.parent_path(),
+                                                         path.filename().u8string());
+                if (const auto* error = std::get_if<AssetError>(&created))
+                    throw std::runtime_error(error->Message);
+                return {{"project", std::get<fs::path>(created).generic_u8string()}, {"version", EngineVersion}};
+            }
+            if (command == "project" && (subcommand == "version" || subcommand == "check" || subcommand == "upgrade"))
+            {
+                const bool keepCopy = args.size() == 5 && subcommand == "upgrade" && args[4] == "--copy";
+                if (args.size() != 4 && !keepCopy)
+                    throw std::invalid_argument("Expected a project path. See --help.");
+                usage                = false;
+                const auto selection = Launcher::ResolveSelection(fs::u8path(args[3]));
+                if (const auto* error = std::get_if<AssetError>(&selection))
+                    throw std::runtime_error(error->Message);
+                const auto* path = std::get_if<fs::path>(&selection);
+                if (!path)
+                    throw std::runtime_error("Missing .kproj file");
+                const auto loaded = ReadProject(*path, ProjectRead::Version);
+                if (const auto* error = std::get_if<AssetError>(&loaded))
+                    throw std::runtime_error(error->Message);
+                const auto& file   = std::get<ProjectFile>(loaded);
+                const auto  status = CompareProjectVersion(file.SavedEngineVersion);
+                Json        result = {{"version", file.SavedEngineVersion},
+                                      {"build", file.SavedEngineBuild},
+                                      {"engineVersion", EngineVersion},
+                                      {"engineBuild", EngineBuildId()},
+                                      {"status",
+                                status == ProjectVersion::Legacy     ? "legacy" :
+                                       status == ProjectVersion::Compatible ? "compatible" :
+                                       status == ProjectVersion::Older      ? "older" :
+                                                                              "newer"}};
+                if (subcommand == "upgrade" && (status == ProjectVersion::Older || status == ProjectVersion::Legacy))
+                {
+                    fs::path copy;
+                    if (auto error = UpgradeProject(*path, file.SavedEngineVersion, keepCopy, copy))
+                        throw std::runtime_error(error->Message);
+                    result["status"]          = "upgraded";
+                    result["previousVersion"] = file.SavedEngineVersion;
+                    result["version"]         = EngineVersion;
+                    result["build"]           = EngineBuildId();
+                    result["changes"]         = {"Updated the engine version and build.", "Check plugins and scripts."};
+                    if (keepCopy)
+                        result["copy"] = copy.generic_u8string();
+                }
+                else if (subcommand != "version")
+                    if (auto error = ProjectVersionProblem(file))
+                        result["error"] = Error("engine_version", error->Message).at("error");
+                return result;
+            }
             if (command == "benchmark")
             {
                 const auto parsed = ParseBenchmark(args);
@@ -660,6 +726,11 @@ int main(int argc, char** argv)
                 plain           = input[index] == "text";
                 formatSpecified = true;
             }
+        }
+        if (args.size() == 2 && args[1] == "--version")
+        {
+            output({{"version", EngineVersion}, {"build", EngineBuildId()}});
+            return 0;
         }
         if (std::find(args.begin() + 1, args.end(), "--help") != args.end())
         {
