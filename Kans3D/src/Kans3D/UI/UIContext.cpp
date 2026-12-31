@@ -1064,6 +1064,7 @@ namespace Kans
                 UIInputState escape;
                 escape.Cancel = true;
                 Edit(m_Focus, escape);
+                EndInputMethod();
                 w->Editing = false;
             }
             else

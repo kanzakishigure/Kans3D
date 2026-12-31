@@ -198,7 +198,7 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
                         StubSize = offset;
             Bundle.CacheFolder = Local() / "Kans3D" / "Setup";
             if (Source.filename() != "Payload.bin")
-                Bundle.CacheBytes = fs::file_size(Source) + StubSize + sizeof(header);
+                Bundle.CacheBytes = fs::file_size(Source) + 2 * (StubSize + sizeof(header)) + header.Size;
             uint64_t bytes = 0;
             for (auto& entry : fs::recursive_directory_iterator(resources.parent_path()))
                 if (entry.is_regular_file())
@@ -315,8 +315,22 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
                 source.seekg(0);
                 if (!source.read(stub.data(), stub.size()))
                     throw Error(Code::Io, "Cannot read setup program.");
+                // Uninstall must still run after the repair media is moved or cleared.
+                // Reuse the bootstrap with just its Hub ZIP and original digest.
+                std::string remove = stub;
+                remove.resize(StubSize + trailer.Size);
+                source.seekg(trailer.Offset);
+                if (!source.read(remove.data() + StubSize, trailer.Size))
+                    throw Error(Code::Io, "Cannot read the Hub package.");
                 source.close();
                 trailer.Offset = StubSize;
+                remove.append(reinterpret_cast<const char*>(&trailer), sizeof(trailer));
+                Bundle.UninstallHash = ComputeContentDigest(remove.data(), remove.size());
+                auto program =
+                    Uninstaller(Json {{"setup", Bundle.Setup.u8string()}, {"uninstallHash", Bundle.UninstallHash}});
+                fs::create_directories(program.parent_path());
+                if (!fs::exists(program) || HashFile(program, callback) != Bundle.UninstallHash)
+                    Write(program, remove);
                 trailer.Size   = 0;
                 stub.append(reinterpret_cast<const char*>(&trailer), sizeof(trailer));
                 Bundle.SetupHash = ComputeContentDigest(stub.data(), stub.size());
@@ -341,6 +355,7 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
                 auto lock = Lock(Home / "hub.lock");
                 ClearUnusedPackage(Json {{"setup", Bundle.Setup.u8string()},
                                          {"setupHash", Bundle.SetupHash},
+                                         {"uninstallHash", Bundle.UninstallHash},
                                          {"offline", Bundle.Release}},
                                    State(Home));
             }
@@ -366,6 +381,7 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
             throw Error(Code::Io,
                         "Cannot start " + program.u8string() + " (Windows error " + std::to_string(GetLastError()) +
                             ")");
+        AllowSetForegroundWindow(process.dwProcessId);
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
     }

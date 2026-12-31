@@ -7,7 +7,7 @@
 
 namespace Kans
 {
-    using PresentPicker = std::function<HRESULT(IFileOpenDialog*, HWND, IShellItem**)>;
+    using PresentPicker = std::function<HRESULT(IFileOpenDialog*, IShellItem**)>;
     std::optional<std::filesystem::path> PickOnSTA(const std::filesystem::path& initial,
                                                    const std::string&           title,
                                                    const std::string&           extension,

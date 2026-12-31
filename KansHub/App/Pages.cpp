@@ -521,8 +521,11 @@ namespace Kans::Hub
         if (Message.empty() && (!Removed || Current != Page::Projects))
             return;
         bool              undo      = Message.empty();
-        const std::string text      = undo ? " removed from the list. Files remain on disk." : Message;
-        const float       nameWidth = undo ? Measure(Removed->Name, Style::Body, true) : 0;
+        const bool        multiple  = undo && RemovedCount > 1;
+        const std::string text      = multiple ? std::to_string(RemovedCount) + " projects removed from the list" :
+                                      undo     ? " removed from the list. Files remain on disk." :
+                                                 Message;
+        const float       nameWidth = undo && !multiple ? Measure(Removed->Name, Style::Body, true) : 0;
         const float       actions   = Style::Pad + Style::NoticeAction + (undo ? Style::Gap + Style::NoticeClose : 0);
         const float       padding   = Style::NoticeText + Style::Pad + actions;
         const float       desired   = nameWidth + Measure(text, Style::Body) + padding;
@@ -545,7 +548,7 @@ namespace Kans::Hub
                Style::Symbol,
                warning ? Danger : Accent);
         const float tx = x + Style::NoticeText, ty = y + Style::Gutter;
-        if (undo)
+        if (undo && !multiple)
         {
             const float room = std::max(Style::Control, width - padding - Measure(text, Style::Body));
             Text(tx, ty, Removed->Name, Style::Body, Ink, true, room);
@@ -623,6 +626,7 @@ namespace Kans::Hub
                      ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
         try
         {
+            Redraw |= Picker.Poll();
             Redraw |= Poll();
             if (Command)
             {
@@ -630,13 +634,13 @@ namespace Kans::Hub
                 Command     = {};
                 action();
             }
-            if (!Installer && ImGui::Shortcut(ImGuiKey_F5))
+            if (!Installer && ProjectKeys() && ImGui::Shortcut(ImGuiKey_F5))
                 Refresh();
-            if (!Installer && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_O))
+            if (!Installer && ProjectKeys() && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_O))
                 BrowseProject();
-            if (!Installer && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_N))
+            if (!Installer && ProjectKeys() && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_N))
                 NewProject();
-            if (Removed && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z))
+            if (Removed && Current == Page::Projects && ProjectKeys() && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z))
                 Undo();
         }
         catch (const std::exception& error)

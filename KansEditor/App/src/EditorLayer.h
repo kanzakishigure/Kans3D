@@ -122,6 +122,11 @@ namespace Kans
                              std::shared_ptr<Launcher::WindowPlacementFlow> placements   = nullptr,
                              LeaveProject                                   leaveProject = {});
         virtual ~EditorLayer() = default;
+        // Version choices and read-only inspection use the editor window without advancing startup.
+        const EditorStartup* Loading() const
+        {
+            return m_Startup.Running() && m_SavedVersion.empty() && !m_Inspection ? &m_Startup : nullptr;
+        }
 
         virtual void OnAttach() override;
         virtual void OnDetach() override;

@@ -1,12 +1,13 @@
 #include "ProjectBrowser.h"
-#include "Kans3D/ImGui/EditorTheme.h"
+#include <imgui.h>
+#include <imgui_internal.h>
 #include <algorithm>
 #include <cctype>
 #include <ctime>
 #include <utility>
-#include <imgui.h>
-#include <imgui_internal.h>
 #include <misc/cpp/imgui_stdlib.h>
+#include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Project/ProjectThumbnail.h"
 #include "KansEditorCore/Launcher/ProjectGrid.h"
@@ -110,15 +111,27 @@ namespace Kans
         const auto& entries = m_Recent.Entries();
         const auto  folder =
             entries.empty() ? Launcher::HomeDirectory() : entries.front().ProjectFile.parent_path().parent_path();
-        if (auto file =
-                picker(folder, directory ? "Open project folder" : "Open project", directory ? "" : ".kproj", m_Error))
-            Request(*file);
+        auto selection = std::make_shared<Launcher::Selection>();
+        m_Picker.Start(
+            folder,
+            directory ? "Open project folder" : "Open project",
+            directory ? "" : ".kproj",
+            m_Error,
+            [this, selection](const fs::path&) { AcceptSelection(*selection); },
+            [selection, picker](
+                const fs::path& initial, const std::string& title, const std::string& extension, std::string& error) {
+                auto file = picker(initial, title, extension, error);
+                if (file)
+                    *selection = Launcher::ResolveSelection(*file);
+                return file;
+            });
     }
 
-    void ProjectBrowser::Request(const fs::path& path)
+    void ProjectBrowser::Request(const fs::path& path) { AcceptSelection(Launcher::ResolveSelection(path)); }
+
+    void ProjectBrowser::AcceptSelection(const Launcher::Selection& selection)
     {
         m_Error.clear();
-        auto selection = Launcher::ResolveSelection(path);
         if (auto* file = std::get_if<fs::path>(&selection))
             m_Result = *file;
         else if (auto* missing = std::get_if<Launcher::MissingProjectFile>(&selection))
@@ -139,6 +152,7 @@ namespace Kans
 
     std::optional<fs::path> ProjectBrowser::Draw(bool portable)
     {
+        m_Picker.Poll();
         m_AreaMin = ImGui::GetCursorScreenPos();
         m_AreaMax = {m_AreaMin.x + ImGui::GetContentRegionAvail().x, m_AreaMin.y + ImGui::GetContentRegionAvail().y};
         if (!portable)
@@ -156,6 +170,17 @@ namespace Kans
                 ImGui::SameLine();
                 if (ImGui::Button(ICON_FA_FOLDER "  Open folder..."))
                     BrowseForProject(true);
+#ifdef _WIN32
+                static const bool unpacked = [] {
+                    std::error_code error;
+                    const auto      marker = KansFileSystem::GetExecutableDirectory() / ".kans-hub";
+                    return fs::status(marker, error).type() == fs::file_type::not_found;
+                }();
+                if (unpacked)
+                    ImGui::TextDisabled("Portable version. Nothing was installed. You can delete the program folder.");
+                else
+                    ImGui::TextDisabled("You can uninstall this version in Kans Hub.");
+#endif
                 ImGui::Spacing();
                 ImGui::Separator();
                 DrawNew();
@@ -599,8 +624,9 @@ namespace Kans
         ImGui::SameLine();
         if (ImGui::Button(browse))
         {
-            if (auto folder = PickPath(fs::u8path(m_Location), "Project folder", "", m_Error))
-                m_Location = folder->u8string();
+            m_Picker.Start(fs::u8path(m_Location), "Project folder", "", m_Error, [this](const fs::path& folder) {
+                m_Location = folder.u8string();
+            });
         }
 
         const auto location = fs::u8path(m_Location);

@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <deque>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -74,6 +75,13 @@ namespace Kans::Hub
         void                            NewProject(const Example& example = {});
         void                            LoadTemplates();
         void                            Open(const fs::path& file, const std::string& version = {});
+        void                            Select(const fs::path& file, bool toggle, bool range);
+        void                            ClearSelection();
+        std::vector<ProjectInfo>        Selection() const;
+        bool                            AllPinned() const;
+        void                            PinProjects(std::vector<ProjectInfo> items);
+        void                            ForgetProjects(std::vector<ProjectInfo> items);
+        size_t                          RemovedCount = 0;
         void                            Pin(const ProjectInfo& item);
         void                            Forget(const ProjectInfo& item);
         void                            Undo();
@@ -93,13 +101,15 @@ namespace Kans::Hub
         Severity                   MessageLevel = Severity::Warning;
         bool                       List = false, ByName = false, ResetScroll = false;
         std::vector<ProjectInfo>   Projects;
+        std::set<fs::path>         SelectedFiles;
+        fs::path                   Anchor;
         std::vector<Version>       Versions;
         std::vector<Example>       Samples, Templates;
         std::optional<ProjectInfo> Removed, Menu;
         std::vector<Job>           Jobs;
         Json                       Catalog;
         std::optional<Json>        LocalRelease;
-        fs::path                   HubSetup;
+        fs::path                   HubSetup, HubUninstall;
         std::string                Id, FolderPath, Name, Parent, RemoveId;
         std::string                FreeSpace;
         fs::path                   Source;
@@ -112,6 +122,9 @@ namespace Kans::Hub
         std::vector<std::pair<fs::path, EditorExit>> Editors;
         fs::path                                     Home, Adjacent;
         ProjectHistory                               RemovedHistory;
+        std::deque<std::function<void()>>            PendingActions;
+        void RunAndRefresh(std::function<void()> work, std::function<void()> finish);
+        void ResolveProject(const fs::path& selection, bool create);
         std::string                                  PreferredId, CompletedId;
         std::future<void>                            Task;
         std::future<Version>                         Transfer;

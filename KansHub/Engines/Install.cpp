@@ -552,6 +552,11 @@ namespace Kans::Hub
                 next["setupHash"] = bundle && !bundle->SetupHash.empty() ?
                                         bundle->SetupHash :
                                         (old.contains("setup") ? old : oldHub).value("setupHash", "");
+            const auto uninstall = bundle && !bundle->UninstallHash.empty() ?
+                                       bundle->UninstallHash :
+                                       (old.contains("setup") ? old : oldHub).value("uninstallHash", "");
+            if (!uninstall.empty())
+                next["uninstallHash"] = uninstall;
             if (!local)
                 next["catalog"] = std::move(signedList);
             if (local && !hubOnly)
@@ -577,6 +582,8 @@ namespace Kans::Hub
                     record["external"] = oldHub.at("external");
                 record["setup"]      = bundle->Setup.u8string();
                 record["setupHash"]  = bundle->SetupHash;
+                if (!uninstall.empty())
+                    record["uninstallHash"] = uninstall;
                 record["hubVersion"] = bundle->Version;
                 record["desktop"]    = bundle->Desktop;
             }

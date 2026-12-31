@@ -9,8 +9,7 @@ namespace Kans::Hub
         Text(Left, Style::TitleY, "Installed versions", Style::Title, Ink, true);
         if (Button("locate", right - 304, Style::Section, 156, "Locate engine…", Icon::Open))
         {
-            if (auto path = Choose(DefaultFolder, "Locate engine"))
-                LocateEngine(*path);
+            Choose(DefaultFolder, "Locate engine", [this](const fs::path& path) { LocateEngine(path); });
         }
         if (Button("add", right - 136, Style::Section, 136, "Add version", Icon::Add, Blue))
             Configure();
@@ -49,8 +48,7 @@ namespace Kans::Hub
                     };
                 if (MenuAction("Check files", Icon::Check, Style::FieldWidth))
                     Command = [this] { Refresh(true); };
-                if (MenuAction(
-                        version.Managed ? "Remove version…" : "Remove from list…", Icon::Minus, Style::FieldWidth))
+                if (!version.Managed && MenuAction("Remove from list…", Icon::Minus, Style::FieldWidth))
                     RemoveId = version.Id;
                 ImGui::EndPopup();
             }
@@ -90,10 +88,23 @@ namespace Kans::Hub
                     ++row;
                 }
             }
+            if (version.Managed)
+            {
+                if (Button("uninstall", inset + inner - 116, top + 268, 116, "Uninstall", Icon::Minus))
+                    RemoveId = version.Id;
+            }
+            else
+                Text(inset,
+                     top + 244,
+                     "Nothing was installed. You can delete this folder.",
+                     Style::Detail,
+                     Muted,
+                     false,
+                     inner);
             if (Button("components",
                        inset,
                        top + 268,
-                       inner,
+                       version.Managed ? inner - 124 : inner,
                        version.Managed ? (version.Problem.empty() ? "Manage components" : "Repair version") :
                                          "Show folder"))
                 Command = [this, version] {
@@ -123,11 +134,11 @@ namespace Kans::Hub
         {
             const auto version = Find(RemoveId);
             const bool managed = version && version->Managed;
-            if (auto remove = Confirm("Remove version?",
+            if (auto remove = Confirm(managed ? "Uninstall engine?" : "Remove from list?",
                                       managed ? "Your projects, settings, recent list and own files stay." :
-                                                "The files will stay on disk.",
+                                                "Nothing was installed. You can delete this folder.",
                                       "Kans3D " + RemoveId,
-                                      "Remove",
+                                      managed ? "Uninstall" : "Remove",
                                       managed))
             {
                 if (*remove)
@@ -370,9 +381,17 @@ namespace Kans::Hub
         {
             if (Button("manageHub", Left, y + 88, 168, "Change or repair", Icon::Settings))
                 Command = [this] { ManageHub(false); };
-            if (Button("removeHub", Left + 180, y + 88, 160, "Uninstall Hub", Icon::Minus))
+            if (Button("removeHub", Left + 180, y + 88, 196, "Uninstall Kans Hub", Icon::Minus))
                 Command = [this] { ManageHub(true); };
         }
+        else
+            Text(Left,
+                 y + 99,
+                 "This Hub was not installed. You can delete its folder.",
+                 Style::Body,
+                 Muted,
+                 false,
+                 Span - 160);
 #endif
         EndContent(y + 124);
     }

@@ -1,6 +1,7 @@
 #include "kspch.h"
-#include "Kans3D/ImGui/OffscreenSession.h"
 #include "ImGuiLayer.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
+#include "Kans3D/Platform/Windows/Win32InputMethod.h"
 #include "EditorFonts.h"
 #include "ImGuiRecovery.h"
 
@@ -57,6 +58,10 @@ namespace Kans
             return;
         }
         m_Renderer = RenderHardware::CreateImGuiRenderer(RenderHardware::GetBackend(), &Application::Get().GetWindow());
+#ifdef _WIN32
+        ImGui::GetPlatformIO().Platform_SetImeDataFn = nullptr;
+        Win32InputMethod::Update();
+#endif
     }
 
     void ImGuiLayer::OnDetach()
@@ -119,6 +124,10 @@ namespace Kans
             {
                 m_Renderer->RenderPlatformWindows();
             }
+#ifdef _WIN32
+            if (!OffscreenSession::Current)
+                Win32InputMethod::Update();
+#endif
         }
         catch (...)
         {

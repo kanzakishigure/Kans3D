@@ -410,8 +410,12 @@ namespace Kans
                 if (auto* window = static_cast<GLFWwindow*>(viewport->PlatformHandle))
                     glfwSetDropCallback(window, nullptr);
         PlatformWindowFrames::Uninstall();
-        if (m_Placements)
-            m_Placements->Remember(Application::Get().GetWindow().GetPlacement());
+        // Cancelling the loading window leaves the hidden editor at its temporary creation rectangle.
+        auto& app = Application::Get();
+        if (m_Placements &&
+            (!app.GetSpecification().InitiallyHidden ||
+             glfwGetWindowAttrib(static_cast<GLFWwindow*>(app.GetWindow().GetNativeWindow()), GLFW_VISIBLE)))
+            m_Placements->Remember(app.GetWindow().GetPlacement());
         if (m_ThumbnailWrite.valid())
             m_ThumbnailWrite.wait();
         m_Panels.UninstallSettingsHandler();

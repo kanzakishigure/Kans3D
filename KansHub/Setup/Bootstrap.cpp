@@ -208,6 +208,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int)
         if (!CreateProcessW(
                 hub.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process))
             throw std::runtime_error("Cannot start Kans Hub setup. Windows error " + std::to_string(GetLastError()));
+        AllowSetForegroundWindow(process.dwProcessId);
         CloseHandle(process.hThread);
         DWORD code = 4;
         if (WaitForSingleObject(process.hProcess, INFINITE) == WAIT_OBJECT_0)

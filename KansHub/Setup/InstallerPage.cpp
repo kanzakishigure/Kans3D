@@ -167,7 +167,13 @@ namespace Kans::Hub
     }
     void Pages::ManageHub(bool remove)
     {
-        Setup::Launch(HubSetup, remove ? L"/uninstall" : L"/change");
+        const auto& program = remove && fs::is_regular_file(HubUninstall) ? HubUninstall : HubSetup;
+        if (!fs::is_regular_file(program))
+        {
+            Notify("Setup is missing. Run the original Kans Hub setup again.");
+            return;
+        }
+        Setup::Launch(program, remove ? L"/uninstall" : L"/change");
         glfwSetWindowShouldClose(Window, 1);
     }
 } // namespace Kans::Hub

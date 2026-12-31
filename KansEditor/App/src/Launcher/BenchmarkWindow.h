@@ -48,6 +48,7 @@ namespace Kans
         void Start();
 
     private:
+        PathPicker  m_Picker;
         void        RefreshHistory();
         void        SaveSettings();
         void        DrawSetup(float height);

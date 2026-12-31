@@ -28,6 +28,8 @@ namespace Kans
         void Refresh();
         void SetPage(Page page);
         Page GetPage() const { return m_Page; }
+        bool Picking() const { return m_Picker.Pending(); }
+        void PollPicker() { m_Picker.Poll(); }
         // Starts the Open Project browser.
         void BrowseForProject(bool folder = false, const std::function<decltype(PickPath)>& picker = PickPath);
         // Opens `path` (a .kproj or a folder): returned by the next Draw, or explained there.
@@ -43,6 +45,8 @@ namespace Kans
         std::string OpenPrompt() const;
 
     private:
+        PathPicker m_Picker;
+        void       AcceptSelection(const Launcher::Selection& selection);
         // What a recent entry shows besides its name: the project's thumbnail, if any.
         struct Card
         {

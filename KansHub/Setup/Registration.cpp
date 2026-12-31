@@ -276,6 +276,15 @@ namespace Kans::Hub::Setup
             throw Error(Code::Invalid, "Invalid setup test folder.");
         return test;
     }
+    fs::path Uninstaller(const Json& row)
+    {
+        auto setup = fs::u8path(row.value("setup", ""));
+        if (!row.contains("uninstallHash"))
+            return setup;
+        const auto cache = setup.parent_path();
+        return cache.parent_path().parent_path() / "Uninstall" / cache.filename() / "Uninstall.exe";
+    }
+
     void ClearUnusedPackage(const Json& row, const Json& state)
     {
         const auto setup = row.value("setup", "");
@@ -287,8 +296,22 @@ namespace Kans::Hub::Setup
         auto       folder = fs::u8path(setup).parent_path();
         auto       test   = TestRoot();
         const auto base   = (test.empty() ? Known(FOLDERID_LocalAppData) : test / "Local") / "Kans3D" / "Setup";
-        if (folder.parent_path() != base || !IsContentDigest(folder.filename().u8string()) || !fs::exists(folder) ||
-            fs::canonical(folder) != folder)
+        if (folder.parent_path() != base || !IsContentDigest(folder.filename().u8string()))
+            return;
+        if (row.contains("uninstallHash"))
+        {
+            const auto program = Uninstaller(row);
+            if (fs::is_regular_file(fs::symlink_status(program)) && fs::canonical(program) == program &&
+                HashFile(program) == row.at("uninstallHash").get<std::string>())
+            {
+                std::error_code error;
+                if (!fs::remove(program, error) && error)
+                    DeferRemoval(program);
+                else if (fs::is_empty(program.parent_path()))
+                    fs::remove(program.parent_path());
+            }
+        }
+        if (!fs::exists(folder) || fs::canonical(folder) != folder)
             return;
         auto discard = [&](const fs::path& path, const std::string& hash) {
             if (path.parent_path() == folder && fs::is_regular_file(fs::symlink_status(path)) && HashFile(path) == hash)
@@ -354,10 +377,9 @@ namespace Kans::Hub::Setup
             throw Error(Code::Invalid, "An unrelated Installed apps entry already exists.");
         if (!foreign && install)
         {
-            auto setup   = fs::u8path(next.at("setup").get<std::string>()).wstring();
-            auto command = L"\"" + setup + L"\"";
-            if (!hub)
-                command += L" /engine " + EditorProcess::QuoteArgument(version);
+            const auto args    = hub ? std::wstring() : L" /engine " + EditorProcess::QuoteArgument(version);
+            auto       command = L"\"" + fs::u8path(next.at("setup").get<std::string>()).wstring() + L"\"" + args;
+            const auto remove  = L"\"" + Uninstaller(next).wstring() + L"\"" + args + L" /uninstall";
             uint64_t bytes = 0;
             for (const auto& item : next.at("files"))
                 bytes += item.at("size").get<uint64_t>();
@@ -367,8 +389,8 @@ namespace Kans::Hub::Setup
             entry.Set(L"DisplayVersion", version);
             entry.Set(L"DisplayIcon", L"\"" + program.wstring() + L"\",0");
             entry.Set(L"Publisher", L"Kans3D");
-            entry.Set(L"UninstallString", command + L" /uninstall");
-            entry.Set(L"QuietUninstallString", command + L" /uninstall /quiet");
+            entry.Set(L"UninstallString", remove);
+            entry.Set(L"QuietUninstallString", remove + L" /quiet");
             entry.Set(L"ModifyPath", command + L" /change");
             entry.Set(L"RepairPath", command + L" /repair");
             entry.Size(DWORD((bytes + 1023) / 1024));

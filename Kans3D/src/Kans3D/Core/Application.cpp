@@ -52,7 +52,7 @@ namespace Kans
 
         WindowSpecification windowSpec;
         windowSpec.Title        = spec.Name;
-        windowSpec.InitiallyHidden = spec.Player;
+        windowSpec.InitiallyHidden = spec.Player || spec.InitiallyHidden;
         windowSpec.Height       = spec.Height;
         windowSpec.Width        = spec.Width;
         windowSpec.Fullscreen   = spec.Fullscreen;

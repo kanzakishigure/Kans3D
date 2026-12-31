@@ -39,18 +39,6 @@ namespace Kans::Hub
                 client.Warning(warning);
         }
 
-        // The editor owns the three-field recent list. Keep pins separately
-        // using the same alias resolution, locking and atomic replacement.
-        void SetPin(const Library& client, const fs::path& home, const ProjectInfo& item)
-        {
-            RecentProjects pins(home / "pinned-projects.yaml", 0);
-            if (item.Pinned)
-                pins.Touch(item.File, item.Name, item.LastOpened);
-            else
-                pins.Remove(item.File);
-            SaveList(client, pins);
-        }
-
         void Record(const Library& client, const fs::path& home, const fs::path& file, int64_t opened)
         {
             try
@@ -169,50 +157,64 @@ namespace Kans::Hub
         Record(*this, Home, Checked(Launcher::ResolveSelection(Absolute(file), ProjectRead::Summary)), 0);
     }
 
-    ProjectHistory Library::Forget(const fs::path& file) const
+    ProjectHistory Library::Forget(const fs::path& file) const { return Forget(std::vector<fs::path> {file}); }
+
+    ProjectHistory Library::Forget(const std::vector<fs::path>& projects) const
     {
         ProjectHistory removed;
-        const auto     project = RecentProjects::Identity(file);
-        const auto     key     = RecentProjects::ProjectKey(project);
-        auto           files   = RecentFiles(Home);
-        const auto     pins    = Home / "pinned-projects.yaml";
-        files.push_back(pins);
-        std::string problems;
-        for (const auto& path : files)
-        {
-            RecentProjects list(path, 0, Home);
-            if (path == pins && !problems.empty())
-                throw Error(Code::Io, problems);
-            if (auto error = list.Load())
-            {
-                problems += error->Message + "\n";
-                continue;
-            }
-            const auto& entries = list.Entries();
-            const auto  found   = std::find_if(entries.begin(), entries.end(), [&](const RecentProjectEntry& entry) {
-                return RecentProjects::ProjectKey(entry.ProjectFile) == key;
-            });
-            if (found != entries.end())
-            {
-                removed.emplace_back(path, *found);
-                list.Remove(project);
-                if (auto error = list.Save())
-                    problems += error->Message + "\n";
-            }
-        }
-        if (!problems.empty())
-            throw Error(Code::Io, problems);
+        std::unordered_set<std::string> keys;
+        for (const auto& file : projects)
+            keys.insert(RecentProjects::ProjectKey(RecentProjects::Identity(file)));
+        auto files = RecentFiles(Home);
+        std::sort(files.begin(), files.end());
+        // The legacy pin migration always takes the pin lock last.
+        files.push_back(Home / "pinned-projects.yaml");
+        Check(
+            RecentProjects::EditLists(files, Home, [&](const fs::path& path, std::vector<RecentProjectEntry>& entries) {
+                size_t index = 0;
+                auto   end   = std::remove_if(entries.begin(), entries.end(), [&](const RecentProjectEntry& entry) {
+                    const auto position = index++;
+                    if (!keys.count(RecentProjects::ProjectKey(entry.ProjectFile)))
+                        return false;
+                    removed[path].emplace_back(position, entry);
+                    return true;
+                });
+                entries.erase(end, entries.end());
+                return removed.count(path) != 0;
+            }));
         return removed;
     }
 
     void Library::Restore(const ProjectHistory& history) const
     {
-        for (const auto& [path, entry] : history)
-        {
-            RecentProjects list(path, 0, Home);
-            list.Touch(entry.ProjectFile, entry.Name, entry.LastOpened);
-            SaveList(*this, list);
-        }
+        std::vector<fs::path> files;
+        const auto            pins = Home / "pinned-projects.yaml";
+        for (const auto& row : history)
+            if (row.first != pins)
+                files.push_back(row.first);
+        if (history.count(pins))
+            files.push_back(pins);
+        Check(
+            RecentProjects::EditLists(files, Home, [&](const fs::path& path, std::vector<RecentProjectEntry>& entries) {
+                std::unordered_set<std::string> existing;
+                for (const auto& entry : entries)
+                    existing.insert(RecentProjects::ProjectKey(entry.ProjectFile));
+                for (const auto& [index, entry] : history.at(path))
+                    if (!existing.count(RecentProjects::ProjectKey(entry.ProjectFile)))
+                        entries.insert(entries.begin() + std::min(index, entries.size()), entry);
+                return true;
+            }));
+    }
+
+    void Library::SetPins(const std::vector<ProjectInfo>& items, bool pinned) const
+    {
+        RecentProjects pins(Home / "pinned-projects.yaml", 0);
+        for (const auto& item : items)
+            if (pinned)
+                pins.Touch(item.File, item.Name, item.LastOpened);
+            else
+                pins.Remove(item.File);
+        SaveList(*this, pins);
     }
 
     void Library::Restore(const ProjectInfo& item) const
@@ -220,7 +222,7 @@ namespace Kans::Hub
         RecentProjects list(Home / "recent-projects.yaml", 0);
         list.Touch(item.File, item.Name, item.LastOpened);
         SaveList(*this, list);
-        SetPin(*this, Home, item);
+        SetPins({item}, item.Pinned);
     }
 
     fs::path Library::Create(const fs::path& source, const fs::path& parent, const std::string& name) const

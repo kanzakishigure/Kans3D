@@ -9,25 +9,105 @@
 
 namespace Kans::Hub
 {
-    std::optional<fs::path> Pages::Choose(const std::string& initial, const char* title, const char* extension)
+    void Pages::Choose(const std::string& initial, const char* title, PathPicker::Handler accept, const char* extension)
     {
-        std::string error;
-        auto        path = ChoosePath(fs::u8path(initial), title, extension, error);
-        Notify(std::move(error));
-        return path;
+        Notify({});
+        Picker.Start(fs::u8path(initial), title, extension, Message, std::move(accept), ChoosePath);
     }
 
     void Pages::BrowseProject(bool directory)
     {
-        if (auto path =
-                Choose(ProjectsFolder, directory ? "Open project folder" : "Open project", directory ? "" : ".kproj"))
-            SelectProject(*path);
+        Choose(
+            ProjectsFolder,
+            directory ? "Open project folder" : "Open project",
+            [this](const fs::path& path) { SelectProject(path); },
+            directory ? "" : ".kproj");
     }
 
-    void Pages::Folder(std::string& field)
+    void Pages::Folder(std::string& field, std::function<void()> changed)
     {
-        if (auto path = Choose(field, "Choose folder"))
-            field = path->u8string();
+        Choose(field, "Choose folder", [&field, changed](const fs::path& path) {
+            field = path.u8string();
+            if (changed)
+                changed();
+        });
+    }
+
+    bool Pages::ProjectDialogOpen() const
+    {
+        return Picker.Pending() || !PendingFolder.empty() ||
+               ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    }
+
+    bool Pages::ProjectKeys() const { return !ProjectDialogOpen() && !ImGui::GetIO().WantTextInput; }
+
+    // Each section starts a new row, even when the previous row is incomplete.
+    static int VerticalTarget(int index, int direction, int pins, int count, int pinColumns, int recentColumns)
+    {
+        const bool pinned = index < pins;
+        const int  first = pinned ? 0 : pins, end = pinned ? pins : count;
+        const int  columns = pinned ? pinColumns : recentColumns;
+        const int  column  = (index - first) % columns;
+        const int  row     = index - column + direction * columns;
+        if (row >= first && row < end)
+            return std::min(row + column, end - 1);
+        if (row < first && first > 0)
+        {
+            const int lastRow = (pins - 1) / pinColumns * pinColumns;
+            return std::min(lastRow + column, pins - 1);
+        }
+        if (row >= end && end < count)
+            return pins + std::min({column, recentColumns - 1, count - pins - 1});
+        return index;
+    }
+
+    void Pages::ProjectNavigation(const std::vector<const ProjectInfo*>& pinned,
+                                  const std::vector<const ProjectInfo*>& recent)
+    {
+        MoveFocus.clear();
+        const auto& io   = ImGui::GetIO();
+        const bool  keys = ProjectKeys() && !ImGui::GetCurrentContext()->PlatformImeData.WantTextInput;
+        const bool  all  = keys && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_A, false);
+        const int   dx =
+            keys ? int(ImGui::IsKeyPressed(ImGuiKey_RightArrow)) - int(ImGui::IsKeyPressed(ImGuiKey_LeftArrow)) : 0;
+        const int dy =
+            keys ? int(ImGui::IsKeyPressed(ImGuiKey_DownArrow)) - int(ImGui::IsKeyPressed(ImGuiKey_UpArrow)) : 0;
+        // ImGui may have already consumed Escape by closing the project menu this frame.
+        if (keys && !Menu && ImGui::IsKeyPressed(ImGuiKey_Escape))
+            ClearSelection();
+        std::set<fs::path> retained;
+        bool               anchored = false;
+        const int          count    = int(pinned.size() + recent.size());
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& file = (i < int(pinned.size()) ? pinned[i] : recent[i - pinned.size()])->File;
+            if (all || SelectedFiles.count(file))
+                retained.insert(file);
+            anchored |= Anchor == file;
+            if (dx || dy)
+            {
+                ImGui::PushID(file.u8string().c_str());
+                const bool focused = ImGui::GetFocusID() == ImGui::GetID("project");
+                ImGui::PopID();
+                if (focused)
+                {
+                    const int target = dy ? VerticalTarget(i,
+                                                           dy,
+                                                           int(pinned.size()),
+                                                           count,
+                                                           List ? 1 : Columns(Span, true),
+                                                           List ? 1 : Columns(Span, false)) :
+                                            std::clamp(i + dx, 0, count - 1);
+                    MoveFocus = (target < int(pinned.size()) ? pinned[target] : recent[target - pinned.size()])->File;
+                    ImGui::NavMoveRequestCancel();
+                }
+            }
+        }
+        SelectedFiles.swap(retained);
+        if (keys && !SelectedFiles.empty() && ImGui::IsKeyPressed(ImGuiKey_Delete, false))
+            Command = [this, items = Selection()] { ForgetProjects(items); };
+        if (!anchored)
+            Anchor.clear();
     }
 
     void Pages::ProjectsPage()
@@ -35,38 +115,55 @@ namespace Kans::Hub
         const float right  = Left + Span;
         const bool  narrow = Span < Style::ToolsBreak;
         const float create = right - Style::CreateWidth, browse = create - Style::Pad - Style::OpenWidth;
-        float       y     = Style::Section + (narrow ? Style::TabHeight : 0);
-        const float views = (narrow ? right : browse - 2 * Style::Gutter) - Style::SwitchWidth;
-        const float sort  = views - Style::Pad - Style::SortWidth;
-        const float start = narrow ? Left : sort - Style::Pad - Style::FieldWidth;
+        float       y        = Style::Section + (narrow ? Style::TabHeight : 0);
+        const bool  multiple = SelectedFiles.size() > 1;
+        const float views    = (narrow ? right : browse - 2 * Style::Gutter) - Style::SwitchWidth;
+        const float sort     = views - Style::Pad - Style::SortWidth;
+        const float start    = narrow ? Left : sort - Style::Pad - Style::FieldWidth;
         Text(Left, Style::TitleY, "Projects", Style::Title, Ink, true);
-        Input("##search", start, y, sort - start - Style::Pad, Search, "Search projects");
-        if (Button("sort",
-                   sort,
-                   y,
-                   Style::SortWidth,
-                   ByName ? "Name" : "Last opened",
-                   ByName ? Icon::Up : Icon::Down,
-                   Quiet,
-                   Style::Control,
-                   Ink,
-                   Icon::Expand))
-            ImGui::OpenPopup("order");
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {Style::Gap * Scale, Style::Gap * Scale});
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
-        ImGui::SetNextWindowPos(At(sort, y + Style::Control + Style::Unit));
-        if (ImGui::BeginPopup("order"))
+        if (multiple)
         {
-            for (bool name : {false, true})
+            const auto  label = std::to_string(SelectedFiles.size()) + " selected";
+            const bool  unpin = AllPinned();
+            const float clear = views - 76, remove = clear - 148, pin = remove - 84;
+            Text(start, y + 10, label, Style::Body, Accent, true, pin - start - Style::Gap);
+            if (Button("batch pin", pin, y, 76, unpin ? "Unpin" : "Pin"))
+                Command = [this, items = Selection()] { PinProjects(items); };
+            if (Button("batch remove", remove, y, 140, "Remove from list"))
+                Command = [this, items = Selection()] { ForgetProjects(items); };
+            if (Button("clear", clear, y, 64, "Clear"))
+                ClearSelection();
+        }
+        else
+        {
+            Input("##search", start, y, sort - start - Style::Pad, Search, "Search projects");
+            if (Button("sort",
+                       sort,
+                       y,
+                       Style::SortWidth,
+                       ByName ? "Name" : "Last opened",
+                       ByName ? Icon::Up : Icon::Down,
+                       Quiet,
+                       Style::Control,
+                       Ink,
+                       Icon::Expand))
+                ImGui::OpenPopup("order");
+            ImGui::SetNextWindowPos(At(sort, y + Style::Control + Style::Unit));
+            if (ImGui::BeginPopup("order"))
             {
-                if (MenuAction(
-                        name ? "Name" : "Last opened", name == ByName ? Icon::Check : Icon::None, Style::SortWidth))
+                for (bool name : {false, true})
                 {
-                    ByName  = name;
-                    Command = [this] { SavePreferences(); };
+                    if (MenuAction(
+                            name ? "Name" : "Last opened", name == ByName ? Icon::Check : Icon::None, Style::SortWidth))
+                    {
+                        ByName  = name;
+                        Command = [this] { SavePreferences(); };
+                    }
                 }
+                ImGui::EndPopup();
             }
-            ImGui::EndPopup();
         }
         Box(views, y, Style::SwitchWidth, Style::Control, Dark);
         for (int i = 0; i < 2; ++i)
@@ -99,12 +196,17 @@ namespace Kans::Hub
                 Command = [this] { BrowseProject(true); };
             ImGui::EndPopup();
         }
-        ImGui::PopStyleVar(2);
         if (Button("new", create, Style::Section, Style::CreateWidth, "New project", Icon::Add, Blue))
             NewProject();
+        ImGui::PopStyleVar(2);
         y += Style::Control + Style::Section;
+        const auto favorites = Group(true);
+        const auto recent    = Group(false);
+        ProjectNavigation(favorites, recent);
         if (!ImGui::IsPopupOpen("project menu") && !ImGui::IsPopupOpen("choose engine"))
             Menu.reset();
+        if (ImGui::GetMouseClickedCount(ImGuiMouseButton_Left) == 1)
+            PictureClick = 0;
         if (Projects.empty())
         {
             Empty(y,
@@ -120,7 +222,7 @@ namespace Kans::Hub
             bool any = false;
             for (bool pinned : {true, false})
             {
-                auto group = Group(pinned);
+                const auto& group = pinned ? favorites : recent;
                 if (group.empty())
                     continue;
                 any              = true;
@@ -162,7 +264,7 @@ namespace Kans::Hub
                 for (auto item : group)
                 {
                     const float row = y + (i / cols) * (height + (List ? 0 : Style::Gutter));
-                    ImGui::PushID(item);
+                    ImGui::PushID(item->File.u8string().c_str());
                     Card(*item, Left + (i % cols) * (width + Style::Gutter), row, width, height);
                     ImGui::PopID();
                     ++i;
@@ -173,6 +275,9 @@ namespace Kans::Hub
             if (!any)
                 Empty(y, Icon::Search, "No matching projects", "Try a different name or clear the search field.");
         }
+        if (!ProjectDialogOpen() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::IsWindowHovered() &&
+            ImGui::GetHoveredID() == 0 && ImGui::GetActiveID() == 0)
+            ClearSelection();
         EndContent(y + (Removed ? Style::NoticeHeight : 0), Style::Unit);
         if (ShowMenu)
         {
@@ -188,18 +293,38 @@ namespace Kans::Hub
         const float right = x + width, foot = y + height - Style::Footer;
         const bool  visible = ImGui::IsRectVisible(At(x, y), At(right, y + height));
         ImGui::SetNextItemAllowOverlap();
-        bool open = Hit(List ? "row" : "project", x, y, width, height);
+        const bool clicked = Hit("project", x, y, width, height);
+        const auto body    = ImGui::GetItemID();
+        if (MoveFocus == item.File)
+        {
+            auto* window = ImGui::GetCurrentWindow();
+            ImGui::SetFocusID(body, window);
+            ImGui::SetNavCursorVisible(true);
+            ImGui::ScrollToRect(window, {At(x, y), At(right, y + height)});
+            Redraw = true;
+        }
         if (!visible)
             return;
-        auto       state   = ItemState();
-        const bool context = Menu && Menu->File == item.File;
-        const auto action  = ImGui::GetID("open");
-        state.Hovered |=
-            context || ImGui::GetActiveID() == action || (ImGui::GetFocusID() == action && ImGui::GetIO().NavVisible);
-        const bool hover = !state.Disabled && (state.Hovered || state.Focused);
+        auto        state   = ItemState();
+        const auto& io      = ImGui::GetIO();
+        const bool  focused = ImGui::IsItemFocused() && ProjectKeys() && !state.Disabled;
+        bool        open =
+            focused && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
+        const bool selected = SelectedFiles.count(item.File) != 0;
+        const bool context  = Menu && Menu->File == item.File;
+        const auto action   = ImGui::GetID("open");
+        state.Hovered |= context || ImGui::GetActiveID() == ImGui::GetID("check") || ImGui::GetActiveID() == action ||
+                         (ImGui::GetFocusID() == action && ImGui::GetIO().NavVisible);
+        const bool hover = !state.Disabled && (selected || state.Hovered || state.Focused);
         bool       menu =
             ImGui::IsItemClicked(ImGuiMouseButton_Right) || (state.Focused && ImGui::IsKeyPressed(ImGuiKey_Menu));
-        auto paint     = Animate(Style::Colors(List ? Style::Kind::Row : Style::Kind::Card, state, List ? 0 : Surface));
+        auto paint = Animate(Style::Colors(List ? Style::Kind::Row : Style::Kind::Card, state, List ? 0 : Surface));
+        if (selected && !state.Disabled)
+        {
+            paint.Fill   = Selected;
+            paint.Edge   = state.Focused ? Accent : Style::Indicator;
+            paint.Reveal = 1;
+        }
         const float tx = List ? x + Style::NameColumn : x + Style::Inset;
         const float ty = List ? y + Style::Gutter : foot + Style::Inset;
         const float px = List ? x + Style::PinColumn : x, py = List ? y + (height - Style::Thumbnail) / 2 : y;
@@ -230,6 +355,8 @@ namespace Kans::Hub
         }
         if (state.Disabled)
             Box(px, py, pw, ph, Style::Scrim, Style::Radius);
+        else if (selected)
+            Box(px, py, pw, ph, IM_COL32(69, 151, 255, 32), List ? Style::Radius : Style::CardRadius);
         if (List && paint.Edge)
             Box(x, y, width, height, 0, Style::Radius, paint.Edge);
         float nameWidth = List ? Span * Style::EngineColumn - Style::NameColumn - Style::Gutter :
@@ -293,7 +420,7 @@ namespace Kans::Hub
                  List ? Span * (1 - Style::DateColumn) - Style::RowActions : 0,
                  !List);
         const float actionY = List ? y + Style::Gutter : foot + Style::Unit;
-        if ((hover || paint.Reveal > 0) && !item.Missing &&
+        if ((hover || paint.Reveal > 0) && !item.Missing && SelectedFiles.size() < 2 &&
             Button("open",
                    right - (List ? Style::RowOpenInset : Style::OpenInset),
                    List ? actionY : foot - Style::Control - Style::Pad,
@@ -304,11 +431,15 @@ namespace Kans::Hub
                    Style::Control,
                    Ink,
                    Icon::None,
-                   paint.Reveal,
+                   selected ? 1.f : paint.Reveal,
                    hover))
-            open = true;
+        {
+            // The first click can reduce a group to one and reveal Open under the pointer.
+            if (PictureClick != body || !ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+                open = true;
+        }
         if (Button("pin",
-                   List ? x + Style::Pad : right - Style::PinInset,
+                   List ? x + 32 : right - Style::PinInset,
                    actionY,
                    Style::Control,
                    "",
@@ -323,13 +454,37 @@ namespace Kans::Hub
         Tip(item.Pinned ? "Unpin project" : "Pin project");
         if (Button("more", right - Style::MoreInset, actionY, Style::Control, "", Icon::More, 0, Style::Control, Muted))
             menu = true;
+        bool check = false;
+        if (hover || !SelectedFiles.empty())
+        {
+            const float cx = x + (List ? Style::Gap : Style::Pad);
+            const float cy = y + (List ? (height - 20) / 2 : Style::Pad);
+            ImGui::PushItemFlag(ImGuiItemFlags_NoNav, true);
+            check = Hit("check", cx - 4, cy - 4, 28, 28);
+            menu |= ImGui::IsItemClicked(ImGuiMouseButton_Right);
+            ImGui::PopItemFlag();
+            Box(cx, cy, 20, 20, selected ? Blue : Dark, 3, Style::Outline);
+            if (selected)
+                Symbol(cx + 1, cy + 1, Icon::Check, Style::ButtonSymbol, Style::White);
+        }
         if (menu)
         {
+            if (!selected)
+                Select(item.File, false, false);
             Menu     = item;
             ShowMenu = true;
         }
-        else if (open)
+        else if (open && SelectedFiles.size() < 2)
             Command = [this, item] { Open(item.File); };
+        else if (check || (clicked && !open) || (focused && ImGui::IsKeyPressed(ImGuiKey_Space, false)))
+        {
+            if (clicked && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+                PictureClick = body;
+            Select(item.File, check || io.KeyCtrl, !check && io.KeyShift);
+            if (check)
+                ImGui::SetFocusID(body, ImGui::GetCurrentWindow());
+            Redraw = true;
+        }
     }
 
     void Pages::MenuHeading(const char* label, float width)
@@ -465,26 +620,43 @@ namespace Kans::Hub
             auto origin      = Origin;
             Origin           = 0;
             const auto& item = *Menu;
-            MenuHeading("PROJECT", Style::MenuWidth);
-            MenuAction("Open with another version", Icon::Cube, Style::MenuWidth, true, false, true);
+            if (SelectedFiles.size() > 1)
+            {
+                const auto count = std::to_string(SelectedFiles.size());
+                const bool unpin = AllPinned();
+                MenuHeading("PROJECT LIST", Style::MenuWidth);
+                if (MenuAction((unpin ? "Unpin " : "Pin ") + count + " projects",
+                               unpin ? Icon::PinFilled : Icon::Pin,
+                               Style::MenuWidth))
+                    Command = [this, items = Selection()] { PinProjects(items); };
+                if (MenuAction("Remove " + count + " from list", Icon::Minus, Style::MenuWidth))
+                    Command = [this, items = Selection()] { ForgetProjects(items); };
+            }
+            else
+            {
+                MenuHeading("PROJECT", Style::MenuWidth);
+                MenuAction("Open with another version", Icon::Cube, Style::MenuWidth, true, false, true);
+                if (MenuAction("Open", Icon::Open, Style::MenuWidth, !item.Missing))
+                    Command = [this, item] { Open(item.File); };
 #ifdef _WIN32
-            const char* show = "Show in File Explorer";
+                const char* show = "Show in File Explorer";
 #else
-            const char* show = "Show in file manager";
+                const char* show = "Show in file manager";
 #endif
-            if (MenuAction(show, Icon::Open, Style::MenuWidth))
-                Command = [this, item] {
-                    if (auto error = EditorProcess::OpenInFileManager(item.File.parent_path()))
-                        Notify(*error);
-                };
-            ImGui::Dummy({0, Style::Gap * Scale});
-            MenuHeading("PROJECT LIST", Style::MenuWidth);
-            if (MenuAction(item.Pinned ? "Unpin project" : "Pin project",
-                           item.Pinned ? Icon::PinFilled : Icon::Pin,
-                           Style::MenuWidth))
-                Command = [this, item] { Pin(item); };
-            if (MenuAction("Remove from list", Icon::Minus, Style::MenuWidth))
-                Command = [this, item] { Forget(item); };
+                if (MenuAction(show, Icon::Open, Style::MenuWidth))
+                    Command = [this, item] {
+                        if (auto error = EditorProcess::OpenInFileManager(item.File.parent_path()))
+                            Notify(*error);
+                    };
+                ImGui::Dummy({0, Style::Gap * Scale});
+                MenuHeading("PROJECT LIST", Style::MenuWidth);
+                if (MenuAction(item.Pinned ? "Unpin project" : "Pin project",
+                               item.Pinned ? Icon::PinFilled : Icon::Pin,
+                               Style::MenuWidth))
+                    Command = [this, item] { Pin(item); };
+                if (MenuAction("Remove from list", Icon::Minus, Style::MenuWidth))
+                    Command = [this, item] { Forget(item); };
+            }
             Origin = origin;
             ImGui::EndPopup();
         }

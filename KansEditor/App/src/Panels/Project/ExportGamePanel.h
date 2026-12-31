@@ -49,6 +49,7 @@ namespace Kans
         void             AskKey(ExportProtection::Action action);
 
     private:
+        PathPicker                        m_Picker;
         bool                              m_Agent = false;
         std::weak_ptr<nlohmann::json>     m_Client;
         EditorProgressID                  m_ID         = 0;

@@ -36,6 +36,7 @@ namespace Kans
         bool     Fullscreen   = false;
         TitlebarMode Titlebar     = TitlebarMode::Custom;
         bool        Player = false;
+        bool         InitiallyHidden = false;
     };
 
     struct ScriptInitOptions;

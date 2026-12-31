@@ -563,11 +563,13 @@ namespace Kans
             ImGui::SetNextItemWidth(-1);
             ImGui::InputText("##backup", &m_Backup);
             if (ImGui::Button("Browse"))
-                if (auto path = PickPath(File.parent_path().parent_path(),
-                                         backup ? "Backup folder" : "Choose backup",
-                                         backup ? "" : ".kkey",
-                                         m_KeyError))
-                    m_Backup = (backup ? *path / fs::u8path(Project.Name + ".kkey") : *path).u8string();
+                m_Picker.Start(File.parent_path().parent_path(),
+                               backup ? "Backup folder" : "Choose backup",
+                               backup ? "" : ".kkey",
+                               m_KeyError,
+                               [this, backup](const fs::path& path) {
+                                   m_Backup = (backup ? path / fs::u8path(Project.Name + ".kkey") : path).u8string();
+                               });
             ImGui::TextUnformatted("Password");
             ImGui::SetNextItemWidth(-1);
             ImGui::InputText("##password", &m_Password, ImGuiInputTextFlags_Password);
@@ -608,6 +610,7 @@ namespace Kans
 
     ExportGamePanel::Action ExportGamePanel::Draw()
     {
+        m_Picker.Poll();
         Action     action = Action::None;
         const auto root   = File.parent_path();
         if (!m_LoadError.empty())
@@ -698,8 +701,9 @@ namespace Kans
                     ImGui::SameLine();
                     if (ImGui::Button("Browse"))
                     {
-                        if (auto folder = PickPath(root.parent_path(), "Game folder", "", Status))
-                            Folder = folder->u8string();
+                        m_Picker.Start(root.parent_path(), "Game folder", "", Status, [this](const fs::path& folder) {
+                            Folder = folder.u8string();
+                        });
                     }
                 }
                 if (!m_FolderError.empty())
@@ -733,23 +737,23 @@ namespace Kans
                         Field(display, "Browse");
                         if (ImGui::Button("Browse"))
                         {
-                            if (auto chosen = PickPath(icon ? root : root / Project.AssetDirectory,
-                                                       icon ? "Game icon" : "Start scene",
-                                                       icon ? ".ico" : ".kans",
-                                                       Status))
-                            {
-                                if (icon)
-                                {
-                                    m_Preview.clear();
-                                    m_RefusedIcon.clear();
-                                    m_Watched.clear();
-                                }
-                                auto relative = chosen->lexically_relative(root);
-                                if (relative.empty() || *relative.begin() == "..")
-                                    (icon ? m_RefusedIcon : Status) = "Choose a file inside the project";
-                                else
-                                    path = relative;
-                            }
+                            m_Picker.Start(icon ? root : root / Project.AssetDirectory,
+                                           icon ? "Game icon" : "Start scene",
+                                           icon ? ".ico" : ".kans",
+                                           Status,
+                                           [this, icon, root](const fs::path& chosen) {
+                                               if (icon)
+                                               {
+                                                   m_Preview.clear();
+                                                   m_RefusedIcon.clear();
+                                                   m_Watched.clear();
+                                               }
+                                               auto relative = chosen.lexically_relative(root);
+                                               if (relative.empty() || *relative.begin() == "..")
+                                                   (icon ? m_RefusedIcon : Status) = "Choose a file inside the project";
+                                               else
+                                                   (icon ? Settings.Icon : Settings.StartupScene) = relative;
+                                           });
                         }
                         if (!path.empty())
                         {

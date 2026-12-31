@@ -266,6 +266,7 @@ namespace Kans
 
     void BenchmarkWindow::Draw()
     {
+        m_Picker.Poll();
         if (!m_Open)
             return;
         if (IsRunning())
@@ -447,13 +448,12 @@ namespace Kans
                         }
                         ImGui::Separator();
                         if (ImGui::Selectable(ICON_FA_FOLDER_OPEN "  Browse for a file..."))
-                            if (auto file = PickPath(m_Settings.Baseline.empty() ?
-                                                         Benchmark::BenchmarksDirectory(m_ProjectRoot) :
-                                                         m_Settings.Baseline.parent_path(),
-                                                     "Choose baseline",
-                                                     ".json",
-                                                     m_Error))
-                                m_Settings.Baseline = *file;
+                            m_Picker.Start(m_Settings.Baseline.empty() ? Benchmark::BenchmarksDirectory(m_ProjectRoot) :
+                                                                         m_Settings.Baseline.parent_path(),
+                                           "Choose baseline",
+                                           ".json",
+                                           m_Error,
+                                           [this](const fs::path& file) { m_Settings.Baseline = file; });
                         ImGui::EndCombo();
                     }
                 }

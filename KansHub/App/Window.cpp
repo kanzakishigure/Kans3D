@@ -9,6 +9,7 @@
 #include <GL/gl.h>
 #include <GLFW/glfw3.h>
 #ifdef _WIN32
+#include "Kans3D/Platform/Windows/Win32InputMethod.h"
 #include "Kans3D/Platform/Windows/Win32WindowFrame.h"
 #endif
 
@@ -91,6 +92,9 @@ namespace Kans::Hub
                                    [](GLFWwindow* w, int) { *static_cast<bool*>(glfwGetWindowUserPointer(w)) = true; });
         ImGui_ImplGlfw_InitForOpenGL(window, true);
         ImGui_ImplOpenGL2_Init();
+#ifdef _WIN32
+        ImGui::GetPlatformIO().Platform_SetImeDataFn = nullptr;
+#endif
         {
             Pages pages(window, resources, options.Home, options.PublicKey);
 #ifdef _WIN32
@@ -119,7 +123,7 @@ namespace Kans::Hub
                     glfwWaitEventsTimeout(0.04);
                 else if ((!observe || options.WaitForEvents) && settle == 0 && !pages.Redraw)
                 {
-                    if (pages.Busy() || pages.WatchingEditors())
+                    if (pages.Busy() || pages.WatchingEditors() || pages.Picker.Pending())
                     {
                         input = false;
                         glfwWaitEventsTimeout(0.08);
@@ -127,7 +131,7 @@ namespace Kans::Hub
                         const auto buttons = frame.GetButtonState();
                         input |= buttons.MaximizeHovered != hover || buttons.MaximizePressed != pressed;
 #endif
-                        if (!input && !pages.Poll())
+                        if (!input && !pages.Picker.Pending() && !pages.Poll())
                             continue;
                     }
                     else
@@ -147,9 +151,10 @@ namespace Kans::Hub
                 {
                     if (options.Installer && pages.Current == Page::Installing)
                         continue; // The installer already waited at the top of the loop.
-                    if (pages.Busy() || pages.WatchingEditors())
+                    if (pages.Busy() || pages.WatchingEditors() || pages.Picker.Pending())
                     {
                         glfwWaitEventsTimeout(0.08);
+                        pages.Picker.Poll();
                         pages.Poll();
                     }
                     else
@@ -211,6 +216,9 @@ namespace Kans::Hub
                 ImGui::NewFrame();
                 pages.Draw(scale, hover, pressed);
                 ImGui::Render();
+#ifdef _WIN32
+                Win32InputMethod::Update();
+#endif
                 int fw, fh;
                 glfwGetFramebufferSize(window, &fw, &fh);
                 glViewport(0, 0, fw, fh);

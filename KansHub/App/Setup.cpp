@@ -141,10 +141,7 @@ namespace Kans::Hub
         bool changed = Input("##install", x + 250, field, Span - 374, FolderPath);
         if (Button("browse", right - 112, field, 112, "Browse…", Icon::Open))
         {
-            Command = [this] {
-                Folder(FolderPath);
-                Validate();
-            };
+            Command = [this] { Folder(FolderPath, [this] { Validate(); }); };
         }
         ImGui::EndDisabled();
         if (!selection.empty())

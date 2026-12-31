@@ -3,6 +3,7 @@
 #ifdef _WIN32
 #include <commctrl.h>
 #include <imm.h>
+#include "Kans3D/Platform/Windows/Win32InputMethod.h"
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
@@ -48,7 +49,12 @@ namespace Kans
             {
                 if (!Handle)
                     return;
-                if (Started)
+                if (GetPropW(Handle, Win32InputMethod::GameField) == this)
+                {
+                    RemovePropW(Handle, Win32InputMethod::GameField);
+                    Win32InputMethod::Enable(Handle, false);
+                }
+                else if (Started)
                 {
                     InputContext context {Handle};
                     if (context.Value)
@@ -61,6 +67,7 @@ namespace Kans
             {
                 if (!Handle)
                     return;
+                Win32InputMethod::Enable(Handle, GetFocus() == Handle);
                 auto client = [&](glm::vec2 p) {
                     POINT point {LONG(std::lround(p.x)), LONG(std::lround(p.y))};
                     if (Desktop)
@@ -142,6 +149,8 @@ namespace Kans
                         self.Started = false;
                         break;
                     case WM_NCDESTROY:
+                        if (GetPropW(hwnd, Win32InputMethod::GameField) == &self)
+                            RemovePropW(hwnd, Win32InputMethod::GameField);
                         RemoveWindowSubclass(hwnd, Procedure, id);
                         self.Handle = nullptr;
                         break;
@@ -159,6 +168,12 @@ namespace Kans
         auto method = std::make_shared<WindowsInputMethod>();
         if (SetWindowSubclass(hwnd, WindowsInputMethod::Procedure, UINT_PTR(method.get()), DWORD_PTR(method.get())))
         {
+            if (!SetPropW(hwnd, Win32InputMethod::GameField, method.get()))
+            {
+                CORE_WARN("Cannot enable text input for this window (Windows error {})", GetLastError());
+                RemoveWindowSubclass(hwnd, WindowsInputMethod::Procedure, UINT_PTR(method.get()));
+                return {};
+            }
             method->Handle  = hwnd;
             method->Desktop = desktop;
             return method;

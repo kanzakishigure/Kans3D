@@ -1,4 +1,7 @@
 #include "PageModel.h"
+#ifdef _WIN32
+#include "Setup/Registration.h"
+#endif
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -66,7 +69,9 @@ namespace Kans::Hub
         {
             BaseUrl = Client.Base();
 #ifdef _WIN32
-            HubSetup = fs::u8path(State(Home).value("hub", Json::object()).value("setup", ""));
+            const auto hub = State(Home).value("hub", Json::object());
+            HubSetup       = fs::u8path(hub.value("setup", ""));
+            HubUninstall   = Setup::Uninstaller(hub);
 #endif
             if (fs::exists(Home / "preferences.json"))
             {
@@ -332,6 +337,12 @@ namespace Kans::Hub
             {
                 Notify(error.what());
             }
+            if (!Task.valid() && !PendingActions.empty())
+            {
+                auto next = std::move(PendingActions.front());
+                PendingActions.pop_front();
+                next();
+            }
             if (RefreshPending && !Task.valid())
                 Refresh();
         }
@@ -402,85 +413,187 @@ namespace Kans::Hub
         return group;
     }
 
-    void PageModel::Pin(const ProjectInfo& item)
+    void PageModel::ClearSelection()
     {
-        auto changed   = item;
-        changed.Pinned = !item.Pinned;
-        Client.Restore(changed);
-        Refresh();
+        SelectedFiles.clear();
+        Anchor.clear();
     }
 
-    void PageModel::Forget(const ProjectInfo& item)
+    void PageModel::Select(const fs::path& file, bool toggle, bool range)
     {
-        RemovedHistory = Client.Forget(item.File);
-        Message.clear();
-        Removed = item;
-        Refresh();
+        if (!toggle)
+            SelectedFiles.clear();
+        if (range && !Anchor.empty())
+        {
+            auto shown  = Group(true);
+            auto recent = Group(false);
+            shown.insert(shown.end(), recent.begin(), recent.end());
+            auto position = [&](const fs::path& path) {
+                return std::find_if(
+                    shown.begin(), shown.end(), [&](const ProjectInfo* item) { return item->File == path; });
+            };
+            auto a = position(Anchor), b = position(file);
+            if (a != shown.end() && b != shown.end())
+            {
+                if (a > b)
+                    std::swap(a, b);
+                for (; a <= b; ++a)
+                    SelectedFiles.insert((*a)->File);
+                Anchor = file;
+                return;
+            }
+        }
+        if (!toggle || !SelectedFiles.erase(file))
+            SelectedFiles.insert(file);
+        Anchor = file;
+    }
+
+    std::vector<ProjectInfo> PageModel::Selection() const
+    {
+        std::vector<ProjectInfo> items;
+        for (const auto& item : Projects)
+            if (SelectedFiles.count(item.File))
+                items.push_back(item);
+        return items;
+    }
+
+    bool PageModel::AllPinned() const
+    {
+        return std::all_of(Projects.begin(), Projects.end(), [&](const ProjectInfo& item) {
+            return item.Pinned || !SelectedFiles.count(item.File);
+        });
+    }
+
+    void PageModel::RunAndRefresh(std::function<void()> work, std::function<void()> finish)
+    {
+        if (Task.valid())
+        {
+            PendingActions.emplace_back([this, work, finish] { RunAndRefresh(work, finish); });
+            return;
+        }
+        Task     = std::async(std::launch::async, std::move(work));
+        Complete = [this, finish] {
+            finish();
+            Refresh();
+        };
+    }
+
+    void PageModel::Pin(const ProjectInfo& item) { PinProjects({item}); }
+
+    void PageModel::PinProjects(std::vector<ProjectInfo> items)
+    {
+        const bool pin = std::any_of(items.begin(), items.end(), [](const ProjectInfo& item) { return !item.Pinned; });
+        auto       warning = std::make_shared<std::string>();
+        RunAndRefresh(
+            [client = Client, items = std::move(items), pin, warning]() mutable {
+                client.Warning = [warning](const std::string& message) { *warning = message; };
+                client.SetPins(items, pin);
+            },
+            [this, warning] { Notify(*warning); });
+    }
+
+    void PageModel::Forget(const ProjectInfo& item) { ForgetProjects({item}); }
+
+    void PageModel::ForgetProjects(std::vector<ProjectInfo> items)
+    {
+        if (items.empty())
+            return;
+        auto                  history = std::make_shared<ProjectHistory>();
+        std::vector<fs::path> files;
+        for (const auto& item : items)
+            files.push_back(item.File);
+        RunAndRefresh([this, files, history] { *history = Client.Forget(files); },
+                      [this, history, first = items.front(), count = items.size()] {
+                          if (history->empty())
+                              return;
+                          RemovedHistory = std::move(*history);
+                          Message.clear();
+                          Removed      = first;
+                          RemovedCount = count;
+                          ClearSelection();
+                      });
     }
 
     void PageModel::Undo()
     {
         if (!Removed)
             return;
-        Client.Restore(RemovedHistory);
-        RemovedHistory.clear();
-        Removed.reset();
-        Refresh();
+        RunAndRefresh([this, history = RemovedHistory] { Client.Restore(history); },
+                      [this] {
+                          RemovedHistory.clear();
+                          Removed.reset();
+                          Message.clear();
+                      });
     }
 
     void PageModel::LocateEngine(const fs::path& path)
     {
-        auto version = Client.Discover(path, path.filename().u8string());
-        Notify(version.Problem);
-        Refresh();
+        auto problem = std::make_shared<std::string>();
+        Notify("Checking engine...", Severity::Information);
+        RunAndRefresh([this, path, problem] { *problem = Client.Discover(path, path.filename().u8string()).Problem; },
+                      [this, problem] { Notify(*problem); });
     }
 
-    void PageModel::SelectProject(const fs::path& selection)
+    void PageModel::SelectProject(const fs::path& selection) { ResolveProject(selection, false); }
+
+    void PageModel::ResolveProject(const fs::path& selection, bool create)
     {
-        auto result = Launcher::ResolveSelection(selection, ProjectRead::Summary);
-        if (auto file = std::get_if<fs::path>(&result))
-            Open(*file);
-        else if (auto missing = std::get_if<Launcher::MissingProjectFile>(&result))
-            PendingFolder = missing->Folder;
-        else
-            Notify(std::get<AssetError>(result).Message);
+        if (Task.valid())
+        {
+            PendingActions.emplace_back([this, selection, create] { ResolveProject(selection, create); });
+            return;
+        }
+        Notify(create ? "Creating project file..." : "Checking project...", Severity::Information);
+        Task = std::async(std::launch::async, [this, selection, create] {
+            if (create)
+            {
+                auto result = Launcher::CreateProjectFile(selection, TemplateVersion::Preserve);
+                if (auto file = std::get_if<fs::path>(&result))
+                    Complete = [this, file = *file] { Open(file); };
+                else
+                    throw Error(Code::Io, std::get<AssetError>(result).Message);
+                return;
+            }
+            auto result = Launcher::ResolveSelection(selection, ProjectRead::Summary);
+            if (auto file = std::get_if<fs::path>(&result))
+                Complete = [this, file = *file] { Open(file); };
+            else if (auto missing = std::get_if<Launcher::MissingProjectFile>(&result))
+                Complete = [this, folder = missing->Folder] {
+                    Message.clear();
+                    PendingFolder = folder;
+                };
+            else
+                throw Error(Code::Invalid, std::get<AssetError>(result).Message);
+        });
     }
 
     void PageModel::ConfirmProject(bool create)
     {
         auto folder = std::exchange(PendingFolder, fs::path {});
-        if (!create || folder.empty())
-            return;
-        auto result = Launcher::CreateProjectFile(folder, TemplateVersion::Preserve);
-        if (auto file = std::get_if<fs::path>(&result))
-            Open(*file);
-        else
-            Notify(std::get<AssetError>(result).Message);
+        if (create && !folder.empty())
+            ResolveProject(folder, true);
     }
 
     void PageModel::Open(const fs::path& file, const std::string& version)
     {
         if (Task.valid())
         {
-            Notify("Please wait for the current operation to finish.");
+            PendingActions.emplace_back([this, file, version] { Open(file, version); });
             return;
         }
         auto item =
             std::find_if(Projects.begin(), Projects.end(), [&](const ProjectInfo& p) { return p.File == file; });
-        if (item == Projects.end() && version.empty())
-        {
-            Client.Add(file);
-            RefreshPending = true;
-        }
-        if (item != Projects.end() && item->Missing && !fs::is_regular_file(file))
-        {
-            Notify("Project folder missing. Check " + file.parent_path().u8string());
-            return;
-        }
+        const bool add     = item == Projects.end() && version.empty();
+        const bool missing = item != Projects.end() && item->Missing;
+        RefreshPending |= add;
         auto notice = std::make_shared<std::string>();
         auto poll   = std::make_shared<EditorExit>();
-        auto launch = [client = Client, file, version, notice, poll, preferred = PreferredId]() mutable {
+        auto launch = [client = Client, file, version, notice, poll, preferred = PreferredId, add, missing]() mutable {
             client.Warning = [notice](const std::string& text) { *notice = text; };
+            if (missing && !fs::is_regular_file(file))
+                throw Error(Code::Invalid, "Project folder missing. Check " + file.parent_path().u8string());
+            if (add)
+                client.Add(file);
             client.Open(file, version, poll.get(), preferred);
         };
         Task     = std::async(std::launch::async, std::move(launch));
@@ -708,8 +821,17 @@ namespace Kans::Hub
             Notify("Select a template and engine version.");
             return;
         }
-        auto file      = Client.Create(Source, fs::u8path(Parent), Name);
-        RefreshPending = true;
-        Open(file, Id);
+        Notify("Creating " + Name + "...", Severity::Information);
+        Task = std::async(std::launch::async,
+                          [this, client = Client, source = Source, parent = Parent, name = Name, id = Id]() mutable {
+                              std::string warning;
+                              client.Warning = [&warning](const std::string& message) { warning = message; };
+                              auto file      = client.Create(source, fs::u8path(parent), name);
+                              Complete       = [this, file, id, warning] {
+                                  ListWarning    = warning;
+                                  RefreshPending = true;
+                                  Open(file, id);
+                              };
+                          });
     }
 } // namespace Kans::Hub

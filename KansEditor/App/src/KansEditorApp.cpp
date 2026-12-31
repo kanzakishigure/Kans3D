@@ -25,6 +25,10 @@
 #include "UI/Windows/Titlebar.h"
 
 #include "CaptureRunner.inl"
+#ifdef _WIN32
+#include <GLFW/glfw3.h>
+#include "Launcher/StartupWindow.h"
+#endif
 
 namespace
 {
@@ -264,21 +268,54 @@ public:
         // The portable chooser has no layout to keep; the editor layer loads the project's own.
         ImGui::GetIO().IniFilename = nullptr;
         // The window was created at this setup's size: this only places (or maximizes) it.
-        Kans::Launcher::ApplyWindowSetup(GetWindow(), setup);
+        if (!spec.InitiallyHidden)
+            Kans::Launcher::ApplyWindowSetup(GetWindow(), setup);
         if (!project.empty())
-            PushEditor(project);
+            m_Starting = PushEditor(project);
         else
             PushChooser(request);
         PushLayer(new Kans::DebugLayer());
     }
-    ~KansEditor() {}
+#ifdef _WIN32
+    void ShowWhenReady(std::shared_ptr<Kans::StartupWindow> progress, Kans::Launcher::WindowSetup setup)
+    {
+        if (progress->Cancelled())
+        {
+            SetExitCode(3);
+            Close();
+            return;
+        }
+        if (const auto* startup = m_Starting ? m_Starting->Loading() : nullptr)
+        {
+            progress->Update(startup->CurrentLabel(), startup->Progress());
+            SubmitPostFrame([this, progress, setup] { ShowWhenReady(progress, setup); });
+            return;
+        }
+        // Present the first full frame (or the startup error) before handing over.
+        m_Starting = nullptr;
+        SubmitPostFrame([this, progress, setup] {
+            if (progress->Cancelled())
+            {
+                SetExitCode(3);
+                Close();
+                return;
+            }
+            Kans::Launcher::ApplyWindowSetup(GetWindow(), setup);
+            glfwShowWindow(static_cast<GLFWwindow*>(GetWindow().GetNativeWindow()));
+        });
+    }
+#endif
 
 private:
-    void PushEditor(const std::filesystem::path& project)
+    Kans::EditorLayer* m_Starting = nullptr;
+    Kans::EditorLayer* PushEditor(const std::filesystem::path& project)
     {
-        PushLayer(new Kans::EditorLayer(project, m_Placements, [this, project](Kans::Layer* editor, bool benchmark) {
-            ReturnToChooser(editor, benchmark ? project : std::filesystem::path());
-        }));
+        auto* editor =
+            new Kans::EditorLayer(project, m_Placements, [this, project](Kans::Layer* editor, bool benchmark) {
+                ReturnToChooser(editor, benchmark ? project : std::filesystem::path());
+            });
+        PushLayer(editor);
+        return editor;
     }
 
     void PushChooser(const std::filesystem::path& request)
@@ -338,6 +375,9 @@ Kans::Application* Kans::createApplication(int argc, char** argv)
     // A valid project opens straight away; a missing project goes to the chooser,
     // which explains the problem or offers to create the missing project file.
     std::filesystem::path project, request = arguments.Project;
+#ifdef _WIN32
+    auto progress = std::make_shared<StartupWindow>(request);
+#endif
     if (!request.empty())
     {
         auto selection = Launcher::ResolveSelection(request);
@@ -369,6 +409,12 @@ Kans::Application* Kans::createApplication(int argc, char** argv)
     spec.Fullscreen = false;
     // Windows: the chooser and the editor draw a Kans3D titlebar; elsewhere the native one stays.
     spec.Titlebar = TitlebarMode::Custom;
-
-    return new KansEditor(spec, absoluteEditorRoot, project, request, placements, setup);
+#ifdef _WIN32
+    spec.InitiallyHidden = true;
+#endif
+    auto* editor = new KansEditor(spec, absoluteEditorRoot, project, request, placements, setup);
+#ifdef _WIN32
+    editor->ShowWhenReady(progress, setup);
+#endif
+    return editor;
 }

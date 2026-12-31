@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -73,14 +74,14 @@ namespace Kans::Hub
         Code        Failure = Code::Io;
     };
 
-    using ProjectHistory = std::vector<std::pair<fs::path, RecentProjectEntry>>;
+    using ProjectHistory = std::map<fs::path, std::vector<std::pair<size_t, RecentProjectEntry>>>;
     using EditorExit     = std::function<std::optional<int>()>;
 
     struct BundleInstall
     {
         fs::path    CacheFolder;
         uint64_t    CacheBytes = 0;
-        std::string PreviousToken, SetupHash;
+        std::string PreviousToken, SetupHash, UninstallHash;
         fs::path    Setup, HubFolder;
         Json        HubPart, Release;
         std::string Version;
@@ -96,6 +97,8 @@ namespace Kans::Hub
         void                     Add(const fs::path& file) const;
         void                     Restore(const ProjectInfo& item) const;
         ProjectHistory           Forget(const fs::path& file) const;
+        ProjectHistory           Forget(const std::vector<fs::path>& files) const;
+        void                     SetPins(const std::vector<ProjectInfo>& items, bool pinned) const;
         void                     Restore(const ProjectHistory& history) const;
         fs::path                 Create(const fs::path& source, const fs::path& parent, const std::string& name) const;
         fs::path                 Open(const fs::path&    file,

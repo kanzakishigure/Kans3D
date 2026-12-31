@@ -32,6 +32,7 @@ namespace Kans::Hub
         float               Scale      = 1;
         bool                Compatible = true;
         decltype(&PickPath) ChoosePath = PickPath;
+        PathPicker          Picker;
 
     private:
         GLFWwindow*           Window;
@@ -82,9 +83,15 @@ namespace Kans::Hub
         bool Input(const char* id, float x, float y, float width, std::string& value, const char* hint = "");
         bool Picture(const fs::path& file, float x, float y, float w, float h, float radius, bool topOnly = true);
         void Tip(const std::string& message);
-        void Header(bool maximizeHover, bool maximizePressed);
-        void ProjectsPage();
-        void Card(const ProjectInfo& item, float x, float y, float width, float height);
+        void                Header(bool maximizeHover, bool maximizePressed);
+        void                ProjectsPage();
+        bool                ProjectDialogOpen() const;
+        bool                ProjectKeys() const;
+        ImGuiID             PictureClick = 0;
+        void                ProjectNavigation(const std::vector<const ProjectInfo*>& pinned,
+                                              const std::vector<const ProjectInfo*>& recent);
+        fs::path            MoveFocus;
+        void                Card(const ProjectInfo& item, float x, float y, float width, float height);
         void ProjectMenu();
         void EngineChoices();
         void MenuHeading(const char* label, float width);
@@ -104,7 +111,7 @@ namespace Kans::Hub
         void                UpdatesPage();
         void                SettingsPage();
         void                BrowseProject(bool directory = false);
-        void                Folder(std::string& field);
+        void                Folder(std::string& field, std::function<void()> changed = {});
         std::optional<bool> Confirm(const char*        title,
                                     const std::string& explanation,
                                     const std::string& subject,
@@ -113,6 +120,7 @@ namespace Kans::Hub
         void                Notice();
         void                EndContent(float bottom, float padding = Style::ContentPad);
 
-        std::optional<fs::path> Choose(const std::string& initial, const char* title, const char* extension = "");
+        void
+        Choose(const std::string& initial, const char* title, PathPicker::Handler accept, const char* extension = "");
     };
 } // namespace Kans::Hub

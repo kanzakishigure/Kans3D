@@ -70,7 +70,7 @@ if(WIN32)
     target_sources(KansHubUI PRIVATE "${KANS3D_DIR}/src/Kans3D/Platform/Windows/Win32WindowFrame.cpp"
         "${KANS3D_DIR}/src/Kans3D/Core/WindowGeometry.cpp")
     target_include_directories(KansHubUI PRIVATE "${VULKAN_SDK_DIR}/Include")
-    target_link_libraries(KansHubUI PRIVATE dwmapi dwrite)
+    target_link_libraries(KansHubUI PRIVATE dwmapi dwrite imm32 comctl32)
 else()
     find_package(Vulkan REQUIRED)
     target_include_directories(KansHubUI PRIVATE "${Vulkan_INCLUDE_DIRS}")

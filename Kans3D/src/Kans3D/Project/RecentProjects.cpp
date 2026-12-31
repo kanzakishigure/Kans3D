@@ -195,6 +195,61 @@ namespace Kans
                       entries.end());
     }
 
+    static std::optional<AssetError> WriteEntries(const fs::path& file, const std::vector<RecentProjectEntry>& entries)
+    {
+        YAML::Emitter out;
+        out << YAML::BeginSeq;
+        for (const auto& entry : entries)
+            out << YAML::BeginMap << YAML::Key << "ProjectFile" << YAML::Value << entry.ProjectFile.u8string()
+                << YAML::Key << "Name" << YAML::Value << entry.Name << YAML::Key << "LastOpened" << YAML::Value
+                << entry.LastOpened << YAML::EndMap;
+        out << YAML::EndSeq;
+        return ProjectYaml::Save(file, out);
+    }
+
+    std::optional<AssetError>
+    RecentProjects::EditLists(const std::vector<fs::path>& files, const fs::path& home, const Edit& edit)
+    {
+        struct Change
+        {
+            fs::path                        File;
+            std::vector<RecentProjectEntry> Before, After;
+        };
+        std::vector<Change>                  changes;
+        std::vector<Scope<ProductStoreLock>> locks;
+        for (const auto& file : files)
+        {
+            fs::create_directories(file.parent_path());
+            auto lock = Lock(file);
+            if (auto error = std::get_if<AssetError>(&lock))
+                return *error;
+            locks.push_back(std::move(std::get<Scope<ProductStoreLock>>(lock)));
+            RecentProjects list(file, 0, home);
+            bool           damaged = false;
+            if (auto error = list.Read(&damaged))
+                return error;
+            if (damaged)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Cannot edit a damaged project list");
+            auto entries = list.m_Entries;
+            if (edit(file, entries))
+                changes.push_back({file, std::move(list.m_Entries), std::move(entries)});
+        }
+        for (auto it = changes.begin(); it != changes.end(); ++it)
+        {
+            if (auto error = WriteEntries(it->File, it->After))
+            {
+                while (it != changes.begin())
+                {
+                    --it;
+                    if (auto rollback = WriteEntries(it->File, it->Before))
+                        error->Message += "\n" + rollback->Message;
+                }
+                return error;
+            }
+        }
+        return {};
+    }
+
     std::optional<AssetError> RecentProjects::Save(std::string* warning) const
     {
         try
@@ -237,14 +292,7 @@ namespace Kans
                     update.LastOpened = std::max(update.LastOpened, entry.LastOpened);
                 }
             }
-            YAML::Emitter out;
-            out << YAML::BeginSeq;
-            for (const auto& entry : merged)
-                out << YAML::BeginMap << YAML::Key << "ProjectFile" << YAML::Value << entry.ProjectFile.u8string()
-                    << YAML::Key << "Name" << YAML::Value << entry.Name << YAML::Key << "LastOpened" << YAML::Value
-                    << entry.LastOpened << YAML::EndMap;
-            out << YAML::EndSeq;
-            auto error = ProjectYaml::Save(m_StorageFile, out);
+            auto error = WriteEntries(m_StorageFile, merged);
             if (!error)
                 m_Changes.clear();
             return error;

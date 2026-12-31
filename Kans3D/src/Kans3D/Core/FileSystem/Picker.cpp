@@ -1,9 +1,10 @@
 #include "Picker.h"
-#ifdef _WIN32
-#include "WindowsPicker.h"
+#include <atomic>
 #include <future>
 #include <thread>
+#ifdef _WIN32
 #include <wrl/client.h>
+#include "WindowsPicker.h"
 #else
 #include <gio/gio.h>
 #endif
@@ -12,12 +13,23 @@ namespace Kans
 {
     namespace fs = std::filesystem;
 #ifdef _WIN32
-    static std::optional<fs::path> Choose(const fs::path&      initial,
-                                          const std::string&   title,
-                                          const std::string&   extension,
-                                          std::string&         error,
-                                          HWND                 owner,
-                                          const PresentPicker& present)
+    namespace
+    {
+        // The shell pumps this timer on its own STA, including during Show.
+        thread_local std::atomic<bool>* Cancel       = nullptr;
+        thread_local IFileOpenDialog*   ActiveDialog = nullptr;
+        void CALLBACK                   CancelPicker(HWND, UINT, UINT_PTR, DWORD)
+        {
+            if (ActiveDialog && Cancel && Cancel->load())
+                ActiveDialog->Close(HRESULT_FROM_WIN32(ERROR_CANCELLED));
+        }
+    } // namespace
+
+    std::optional<fs::path> PickOnSTA(const fs::path&      initial,
+                                      const std::string&   title,
+                                      const std::string&   extension,
+                                      std::string&         error,
+                                      const PresentPicker& present)
     {
         using Microsoft::WRL::ComPtr;
         error.clear();
@@ -62,7 +74,19 @@ namespace Kans
                 dialog->SetFolder(folder.Get());
         }
         ComPtr<IShellItem> selected;
-        if (FAILED(hr = present(dialog.Get(), owner, &selected)))
+        if (Cancel && Cancel->load())
+            return {};
+        ActiveDialog     = dialog.Get();
+        const auto timer = SetTimer(nullptr, 0, 50, CancelPicker);
+        if (!timer)
+        {
+            ActiveDialog = nullptr;
+            return fail(HRESULT_FROM_WIN32(GetLastError()));
+        }
+        hr = present(dialog.Get(), &selected);
+        KillTimer(nullptr, timer);
+        ActiveDialog = nullptr;
+        if (FAILED(hr))
             return fail(hr);
         PWSTR name = nullptr;
         if (FAILED(hr = selected->GetDisplayName(SIGDN_FILESYSPATH, &name)))
@@ -72,44 +96,11 @@ namespace Kans
         return result;
     }
 
-    std::optional<fs::path> PickOnSTA(const fs::path&      initial,
-                                      const std::string&   title,
-                                      const std::string&   extension,
-                                      std::string&         error,
-                                      const PresentPicker& present)
-    {
-        // Audio may already own the editor thread's COM apartment. Shell
-        // objects, including the result, stay on the chooser's STA.
-        HWND owner = GetActiveWindow();
-        try
-        {
-            std::packaged_task<std::optional<fs::path>()> choose(
-                [&] { return Choose(initial, title, extension, error, owner, present); });
-            auto        result = choose.get_future();
-            std::thread worker(std::move(choose));
-            HANDLE      handle = worker.native_handle();
-            // Show disables its owner and sends it synchronous messages.
-            // Dispatch those without recursively running the editor's input loop.
-            while (MsgWaitForMultipleObjects(1, &handle, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1)
-            {
-                MSG message;
-                PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
-            }
-            worker.join();
-            return result.get();
-        }
-        catch (const std::exception& failure)
-        {
-            error = title + ": " + failure.what();
-            return {};
-        }
-    }
-
     std::optional<fs::path>
     PickPath(const fs::path& initial, const std::string& title, const std::string& extension, std::string& error)
     {
-        return PickOnSTA(initial, title, extension, error, [](IFileOpenDialog* dialog, HWND owner, IShellItem** item) {
-            HRESULT status = dialog->Show(owner);
+        return PickOnSTA(initial, title, extension, error, [](IFileOpenDialog* dialog, IShellItem** item) {
+            HRESULT status = dialog->Show(nullptr);
             return FAILED(status) ? status : dialog->GetResult(item);
         });
     }
@@ -219,4 +210,100 @@ namespace Kans
         return request.File;
     }
 #endif
+
+    struct PathPicker::Request
+    {
+        std::atomic<bool>                    Cancelled {false};
+        std::string                          Error;
+        std::string*                         Destination = nullptr;
+        Handler                              Accept;
+        std::future<std::optional<fs::path>> Result;
+        std::thread                          Worker;
+#ifdef _WIN32
+        HWND Owner = nullptr;
+        void Restore()
+        {
+            if (Owner && IsWindow(Owner))
+            {
+                EnableWindow(Owner, TRUE);
+                SetForegroundWindow(Owner);
+                SetFocus(Owner);
+            }
+            Owner = nullptr;
+        }
+#endif
+        ~Request()
+        {
+            Cancelled = true;
+            if (Worker.joinable())
+                Worker.join();
+#ifdef _WIN32
+            Restore();
+#endif
+        }
+    };
+
+    void PathPicker::Start(fs::path     initial,
+                           std::string  title,
+                           std::string  extension,
+                           std::string& error,
+                           Handler      accept,
+                           Choose       choose)
+    {
+        if (Pending())
+            return;
+        auto request         = std::make_shared<Request>();
+        request->Destination = &error;
+        request->Accept      = std::move(accept);
+        error.clear();
+#ifdef _WIN32
+        // A native parent on another thread joins its input queue to ours.
+        // Enforce modality locally, without changing the audio COM apartment.
+        if (auto window = GetActiveWindow(); window && IsWindowEnabled(window))
+        {
+            request->Owner = window;
+            EnableWindow(window, FALSE);
+        }
+#endif
+        try
+        {
+            // A pool thread may already have a different COM apartment.
+            std::packaged_task<std::optional<fs::path>()> task(
+                [state = request.get(), initial, title, extension, choose] {
+#ifdef _WIN32
+                    Cancel = &state->Cancelled;
+#endif
+                    return choose(initial, title, extension, state->Error);
+                });
+            request->Result = task.get_future();
+            request->Worker = std::thread(std::move(task));
+            m_Request       = std::move(request);
+        }
+        catch (const std::exception& failure)
+        {
+            error = title + ": " + failure.what();
+        }
+    }
+
+    bool PathPicker::Poll()
+    {
+        if (!Pending() || m_Request->Result.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+            return false;
+        auto request = std::move(m_Request);
+#ifdef _WIN32
+        request->Restore();
+#endif
+        try
+        {
+            auto file             = request->Result.get();
+            *request->Destination = std::move(request->Error);
+            if (file)
+                request->Accept(*file);
+        }
+        catch (const std::exception& failure)
+        {
+            *request->Destination = failure.what();
+        }
+        return true;
+    }
 } // namespace Kans
