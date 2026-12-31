@@ -30,7 +30,12 @@ void PhysicsWorld2D::Force(uint64_t id, V value, bool impulse)
     if (auto* body = m->Find(id); body && Finite(value))
     {
         if (impulse)
+        {
+            // Only automatic mass can change the immediate linear response to a cell edit.
+            if (body->MassPending && !body->AuthoredMass)
+                m->UpdateMass(*body);
             b2Body_ApplyLinearImpulseToCenter(body->Handle, B(value), true);
+        }
         else
             body->PendingForce += value;
     }

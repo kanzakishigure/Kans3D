@@ -30,19 +30,27 @@ namespace Kans
     }
     void PhysicsSettings::Validate()
     {
-        if (!std::isfinite(FixedTimeStep) || FixedTimeStep < 1e-6 || FixedTimeStep > 1 || !MaxSubStepsPerFrame ||
-            !SolverPositionIterations || SolverPositionIterations > 255 || !SolverVelocityIterations ||
-            SolverVelocityIterations > 255 || !std::isfinite(Gravity.x) || !std::isfinite(Gravity.y) ||
-            !std::isfinite(Gravity.z) || !std::isfinite(BounceThreshold) || BounceThreshold < 0 ||
-            !std::isfinite(SleepThreshold) || SleepThreshold < 0 || WorkerThreads > 64 || !MaxContactsPerPair ||
-            MaxContactsPerPair > 4096)
-            throw std::invalid_argument("Invalid PhysicsSettings");
+        const auto check = [](bool valid, const char* name) {
+            if (!valid)
+                throw std::invalid_argument(std::string("Invalid ") + name);
+        };
+        check(FixedTimeStep >= 1e-6 && FixedTimeStep <= 1, "FixedTimeStep");
+        check(MaxSubStepsPerFrame != 0, "MaxSubStepsPerFrame");
+        check(SolverPositionIterations && SolverPositionIterations <= 255, "SolverPositionIterations");
+        check(SolverVelocityIterations && SolverVelocityIterations <= 255, "SolverVelocityIterations");
+        check(std::isfinite(Gravity.x) && std::isfinite(Gravity.y) && std::isfinite(Gravity.z), "Gravity");
+        check(std::isfinite(BounceThreshold) && BounceThreshold >= 0, "BounceThreshold");
+        check(std::isfinite(SleepThreshold) && SleepThreshold >= 0, "SleepThreshold");
+        check(WorkerThreads <= 64, "WorkerThreads");
+        check(MaxContactsPerPair && MaxContactsPerPair <= 4096, "MaxContactsPerPair");
         const auto& material = DefaultMaterial;
-        if (!std::isfinite(material.StaticFriction) || !std::isfinite(material.DynamicFriction) ||
-            !std::isfinite(material.Restitution) || material.StaticFriction < 0 || material.DynamicFriction < 0 ||
-            material.Restitution < 0 || material.Restitution > 1 || uint32_t(material.FrictionCombine) > 3 ||
-            uint32_t(material.RestitutionCombine) > 3 || (uint32_t(DebugDraw) & ~31u))
-            throw std::invalid_argument("Invalid default physics material/debug flags");
+        check(std::isfinite(material.StaticFriction) && material.StaticFriction >= 0, "DefaultMaterial.StaticFriction");
+        check(std::isfinite(material.DynamicFriction) && material.DynamicFriction >= 0,
+              "DefaultMaterial.DynamicFriction");
+        check(material.Restitution >= 0 && material.Restitution <= 1, "DefaultMaterial.Restitution");
+        check(uint32_t(material.FrictionCombine) <= 3, "DefaultMaterial.FrictionCombine");
+        check(uint32_t(material.RestitutionCombine) <= 3, "DefaultMaterial.RestitutionCombine");
+        check((uint32_t(DebugDraw) & ~31u) == 0, "DebugDraw");
         for (uint32_t a = 0; a < 32; ++a)
             for (uint32_t b = a; b < 32; ++b)
                 SetLayerCollision(a, b, LayersCollide(a, b));

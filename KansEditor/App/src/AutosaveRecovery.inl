@@ -496,34 +496,16 @@ namespace Kans
         else if (kind == "Project settings")
         {
             std::istringstream input(text);
-            auto               data  = RecoveredValue(ReadProjectSource(file, input));
-            auto&              panel = m_ProjectSettingsPanel;
-            panel.m_RecoveredDisk    = RecoveryBaseline(file);
-            if (auto error = panel.m_Physics.Apply(data.Physics))
+            const auto                 data     = RecoveredValue(ReadProjectSource(file, input, true));
+            auto                       baseline = RecoveryBaseline(file);
+            std::optional<ProjectFile> disk;
+            if (!missing)
+            {
+                std::istringstream current(baseline);
+                disk = RecoveredValue(ReadProjectSource(file, current));
+            }
+            if (auto error = m_ProjectSettingsPanel.Apply(data, std::move(baseline), disk ? &*disk : nullptr))
                 throw std::runtime_error(*error);
-            auto audio                     = panel.m_Audio.Get();
-            audio.HRTF                     = data.AudioHRTF;
-            audio.DefaultSpatializer       = data.DefaultAudioSpatializer;
-            audio.DefaultOcclusion         = data.DefaultAudioOcclusion;
-            audio.MaxOcclusionRaysPerFrame = data.MaxOcclusionRaysPerFrame;
-            audio.OcclusionStaleFrames     = data.OcclusionStaleFrames;
-            if (auto error = panel.m_Audio.Apply(audio, panel.m_Engine, panel.m_Assets))
-                throw std::runtime_error(*error);
-            panel.m_AlwaysInclude = data.AlwaysInclude;
-            panel.m_ExportKeyId   = data.ExportKeyId;
-            panel.m_EngineVersion    = data.SavedEngineVersion;
-            panel.m_EngineBuild      = data.SavedEngineBuild;
-            panel.m_HasEngineVersion = data.HasEngineVersion;
-            panel.m_HasEngineBuild   = data.HasEngineBuild;
-            panel.m_ExportPending = true;
-            panel.m_UIStyles = data.UIStyles;
-            SetProjectUIStyles(data.UIStyles);
-            KansFileSystem::SetProjectMeshLodSettings(data.MeshLod);
-            KansFileSystem::SetProjectTextureStreamingSettings(data.TextureStreaming);
-            panel.m_GameResolution = data.GameResolution;
-            panel.m_WindowMode     = int(data.WindowMode);
-            panel.m_RenderPending = panel.m_GamePending = true;
-            panel.m_SavePending                         = false;
             m_Panels.Open(PanelID::ProjectSettings);
         }
         else

@@ -2,8 +2,22 @@
 // Copy-on-write makes a changed block visible without scanning its cells every tick.
 struct TileFixtures
 {
-    std::shared_ptr<const TileChunk>          Source;
-    std::vector<std::list<Fixture>::iterator> Shapes;
+    struct Piece
+    {
+        TileSpan                                  Span;
+        std::vector<V>                            Points;
+        bool                                      OneWay;
+        std::vector<std::list<Fixture>::iterator> Shapes;
+
+        bool Matches(const TileSpan& span, const std::vector<V>& points, bool oneWay) const
+        {
+            return Span.First == span.First && Span.Last == span.Last && Span.Solid == span.Solid &&
+                   Span.Before == span.Before && Span.After == span.After && Span.Peak == span.Peak &&
+                   Span.Across == span.Across && OneWay == oneWay && Points == points;
+        }
+    };
+    std::shared_ptr<const TileChunk> Source;
+    std::multimap<TileKey, Piece>    Pieces;
 };
 struct TileBody
 {
@@ -63,7 +77,11 @@ struct TileFace
 };
 // Work in quarter cells relative to the block. Matching vertices stay exact at negative coordinates.
 template<class F>
-void TileShapes(const TileBody& state, TileKey key, const TileChunk& chunk, F attach)
+void TileShapes(const TileBody&                         state,
+                TileKey                                 key,
+                const TileChunk&                        chunk,
+                const std::multimap<TileKey, TileSpan>& supports,
+                F                                       attach)
 {
     const auto&   map  = state.Map;
     const auto&   set  = *state.Set;
@@ -134,6 +152,34 @@ void TileShapes(const TileBody& state, TileKey key, const TileChunk& chunk, F at
             }
             attach(polygon, span);
         }
+    auto fullRow = [&](int y, int x, int end) {
+        return std::all_of(rectangles[y] + x, rectangles[y] + end, [](bool v) { return v; });
+    };
+    auto rectangle = [&](int x, int y, int end, int top) {
+        for (int j = y; j < top; ++j)
+            std::fill(rectangles[j] + x, rectangles[j] + end, false);
+        TileSpan span {base + glm::ivec2(x, y), base + glm::ivec2(end - 1, top - 1)};
+        span.Solid = &state;
+        V u = map.Center({1, 0}), v = map.Center({0, 1});
+        V start = map.Center(span.First) - .5f * (u + v);
+        u *= float(end - x);
+        v *= float(top - y);
+        PolygonCollider2DComponent polygon;
+        polygon.Points = {start, start + u, start + u + v, start + v};
+        attach(polygon, span);
+    };
+    // Emit intact supports first so the existing fixture matches even when the floor grows.
+    auto [firstSupport, lastSupport] = supports.equal_range(key);
+    for (auto it = firstSupport; it != lastSupport; ++it)
+    {
+        const auto start = it->second.First - base;
+        const auto end   = it->second.Last - base + glm::ivec2(1);
+        int        row   = start.y;
+        while (row < end.y && fullRow(row, start.x, end.x))
+            ++row;
+        if (row == end.y)
+            rectangle(start.x, start.y, end.x, end.y);
+    }
     for (int y = 0; y < side; ++y)
         for (int x = 0; x < side; ++x)
         {
@@ -142,19 +188,9 @@ void TileShapes(const TileBody& state, TileKey key, const TileChunk& chunk, F at
             int end = x + 1, top = y + 1;
             while (end < side && rectangles[y][end])
                 ++end;
-            while (top < side && std::all_of(rectangles[top] + x, rectangles[top] + end, [](bool v) { return v; }))
+            while (top < side && fullRow(top, x, end))
                 ++top;
-            for (int j = y; j < top; ++j)
-                std::fill(rectangles[j] + x, rectangles[j] + end, false);
-            TileSpan span {base + glm::ivec2(x, y), base + glm::ivec2(end - 1, top - 1)};
-            span.Solid = &state;
-            V u = map.Center({1, 0}), v = map.Center({0, 1});
-            V start = map.Center(span.First) - .5f * (u + v);
-            u *= float(end - x);
-            v *= float(top - y);
-            PolygonCollider2DComponent polygon;
-            polygon.Points = {start, start + u, start + u + v, start + v};
-            attach(polygon, span);
+            rectangle(x, y, end, top);
         }
     for (int y = -1; y <= side; ++y)
         for (int x = -1; x <= side; ++x)
@@ -249,13 +285,14 @@ void SyncTiles()
         if (!body || !Owner.IsEntityActive(entity))
             continue;
         const auto         map    = TilemapComponent::Resolved(Owner, entity);
-        auto&              state  = TileBodies[id];
+        auto [entry, created]     = TileBodies.try_emplace(id);
+        auto&              state  = entry->second;
         auto*              assets = Owner.GetAssetManager();
         Ref<const TileSet> set;
         if (map.Collision && assets && map.Set.IsValid())
             set = assets->Request<TileSet>(map.Set).Asset;
         bool reset = state.Map.CellSize != map.CellSize || state.Map.Grid != map.Grid || state.Set != set;
-        if (!reset && state.Map.Cells == map.Cells)
+        if (!created && !reset && state.Map.Cells == map.Cells)
             continue;
         state.Set          = set;
         state.Map.CellSize = map.CellSize;
@@ -275,9 +312,10 @@ void SyncTiles()
                 state.Normals[i] = glm::normalize(glm::transpose(state.Inverse) * V(edge.y, -edge.x));
             }
         }
-        const auto&       blocks = map.Cells.Chunks();
-        std::set<TileKey> dirty;
-        auto              mark = [&](TileKey key) {
+        const auto&                      blocks = map.Cells.Chunks();
+        std::set<TileKey>                dirty;
+        std::multimap<TileKey, TileSpan> supports;
+        auto                             mark = [&](TileKey key) {
             for (int i = -1; i <= 1; ++i)
                 for (int j = -1; j <= 1; ++j)
                     dirty.emplace(key.first + i, key.second + j);
@@ -293,38 +331,73 @@ void SyncTiles()
             for (const auto& [key, saved] : state.Blocks)
                 if (!blocks.count(key))
                     mark(key);
+
+            // Remember actual sleeping contacts before removing any shapes. Other
+            // rectangles remain free to merge, including previous extensions.
+            Contacts.resize(b2Body_GetContactCapacity(body->Handle));
+            const int count = b2Body_GetContactData(body->Handle, Contacts.data(), int(Contacts.size()));
+            for (int i = 0; i < count; ++i)
+            {
+                const auto& a     = Data(Contacts[i].shapeIdA);
+                const auto& b     = Data(Contacts[i].shapeIdB);
+                const auto& tiles = a.Parent == body ? a.Tiles : b.Tiles;
+                const auto* other = a.Parent == body ? b.Parent : a.Parent;
+                if (tiles && tiles->Solid && other->Type == b2_dynamicBody && !b2Body_IsAwake(other->Handle))
+                    supports.emplace(TileCells::Key(tiles->First), *tiles);
+            }
         }
         state.Map.Cells = map.Cells;
+        auto remove     = [&](const auto& pieces) {
+            for (const auto& [cell, piece] : pieces)
+                for (auto f : piece.Shapes)
+                {
+                    body->TriggerMass -= f->TriggerMass;
+                    b2DestroyShape(f->Shape, false);
+                    Fixtures.erase(f);
+                    body->MassPending = body->Type == b2_dynamicBody;
+                }
+        };
         for (auto it = state.Blocks.begin(); it != state.Blocks.end();)
         {
-            if (!reset && !dirty.count(it->first))
+            if (!reset && blocks.count(it->first))
             {
                 ++it;
                 continue;
             }
-            for (auto f : it->second.Shapes)
-            {
-                b2DestroyShape(f->Shape, false);
-                Fixtures.erase(f);
-            }
+            remove(it->second.Pieces);
             it = state.Blocks.erase(it);
         }
-        if (!set)
-            continue;
         constexpr int side = TileChunk::Side;
         for (const auto& [key, chunk] : blocks)
         {
+            if (!set)
+                break;
             auto [row, fresh] = state.Blocks.try_emplace(key);
-            if (!fresh)
+            if (!fresh && !dirty.count(key))
                 continue;
             auto& record  = row->second;
             record.Source = chunk;
-            auto attach   = [&](const auto& shape, const TileSpan& span) {
+            // Destroying even an identical fixture wakes its touching island. Match
+            // the source geometry before Attach splits a polygon into convex parts.
+            decltype(record.Pieces) previous;
+            previous.swap(record.Pieces);
+            auto attach = [&](const auto& shape, const TileSpan& span) {
+                const TileKey cell {span.First.x, span.First.y};
+                auto [first, last] = previous.equal_range(cell);
+                for (auto it = first; it != last; ++it)
+                    if (it->second.Matches(span, shape.Points, shape.OneWay))
+                    {
+                        record.Pieces.insert(previous.extract(it));
+                        return;
+                    }
+                auto& piece =
+                    record.Pieces.emplace(cell, TileFixtures::Piece {span, shape.Points, shape.OneWay, {}})->second;
                 auto prior = Fixtures.empty() ? Fixtures.end() : std::prev(Fixtures.end());
                 Attach(entity, *body, shape, body->Basis, &span);
                 for (auto f = prior == Fixtures.end() ? Fixtures.begin() : std::next(prior); f != Fixtures.end(); ++f)
                 {
-                    record.Shapes.push_back(f);
+                    piece.Shapes.push_back(f);
+                    body->MassPending = body->Type == b2_dynamicBody;
                     if (!span.Solid || f->Options.Trigger)
                         continue;
                     // A new static shape cannot form a solver pair with a sleeping body.
@@ -339,7 +412,7 @@ void SyncTiles()
                     }
                 }
             };
-            TileShapes(state, key, *chunk, attach);
+            TileShapes(state, key, *chunk, supports, attach);
             for (int i = 0; i < side * side; ++i)
             {
                 auto cell = chunk->Cells[i];
@@ -355,8 +428,11 @@ void SyncTiles()
                 polygon.Points = TilePolygon(map, p, tile, cell);
                 attach(polygon, TileSpan {p, p});
             }
+            remove(previous);
         }
-        if (body->Type == b2_dynamicBody && reset)
-            b2Body_UpdateMassFromShapes(body->Handle);
+        // New bodies need their initial mass before joints are built. Later
+        // synchronizations may only be queries between edits of the same step.
+        if (created)
+            UpdateMass(*body);
     }
 }

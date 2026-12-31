@@ -55,7 +55,7 @@ namespace Kans
     {
     public:
         explicit PhysicsWorld2D(Scene& scene);
-        static PhysicsWorld2D* For(Scene&);
+        static PhysicsWorld2D* For(Scene&, bool syncTiles = true);
         ~PhysicsWorld2D();
         void             Synchronize();
         void             RetireSceneEntities();
@@ -88,6 +88,8 @@ namespace Kans
         float                                          SolverMilliseconds() const;
         size_t                                         Bytes() const;
         size_t                                         ShapeCount() const;
+        bool                                           IsAwake(uint64_t id) const;
+        uint64_t                                       MassUpdates() const;
         uint64_t                                       StateHash() const;
 
     private:

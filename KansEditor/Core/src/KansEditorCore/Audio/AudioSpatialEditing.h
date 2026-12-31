@@ -16,6 +16,7 @@
 
 namespace Kans
 {
+    struct ProjectFile;
     class AudioEngine;
     class AssetManager;
     struct EditorAssetImportSnapshot;
@@ -139,6 +140,7 @@ namespace Kans::AudioSpatialEditing
         AudioOcclusionOverrides DefaultOcclusion;
         uint32_t                MaxOcclusionRaysPerFrame = DefaultMaxOcclusionRaysPerFrame;
         uint32_t                OcclusionStaleFrames     = DefaultOcclusionStaleFrames;
+        static ProjectAudioValues From(const ProjectFile& project);
         bool                    operator==(const ProjectAudioValues& other) const;
         bool                    operator!=(const ProjectAudioValues& other) const { return !(*this == other); }
     };
@@ -150,6 +152,7 @@ namespace Kans::AudioSpatialEditing
     {
     public:
         std::optional<AssetError>    Load(const std::filesystem::path& projectFile);
+        void                         Bind(const std::filesystem::path& projectFile, const ProjectFile& project);
         const ProjectAudioValues&    Get() const { return m_Values; }
         const std::filesystem::path& GetFile() const { return m_File; }
         // Validates `values` and makes them current; the engine (when given) takes the defaults at once

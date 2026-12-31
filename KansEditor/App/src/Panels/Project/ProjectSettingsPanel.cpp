@@ -44,45 +44,32 @@ namespace Kans
 
     void ProjectSettingsPanel::Bind(const std::filesystem::path& projectFile)
     {
+        m_ProjectFile = projectFile;
         m_RecoveredDisk.reset();
         m_Bound = false;
-        m_ProjectFile   = projectFile;
-        m_EngineVersion.clear();
-        m_EngineBuild.clear();
-        m_HasEngineBuild = m_HasEngineVersion = false;
-        m_SavePending   = false;
-        m_ExportPending = false;
-        m_RenderPending = false;
-        m_RenderStatus.clear();
-        m_GamePending = false;
-        m_GameStatus.clear();
         m_Status.clear();
         if (projectFile.empty())
             return;
-        m_GameResolution = ProjectFile {}.GameResolution;
-        m_WindowMode     = 0;
-        auto loaded      = LoadProjectFile(projectFile);
-        if (auto* project = std::get_if<ProjectFile>(&loaded))
-        {
-            m_UIStyles         = project->UIStyles;
-            m_AlwaysInclude    = project->AlwaysInclude;
-            m_ExportKeyId      = project->ExportKeyId;
-            m_EngineVersion    = project->SavedEngineVersion;
-            m_EngineBuild      = project->SavedEngineBuild;
-            m_HasEngineVersion = project->HasEngineVersion;
-            m_HasEngineBuild   = project->HasEngineBuild;
-            m_AssetFolder      = project->AssetDirectory;
-            m_GameResolution   = project->GameResolution;
-            m_WindowMode     = int(project->WindowMode);
-        }
-        if (auto error = m_Physics.Load(projectFile))
+        auto loaded = LoadProjectFile(projectFile);
+        if (auto* error = std::get_if<AssetError>(&loaded))
         {
             m_Status = error->Message;
             return;
         }
+        Accept(std::get<ProjectFile>(loaded));
+    }
+
+    void ProjectSettingsPanel::Accept(const ProjectFile& project)
+    {
+        m_Project = project;
+        m_Physics.Bind(m_ProjectFile, project);
+        m_Audio.Bind(m_ProjectFile, project);
+        m_RecoveredDisk.reset();
+        m_SavePending = m_ExportPending = m_RenderPending = m_GamePending = false;
+        m_Status.clear();
         m_AudioStatus.clear();
-        if (auto error = m_Audio.Load(projectFile))
-            m_AudioStatus = error->Message;
+        m_RenderStatus.clear();
+        m_GameStatus.clear();
         m_Bound = true;
     }
 
@@ -158,11 +145,11 @@ namespace Kans
                     for (int i = 0; i < types + 2; ++i)
                     {
                         const char* type = i < types ? UITypeName(UIWidgetType(i)) : i == types ? "Item" : "Tooltip";
-                        const bool set = m_UIStyles.count(type) != 0;
+                        const bool  set  = m_Project.UIStyles.count(type) != 0;
                         if (!PropertyGrid::Row(type, "Used when the widget leaves a value unset", set))
                             continue;
                         ImGui::PushID(type);
-                        AssetID id = set ? m_UIStyles.at(type) : AssetID();
+                        AssetID     id    = set ? m_Project.UIStyles.at(type) : AssetID();
                         std::string label = set ? "(missing)" : "Engine default";
                         for (const auto& choice : m_Styles)
                             if (choice.ID == id)
@@ -183,13 +170,13 @@ namespace Kans
                         }
                         if (PropertyGrid::RowReset(set))
                             id = {};
-                        if (id != (set ? m_UIStyles.at(type) : AssetID()))
+                        if (id != (set ? m_Project.UIStyles.at(type) : AssetID()))
                         {
                             if (id.IsValid())
-                                m_UIStyles[type] = id;
+                                m_Project.UIStyles[type] = id;
                             else
-                                m_UIStyles.erase(type);
-                            SetProjectUIStyles(m_UIStyles);
+                                m_Project.UIStyles.erase(type);
+                            SetProjectUIStyles(m_Project.UIStyles);
                             m_RenderPending = m_SavePending = true;
                         }
                         ImGui::PopID();
@@ -284,13 +271,13 @@ namespace Kans
                     if (PropertyGrid::Combo("2D plane", planes, 2, plane))
                     {
                         sorting.PlaneXZ = plane == 1;
-                        m_SavePending   = true;
+                        m_RenderPending = m_SavePending = true;
                     }
                     float units = sorting.PixelsPerUnit;
                     if (PropertyGrid::Float("Pixels per unit", units, 1) && units > 0 && std::isfinite(units))
                     {
                         sorting.PixelsPerUnit = units;
-                        m_SavePending         = true;
+                        m_RenderPending = m_SavePending = true;
                     }
                     size_t from = layers.size(), to = from, removeIndex = from;
                     for (size_t i = 0; i < layers.size(); ++i)
@@ -430,139 +417,146 @@ namespace Kans
             m_Status = m_GameStatus = m_RenderStatus = m_AudioStatus = error->Message;
             return false;
         }
-        const auto& project = std::get<ProjectFile>(loaded);
-        if (m_Audio.IsDirty())
+        if (auto error = Apply(std::get<ProjectFile>(loaded), std::nullopt))
         {
-            AudioSpatialEditing::ProjectAudioValues saved {project.AudioHRTF, project.DefaultAudioSpatializer,
-                project.DefaultAudioOcclusion, project.MaxOcclusionRaysPerFrame, project.OcclusionStaleFrames};
-            if (auto error = m_Audio.Apply(saved, m_Engine, m_Assets))
-            {
-                m_AudioStatus = *error;
-                return false;
-            }
-            if (m_AudioChanged)
-                m_AudioChanged(saved);
+            m_Status = m_GameStatus = m_RenderStatus = m_AudioStatus = *error;
+            return false;
         }
-        if (m_Physics.IsDirty())
-        {
-            KansFileSystem::SetProjectPhysicsSettings(project.Physics);
-            KansFileSystem::Physics2D() = project.Physics2D;
-        }
-        if (m_RenderPending)
-        {
-            SetProjectUIStyles(project.UIStyles);
-            KansFileSystem::SetProjectMeshLodSettings(project.MeshLod);
-            KansFileSystem::RenderLayers() = project.RenderLayers;
-            KansFileSystem::Picture()      = project.Picture;
-            KansFileSystem::Sorting()      = project.Sorting;
-            KansFileSystem::SetProjectTextureStreamingSettings(project.TextureStreaming);
-        }
-        Bind(m_ProjectFile);
-        return m_Bound;
+        return true;
     }
 
-    ProjectFile ProjectSettingsPanel::Snapshot() const
+    std::optional<std::string> ProjectSettingsPanel::Apply(const ProjectFile&         project,
+                                                           std::optional<std::string> recovery,
+                                                           const ProjectFile*         disk)
     {
-        ProjectFile project;
-        project.Name = m_ProjectFile.stem().u8string();
-        project.Physics = m_Physics.Get();
-        project.Physics2D = m_Physics.Get2D();
-        const auto& audio = m_Audio.Get();
-        project.AudioHRTF = audio.HRTF;
-        project.DefaultAudioSpatializer = audio.DefaultSpatializer;
-        project.DefaultAudioOcclusion = audio.DefaultOcclusion;
-        project.MaxOcclusionRaysPerFrame = audio.MaxOcclusionRaysPerFrame;
-        project.OcclusionStaleFrames     = audio.OcclusionStaleFrames;
-        project.AlwaysInclude            = m_AlwaysInclude;
-        project.ExportKeyId              = m_ExportKeyId;
-        project.SavedEngineVersion       = m_EngineVersion;
-        project.SavedEngineBuild         = m_EngineBuild;
-        project.HasEngineVersion         = m_HasEngineVersion;
-        project.HasEngineBuild           = m_HasEngineBuild;
-        project.UIStyles = m_UIStyles;
-        project.MeshLod = KansFileSystem::GetProjectMeshLodSettings();
-        project.RenderLayers             = KansFileSystem::RenderLayers();
-        project.Picture                  = KansFileSystem::Picture();
-        project.Sorting                  = KansFileSystem::Sorting();
-        project.TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
-        project.GameResolution = m_GameResolution;
-        project.WindowMode = GameWindowMode(m_WindowMode);
+        // The project reader has validated both physics sections. Audio also has editor budget limits.
+        const auto audio = AudioSpatialEditing::ProjectAudioValues::From(project);
+        if (auto error = m_Audio.Apply(audio, m_Engine, m_Assets))
+            return error;
+        KansFileSystem::SetProjectPhysicsSettings(project.Physics);
+        KansFileSystem::Physics2D() = project.Physics2D;
+        SetProjectUIStyles(project.UIStyles);
+        KansFileSystem::SetProjectMeshLodSettings(project.MeshLod);
+        KansFileSystem::RenderLayers() = project.RenderLayers;
+        KansFileSystem::Picture()      = project.Picture;
+        KansFileSystem::Sorting()      = project.Sorting;
+        KansFileSystem::SetProjectTextureStreamingSettings(project.TextureStreaming);
+        const bool updateExport = recovery || m_RecoveredDisk || m_ExportPending;
+        Accept(project);
+        if (recovery)
+        {
+            m_RecoveredDisk = std::move(recovery);
+            m_RenderPending = m_GamePending = true;
+            if (disk)
+                m_Project = Snapshot(disk);
+        }
+        if (updateExport && ExportChanged)
+            ExportChanged(m_Project);
+        if (m_AudioChanged)
+            m_AudioChanged(audio);
+        return std::nullopt;
+    }
+
+    ProjectFile ProjectSettingsPanel::Snapshot(const ProjectFile* disk) const
+    {
+        // A normal save merges only edited pages. Recovery owns every page, even an omitted
+        // section that the reader filled with defaults. Other project fields belong to disk.
+        const bool  all     = !disk || m_RecoveredDisk.has_value();
+        ProjectFile project = disk ? *disk : m_Project;
+        if (all || m_Physics.IsDirty())
+        {
+            project.Physics   = m_Physics.Get();
+            project.Physics2D = m_Physics.Get2D();
+        }
+        if (all || m_Audio.IsDirty())
+        {
+            const auto& audio                = m_Audio.Get();
+            project.AudioHRTF                = audio.HRTF;
+            project.DefaultAudioSpatializer  = audio.DefaultSpatializer;
+            project.DefaultAudioOcclusion    = audio.DefaultOcclusion;
+            project.MaxOcclusionRaysPerFrame = audio.MaxOcclusionRaysPerFrame;
+            project.OcclusionStaleFrames     = audio.OcclusionStaleFrames;
+        }
+        if (all || m_ExportPending)
+            project.AlwaysInclude = m_Project.AlwaysInclude;
+        if (all || m_RenderPending)
+        {
+            project.UIStyles         = m_Project.UIStyles;
+            project.MeshLod          = KansFileSystem::GetProjectMeshLodSettings();
+            project.RenderLayers     = KansFileSystem::RenderLayers();
+            project.Picture          = KansFileSystem::Picture();
+            project.Sorting          = KansFileSystem::Sorting();
+            project.TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
+        }
+        if (all || m_GamePending)
+        {
+            project.GameResolution = m_Project.GameResolution;
+            project.WindowMode     = m_Project.WindowMode;
+        }
         return project;
+    }
+
+    std::optional<AssetError> ProjectSettingsPanel::SaveIndependentEdit(const ProjectFile& project)
+    {
+        if (!m_RecoveredDisk)
+            return SaveProjectFile(m_ProjectFile, project);
+
+        // Only the mixer and plugin panel write here. Both start from the current file.
+        auto checked = CheckEditorSource(m_ProjectFile, *m_RecoveredDisk);
+        if (auto* error = std::get_if<AssetError>(&checked))
+            return *error;
+        if (!std::get<bool>(checked))
+            return AssetError {AssetErrorCode::NotFound, "The project file was removed."};
+        if (auto error = ProjectVersionProblem(project))
+            return error;
+        if (auto error = SaveProjectFile(m_ProjectFile, project, ProjectFileMode::Save, TemplateVersion::Preserve))
+            return error;
+        // Use exactly the bytes we wrote. Reading back could accept a later external edit.
+        m_RecoveredDisk          = ProjectSourceText(project, TemplateVersion::Preserve) + '\n';
+        m_Project.Plugins        = project.Plugins;
+        m_Project.AudioBusLayout = project.AudioBusLayout;
+        return std::nullopt;
     }
 
     bool ProjectSettingsPanel::Save()
     {
-        // Schedule one attempt per interaction. Failed pages stay dirty for an explicit retry.
         m_SavePending = false;
         if (!IsDirty())
             return true;
-        if (m_RenderPending || m_ExportPending || m_GamePending)
+        const auto fail = [&](const AssetError& error) {
+            m_Status = m_GameStatus = m_RenderStatus = m_AudioStatus = error.Message;
+            return false;
+        };
+        bool create = false;
+        if (m_RecoveredDisk)
         {
-            bool create = false;
-            if (m_RecoveredDisk)
-            {
-                auto checked = CheckEditorSource(m_ProjectFile, *m_RecoveredDisk);
-                if (auto* error = std::get_if<AssetError>(&checked))
-                {
-                    m_RenderStatus = m_GameStatus = error->Message;
-                    return false;
-                }
-                create = !std::get<bool>(checked);
-            }
-            auto loaded =
-                create ? decltype(LoadProjectFile(m_ProjectFile))(Snapshot()) : LoadProjectFile(m_ProjectFile);
-            std::optional<AssetError> error;
-            if (auto* project = std::get_if<ProjectFile>(&loaded))
-            {
-                if (m_RenderPending)
-                {
-                    project->UIStyles = m_UIStyles;
-                    project->MeshLod = KansFileSystem::GetProjectMeshLodSettings();
-                    project->RenderLayers     = KansFileSystem::RenderLayers();
-                    project->Picture          = KansFileSystem::Picture();
-                    project->Sorting          = KansFileSystem::Sorting();
-                    project->TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
-                }
-                if (m_ExportPending)
-                    project->AlwaysInclude = m_AlwaysInclude;
-                if (m_GamePending)
-                {
-                    project->GameResolution = m_GameResolution;
-                    project->WindowMode     = GameWindowMode(m_WindowMode);
-                }
-                error =
-                    SaveProjectFile(m_ProjectFile, *project, create ? ProjectFileMode::Create : ProjectFileMode::Save);
-                if (!error)
-                {
-                    m_RecoveredDisk.reset();
-                    if (m_ExportPending && ExportChanged)
-                        ExportChanged(*project);
-                }
-            }
-            else
-                error = std::get<AssetError>(loaded);
-            if (m_RenderPending)
-                m_RenderStatus = error ? error->Message : std::string();
-            if (m_GamePending || m_ExportPending)
-                m_GameStatus = error ? error->Message : std::string();
-            if (!error)
-                m_RenderPending = m_GamePending = m_ExportPending = false;
+            auto checked = CheckEditorSource(m_ProjectFile, *m_RecoveredDisk);
+            if (auto* error = std::get_if<AssetError>(&checked))
+                return fail(*error);
+            create = !std::get<bool>(checked);
         }
-        if (m_Physics.IsDirty())
+        ProjectFile project;
+        if (create)
+            project = Snapshot();
+        else
         {
-            if (auto error = m_Physics.Save())
-                m_Status = error->Message;
-            else
-                m_Status.clear();
+            auto loaded = LoadProjectFile(m_ProjectFile);
+            if (auto* error = std::get_if<AssetError>(&loaded))
+                return fail(*error);
+            project = Snapshot(&std::get<ProjectFile>(loaded));
         }
-        if (m_Audio.IsDirty())
-        {
-            if (auto error = m_Audio.Save())
-                m_AudioStatus = error->Message;
-            else
-                m_AudioStatus.clear();
-        }
-        return !IsDirty();
+        if (auto error = ProjectVersionProblem(project))
+            return fail(*error);
+        if (auto error = SaveProjectFile(m_ProjectFile,
+                                         project,
+                                         create ? ProjectFileMode::Create : ProjectFileMode::Save,
+                                         TemplateVersion::Preserve))
+            return fail(*error);
+        const bool exportChanged = m_ExportPending;
+        Accept(project);
+        if (exportChanged && ExportChanged)
+            ExportChanged(project);
+        return true;
     }
 
     void ProjectSettingsPanel::DrawExport()
@@ -571,10 +565,10 @@ namespace Kans
         const auto root = m_ProjectFile.parent_path();
         ImGui::TextWrapped("Add scenes and assets used only by scripts. Folders include future files.");
         auto add = [&](const std::string& kind, const std::string& value) {
-            for (const auto& row : m_AlwaysInclude)
+            for (const auto& row : m_Project.AlwaysInclude)
                 if (row.Kind == kind && row.Value == value)
                     return;
-            m_AlwaysInclude.push_back({kind, value});
+            m_Project.AlwaysInclude.push_back({kind, value});
             m_ExportPending = m_SavePending = true;
         };
         ImGui::TextWrapped("Encryption stops ordinary unpacking. The game contains the key, so a determined person can still read the content.");
@@ -597,9 +591,10 @@ namespace Kans
                 else
                 {
                     std::error_code error;
-                    const auto      folderName = m_AssetFolder.generic_u8string();
+                    const auto      folderName = m_Project.AssetDirectory.generic_u8string();
                     m_Choices.push_back({folderName + "/", "Folder", folderName});
-                    for (fs::recursive_directory_iterator it(root / m_AssetFolder, error), end; !error && it != end;
+                    for (fs::recursive_directory_iterator it(root / m_Project.AssetDirectory, error), end;
+                         !error && it != end;
                          it.increment(error))
                     {
                         const bool folder = it->is_directory(error);
@@ -661,9 +656,9 @@ namespace Kans
         picker(true);
         if (!PropertyGrid::BeginGroup("Always include"))
             return;
-        for (size_t i = 0; i < m_AlwaysInclude.size(); ++i)
+        for (size_t i = 0; i < m_Project.AlwaysInclude.size(); ++i)
         {
-            const auto& row  = m_AlwaysInclude[i];
+            const auto& row  = m_Project.AlwaysInclude[i];
             std::string name = row.Value;
             auto        path = root / fs::u8path(row.Value);
             if (row.Kind == "Asset")
@@ -694,7 +689,7 @@ namespace Kans
             ImGui::PopID();
             if (remove)
             {
-                m_AlwaysInclude.erase(m_AlwaysInclude.begin() + i);
+                m_Project.AlwaysInclude.erase(m_Project.AlwaysInclude.begin() + i);
                 m_ExportPending = m_SavePending = true;
                 break;
             }
@@ -710,16 +705,20 @@ namespace Kans
             return;
         // The shipped game's start-up size and window mode; Play in the editor does not use them.
         const ProjectFile defaults;
-        int               width = int(m_GameResolution.x), height = int(m_GameResolution.y);
+        int               width = int(m_Project.GameResolution.x), height = int(m_Project.GameResolution.y);
         const int         widthDefault = int(defaults.GameResolution.x), heightDefault = int(defaults.GameResolution.y);
         if (PropertyGrid::Int("Resolution width", width, 1, 16384, &widthDefault))
-            m_GameResolution.x = uint32_t(std::clamp(width, 1, 16384)), m_GamePending = m_SavePending = true;
+            m_Project.GameResolution.x = uint32_t(std::clamp(width, 1, 16384)), m_GamePending = m_SavePending = true;
         if (PropertyGrid::Int("Resolution height", height, 1, 16384, &heightDefault))
-            m_GameResolution.y = uint32_t(std::clamp(height, 1, 16384)), m_GamePending = m_SavePending = true;
+            m_Project.GameResolution.y = uint32_t(std::clamp(height, 1, 16384)), m_GamePending = m_SavePending = true;
         const char* modes[]     = {"Windowed", "Fullscreen", "Windowed fullscreen"};
         const int   modeDefault = int(defaults.WindowMode);
-        if (PropertyGrid::Combo("Window mode", modes, 3, m_WindowMode, &modeDefault))
+        int         mode        = int(m_Project.WindowMode);
+        if (PropertyGrid::Combo("Window mode", modes, 3, mode, &modeDefault))
+        {
+            m_Project.WindowMode = GameWindowMode(mode);
             m_GamePending = m_SavePending = true;
+        }
         if (!m_GameStatus.empty())
             PropertyGrid::Text("Save", m_GameStatus, true);
         PropertyGrid::EndGroup();

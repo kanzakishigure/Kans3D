@@ -518,11 +518,16 @@ namespace Kans::PhysicsEditing
         auto loaded = LoadProjectFile(projectFile);
         if (const auto* error = std::get_if<AssetError>(&loaded))
             return *error;
-        m_File     = projectFile;
-        m_Settings = std::get<ProjectFile>(loaded).Physics;
-        m_Flat     = std::get<ProjectFile>(loaded).Physics2D;
-        m_Dirty    = false;
+        Bind(projectFile, std::get<ProjectFile>(loaded));
         return std::nullopt;
+    }
+
+    void ProjectPhysicsSettings::Bind(const std::filesystem::path& projectFile, const ProjectFile& project)
+    {
+        m_File     = projectFile;
+        m_Settings = project.Physics;
+        m_Flat     = project.Physics2D;
+        m_Dirty    = false;
     }
 
     std::optional<std::string> ProjectPhysicsSettings::Apply(const PhysicsSettings& settings)

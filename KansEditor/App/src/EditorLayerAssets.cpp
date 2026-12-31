@@ -2910,7 +2910,9 @@ namespace Kans
             return CopySource(item.GetFile(), "Action markers", item.GetDocument().Get(), ActionMarkerEditing::ToText);
         });
         standalone(PanelID::ProjectSettings, m_ProjectSettingsPanel, discard, [](const auto& item) {
-            return CopySource(item.GetFile(), "Project settings", item.Snapshot(), ProjectSourceText);
+            return CopySource(item.GetFile(), "Project settings", item.Snapshot(), [](const ProjectFile& project) {
+                return ProjectSourceText(project, TemplateVersion::Preserve);
+            });
         });
         if (include(PanelID::AssetImporter) && m_ProductImportPanel.IsDirty())
         {

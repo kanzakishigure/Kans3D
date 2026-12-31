@@ -222,16 +222,27 @@ namespace Kans::AudioSpatialEditing
         auto loaded = LoadProjectFile(projectFile);
         if (const auto* error = std::get_if<AssetError>(&loaded))
             return *error;
-        const auto& project = std::get<ProjectFile>(loaded);
-        m_File              = projectFile;
-        m_Values            = {project.AudioHRTF,
-                               project.DefaultAudioSpatializer,
-                               project.DefaultAudioOcclusion,
-                               project.MaxOcclusionRaysPerFrame,
-                               project.OcclusionStaleFrames};
-        m_Dirty             = false;
+        Bind(projectFile, std::get<ProjectFile>(loaded));
         m_HRTFError.clear();
         return std::nullopt;
+    }
+
+    ProjectAudioValues ProjectAudioValues::From(const ProjectFile& project)
+    {
+        return {project.AudioHRTF,
+                project.DefaultAudioSpatializer,
+                project.DefaultAudioOcclusion,
+                project.MaxOcclusionRaysPerFrame,
+                project.OcclusionStaleFrames};
+    }
+
+    void ProjectAudioSettings::Bind(const std::filesystem::path& projectFile, const ProjectFile& project)
+    {
+        if (m_File != projectFile || m_Values.HRTF != project.AudioHRTF)
+            m_HRTFError.clear();
+        m_File   = projectFile;
+        m_Values = ProjectAudioValues::From(project);
+        m_Dirty  = false;
     }
 
     std::optional<std::string>

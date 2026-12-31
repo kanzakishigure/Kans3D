@@ -7,6 +7,7 @@ namespace Kans
     public:
         void Bind(const std::filesystem::path& file);
         void Draw();
+        PluginSettings& Settings() { return m_Settings; }
 
     private:
         PluginSettings m_Settings;

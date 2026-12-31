@@ -92,7 +92,9 @@ int Command2D(Scene& scene, uint64_t id, int op, int mode, Scripting::Value& val
                 return -1;
         }
     }
-    auto* world = PhysicsWorld2D::For(scene);
+    // Linear and angular velocities depend on body topology, not pending tile edits.
+    const bool velocity = op == 2000 || op == 2001;
+    auto*      world    = PhysicsWorld2D::For(scene, !velocity);
     if (!world)
         return 0;
     glm::vec2 v(value.X, value.Y);

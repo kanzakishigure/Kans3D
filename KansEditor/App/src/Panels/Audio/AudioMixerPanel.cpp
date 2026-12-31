@@ -312,7 +312,7 @@ namespace Kans
             return error->Message;
         auto project           = std::get<ProjectFile>(std::move(loaded));
         project.AudioBusLayout = layout;
-        if (auto error = SaveProjectFile(m_ProjectFile, project))
+        if (auto error = SaveProject ? SaveProject(m_ProjectFile, project) : SaveProjectFile(m_ProjectFile, project))
             return error->Message;
         m_PendingProjectLayout = false;
         m_ProjectLayout        = layout;

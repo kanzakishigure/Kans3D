@@ -202,14 +202,15 @@ namespace Kans
             m_PhysicsWorld2D = std::make_unique<PhysicsWorld2D>(*this);
         m_PhysicsWorld2D->Synchronize();
     }
-    PhysicsWorld2D* PhysicsWorld2D::For(Scene& scene)
+    PhysicsWorld2D* PhysicsWorld2D::For(Scene& scene, bool syncTiles)
     {
         if (!scene.GetPhysicsWorld())
             return nullptr;
-        if (!scene.GetPhysicsWorld2D())
+        auto* world = scene.GetPhysicsWorld2D();
+        if (!world)
             scene.SynchronizePhysics2D();
-        else
-            scene.GetPhysicsWorld2D()->Synchronize();
+        else if (syncTiles || world->m->Dirty)
+            world->Synchronize();
         return scene.GetPhysicsWorld2D();
     }
     PhysicsWorld2D::PhysicsWorld2D(Scene& owner) : m(std::make_unique<Impl>(owner)) {}
@@ -217,6 +218,12 @@ namespace Kans
     float    PhysicsWorld2D::SolverMilliseconds() const { return b2World_GetProfile(m->World).step; }
     size_t   PhysicsWorld2D::Bytes() const { return b2World_GetCounters(m->World).byteCount; }
     size_t   PhysicsWorld2D::ShapeCount() const { return m->Fixtures.size(); }
+    bool     PhysicsWorld2D::IsAwake(uint64_t id) const
+    {
+        auto* body = m->Find(id);
+        return body && b2Body_IsAwake(body->Handle);
+    }
+    uint64_t PhysicsWorld2D::MassUpdates() const { return m->MassUpdates; }
     uint64_t PhysicsWorld2D::StateHash() const { return b2World_GetStateHash(m->World); }
     void     PhysicsWorld2D::Synchronize()
     {

@@ -34,7 +34,7 @@ namespace Kans
             return *error;
         auto project          = std::get<ProjectFile>(std::move(loaded));
         project.Plugins[name] = enabled;
-        if (auto error = SaveProjectFile(m_File, project))
+        if (auto error = SaveProject ? SaveProject(m_File, project) : SaveProjectFile(m_File, project))
             return error;
         return Load(m_File);
     }

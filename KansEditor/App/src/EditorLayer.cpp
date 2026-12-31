@@ -30,6 +30,13 @@ namespace Kans
         Layer("EditorLayer"), m_ProjectFile(std::move(projectFile)), m_Placements(std::move(placements)),
         m_LeaveProject(std::move(leaveProject))
     {
+        const auto saveProject = [this](const std::filesystem::path& file, const ProjectFile& project) {
+            if (file != m_ProjectSettingsPanel.GetFile())
+                return SaveProjectFile(file, project);
+            return m_ProjectSettingsPanel.SaveIndependentEdit(project);
+        };
+        m_AudioMixerPanel.SaveProject         = saveProject;
+        m_PluginsPanel.Settings().SaveProject = saveProject;
         m_PropertiesPanel.TileDocuments = &m_AssetTools;
         m_PropertiesPanel.ReloadTiles = [this](const std::filesystem::path& path) {
             auto reload = [this, path] {

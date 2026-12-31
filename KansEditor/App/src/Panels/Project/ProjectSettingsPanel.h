@@ -3,7 +3,6 @@
 #include <imgui_internal.h>
 #include <filesystem>
 #include <functional>
-#include <map>
 #include <string>
 #include <vector>
 #include "Kans3D/Project/ProjectFile.h"
@@ -13,7 +12,6 @@
 
 namespace Kans
 {
-    struct ProjectFile;
     class AudioEngine;
     class AssetManager;
 
@@ -23,7 +21,13 @@ namespace Kans
     {
         friend class EditorLayer;
         std::optional<std::string> m_RecoveredDisk;
-        ProjectFile Snapshot() const;
+        ProjectFile                m_Project;
+        ProjectFile                Snapshot(const ProjectFile* disk = nullptr) const;
+        std::optional<std::string>
+             Apply(const ProjectFile& project, std::optional<std::string> recovery, const ProjectFile* disk = nullptr);
+        void Accept(const ProjectFile& project);
+        std::optional<AssetError> SaveIndependentEdit(const ProjectFile& project);
+
     public:
         enum class Page
         {
@@ -77,7 +81,6 @@ namespace Kans
         void DrawGame();
         void DrawExport();
 
-        std::vector<ExportRoot>        m_AlwaysInclude;
         AssetChoiceList                m_ExportAssets;
         struct ExportChoice
         {
@@ -85,9 +88,7 @@ namespace Kans
         };
         std::vector<ExportChoice>      m_Choices;
         std::vector<int>               m_Matches;
-        std::string                    m_PickerError, m_ExportKeyId, m_EngineVersion, m_EngineBuild;
-        bool                           m_HasEngineVersion = false, m_HasEngineBuild = false;
-        std::filesystem::path          m_AssetFolder;
+        std::string                    m_PickerError;
         bool                           m_ExportPending = false;
 
         PhysicsEditing::ProjectPhysicsSettings                              m_Physics;
@@ -95,16 +96,12 @@ namespace Kans
         AudioEngine*                                                        m_Engine = nullptr;
         AssetManager*                                                       m_Assets = nullptr;
         std::vector<EditorAssetChoice>                                      m_HRTFs, m_Styles;
-        std::map<std::string, AssetID> m_UIStyles;
         std::function<void(const AudioSpatialEditing::ProjectAudioValues&)> m_AudioChanged;
         AudioBoxes                                                          m_AudioBoxes;
         Page                                                                m_Page  = Page::Physics;
         bool                                                                m_Bound = false;
         std::filesystem::path                                               m_ProjectFile;
         std::string                                                         m_RenderStatus;
-        // The shipped game's start-up resolution and window mode (ProjectFile), written when an edit ends.
-        glm::uvec2                                                          m_GameResolution {1920, 1080};
-        int                                                                 m_WindowMode  = 0;
         bool                                                                m_GamePending = false;
         std::string                                                         m_GameStatus;
         bool                                                                m_RenderPending = false;

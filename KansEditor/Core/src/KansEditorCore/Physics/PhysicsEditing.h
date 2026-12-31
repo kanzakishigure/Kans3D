@@ -15,6 +15,7 @@
 
 namespace Kans
 {
+    struct ProjectFile;
     class AssetDocuments;
     class DebugDraw;
     class Scene;
@@ -150,6 +151,7 @@ namespace Kans::PhysicsEditing
     {
     public:
         std::optional<AssetError>    Load(const std::filesystem::path& projectFile);
+        void                         Bind(const std::filesystem::path& projectFile, const ProjectFile& project);
         const PhysicsSettings&       Get() const { return m_Settings; }
         const std::filesystem::path& GetFile() const { return m_File; }
         // Validates `settings` and makes them current in both places; an invalid value leaves

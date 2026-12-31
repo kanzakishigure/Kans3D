@@ -784,13 +784,27 @@ namespace Kans::PhysicsYaml
                 std::set<std::string> allowed, seen;
                 Fields(value, [&](const char* key, auto& v) {
                     allowed.insert(key);
-                    if (n[key])
+                    if (!n[key])
+                        return;
+                    if constexpr (std::is_same_v<T, PhysicsSettings> || std::is_same_v<T, PhysicsMaterialValues>)
+                    {
+                        try
+                        {
+                            Read(n[key], v);
+                        }
+                        catch (const std::exception& error)
+                        {
+                            throw std::invalid_argument(std::string(key) + ": " + error.what());
+                        }
+                    }
+                    else
                         Read(n[key], v);
                 });
                 for (auto entry : n)
                 {
                     auto key = entry.first.as<std::string>();
-                    Require(allowed.count(key) && seen.insert(key).second, "Unknown/duplicate physics field");
+                    if (!allowed.count(key) || !seen.insert(key).second)
+                        throw std::invalid_argument("Unknown or duplicate physics field " + key);
                 }
             }
         }

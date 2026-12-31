@@ -8,12 +8,14 @@
 #include <string>
 #include <vector>
 #include "Kans3D/Asset/Asset.h"
+#include "Kans3D/Asset/AssetError.h"
 #include "Kans3D/Audio/AudioEngine.h"
 #include "AudioOutputSettingsPanel.h"
 #include "KansEditorCore/Audio/AudioMixerEditing.h"
 
 namespace Kans
 {
+    struct ProjectFile;
     class AssetDocuments;
     class EditorAssetImportService;
 
@@ -31,6 +33,7 @@ namespace Kans
     public:
         // The editor's engine (may be null), the project's import service and .kproj (may be empty).
         void Bind(AudioEngine* engine, EditorAssetImportService* service, std::filesystem::path projectFile);
+        std::function<std::optional<AssetError>(const std::filesystem::path&, const ProjectFile&)> SaveProject;
         // Called after "Set as project layout" wrote the project file, with the layout's asset.
         void SetProjectLayoutCallback(std::function<void(AssetID)> callback)
         {

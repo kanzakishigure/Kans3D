@@ -30,9 +30,12 @@ namespace Kans
         template<class T, size_t N>
         T ReadEnum(const YAML::Node& node, const char* field, T fallback, const char* const (&names)[N])
         {
-            if (!node[field])
+            const YAML::Node entry = node[field];
+            if (!entry)
                 return fallback;
-            const auto value = node[field].as<std::string>();
+            if (!entry.IsScalar())
+                throw std::runtime_error(std::string("Invalid ") + field);
+            const auto& value = entry.Scalar();
             for (size_t i = 0; i < N; ++i)
                 if (value == names[i])
                     return static_cast<T>(i);
@@ -146,11 +149,19 @@ namespace Kans
         if (node["Transmission"])
             data.Transmission = ReadEnum(node, "Transmission", AudioTransmissionMode::Off, TransmissionModes);
         OcclusionFields(data, [&](const char* key, auto& field) {
-            if (node[key])
+            if (!node[key])
+                return;
+            try
+            {
                 field = node[key].as<typename std::decay_t<decltype(field)>::value_type>();
+            }
+            catch (const YAML::Exception&)
+            {
+                throw std::runtime_error(std::string("Invalid acoustic occlusion setting ") + key);
+            }
+            if (!IsValidAudioOcclusion(data.Resolve()))
+                throw std::runtime_error(std::string("Invalid acoustic occlusion setting ") + key);
         });
-        if (!IsValidAudioOcclusion(data.Resolve()))
-            throw std::runtime_error("Invalid acoustic occlusion settings");
         return data;
     }
 

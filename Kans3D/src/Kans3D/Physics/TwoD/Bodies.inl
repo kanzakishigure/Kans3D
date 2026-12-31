@@ -17,6 +17,9 @@ struct Body
     CharacterState2D               State;
     CharacterController2DComponent Controller;
     bool                           Character = false;
+    bool                           Tilemap = false, MassPending = false;
+    float                          AuthoredMass = 0;
+    double                         TriggerMass  = 0;
 };
 struct TileBody;
 struct TileSpan
@@ -35,6 +38,7 @@ struct Fixture
     b2ShapeId               Shape {};
     uint32_t                Kind = 0;
     std::optional<TileSpan> Tiles;
+    float                   TriggerMass = 0;
 };
 std::map<uint64_t, Body>  Bodies;
 std::vector<Body*>        Order;
@@ -121,6 +125,7 @@ Body* AddBody(Entity entity, std::map<uint64_t, Body>& old)
     }
     Body& body     = Bodies[id];
     body.ID        = id;
+    body.Tilemap   = entity.HasComponent<TilemapComponent>();
     body.Character = character && character->Enabled;
     if (body.Character)
         body.Controller = *character;
@@ -132,6 +137,8 @@ Body* AddBody(Entity entity, std::map<uint64_t, Body>& old)
     def.type     = body.Type;
     if (rb)
     {
+        if (rb->Mass > 0 && std::isfinite(rb->Mass))
+            body.AuthoredMass = rb->Mass;
         body.Interpolate   = body.Type == b2_dynamicBody && rb->Interpolation == PhysicsInterpolation::Interpolate;
         def.gravityScale   = rb->GravityScale;
         def.linearDamping  = rb->LinearDamping > 0 ? rb->LinearDamping : 0;
@@ -244,6 +251,13 @@ void Attach(Entity entity, Body& body, const T& source, glm::mat4 local, const T
             Fixtures.pop_back();
             CORE_WARN("Box2D rejected collider on {}", id);
             return;
+        }
+        if (shape.Trigger && body.Type == b2_dynamicBody && body.Tilemap)
+        {
+            // Keep the automatic mass contribution, but only solids define the centre and inertia.
+            fixture.TriggerMass = b2Shape_ComputeMassData(fixture.Shape).mass;
+            body.TriggerMass += fixture.TriggerMass;
+            b2Shape_SetDensity(fixture.Shape, 0, false);
         }
     };
     auto polygon = [&](const V* points, int count) {
@@ -450,6 +464,34 @@ bool SamePose(const glm::mat4& a, const glm::mat4& b) const
 {
     return Position(a) == Position(b) && Rotation(a) == Rotation(b);
 }
+uint64_t MassUpdates = 0;
+void     UpdateMass(Body& body)
+{
+    if (body.Type != b2_dynamicBody)
+        return;
+
+    // Moving the centre adds an angular contribution to Box2D's linear velocity.
+    // Editing fixtures should leave both velocities alone.
+    const auto handle   = body.Handle;
+    const auto velocity = b2Body_GetLinearVelocity(handle);
+    b2Body_UpdateMassFromShapes(handle);
+    body.MassPending = false;
+    ++MassUpdates;
+    auto        data = b2Body_GetMassData(handle);
+    const float mass = body.AuthoredMass > 0 ? body.AuthoredMass :
+                       body.TriggerMass > 0  ? data.mass + float(body.TriggerMass) :
+                                               0;
+    if (mass > 0 && std::isfinite(mass))
+    {
+        if (data.mass > 0)
+            data.rotationalInertia *= mass / data.mass;
+        data.mass = mass;
+        b2Body_SetMassData(handle, data);
+    }
+    if (b2Body_IsAwake(handle) && b2Body_GetAngularVelocity(handle) != 0)
+        b2Body_SetLinearVelocity(handle, velocity);
+}
+
 #include "TileFixtures.inl"
 void Rebuild()
 {
@@ -544,19 +586,9 @@ void Rebuild()
             capsule.Layer  = body->Controller.Layer;
             Attach(entity, *body, capsule, body->Basis);
         }
-        if (body->Type == b2_dynamicBody)
-        {
-            b2Body_UpdateMassFromShapes(body->Handle);
-            auto  data = b2Body_GetMassData(body->Handle);
-            float mass = entity.GetComponent<RigidBody2DComponent>().Mass;
-            if (mass > 0 && std::isfinite(mass))
-            {
-                if (data.mass > 0)
-                    data.rotationalInertia *= mass / data.mass;
-                data.mass = mass;
-                b2Body_SetMassData(body->Handle, data);
-            }
-        }
+        // SyncTiles finishes compound bodies after the last tile shape is attached.
+        if (!body->Tilemap)
+            UpdateMass(*body);
         if (auto prior = old.find(body->ID); prior != old.end() && body->Type != b2_staticBody)
         {
             b2Body_SetAngularVelocity(body->Handle, b2Body_GetAngularVelocity(prior->second.Handle));
@@ -575,8 +607,8 @@ void Rebuild()
         Order.push_back(&body);
     }
     std::stable_sort(Order.begin(), Order.end(), [](Body* a, Body* b) { return a->Depth < b->Depth; });
-    BuildJoints();
     SyncTiles();
+    BuildJoints();
 }
 static bool Different(const glm::mat4& a, const glm::mat4& b)
 {
@@ -625,6 +657,8 @@ void Prepare(float dt)
         auto entity = Owner.GetEntityByUUID(body->ID);
         auto matrix = Owner.GetWorldTransform(entity);
         auto handle = body->Handle;
+        if (body->MassPending)
+            UpdateMass(*body);
         if (body->PendingForce != V {})
         {
             b2Body_ApplyForceToCenter(handle, B(body->PendingForce), true);

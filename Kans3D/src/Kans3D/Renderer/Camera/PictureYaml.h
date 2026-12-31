@@ -1,4 +1,5 @@
 #pragma once
+#include <stdexcept>
 #include <yaml-cpp/yaml.h>
 #include "Picture.h"
 
@@ -22,22 +23,63 @@ namespace Kans
         return node;
     }
 
-    inline PictureSettings DecodePicture(const YAML::Node& node)
+    inline PictureSettings DecodePicture(const YAML::Node& node, bool strict = false)
     {
+        if (strict && !node.IsMap())
+            throw std::invalid_argument("Expected picture settings");
+        const auto read = [strict, &node](const char* key, auto fallback) {
+            const YAML::Node value = node[key];
+            using T                = decltype(fallback);
+            if (!strict || !value)
+                return value.as<T>(fallback);
+            try
+            {
+                return value.as<T>();
+            }
+            catch (const YAML::Exception&)
+            {
+                throw std::invalid_argument(std::string("Invalid picture ") + key);
+            }
+        };
         PictureSettings settings;
-        settings.Mode   = PictureMode(node["Mode"].as<int>(0));
-        settings.Filter = PictureFilter(node["Filter"].as<int>(0));
-        settings.UI     = PictureUI(node["UI"].as<int>(0));
-        settings.Width  = node["Width"].as<uint32_t>(settings.Width);
-        settings.Height = node["Height"].as<uint32_t>(settings.Height);
+        settings.Mode   = PictureMode(read("Mode", 0));
+        settings.Filter = PictureFilter(read("Filter", 0));
+        settings.UI     = PictureUI(read("UI", 0));
+        settings.Width  = read("Width", settings.Width);
+        settings.Height = read("Height", settings.Height);
         if (const YAML::Node bars = node["Bars"])
-            for (int i = 0; i < 4; ++i)
-                settings.Bars[i] = bars[i].as<float>(settings.Bars[i]);
-        settings.Expand        = node["Expand"].as<bool>(false);
-        settings.SnapSprites   = node["SnapSprites"].as<bool>(false);
-        settings.SnapCamera    = node["SnapCamera"].as<bool>(false);
-        settings.SnapText      = node["SnapText"].as<bool>(false);
-        settings.SnapParticles = node["SnapParticles"].as<bool>(false);
+        {
+            if (strict && (!bars.IsSequence() || bars.size() != 4))
+                throw std::invalid_argument("Expected four picture bar color values");
+            try
+            {
+                for (int i = 0; i < 4; ++i)
+                    settings.Bars[i] = strict ? bars[i].as<float>() : bars[i].as<float>(settings.Bars[i]);
+            }
+            catch (const YAML::Exception&)
+            {
+                throw std::invalid_argument("Invalid picture bar color");
+            }
+        }
+        settings.Expand        = read("Expand", false);
+        settings.SnapSprites   = read("SnapSprites", false);
+        settings.SnapCamera    = read("SnapCamera", false);
+        settings.SnapText      = read("SnapText", false);
+        settings.SnapParticles = read("SnapParticles", false);
+        if (strict && !settings.Valid())
+        {
+            if (unsigned(settings.Mode) > unsigned(PictureMode::FixedHeight))
+                throw std::invalid_argument("Invalid picture mode");
+            if (unsigned(settings.Filter) > unsigned(PictureFilter::Smooth))
+                throw std::invalid_argument("Invalid picture filter");
+            if (unsigned(settings.UI) > unsigned(PictureUI::InPicture))
+                throw std::invalid_argument("Invalid picture UI placement");
+            if (glm::any(glm::isnan(settings.Bars)) || glm::any(glm::isinf(settings.Bars)))
+                throw std::invalid_argument("Invalid picture bar color");
+            if (!settings.Width || settings.Width > 16384)
+                throw std::invalid_argument("Invalid picture width");
+            throw std::invalid_argument("Invalid picture height");
+        }
         return settings.Valid() ? settings : PictureSettings {};
     }
 } // namespace Kans

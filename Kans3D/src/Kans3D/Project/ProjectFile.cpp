@@ -4,6 +4,7 @@
 #include <fstream>
 #include <limits>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 #include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/WorkCancellation.h"
@@ -79,16 +80,24 @@ namespace Kans
         {
             if (!IsValidAudioOcclusion(project.DefaultAudioOcclusion.Resolve()))
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid DefaultAudioOcclusion");
-            if (!std::isfinite(project.MeshLod.Bias) || std::abs(project.MeshLod.Bias) > 4.f ||
-                project.MeshLod.ClusterThreshold < 1 || project.MeshLod.ClusterThreshold > 65536 ||
-                unsigned(project.MeshLod.ClusterCulling) > 2 || project.MeshLod.ShadowBias < -3 || project.MeshLod.ShadowBias > 3)
+            if (project.MeshLod.ClusterThreshold < 1 || project.MeshLod.ClusterThreshold > 65536)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid cluster threshold");
+            if (unsigned(project.MeshLod.ClusterCulling) > 2)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid cluster culling mode");
+            if (project.MeshLod.ShadowBias < -3 || project.MeshLod.ShadowBias > 3)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid shadow LOD bias");
+            if (!std::isfinite(project.MeshLod.Bias) || std::abs(project.MeshLod.Bias) > 4.f)
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid mesh LOD bias");
-            if (project.TextureStreaming.PoolMiB > 65536 || !project.TextureStreaming.UploadKiB ||
-                project.TextureStreaming.UploadKiB > 65536)
-                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid texture streaming budget");
-            if (!project.GameResolution.x || !project.GameResolution.y || project.GameResolution.x > 16384 ||
-                project.GameResolution.y > 16384 || uint32_t(project.WindowMode) > 2)
-                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid game resolution or window mode");
+            if (project.TextureStreaming.PoolMiB > 65536)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid texture pool size");
+            if (!project.TextureStreaming.UploadKiB || project.TextureStreaming.UploadKiB > 65536)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid texture upload budget");
+            if (!project.GameResolution.x || project.GameResolution.x > 16384)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid game resolution width");
+            if (!project.GameResolution.y || project.GameResolution.y > 16384)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid game resolution height");
+            if (uint32_t(project.WindowMode) > 2)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid window mode");
             if (project.Name.empty())
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Missing or empty Name");
             for (const auto& [name, enabled] : project.Plugins)
@@ -283,7 +292,7 @@ namespace Kans
     }
 
     static std::variant<ProjectFile, AssetError>
-    DecodeProject(const fs::path& kproj, std::istream& input, ProjectRead mode);
+    DecodeProject(const fs::path& kproj, std::istream& input, ProjectRead mode, bool recovery = false);
 
     std::variant<ProjectFile, AssetError> ReadProject(const fs::path& file, ProjectRead mode)
     {
@@ -305,14 +314,15 @@ namespace Kans
         return ReadProject(kproj, ProjectRead::Full);
     }
 
-    std::variant<ProjectFile, AssetError> ReadProjectSource(const fs::path& kproj, std::istream& input)
+    std::variant<ProjectFile, AssetError> ReadProjectSource(const fs::path& kproj, std::istream& input, bool recovery)
     {
-        return DecodeProject(kproj, input, ProjectRead::Full);
+        return DecodeProject(kproj, input, ProjectRead::Full, recovery);
     }
 
     static std::variant<ProjectFile, AssetError>
-    DecodeProject(const fs::path& kproj, std::istream& input, ProjectRead mode)
+    DecodeProject(const fs::path& kproj, std::istream& input, ProjectRead mode, bool recovery)
     {
+        std::string setting = "Project";
         try
         {
             if (!input)
@@ -322,41 +332,66 @@ namespace Kans
                 return ProjectYaml::Error(AssetErrorCode::IoError, kproj, "Cannot read project file");
             if (documents.size() != 1 || !documents.front().IsMap())
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Expected one project YAML mapping");
-            const auto            node = documents.front();
-            std::set<std::string> keys;
-            for (const auto& pair : node)
-                if (!pair.first.IsScalar() || !keys.insert(pair.first.as<std::string>()).second)
-                    return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid or duplicate project key");
+            const auto node      = documents.front();
+            const auto checkKeys = [](const YAML::Node& mapping) {
+                std::set<std::string> keys;
+                for (const auto& pair : mapping)
+                {
+                    if (!pair.first.IsScalar())
+                        throw std::invalid_argument("Invalid project key");
+                    if (!keys.insert(pair.first.Scalar()).second)
+                        throw std::invalid_argument("Duplicate setting " + pair.first.Scalar());
+                }
+            };
+            checkKeys(node);
+            if (recovery)
+            {
+                for (const auto& pair : node)
+                {
+                    setting                = pair.first.Scalar();
+                    const YAML::Node value = pair.second;
+                    if (value.IsMap())
+                        checkKeys(value);
+                    else if (value.IsSequence())
+                        for (const YAML::Node row : value)
+                            if (row.IsMap())
+                                checkKeys(row);
+                }
+            }
             ProjectFile project;
+            const auto  field = [&](const char* key) -> const YAML::Node {
+                setting = key;
+                return node[key];
+            };
             // Game.kpak predates the project version field and uses EngineVersion for its numeric ABI.
-            const bool package = !IsProjectFileName(kproj) && node["PackageVersion"];
-            if (const YAML::Node version = node[package ? "EngineRelease" : "EngineVersion"])
+            const bool package = !IsProjectFileName(kproj) && field("PackageVersion");
+            if (const YAML::Node version = field(package ? "EngineRelease" : "EngineVersion"))
             {
                 project.SavedEngineVersion = version.as<std::string>();
                 project.HasEngineVersion   = true;
             }
-            if (const YAML::Node build = node["EngineBuild"])
+            if (const YAML::Node build = field("EngineBuild"))
             {
                 project.SavedEngineBuild = build.as<std::string>();
                 project.HasEngineBuild   = true;
             }
             if (mode == ProjectRead::Version || (mode == ProjectRead::Selection && ProjectVersionProblem(project)))
                 return project;
-            project.Name = node["Name"].as<std::string>();
+            project.Name = field("Name").as<std::string>();
             if (mode == ProjectRead::Summary && !project.Name.empty())
                 return project;
-            if (node["FormatVersion"])
-                project.FormatVersion = node["FormatVersion"].as<uint32_t>();
+            if (field("FormatVersion"))
+                project.FormatVersion = field("FormatVersion").as<uint32_t>();
             if (project.FormatVersion > 1 && !project.Name.empty())
                 return ProjectYaml::Error(AssetErrorCode::UnsupportedVersion, kproj, "Unsupported FormatVersion");
-            if (node["ExportKeyId"])
+            if (field("ExportKeyId"))
             {
-                project.ExportKeyId = node["ExportKeyId"].as<std::string>();
+                project.ExportKeyId = field("ExportKeyId").as<std::string>();
                 if (project.ExportKeyId.size() != 32 ||
                     project.ExportKeyId.find_first_not_of("0123456789abcdef") != std::string::npos)
                     return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid export key ID");
             }
-            if (const YAML::Node rows = node["AlwaysInclude"])
+            if (const YAML::Node rows = field("AlwaysInclude"))
             {
                 if (!rows.IsSequence())
                     return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Always include must be a list");
@@ -368,14 +403,23 @@ namespace Kans
                         {row.begin()->first.as<std::string>(), row.begin()->second.as<std::string>()});
                 }
             }
-            if (const YAML::Node styles = node["UIStyles"])
+            if (const YAML::Node styles = field("UIStyles"))
+            {
+                if (recovery && !styles.IsMap())
+                    throw std::invalid_argument("Expected a map of UI styles");
                 for (auto entry : styles)
                 {
-                    auto id = AssetID::FromString(entry.second.as<std::string>());
+                    const auto widget = entry.first.as<std::string>();
+                    if (recovery)
+                        setting = "UIStyles." + widget;
+                    const auto id = AssetID::FromString(entry.second.as<std::string>());
                     if (id.IsValid())
-                        project.UIStyles[entry.first.as<std::string>()] = id;
+                        project.UIStyles[widget] = id;
+                    else if (recovery)
+                        throw std::invalid_argument("Invalid UI style asset ID");
                 }
-            if (const auto layout = node["AudioBusLayout"])
+            }
+            if (const auto layout = field("AudioBusLayout"))
             {
                 if (layout.IsScalar())
                     project.AudioBusLayout = AssetID::FromString(layout.Scalar());
@@ -383,37 +427,37 @@ namespace Kans
                     return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj,
                                               "AudioBusLayout must be a valid asset ID.");
             }
-            if (const auto hrtf = node["AudioHRTF"])
+            if (const auto hrtf = field("AudioHRTF"))
             {
                 project.AudioHRTF = AssetID::FromString(hrtf.as<std::string>());
                 if (!project.AudioHRTF.IsValid())
                     return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid AudioHRTF asset ID");
             }
-            if (const auto spatializer = node["DefaultAudioSpatializer"])
+            if (const auto spatializer = field("DefaultAudioSpatializer"))
             {
                 const auto name = spatializer.as<std::string>();
                 if (name != "Panning" && name != "HRTF")
                     return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid DefaultAudioSpatializer");
                 project.DefaultAudioSpatializer = name == "HRTF" ? AudioSpatializer::HRTF : AudioSpatializer::Panning;
             }
-            if (const auto occlusion = node["DefaultAudioOcclusion"])
+            if (const auto occlusion = field("DefaultAudioOcclusion"))
                 project.DefaultAudioOcclusion = DecodeAudioOcclusion(occlusion);
-            if (const auto budget = node["MaxOcclusionRaysPerFrame"])
+            if (const auto budget = field("MaxOcclusionRaysPerFrame"))
                 project.MaxOcclusionRaysPerFrame = budget.as<uint32_t>();
-            if (const auto stale = node["OcclusionStaleFrames"])
+            if (const auto stale = field("OcclusionStaleFrames"))
                 project.OcclusionStaleFrames = stale.as<uint32_t>();
-            if (node["StartupScene"])
-                project.StartupScene = fs::u8path(node["StartupScene"].as<std::string>());
-            if (node["AssetDirectory"])
-                project.AssetDirectory = fs::u8path(node["AssetDirectory"].as<std::string>());
-            if (node["CacheDirectory"])
-                project.CacheDirectory = fs::u8path(node["CacheDirectory"].as<std::string>());
-            if (node["Plugins"])
+            if (field("StartupScene"))
+                project.StartupScene = fs::u8path(field("StartupScene").as<std::string>());
+            if (field("AssetDirectory"))
+                project.AssetDirectory = fs::u8path(field("AssetDirectory").as<std::string>());
+            if (field("CacheDirectory"))
+                project.CacheDirectory = fs::u8path(field("CacheDirectory").as<std::string>());
+            if (field("Plugins"))
             {
-                if (!node["Plugins"].IsMap())
+                if (!field("Plugins").IsMap())
                     return ProjectYaml::Error(
                         AssetErrorCode::InvalidData, kproj, "Plugins must be a name to enabled mapping");
-                for (const auto& pair : node["Plugins"])
+                for (const auto& pair : field("Plugins"))
                 {
                     const auto name = pair.first.as<std::string>();
                     if (!IsPluginName(name) || !project.Plugins.emplace(name, pair.second.as<bool>()).second)
@@ -421,8 +465,11 @@ namespace Kans
                             AssetErrorCode::InvalidData, kproj, "Invalid or duplicate plugin override " + name);
                 }
             }
-            if (auto rendering = node["Rendering"])
+            if (const YAML::Node rendering = field("Rendering"))
             {
+                if (recovery && !rendering.IsMap())
+                    throw std::invalid_argument("Expected rendering settings");
+                setting = "Cluster culling";
                 if (auto mode = rendering["ClusterCulling"])
                 {
                     const auto value = mode.as<std::string>();
@@ -431,22 +478,34 @@ namespace Kans
                         if (value == ClusterModes[i])
                             project.MeshLod.ClusterCulling = ClusterMode(i);
                 }
+                setting = "Cluster threshold";
                 if (auto threshold = rendering["ClusterThreshold"])
                     project.MeshLod.ClusterThreshold = threshold.as<int>();
+                setting = "Shadow map budget";
                 if (auto budget = rendering["MaxShadowedSpotLights"])
-                    project.MeshLod.MaxShadowedSpotLights = std::clamp(budget.as<int>(), 0, 32);
+                {
+                    const int count = budget.as<int>();
+                    if (recovery && (count < 0 || count > 32))
+                        throw std::invalid_argument("Invalid shadow map budget");
+                    project.MeshLod.MaxShadowedSpotLights = std::clamp(count, 0, 32);
+                }
+                setting = "Half rate spot shadows";
                 if (auto halfRate = rendering["HalfRateSpotShadows"])
                     project.MeshLod.HalfRateSpotShadows = halfRate.as<bool>();
             }
-            if (const YAML::Node picture = node["Picture"])
-                project.Picture = DecodePicture(picture);
-            if (const YAML::Node layers = node["SortingLayers"])
+            if (const YAML::Node picture = field("Picture"))
+                project.Picture = DecodePicture(picture, recovery);
+            if (const YAML::Node layers = field("SortingLayers"))
             {
+                if (recovery && !layers.IsSequence())
+                    throw std::invalid_argument("Expected a list of sorting layers");
                 auto& settings = project.Sorting;
                 settings.Layers.clear();
                 for (const YAML::Node entry : layers)
                 {
+                    setting         = "Sorting layer ID";
                     const auto id   = entry["ID"].as<uint32_t>();
+                    setting         = "Sorting layer name";
                     const auto name = entry["Name"].as<std::string>();
                     if (name.empty() || settings.Find(name) || (!id) != (name == "Default") ||
                         std::any_of(settings.Layers.begin(), settings.Layers.end(), [id](const SortingLayer& layer) {
@@ -458,27 +517,54 @@ namespace Kans
                 if (!settings.Find("Default"))
                     settings.Layers.insert(settings.Layers.begin(), {0, "Default"});
             }
-            project.Sorting.PlaneXZ = node["Plane2D"].as<std::string>("XY") == "XZ";
-            const float units = node["PixelsPerUnit"].as<float>(100);
-            if (units > 0 && std::isfinite(units))
-                project.Sorting.PixelsPerUnit = units;
-            if (const YAML::Node axis = node["SortingAxis"])
+            if (const YAML::Node plane = field("Plane2D"))
             {
+                const auto name = plane.as<std::string>("XY");
+                if (recovery && (!plane.IsScalar() || (name != "XY" && name != "XZ")))
+                    throw std::invalid_argument("Expected XY or XZ");
+                project.Sorting.PlaneXZ = name == "XZ";
+            }
+            if (const YAML::Node pixels = field("PixelsPerUnit"))
+            {
+                const float units = recovery ? pixels.as<float>() : pixels.as<float>(100);
+                if (units > 0 && std::isfinite(units))
+                    project.Sorting.PixelsPerUnit = units;
+                else if (recovery)
+                    throw std::invalid_argument("Pixels per unit must be positive and finite");
+            }
+            if (const YAML::Node axis = field("SortingAxis"))
+            {
+                if (recovery && (!axis.IsSequence() || axis.size() != 4))
+                    throw std::invalid_argument("Expected sorting mode and three axis values");
+                setting              = "Sorting mode";
                 project.Sorting.Mode = SortingMode(axis[0].as<int>());
+                if (recovery && unsigned(project.Sorting.Mode) > unsigned(SortingMode::Axis))
+                    throw std::invalid_argument("Invalid sorting mode");
+                setting = "Sorting axis";
                 for (int i = 0; i < 3; ++i)
                     project.Sorting.Axis[i] = axis[i + 1].as<float>();
+                if (recovery &&
+                    (glm::any(glm::isnan(project.Sorting.Axis)) || glm::any(glm::isinf(project.Sorting.Axis))))
+                    throw std::invalid_argument("Invalid sorting axis");
             }
-            if (const YAML::Node layers = node["RenderLayers"])
+            if (const YAML::Node layers = field("RenderLayers"))
             {
+                if (recovery && !layers.IsSequence())
+                    throw std::invalid_argument("Expected a list of render layers");
                 uint32_t seen  = 0;
                 unsigned index = 0;
                 for (const YAML::Node entry : layers)
                 {
+                    setting       = "RenderLayers.Slot";
                     unsigned slot = entry["Slot"].as<unsigned>();
-                    auto     name = entry["Name"].as<std::string>();
-                    if (slot >= 32 || (seen & (1u << slot)) || (!slot && name != "Default") ||
-                        (slot && project.RenderLayers.Find(name)))
-                        return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid render layer");
+                    if (slot >= 32)
+                        throw std::invalid_argument("Slot must be between 0 and 31");
+                    if (seen & (1u << slot))
+                        throw std::invalid_argument("Duplicate render layer Slot " + std::to_string(slot));
+                    setting   = "RenderLayers.Name";
+                    auto name = entry["Name"].as<std::string>();
+                    if ((!slot && name != "Default") || (slot && project.RenderLayers.Find(name)))
+                        throw std::invalid_argument("Invalid render layer name for slot " + std::to_string(slot));
                     seen |= 1u << slot;
                     project.RenderLayers.Order[index++] = slot;
                     project.RenderLayers.Names[slot]    = name;
@@ -487,23 +573,26 @@ namespace Kans
                     if (!(seen & (1u << i)))
                         project.RenderLayers.Order[index++] = i;
             }
-            if (node["MeshLodBias"])
-                project.MeshLod.Bias = node["MeshLodBias"].as<float>();
-            if (node["ShadowLodBias"])
-                project.MeshLod.ShadowBias = node["ShadowLodBias"].as<int>();
-            if (node["TexturePoolMiB"])
-                project.TextureStreaming.PoolMiB = node["TexturePoolMiB"].as<uint32_t>();
-            if (node["TextureUploadKiB"])
-                project.TextureStreaming.UploadKiB = node["TextureUploadKiB"].as<uint32_t>();
-            if (const YAML::Node background = node["RunInBackground"])
+            if (field("MeshLodBias"))
+                project.MeshLod.Bias = field("MeshLodBias").as<float>();
+            if (field("ShadowLodBias"))
+                project.MeshLod.ShadowBias = field("ShadowLodBias").as<int>();
+            if (field("TexturePoolMiB"))
+                project.TextureStreaming.PoolMiB = field("TexturePoolMiB").as<uint32_t>();
+            if (field("TextureUploadKiB"))
+                project.TextureStreaming.UploadKiB = field("TextureUploadKiB").as<uint32_t>();
+            if (const YAML::Node background = field("RunInBackground"))
                 project.RunInBackground = background.as<bool>();
-            if (const auto resolution = node["GameResolution"])
+            if (const auto resolution = field("GameResolution"))
             {
                 if (!resolution.IsSequence() || resolution.size() != 2)
                     return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "GameResolution must be [width, height]");
-                project.GameResolution = {resolution[0].as<uint32_t>(), resolution[1].as<uint32_t>()};
+                setting                  = "Game resolution width";
+                project.GameResolution.x = resolution[0].as<uint32_t>();
+                setting                  = "Game resolution height";
+                project.GameResolution.y = resolution[1].as<uint32_t>();
             }
-            if (const auto mode = node["WindowMode"])
+            if (const auto mode = field("WindowMode"))
             {
                 const auto name  = mode.as<std::string>();
                 const auto found = std::find(std::begin(GameWindowModeNames), std::end(GameWindowModeNames), name);
@@ -511,17 +600,26 @@ namespace Kans
                     return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid WindowMode");
                 project.WindowMode = GameWindowMode(found - std::begin(GameWindowModeNames));
             }
-            if (const YAML::Node physics = node["Physics2D"])
+            if (const YAML::Node physics = field("Physics2D"))
             {
                 auto& p = project.Physics2D;
-                p.XZ = physics["XZ"].as<bool>(false);
+                setting = "2D XZ plane";
+                p.XZ    = recovery && physics["XZ"] ? physics["XZ"].as<bool>() : physics["XZ"].as<bool>(false);
+                setting = "2D gravity";
+                if (recovery && (!physics["Gravity"].IsSequence() || physics["Gravity"].size() != 2))
+                    throw std::invalid_argument("Expected two values for 2D gravity");
                 p.Gravity = {physics["Gravity"][0].as<float>(), physics["Gravity"][1].as<float>()};
+                setting           = "2D collision layers";
                 p.CollisionMatrix = physics["Layers"].as<std::array<uint32_t, 32>>();
                 if (!std::isfinite(p.Gravity.x) || !std::isfinite(p.Gravity.y))
                     return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid 2D gravity");
             }
-            if (node["PhysicsSettings"])
-                PhysicsYaml::Decode(node["PhysicsSettings"], project.Physics);
+            if (const YAML::Node settings = field("PhysicsSettings"))
+            {
+                if (recovery && !settings.IsMap())
+                    throw std::invalid_argument("Expected physics settings");
+                PhysicsYaml::Decode(settings, project.Physics);
+            }
             if (auto error = Validate(kproj, project))
                 return *error;
             return project;
@@ -532,7 +630,8 @@ namespace Kans
         }
         catch (const std::exception& e)
         {
-            return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, e.what());
+            return ProjectYaml::Error(
+                AssetErrorCode::InvalidData, kproj, recovery ? setting + ": " + e.what() : e.what());
         }
     }
 
@@ -611,13 +710,13 @@ namespace Kans
             out << YAML::Key << "SortingAxis" << YAML::Value << YAML::Flow << YAML::BeginSeq
                 << int(project.Sorting.Mode) << project.Sorting.Axis.x << project.Sorting.Axis.y
                 << project.Sorting.Axis.z << YAML::EndSeq;
-        if (project.RenderLayers.Known() != 1)
+        if (project.RenderLayers.Known() != 1 || project.RenderLayers.Order != RenderLayerSettings {}.Order)
         {
             out << YAML::Key << "RenderLayers" << YAML::Value << YAML::BeginSeq;
+            // Unnamed slots also occupy editable positions in the display order.
             for (unsigned slot : project.RenderLayers.Order)
-                if (!project.RenderLayers.Names[slot].empty())
-                    out << YAML::BeginMap << YAML::Key << "Slot" << YAML::Value << slot << YAML::Key << "Name"
-                        << YAML::Value << project.RenderLayers.Names[slot] << YAML::EndMap;
+                out << YAML::BeginMap << YAML::Key << "Slot" << YAML::Value << slot << YAML::Key << "Name"
+                    << YAML::Value << project.RenderLayers.Names[slot] << YAML::EndMap;
             out << YAML::EndSeq;
         }
         if (project.MeshLod.Bias != 0.f)
@@ -666,10 +765,10 @@ namespace Kans
         out << YAML::EndMap;
     }
 
-    std::string ProjectSourceText(const ProjectFile& project)
+    std::string ProjectSourceText(const ProjectFile& project, TemplateVersion version)
     {
         YAML::Emitter out;
-        EncodeProject(out, project, TemplateVersion::CurrentEngine);
+        EncodeProject(out, project, version);
         if (!out.good())
             throw std::runtime_error(out.GetLastError());
         return out.c_str();

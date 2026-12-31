@@ -90,8 +90,9 @@ namespace Kans
         CurrentEngine,
         Preserve
     };
-    std::string ProjectSourceText(const ProjectFile& project);
-    std::variant<ProjectFile, AssetError> ReadProjectSource(const std::filesystem::path& kproj, std::istream& input);
+    std::string ProjectSourceText(const ProjectFile& project, TemplateVersion version = TemplateVersion::CurrentEngine);
+    std::variant<ProjectFile, AssetError>
+    ReadProjectSource(const std::filesystem::path& kproj, std::istream& input, bool recovery = false);
     [[nodiscard]] std::variant<ProjectFile, AssetError> LoadProjectFile(const std::filesystem::path& kproj);
     [[nodiscard]] std::optional<AssetError>             SaveProjectFile(const std::filesystem::path& kproj,
                                                                         const ProjectFile&           project,
