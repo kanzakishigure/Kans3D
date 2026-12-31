@@ -1,10 +1,10 @@
 #include "ExportGamePanel.h"
 #ifdef _WIN32
 #include <Windows.h>
+#include <imgui.h>
 #include <cmath>
 #include <cstring>
 #include <set>
-#include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -12,6 +12,7 @@
 #include "Kans3D/Project/PlayerAssets.h"
 #include "KansEditorCore/Export/ExportDestination.h"
 #include "KansEditorCore/Export/PlayerResources.h"
+#include "KansEditorCore/Export/SplashPicture.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "UI/Fields/PropertyGrid.h"
 
@@ -50,10 +51,11 @@ namespace Kans
         {
             return ImGui::CalcTextSize(title).x + 2 * ImGui::GetStyle().FramePadding.x;
         }
-        void Field(std::string value, const char* button)
+        void Field(std::string value, const char* button, float reserve = 0)
         {
-            auto width = std::fmax(
-                1.f, ImGui::GetContentRegionAvail().x - ButtonWidth(button) - ImGui::GetStyle().ItemSpacing.x);
+            auto width = std::fmax(1.f,
+                                   ImGui::GetContentRegionAvail().x - reserve - ButtonWidth(button) -
+                                       ImGui::GetStyle().ItemSpacing.x);
             ImGui::SetNextItemWidth(width);
             ImGui::InputText("##path", value.data(), value.size() + 1, ImGuiInputTextFlags_ReadOnly);
             if (ImGui::IsItemHovered())
@@ -142,6 +144,7 @@ namespace Kans
         std::vector<fs::path> files {File,
                                      root / scene,
                                      root / Settings.Icon,
+                                     root / Settings.Splash.Picture,
                                      Player,
                                      root / fs::u8path(Folder),
                                      root / "Scripts/GameScripts.csproj"};
@@ -189,6 +192,7 @@ namespace Kans
         m_PlayerReady = fs::is_regular_file(Player, ec);
         m_Preview.clear();
         m_IconError.clear();
+        m_PreviewResolution = {};
         if (!Settings.Icon.empty())
         {
             try
@@ -253,7 +257,8 @@ namespace Kans
                                 value.Scripts,
                                 value.Development,
                                 value.Encrypt,
-                                value.RunInBackground);
+                                value.RunInBackground,
+                                value.Splash);
             };
             const auto current = ExportSettings::Load(File.parent_path(), Project);
             if (values(current) != values(m_Saved))
@@ -608,6 +613,90 @@ namespace Kans
         ImGui::EndPopup();
     }
 
+    void ExportGamePanel::DrawSplash()
+    {
+        if (!Grid::BeginGroup("Splash screen"))
+            return;
+        auto&      splash = Settings.Splash;
+        auto&      path   = splash.Picture;
+        const auto root   = File.parent_path();
+        ImGui::PushID("Splash");
+        const bool selected = !path.empty();
+        if (Grid::Row("Picture", "Choose a texture in this project", selected))
+        {
+            Field(selected ? path.generic_u8string() : "None",
+                  "Browse",
+                  selected ? ImGui::GetFrameHeight() + EditorTheme::Px(4) : 0);
+            if (ImGui::Button("Browse"))
+            {
+                if (auto file = PickPath(root / Project.AssetDirectory,
+                                         "Splash picture",
+                                         ".png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd;*.hdr;*.dds;*.ktex",
+                                         Status))
+                {
+                    const auto relative = file->lexically_relative(root);
+                    if (relative.empty() || *relative.begin() == "..")
+                        Status = "Choose a picture inside the project";
+                    else
+                        path = relative;
+                }
+            }
+            if (Grid::RowReset(selected))
+                path.clear();
+        }
+        Grid::Color3("Background", splash.Background);
+        int fit = int(splash.Fit);
+        if (Grid::Combo("Fit", SplashFitNames, 3, fit))
+            splash.Fit = SplashFit(fit);
+        if (Grid::Float("Minimum time", splash.MinimumTime, .05f, 0, 0, "%.2f s"))
+            splash.MinimumTime = std::fmax(0.f, splash.MinimumTime);
+        Grid::Checkbox("Progress bar", splash.ProgressBar);
+        Grid::Color3("Bar colour", splash.BarColour);
+        if (Grid::Row("Preview") && Project.GameResolution.x && Project.GameResolution.y)
+        {
+            auto        resolution = glm::vec2(Project.GameResolution);
+            const float width      = std::fmax(1.f, std::fmin(EditorTheme::Px(272), ImGui::GetContentRegionAvail().x));
+            float       scale      = std::fmin(width / resolution.x, EditorTheme::Px(153) / resolution.y);
+            auto        size       = glm::max(glm::ivec2(1), glm::ivec2(glm::round(resolution * scale)));
+            auto        icon       = Settings.Icon.empty() ? fs::path {} : root / Settings.Icon;
+            if (m_PreviewResolution != Project.GameResolution || m_Splash.Size != size ||
+                !(m_Splash.Settings == splash) || m_Splash.Icon != icon || m_Splash.Name != Settings.Name)
+            {
+                const bool reload = m_PreviewResolution == glm::uvec2 {} || m_Splash.Settings.Picture != path;
+                if (reload)
+                {
+                    m_PictureError.clear();
+                    m_Splash.Picture = {};
+                    m_SplashTexture  = {};
+                }
+                try
+                {
+                    if (reload && !path.empty())
+                        m_SplashTexture = LoadSplashTexture(root, path);
+                    if (!m_SplashTexture.Mips.empty() && (reload || m_Splash.Settings.Background != splash.Background))
+                        m_Splash.Picture = PrepareSplashPicture(m_SplashTexture, splash.Background);
+                }
+                catch (const std::exception& error)
+                {
+                    m_PictureError   = error.what();
+                    m_Splash.Picture = {};
+                }
+                m_PreviewResolution = Project.GameResolution;
+                m_Splash.Settings   = splash;
+                m_Splash.Name       = Settings.Name;
+                m_Splash.Icon       = icon;
+                m_Splash.Render(size, scale, scale);
+            }
+            auto pos = ImGui::GetCursorScreenPos();
+            m_Splash.Draw({pos.x, pos.y}, .6f, 1.f, true);
+            ImGui::Dummy({float(size.x), float(size.y)});
+        }
+        if (!m_PictureError.empty())
+            Message("Picture issue", m_PictureError, true);
+        ImGui::PopID();
+        Grid::EndGroup();
+    }
+
     ExportGamePanel::Action ExportGamePanel::Draw()
     {
         m_Picker.Poll();
@@ -794,6 +883,7 @@ namespace Kans
                     action = Action::Include;
                 Grid::EndGroup();
             }
+            DrawSplash();
             if (Grid::BeginGroup("Build"))
             {
                 const char* configurations[] = {"Release", "Development"};

@@ -2,6 +2,7 @@
 #include <array>
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Project/ScriptPublish.h"
+#include "Kans3D/Project/SplashSettings.h"
 
 namespace Kans
 {
@@ -11,6 +12,8 @@ namespace Kans
         std::filesystem::path Icon, StartupScene;
         ScriptBackend         Scripts     = ScriptBackend::CoreCLR;
         bool                  Development = false, Encrypt = true, RunInBackground = true;
+
+        SplashSettings Splash;
 
         static ExportSettings   Load(const std::filesystem::path& root, const ProjectFile& project);
         void                    Save(const std::filesystem::path& root) const;

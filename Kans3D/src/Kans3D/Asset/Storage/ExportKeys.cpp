@@ -185,7 +185,7 @@ namespace Kans
             Store(project);
         return id;
     }
-    void PersonalizePlayer(const Path& executable, const PackageKey& key, bool development)
+    void PersonalizePlayer(const Path& executable, const PackageKey& key, bool development, PlayerContent content)
     {
         std::array<unsigned char, 65> resource {};
         resource[0] = development;
@@ -195,13 +195,13 @@ namespace Kans
         auto handle = BeginUpdateResourceW(executable.c_str(), FALSE);
         Check(handle != nullptr, "Cannot open player template");
         const auto updated = UpdateResourceW(
-            handle, MAKEINTRESOURCEW(10), MAKEINTRESOURCEW(301), 0, resource.data(), DWORD(resource.size()));
+            handle, MAKEINTRESOURCEW(10), MAKEINTRESOURCEW(WORD(content)), 0, resource.data(), DWORD(resource.size()));
         SecureZeroMemory(resource.data(), resource.size());
         Check(EndUpdateResourceW(handle, !updated) && updated, "Cannot prepare game player");
     }
-    PackageKey ReadPlayerKey(bool& development)
+    PackageKey ReadPlayerKey(bool& development, PlayerContent content)
     {
-        auto handle = FindResourceW(nullptr, MAKEINTRESOURCEW(301), MAKEINTRESOURCEW(10));
+        auto handle = FindResourceW(nullptr, MAKEINTRESOURCEW(WORD(content)), MAKEINTRESOURCEW(10));
         Check(handle && SizeofResource(nullptr, handle) == 65, "This player does not match the game package");
         auto data = static_cast<const unsigned char*>(LockResource(LoadResource(nullptr, handle)));
         Check(data && data[0] <= 1);

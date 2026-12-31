@@ -24,7 +24,8 @@ namespace Kans
         Environment,
         Font,
         ManagedAssembly,
-        ShaderArtifact
+        ShaderArtifact,
+        SplashPicture
     };
     struct PackageInput
     {

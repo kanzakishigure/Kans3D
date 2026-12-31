@@ -21,34 +21,96 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/FileSystem/UserCache.h"
 #include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/Core/WindowStartup.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/Project/GamePackage.h"
 #include "Kans3D/Project/PlayerAssets.h"
 #include "Kans3D/Project/PlayerSettings.h"
+#include "Kans3D/RHI/Backend.h"
 #include "Kans3D/RHI/LoadCounters.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Renderer/Camera/GameView.h"
-#include "Kans3D/Renderer/View/RenderWorld.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
 #include "Kans3D/Renderer/Shading/Library/ShaderCook.h"
 #include "Kans3D/Renderer/Shading/Library/ShaderFault.h"
 #include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
 #include "Kans3D/Renderer/View/ViewTarget.h"
-#include "Kans3D/Scene/Serialization/SceneAssetReferences.h"
 #include "Kans3D/Scene/Runtime/ScenePlaySession.h"
-#include "Kans3D/Scene/Serialization/SceneSerializer.h"
 #include "Kans3D/Scene/Runtime/ScriptedInput.h"
+#include "Kans3D/Scene/Serialization/SceneAssetReferences.h"
+#include "Kans3D/Scene/Serialization/SceneSerializer.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #ifdef _WIN32
 #include <shellapi.h>
 #include <windows.h>
 #include "FileTrace.h"
+#include "Startup/StartupWindow.h"
 #endif
 
 namespace Kans::Player
 {
     namespace fs = std::filesystem;
     using Clock  = std::chrono::steady_clock;
+    void ApplyMode(GLFWwindow* Handle, WindowState& Window, bool toggle)
+    {
+        int  count    = 0;
+        auto monitors = glfwGetMonitors(&count);
+        if (!count)
+        {
+            // A disconnected Windows session can still have a usable native window.
+            CORE_WARN("No monitor detected. Keeping the current window placement.");
+            return;
+        }
+        unsigned                primary = 0;
+        std::vector<glm::ivec4> displays;
+        for (int i = 0; i < count; ++i)
+        {
+            if (monitors[i] == glfwGetPrimaryMonitor())
+                primary = unsigned(i);
+            int x, y;
+            glfwGetMonitorPos(monitors[i], &x, &y);
+            auto* mode = glfwGetVideoMode(monitors[i]);
+            if (!mode)
+                throw std::runtime_error("Cannot read display size");
+            displays.emplace_back(x, y, mode->width, mode->height);
+        }
+        if (toggle)
+        {
+            glm::ivec4 rect;
+            glfwGetWindowPos(Handle, &rect.x, &rect.y);
+            glfwGetWindowSize(Handle, &rect.z, &rect.w);
+            Window.Toggle(SelectMonitor(rect, displays, primary));
+        }
+        if (Window.Current.Monitor >= displays.size())
+            Window.Current.Monitor = primary;
+        const auto display = displays[Window.Current.Monitor];
+        if (!toggle)
+            Window.Position =
+                glm::ivec2(display) + (glm::ivec2(display.z, display.w) - glm::ivec2(Window.Current.Size)) / 2;
+        if (Window.Current.Mode == GameWindowMode::Windowed)
+        {
+            glfwSetWindowAttrib(Handle, GLFW_DECORATED, GLFW_TRUE);
+            if (!toggle)
+            {
+                glm::ivec4 work {}, frame {};
+                glfwGetMonitorWorkarea(monitors[Window.Current.Monitor], &work.x, &work.y, &work.z, &work.w);
+                glfwGetWindowFrameSize(Handle, &frame.x, &frame.y, &frame.z, &frame.w);
+                Window.Fit(work, frame);
+            }
+            glfwSetWindowSize(Handle, int(Window.Current.Size.x), int(Window.Current.Size.y));
+            glfwSetWindowPos(Handle, Window.Position.x, Window.Position.y);
+            if (Window.Maximized)
+                glfwMaximizeWindow(Handle);
+            return;
+        }
+        if (Window.Maximized)
+            glfwRestoreWindow(Handle);
+        glfwSetWindowAttrib(Handle, GLFW_DECORATED, GLFW_FALSE);
+        glfwSetWindowPos(Handle, display.x, display.y);
+        glfwSetWindowSize(Handle, display.z, display.w);
+    }
+
     class Game final : public Layer
     {
     public:
@@ -70,17 +132,37 @@ namespace Kans::Player
         std::string Failure;
         Settings    CurrentSettings() const { return Window.Stored; }
 
+#ifdef _WIN32
+        std::optional<StartupEvents> StartupPump;
+        StartupWindow*               Startup           = nullptr;
+        bool                         WaitingForMinimum = false;
+#endif
         std::shared_ptr<const YAML::Node> Document;
         std::shared_ptr<PipelineLibrary>  Pipelines;
 
         void Prepare()
         {
+            auto startPlugins = [this](const PluginResolution& resolution) {
+                const std::atomic<bool>* closed = nullptr;
+#ifdef _WIN32
+                if (Startup)
+                    closed = &Startup->Closed;
+                if (closed && closed->load())
+                    throw OpeningCancelled {};
+#endif
+                auto error = Plugins.Start(resolution, CompiledRuntimePluginModules(), false, closed);
+#ifdef _WIN32
+                if (error && error->Code == AssetErrorCode::Cancelled)
+                    throw OpeningCancelled {};
+#endif
+                if (error)
+                    throw std::runtime_error(error->Message);
+            };
 #ifdef _WIN32
             if (auto game = GamePackage::Active())
             {
                 Pipelines = game->LoadShaders();
-                if (auto error = Plugins.Start(game->Plugins, CompiledRuntimePluginModules(), false))
-                    throw std::runtime_error(error->Message);
+                startPlugins(game->Plugins);
                 auto source = [game, root = Config.RootDirectory](const fs::path& path) {
                     return game->Reader.Read(path.lexically_normal().lexically_relative(root).generic_u8string(),
                                              PackageKind::Scene);
@@ -98,8 +180,7 @@ namespace Kans::Player
 #endif
             auto resolution =
                 DiscoverPlugins(EnginePluginDirectory(), Config.RootDirectory / "Plugins", Config.Plugins);
-            if (auto error = Plugins.Start(resolution, CompiledRuntimePluginModules(), false))
-                throw std::runtime_error(error->Message);
+            startPlugins(resolution);
             Document           = Require(SceneSerializer::ReadChecked(Path), Path);
             static const ModuleIndex modules {
 #include "ModuleIndex.inc"
@@ -125,15 +206,26 @@ namespace Kans::Player
             if (!Limit)
             {
                 window.SetVSync(Window.Current.VSync);
-                ApplyMode(false);
-                glfwShowWindow(Handle);
+#ifdef _WIN32
+                if (!Startup)
+#endif
+                {
+                    ApplyMode(Handle, Window, false);
+                    glfwShowWindow(Handle);
+                }
                 CORE_INFO("Game window in {} ms", std::chrono::duration<double, std::milli>(Clock::now() - Start).count());
+                Log::Flush();
             }
             KansFileSystem::SetProject(Config);
         }
 
         void OnDetach() override
         {
+#ifdef _WIN32
+            StartupPump.reset();
+            if (Startup)
+                Startup->Splash.Image = {};
+#endif
             Cancelled->store(true);
             if (Cooking.valid())
                 Cooking.wait();
@@ -204,7 +296,7 @@ namespace Kans::Player
         {
             auto*      list   = ImGui::GetBackgroundDrawList();
             const auto extent = ImGui::GetIO().DisplaySize;
-            if (Ready)
+            if (Ready || PendingFrame)
             {
                 if (Black)
                 {
@@ -212,16 +304,65 @@ namespace Kans::Player
                     return;
                 }
                 list->AddImage(static_cast<ImTextureID>(Target->GetOutput(0)), {0, 0}, extent, {0, 1}, {1, 0});
+#ifdef _WIN32
+                if (Startup)
+                {
+                    const float elapsed = First == Clock::time_point {} ?
+                                              0.f :
+                                              std::chrono::duration<float>(Clock::now() - First).count();
+                    if (elapsed < .3f)
+                    {
+                        Startup->Resize();
+                        Startup->Splash.Draw({}, 1.f, 1.f - elapsed / .3f);
+                    }
+                    else
+                    {
+                        Startup->Finish();
+                        Startup = nullptr;
+                        CORE_INFO("Splash finished");
+                        Log::Flush();
+                    }
+                }
+#endif
                 if (First == Clock::time_point {})
                     Application::Get().SubmitPostFrame([this] {
+                        StartupEvents::Poll();
                         // An out-of-date swapchain can drop this image. Retry on the next draw.
                         if (!Limit && !RenderHardware::VulkanWindowPresented(Application::Get().GetWindow()))
+                        {
+                            PendingFrame.reset();
                             return;
+                        }
+#ifdef _WIN32
+                        if (Startup && (Startup->Closed || ToggleRequested ||
+                                        !Advance(glfwGetWindowAttrib(Handle, GLFW_ICONIFIED),
+                                                 glfwGetWindowAttrib(Handle, GLFW_FOCUSED),
+                                                 Background)))
+                        {
+                            PendingFrame.reset();
+                            return;
+                        }
+                        StartupPump.reset();
+#endif
                         First = Clock::now();
-                        if (Staged && Later.Records().empty())
-                            DrainGraphics = RenderHardware::StartBackgroundGraphics(*Graphics->GetDevice());
                         CORE_INFO("First picture in {} ms",
                                   std::chrono::duration<double, std::milli>(First - Start).count());
+                        if (PendingFrame)
+                        {
+                            try
+                            {
+                                BeginPlay(*PendingFrame);
+                                PendingFrame.reset();
+                            }
+                            catch (const std::exception& error)
+                            {
+                                Failure = error.what();
+                                Finish();
+                                return;
+                            }
+                        }
+                        if (Staged && Later.Records().empty())
+                            DrainGraphics = RenderHardware::StartBackgroundGraphics(*Graphics->GetDevice());
                         if (ReportFrames || !Limit)
                         {
                             CORE_INFO("Export ready {}", R"({"firstFrame":true})");
@@ -253,6 +394,20 @@ namespace Kans::Player
 #endif
                 return;
             }
+#ifdef _WIN32
+            if (Startup)
+            {
+                Startup->Resize();
+                Startup->AdvanceTo(Progress);
+                Startup->Splash.Draw({}, Startup->Progress);
+                Shown = true;
+                Application::Get().SubmitPostFrame([this] {
+                    if (RenderHardware::VulkanWindowPresented(Application::Get().GetWindow()))
+                        Startup->Presented();
+                });
+                return;
+            }
+#endif
             list->AddRectFilled({0, 0}, extent, IM_COL32(16, 18, 22, 255));
             const float y = extent.y * 0.75f;
             const auto  status = fmt::format("{}  {} / {}", Phase, Completed, Total);
@@ -277,65 +432,6 @@ namespace Kans::Player
             ScenePlaySession::ReleaseInput(Input);
             ScriptInput::Frame(Input, {}, false);
             Input.NextFrame();
-        }
-
-        void ApplyMode(bool toggle)
-        {
-            int  count    = 0;
-            auto monitors = glfwGetMonitors(&count);
-            if (!count)
-            {
-                // A disconnected Windows session can still have a usable native window.
-                CORE_WARN("No monitor detected. Keeping the current window placement.");
-                return;
-            }
-            unsigned                primary = 0;
-            std::vector<glm::ivec4> displays;
-            for (int i = 0; i < count; ++i)
-            {
-                if (monitors[i] == glfwGetPrimaryMonitor())
-                    primary = unsigned(i);
-                int x, y;
-                glfwGetMonitorPos(monitors[i], &x, &y);
-                auto* mode = glfwGetVideoMode(monitors[i]);
-                if (!mode)
-                    throw std::runtime_error("Cannot read display size");
-                displays.emplace_back(x, y, mode->width, mode->height);
-            }
-            if (toggle)
-            {
-                glm::ivec4 rect;
-                glfwGetWindowPos(Handle, &rect.x, &rect.y);
-                glfwGetWindowSize(Handle, &rect.z, &rect.w);
-                Window.Toggle(SelectMonitor(rect, displays, primary));
-            }
-            if (Window.Current.Monitor >= displays.size())
-                Window.Current.Monitor = primary;
-            const auto display = displays[Window.Current.Monitor];
-            if (!toggle)
-                Window.Position =
-                    glm::ivec2(display) + (glm::ivec2(display.z, display.w) - glm::ivec2(Window.Current.Size)) / 2;
-            if (Window.Current.Mode == GameWindowMode::Windowed)
-            {
-                glfwSetWindowAttrib(Handle, GLFW_DECORATED, GLFW_TRUE);
-                if (!toggle)
-                {
-                    glm::ivec4 work {}, frame {};
-                    glfwGetMonitorWorkarea(monitors[Window.Current.Monitor], &work.x, &work.y, &work.z, &work.w);
-                    glfwGetWindowFrameSize(Handle, &frame.x, &frame.y, &frame.z, &frame.w);
-                    Window.Fit(work, frame);
-                }
-                glfwSetWindowSize(Handle, int(Window.Current.Size.x), int(Window.Current.Size.y));
-                glfwSetWindowPos(Handle, Window.Position.x, Window.Position.y);
-                if (Window.Maximized)
-                    glfwMaximizeWindow(Handle);
-                return;
-            }
-            if (Window.Maximized)
-                glfwRestoreWindow(Handle);
-            glfwSetWindowAttrib(Handle, GLFW_DECORATED, GLFW_FALSE);
-            glfwSetWindowPos(Handle, display.x, display.y);
-            glfwSetWindowSize(Handle, display.z, display.w);
         }
 
         std::shared_ptr<std::atomic<bool>>   Cancelled = std::make_shared<std::atomic<bool>>(false);
@@ -530,11 +626,15 @@ namespace Kans::Player
                 CORE_INFO("Selected {} startup recipes", Staged ? Selected.size() : Total);
                 // GLFW enumerates controllers on the first query. Let that overlap compilation
                 // instead of blocking the first gameplay update. No input state is consumed.
+                StartupEvents::Poll();
                 const auto scan = Clock::now();
                 glfwJoystickPresent(GLFW_JOYSTICK_1);
-                if (ReportFrames)
+                if (ReportFrames || LoadingWindow())
+                {
                     CORE_INFO("Controller discovery in {} ms",
                               std::chrono::duration<double, std::milli>(Clock::now() - scan).count());
+                    Log::Flush();
+                }
             }
             // Bound the total wait per progress frame, including when VSync is off.
             const auto pollUntil = Clock::now() + std::chrono::milliseconds(5);
@@ -567,22 +667,37 @@ namespace Kans::Player
             Programs.reset();
         }
 
+        Kans::Window* LoadingWindow() const
+        {
+#ifdef _WIN32
+            if (Startup)
+                return &Application::Get().GetWindow();
+#endif
+            return nullptr;
+        }
+
         void Load()
         {
             AudioSystem::LoadProjectBusLayout(Config, *Assets);
+            World = RunStartupWork(LoadingWindow(), [&] {
 #ifdef _WIN32
-            if (auto game = GamePackage::Active();
-                game && game->Backend != ScriptBackend::Disabled &&
-                (!ScriptEngine::IsInitialized() ||
-                 (game->Backend == ScriptBackend::CoreCLR && !ScriptEngine::LoadAppAssemblyBytes(game->Assemblies))))
-                throw std::runtime_error(ScriptEngine::GetLastError());
-            if (!GamePackage::Active() && _wgetenv(L"KANS_PLAYER_NATIVE_SCRIPTS") && !ScriptEngine::IsInitialized())
-                throw std::runtime_error(ScriptEngine::GetLastError());
+                if (auto game = GamePackage::Active();
+                    game && game->Backend != ScriptBackend::Disabled &&
+                    (!ScriptEngine::IsInitialized() || (game->Backend == ScriptBackend::CoreCLR &&
+                                                        !ScriptEngine::LoadAppAssemblyBytes(game->Assemblies))))
+                    throw std::runtime_error(ScriptEngine::GetLastError());
+                if (!GamePackage::Active() && _wgetenv(L"KANS_PLAYER_NATIVE_SCRIPTS") && !ScriptEngine::IsInitialized())
+                    throw std::runtime_error(ScriptEngine::GetLastError());
 #endif
-            if (!Assembly.empty() && (!ScriptEngine::IsInitialized() || !ScriptEngine::LoadAppAssembly(Assembly)))
-                throw std::runtime_error(Assembly.u8string() + ": " + ScriptEngine::GetLastError());
-            World = Require(SceneSerializer::DeserializeNodeChecked(*Document), Path);
+                if (!Assembly.empty() && (!ScriptEngine::IsInitialized() || !ScriptEngine::LoadAppAssembly(Assembly)))
+                    throw std::runtime_error(Assembly.u8string() + ": " + ScriptEngine::GetLastError());
+                return Require(SceneSerializer::DeserializeNodeChecked(*Document), Path);
+            });
             Document.reset();
+#ifdef _WIN32
+            if (Startup && Startup->Closed)
+                return;
+#endif
             Target   = std::make_unique<ViewTarget>(Graphics->GetDevice());
             RegisterGameFeatures(Features);
             Plugins.InstallRenderFeatures(Features);
@@ -630,10 +745,52 @@ namespace Kans::Player
                                  finished + uploaded + resident);
         }
 
+        void BeginPlay(const FrameStatistics& stats)
+        {
+            if (Staged)
+            {
+                Cache->ForceStandardUber = false;
+            }
+
+            Session.PlayLoaded(*World);
+            if (!Session.IsActive())
+                throw std::runtime_error(Session.GetLastUpdateError() + ImportHint);
+#ifdef _WIN32
+            // Offscreen captures have no window event pump. Use the same device as editor play tests.
+            if (Limit && !ReportFrames && _wgetenv(L"KANS_PLAYER_TEST_SPACE"))
+            {
+                using InputEvent = ScenePlaySession::DeviceEvent;
+                TestDevice       = std::make_shared<int>(0);
+                Session.QueueInput(TestDevice,
+                                   {{InputEvent::Kind::Key, .03f, int(KeyCode::Space), {1, 0}},
+                                    { InputEvent::Kind::Key,
+                                      .08f,
+                                      int(KeyCode::Space),
+                                      {0, 0} }});
+            }
+#endif
+            if (!Scripted.is_null())
+            {
+                TestDevice = std::make_shared<int>(0);
+                QueueScriptedInput(Session, Scripted, TestDevice);
+                CORE_INFO("Queued {} input events", Scripted.size());
+            }
+            PlayingPipelines = MissingPipelineCount();
+            Ready            = true;
+            Session.RecordRender(stats);
+        }
+
         void Tick(TimeStep delta)
         {
             if (!Shown)
                 return;
+#ifdef _WIN32
+            if (Startup && Startup->Closed)
+            {
+                Finish();
+                return;
+            }
+#endif
             const bool focused = Limit || glfwGetWindowAttrib(Handle, GLFW_FOCUSED);
             if (!focused)
                 Release();
@@ -670,7 +827,7 @@ namespace Kans::Player
             if (ToggleRequested)
             {
                 ToggleRequested = false;
-                ApplyMode(true);
+                ApplyMode(Handle, Window, true);
                 return;
             }
 
@@ -715,7 +872,10 @@ namespace Kans::Player
                     sky      = map.empty() ? fs::path {} : Config.RootDirectory / map;
                 }
 #endif
-                Lighting     = sky.empty() ? CreateRef<EnvironmentLighting>() : Graphics->PrepareEnvironment(sky);
+                if (LoadingWindow())
+                    SetPhase("Preparing lighting");
+                Lighting     = sky.empty() ? CreateRef<EnvironmentLighting>() :
+                                             Graphics->PrepareEnvironment(sky, {}, false, LoadingWindow());
                 LightingPath = sky;
                 if (!Lighting)
                     throw std::runtime_error("Cannot prepare " + world.EnvironmentPath.u8string());
@@ -723,6 +883,10 @@ namespace Kans::Player
                 Progress = .8f;
                 return;
             }
+#ifdef _WIN32
+            if (WaitingForMinimum && !Startup->MinimumElapsed())
+                return;
+#endif
             const glm::uvec2 size(px, py);
             World->OnViewportResize(size.x, size.y);
             const glm::vec2  logical(w, h);
@@ -748,6 +912,10 @@ namespace Kans::Player
                 Input.GameFocused = focused;
                 ScriptInput::AllowCursorCapture(focused);
                 Input.PointerInside = focused && !ScriptInput::CursorLocked() && viewport.Contains(Input.Pointer);
+                // The preceding application frame includes work done before the splash began fading.
+                if (!Limit && !ReportedPlay && First != Clock::time_point {})
+                    delta = TimeStep(
+                        glm::min(delta.GetSeconds(), std::chrono::duration<float>(Clock::now() - First).count()));
                 Session.Update(*World, Resume(Session, *World, delta), Input, viewport);
                 Input.NextFrame();
                 if (ScriptInput::TakeQuit())
@@ -757,6 +925,8 @@ namespace Kans::Player
             }
             if (!Ready)
                 SetPhase("Rendering first picture");
+            if (!Ready)
+                StartupEvents::Poll();
             auto view = PlayerView(*World, size, Session.GetPlayTime(), Cache, Features, *Lighting, LightingPath);
             if (!view)
             {
@@ -768,6 +938,8 @@ namespace Kans::Player
                 CountFrame();
                 return;
             }
+            if (!Ready)
+                StartupEvents::Poll();
             Black       = false;
             auto result = Graphics->Render(world, *view, *Target);
             if (!Ready)
@@ -786,42 +958,33 @@ namespace Kans::Player
                     Progress = .8f + .19f * Observe(load);
                     return;
                 }
+#ifdef _WIN32
+                if (Startup)
+                {
+                    Progress = 1.f;
+                    if (!Startup->MinimumElapsed())
+                    {
+                        WaitingForMinimum = true;
+                        return;
+                    }
+                    WaitingForMinimum = false;
+                    SetPhase("Saving pipeline cache");
+                }
+#endif
+                StartupEvents::Poll();
                 RenderHardware::FlushVulkanPipelineCache(*Graphics->GetDevice());
                 const auto count = RenderHardware::RetainedPlayerPipelineCount(*Graphics->GetDevice());
                 if (Limit)
                     CORE_INFO("{} pipelines created while loading the scene ({} missing from package)",
                               count - AtPlay, MissingPipelineCount());
-                if (Staged)
-                {
-                    Cache->ForceStandardUber = false;
-                }
-
-                Session.PlayLoaded(*World);
-                if (!Session.IsActive())
-                    throw std::runtime_error(Session.GetLastUpdateError() + ImportHint);
 #ifdef _WIN32
-                // Offscreen captures have no window event pump. Use the same device as editor play tests.
-                if (Limit && !ReportFrames && _wgetenv(L"KANS_PLAYER_TEST_SPACE"))
+                if (Startup)
                 {
-                    using InputEvent = ScenePlaySession::DeviceEvent;
-                    TestDevice       = std::make_shared<int>(0);
-                    Session.QueueInput(TestDevice,
-                                       {{InputEvent::Kind::Key, .03f, int(KeyCode::Space), {1, 0}},
-                                        { InputEvent::Kind::Key,
-                                          .08f,
-                                          int(KeyCode::Space),
-                                          {0, 0} }});
+                    PendingFrame = std::move(result.FrameStats);
+                    return;
                 }
 #endif
-                if (!Scripted.is_null())
-                {
-                    TestDevice = std::make_shared<int>(0);
-                    QueueScriptedInput(Session, Scripted, TestDevice);
-                    CORE_INFO("Queued {} input events", Scripted.size());
-                }
-                PlayingPipelines = MissingPipelineCount();
-                Ready = true;
-                Session.RecordRender(result.FrameStats);
+                BeginPlay(result.FrameStats);
                 return;
             }
             Session.RecordRender(result.FrameStats);
@@ -835,7 +998,8 @@ namespace Kans::Player
             CountFrame();
         }
 
-        bool              ReportedPlay = false;
+        std::optional<FrameStatistics> PendingFrame;
+        bool                           ReportedPlay = false;
         Clock::time_point PreviousFrame;
         double            LongestFrame  = 0;
         uint64_t          CompilerCalls = 0;
@@ -951,95 +1115,12 @@ namespace Kans::Player
         UIInputState             Input;
     };
 
-#ifdef _WIN32
-    // The window owns its message queue while the main thread opens the package,
-    // validates the catalog and initializes Vulkan. No GLFW or game callbacks here.
-    class OpeningWindow
-    {
-        std::atomic<bool> finished {false};
-        std::atomic<bool> cancelled {false};
-        std::thread       worker;
-
-        void Show()
-        {
-            const auto window = CreateWindowExW(0,
-                                                L"STATIC",
-                                                L"KansPlayer",
-                                                WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
-                                                CW_USEDEFAULT,
-                                                CW_USEDEFAULT,
-                                                480,
-                                                144,
-                                                nullptr,
-                                                nullptr,
-                                                GetModuleHandleW(nullptr),
-                                                nullptr);
-            if (!window)
-                return;
-            CreateWindowExW(0,
-                            L"STATIC",
-                            L"Opening game   0 / 1",
-                            WS_CHILD | WS_VISIBLE | SS_CENTER,
-                            0,
-                            40,
-                            460,
-                            32,
-                            window,
-                            nullptr,
-                            GetModuleHandleW(nullptr),
-                            nullptr);
-            ShowWindow(window, SW_SHOW);
-            UpdateWindow(window);
-            while (!finished)
-            {
-                MSG message;
-                while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
-                {
-                    if (message.message == WM_CLOSE ||
-                        (message.message == WM_SYSCOMMAND && (message.wParam & 0xfff0) == SC_CLOSE))
-                    {
-                        cancelled = true;
-                        DestroyWindow(window);
-                        return;
-                    }
-                    TranslateMessage(&message);
-                    DispatchMessageW(&message);
-                    if (!IsWindow(window))
-                    {
-                        cancelled = true;
-                        return;
-                    }
-                }
-                MsgWaitForMultipleObjects(0, nullptr, FALSE, 10, QS_ALLINPUT);
-            }
-            DestroyWindow(window);
-        }
-
-    public:
-        explicit OpeningWindow(bool visible)
-        {
-            if (visible)
-                worker = std::thread([this] { Show(); });
-        }
-        bool Closed() const { return cancelled.load(); }
-        void Finish()
-        {
-            finished = true;
-            if (worker.joinable())
-                worker.join();
-        }
-        ~OpeningWindow() { Finish(); }
-    };
-#endif
-
     int Run(const std::vector<std::string>& args)
     {
         const auto start   = Clock::now();
         const bool testing = std::find(args.begin(), args.end(), "--exit-after-frames") != args.end();
 #ifdef _WIN32
-        struct OpeningCancelled
-        {};
-        OpeningWindow opening(!testing);
+        StartupWindow opening;
         bool          trace = false;
 #endif
         if (args.size() == 1 && args.front() == "--version")
@@ -1083,6 +1164,37 @@ namespace Kans::Player
             bool              showLog = true;
             fs::path          file;
             ProjectFile       project;
+            ApplicationSpecification spec;
+            spec.ConfigPath           = "KansPlayer.ini";
+            spec.Titlebar             = TitlebarMode::Native;
+            spec.ShowFatalErrorDialog = false;
+            spec.Player               = true;
+            Scope<Window> initial;
+            WindowState   placement {};
+            auto          configure = [&](const ProjectFile& metadata) {
+                placement.Stored  = Resolve(metadata, UserDirectory(metadata.Name) / "settings.yaml", {});
+                placement.Current = placement.Stored.WithOverrides(options);
+                spec.Name         = metadata.Name;
+                spec.Width        = placement.Current.Size.x;
+                spec.Height       = placement.Current.Size.y;
+#ifdef _WIN32
+                if (!testing)
+                {
+                    RenderHardware::SetBackend(RenderHardware::ResolveStartupBackend(spec.ConfigPath));
+                    initial = Application::OpenWindow(spec);
+                    initial->SetEventCallback([](Event&) {});
+                    auto handle = static_cast<GLFWwindow*>(initial->GetNativeWindow());
+                    ApplyMode(handle, placement, false);
+                    opening.Splash.Name = metadata.Name;
+                    opening.Show(handle);
+                    if (opening.Closed)
+                        throw OpeningCancelled {};
+                    opening.Prepare(*initial, executable);
+                    if (opening.Closed)
+                        throw OpeningCancelled {};
+                }
+#endif
+            };
 #ifdef _WIN32
             struct ReleasePackage
             {
@@ -1103,8 +1215,16 @@ namespace Kans::Player
                     trace = true;
                     FileTrace::Start();
                 }
-                loadLibrary();
-                auto game        = GamePackage::Open(file, key, development);
+                if (!testing)
+                    if (auto metadata = opening.Read())
+                        configure(*metadata);
+                auto game = RunStartupWork(initial.get(), [&] {
+                    loadLibrary();
+                    return GamePackage::Open(file, key, development);
+                });
+                if (opening.Closed)
+                    throw OpeningCancelled {};
+                opening.AdvanceTo(.035f);
                 FileTrace::Opened(file);
                 showLog          = development || options.ExportLog;
                 project          = game->Settings;
@@ -1152,26 +1272,27 @@ namespace Kans::Player
                     throw std::runtime_error("Choose a log file outside the project folder");
                 }
             }
+#ifdef _WIN32
+            showLog |= !opening.Warning.empty();
+#endif
             if (showLog && !Log::StartFileLogging(data / "logs", 5, log))
             {
                 if (!log.empty())
                     throw std::runtime_error("Cannot open the game log");
                 CORE_WARN("Cannot open the game log, continuing with console logging");
             }
-            FatalError::Install();
-            const auto stored   = Resolve(project, data / "settings.yaml", {});
-            const auto settings = stored.WithOverrides(options);
+#ifdef _WIN32
+            if (!opening.Warning.empty())
+                CORE_WARN("Cannot load Splash.kpak. Using the game icon and name. {}", opening.Warning);
+#endif
+            if (!initial)
+                configure(project);
+            RunStartupWork(initial.get(), [] { FatalError::Install(); });
+            const auto& stored   = placement.Stored;
+            const auto& settings = placement.Current;
             const auto scene    = options.Scene.empty() ? project.StartupScene : options.Scene;
             if (scene.empty())
                 throw std::runtime_error("Choose a startup scene in " + file.u8string());
-            ApplicationSpecification spec;
-            spec.Name                 = project.Name;
-            spec.ConfigPath           = "KansPlayer.ini";
-            spec.Titlebar             = TitlebarMode::Native;
-            spec.Width                = settings.Size.x;
-            spec.Height               = settings.Size.y;
-            spec.ShowFatalErrorDialog = false;
-            spec.Player               = true;
             fs::current_path(executable);
             OffscreenSession capture;
             struct RestoreSession
@@ -1193,12 +1314,12 @@ namespace Kans::Player
             if (driver && *driver && std::string_view(driver).find(separator) == std::string_view::npos &&
                 !fs::exists(fs::u8path(driver)))
                 throw std::runtime_error(std::string("Missing Vulkan driver manifest: ") + driver);
-            auto pending = std::make_unique<Game>(MakeProjectConfig(file.parent_path(), project),
-                                                  file.parent_path() / scene,
-                                                  WindowState {stored, settings},
-                                                  project.RunInBackground,
-                                                  options.Frames,
-                                                  start);
+            auto pending          = std::make_unique<Game>(MakeProjectConfig(file.parent_path(), project),
+                                                           file.parent_path() / scene,
+                                                           placement,
+                                                           project.RunInBackground,
+                                                           options.Frames,
+                                                           start);
             pending->ReportFrames = options.ExportLog && testing;
             if (!options.InputFile.empty())
             {
@@ -1212,12 +1333,17 @@ namespace Kans::Player
             }
             pending->Pipelines = std::move(descriptions);
 #ifdef _WIN32
-            if (opening.Closed())
+            if (opening.Closed)
                 throw OpeningCancelled {};
+            if (initial)
+                pending->Startup = &opening;
 #endif
-            pending->Prepare();
-            auto identity = project.Name + GetEngineShaderDigest();
+            auto identity = RunStartupWork(initial.get(), [&] {
+                pending->Prepare();
+                return project.Name + GetEngineShaderDigest();
+            });
 #ifdef _WIN32
+            opening.AdvanceTo(.07f);
             if (auto package = GamePackage::Active())
                 identity += package->ShaderIdentity;
             else
@@ -1225,13 +1351,19 @@ namespace Kans::Player
                 identity += file.u8string();
             RenderHardware::ConfigurePlayerCache(data / "Cache" / "vulkan", identity);
 #ifdef _WIN32
-            if (opening.Closed())
+            if (opening.Closed)
                 throw OpeningCancelled {};
+            if (initial)
+            {
+                // Device setup and frame-slot waits both happen outside Tick.
+                pending->StartupPump.emplace(initial.get());
+                CORE_INFO("Starting graphics device");
+                Log::Flush();
+            }
 #endif
-            Application app(spec, scripts);
+            Application app(spec, scripts, std::move(initial));
 #ifdef _WIN32
-            opening.Finish();
-            if (opening.Closed())
+            if (opening.Closed)
                 throw OpeningCancelled {};
 #endif
             auto*       game = pending.release();
@@ -1255,7 +1387,7 @@ namespace Kans::Player
 #ifdef _WIN32
         catch (const OpeningCancelled&)
         {
-            opening.Finish();
+            CORE_INFO("Closed while loading");
         }
 #endif
         catch (const std::exception& error)
@@ -1275,8 +1407,7 @@ namespace Kans::Player
             Log::Flush();
             std::string message = std::string(error.what()) + "\nLog: " + Log::GetFilePath().u8string();
 #ifdef _WIN32
-            opening.Finish();
-            if (!testing && !opening.Closed())
+            if (!testing && !opening.Closed)
                 MessageBoxW(nullptr, fs::u8path(message).c_str(), L"KansPlayer", MB_OK | MB_ICONERROR);
 #else
             std::cerr << message << '\n';

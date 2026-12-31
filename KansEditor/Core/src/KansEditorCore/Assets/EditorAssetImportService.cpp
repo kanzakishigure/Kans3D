@@ -17,10 +17,11 @@
 #include "Kans3D/Core/Utilities/YamlFields.h"
 #include "Kans3D/Project/ExportPlan.h"
 #include "Kans3D/Project/PlayerAssets.h"
-#include "KansEditorCore/Export/ExportSettings.h"
 #include "Kans3D/Scene/Serialization/SceneAssetReferences.h"
 #include "Kans3D/Scene/Serialization/SceneSerializer.h"
 #include "KansEditorCore/Assets/AssetChoiceNames.h"
+#include "KansEditorCore/Export/ExportSettings.h"
+#include "KansEditorCore/Export/SplashPicture.h"
 #include "KansEditorCore/Panels/Import/ImportSettingsDraft.h"
 
 namespace Kans
@@ -969,8 +970,24 @@ namespace Kans
                                dispatch,
                                nullptr,
                                settings.StartupScene.empty() ? projectSettings.StartupScene : settings.StartupScene);
-        auto       entries  = nlohmann::json::array();
-        uint64_t   total    = 0;
+
+        const auto& picture = settings.Splash.Picture;
+        if (!picture.empty())
+        {
+            try
+            {
+                const auto path = SplashSourcePath(file.parent_path(), picture);
+                plan.Entries.push_back(
+                    {"Splash picture", picture.generic_u8string(), "Splash screen", fs::file_size(path)});
+            }
+            catch (const std::exception& error)
+            {
+                plan.Warnings.push_back("Cannot use splash picture " + picture.generic_u8string() + ". " +
+                                        error.what());
+            }
+        }
+        auto     entries = nlohmann::json::array();
+        uint64_t total   = 0;
         for (const auto& entry : plan.Entries)
         {
             total += entry.Bytes;

@@ -1,9 +1,11 @@
 #pragma once
 #ifdef _WIN32
-#include "KansEditorCore/Workspace/EditorProgress.h"
+#include "Kans3D/Asset/Runtime/TextureData.h"
+#include "Kans3D/Core/FileSystem/Picker.h"
+#include "Kans3D/Platform/Windows/WindowsSplash.h"
 #include "KansEditorCore/Export/ExportProtection.h"
 #include "KansEditorCore/Export/ExportService.h"
-#include "Kans3D/Core/FileSystem/Picker.h"
+#include "KansEditorCore/Workspace/EditorProgress.h"
 
 namespace Kans
 {
@@ -77,6 +79,11 @@ namespace Kans
         bool                               m_SceneReady = false, m_PlayerReady = false;
         void                               CheckFiles(bool force);
         void                               DrawIconPreview();
+        void                               DrawSplash();
+        WindowsSplash                      m_Splash;
+        TextureData                        m_SplashTexture;
+        glm::uvec2                         m_PreviewResolution {};
+        std::string                        m_PictureError;
     };
 } // namespace Kans
 #endif

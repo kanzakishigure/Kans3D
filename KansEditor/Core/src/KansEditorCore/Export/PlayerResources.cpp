@@ -156,7 +156,10 @@ namespace Kans
         }
     } // namespace
     void ValidatePlayerIcon(const fs::path& file) { Icon(nullptr, file); }
-    void WritePlayerResources(const fs::path& executable, const fs::path& root, const ExportSettings& settings)
+    void WritePlayerResources(const fs::path&       executable,
+                              const fs::path&       root,
+                              const ExportSettings& settings,
+                              const ProjectFile*    project)
     {
         RemoveBuildRoot(executable);
         VersionInfo version(settings);
@@ -168,6 +171,21 @@ namespace Kans
             Resource(handle, 16, 1, version.Words.data(), version.Words.size() * 2);
             if (!settings.Icon.empty())
                 Icon(handle, root / settings.Icon);
+            if (project)
+            {
+                // Only the placement and splash need to be readable before Game.kpak.
+                YAML::Node node;
+                node["Name"]   = settings.Name;
+                node["Width"]  = project->GameResolution.x;
+                node["Height"] = project->GameResolution.y;
+                node["Mode"]   = unsigned(project->WindowMode);
+                auto splash    = settings.Splash;
+                if (!splash.Picture.empty())
+                    splash.Picture = "Picture";
+                node["Splash"] = splash.Save();
+                auto text      = YAML::Dump(node);
+                Resource(handle, 10, 303, text.data(), text.size());
+            }
         }
         catch (...)
         {

@@ -5,6 +5,8 @@
 namespace Kans
 {
 #ifdef _WIN32
+    inline constexpr uint32_t PlayerTemplateVersion = 2; // Includes startup settings and Splash.kpak.
+
     enum class PlayerConfiguration
     {
         Development,

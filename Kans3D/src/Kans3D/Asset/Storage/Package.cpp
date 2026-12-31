@@ -182,7 +182,7 @@ namespace Kans
             {
                 auto kind = PackageKind(c.Get(1));
                 auto name = c.Text();
-                Check(kind >= PackageKind::Product && kind <= PackageKind::ShaderArtifact && !name.empty() &&
+                Check(kind >= PackageKind::Product && kind <= PackageKind::SplashPicture && !name.empty() &&
                       name.find('\0') == std::string::npos && name.find('\\') == std::string::npos &&
                       name.find(':') == std::string::npos && name.front() != '/' && name.back() != '/' &&
                       ValidPath(name));

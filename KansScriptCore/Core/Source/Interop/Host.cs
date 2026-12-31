@@ -1005,7 +1005,13 @@ namespace Kans.Interop
             {
                 s_Playing = playing != 0;
                 if (!s_Playing) EndInstances();
-                else { UI.SetPlaying(true); StartServices(); }
+                else
+                {
+                    // The player can load the host on a worker. Services and scripts run on this thread.
+                    Scheduler.Initialize();
+                    UI.SetPlaying(true);
+                    StartServices();
+                }
             }
             catch (Exception e) { Error(e); }
         }

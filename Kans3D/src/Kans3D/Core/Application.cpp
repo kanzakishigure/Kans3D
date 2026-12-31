@@ -12,10 +12,11 @@
 #include "Kans3D/Core/Input/Input.h"
 #include "Kans3D/Core/Input/KeyCodes.h"
 #include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/Core/WindowStartup.h"
 #include "Kans3D/ImGui/ImGuiRecovery.h"
 #include "Kans3D/Renderer/Renderer.h"
-#include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Script/Bindings/ScriptInput.h"
+#include "Kans3D/Script/ScriptEngine.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -28,8 +29,9 @@ namespace Kans
 
     Application::Application(const ApplicationSpecification& spec) : Application(spec, {}) {}
 
-    Application::Application(const ApplicationSpecification& spec, const ScriptInitOptions& scripts) :
-        m_Specification(spec)
+    Application::Application(const ApplicationSpecification& spec,
+                             const ScriptInitOptions&        scripts,
+                             Scope<Window>                   window) : m_Specification(spec)
     {
         FatalError::SetShowDialog(spec.ShowFatalErrorDialog);
 
@@ -50,15 +52,8 @@ namespace Kans
         //-------------create application Surface and init the render context-----------------//
         RenderHardware::SetBackend(backend);
 
-        WindowSpecification windowSpec;
-        windowSpec.Title        = spec.Name;
-        windowSpec.InitiallyHidden = spec.Player || spec.InitiallyHidden;
-        windowSpec.Height       = spec.Height;
-        windowSpec.Width        = spec.Width;
-        windowSpec.Fullscreen   = spec.Fullscreen;
-        windowSpec.Titlebar     = spec.Titlebar;
-        m_Window                = Scope<Window>(Window::Create(windowSpec));
-        m_Window->Init();
+        auto* startup = window.get();
+        m_Window      = window ? std::move(window) : OpenWindow(spec);
         m_Window->SetEventCallback([this](Event& e) { OnEvent(e); });
 
         //-------------Init the Renderer----------------------------//
@@ -66,6 +61,10 @@ namespace Kans
             Renderer::Init();
         else
             Renderer::Init(m_Window);
+        StartupEvents::Poll();
+        if (!m_Running)
+            return;
+
         AudioEngineConfig audioConfig;
         audioConfig.MaxListeners  = MaxAudioListeners;
         if (!OffscreenSession::Current)
@@ -73,7 +72,12 @@ namespace Kans
         const char* nullAudio = std::getenv("KANS_AUDIO_NULL");
         const bool forceSilent = OffscreenSession::Current || (nullAudio && std::string_view(nullAudio) == "1");
         audioConfig.UseNullDevice = forceSilent;
+        // miniaudio owns a COM reference on the thread that creates its context.
+        // Keep both device attempts on the same thread as AudioSystem::Shutdown.
         auto audioError = AudioSystem::Init(audioConfig);
+        StartupEvents::Poll();
+        if (!m_Running)
+            return;
         if (audioError && !forceSilent)
         {
             CORE_WARN("Audio device unavailable: {}. Using silent audio.", *audioError);
@@ -86,9 +90,24 @@ namespace Kans
         m_ImGuiLayer = new ImGuiLayer();
         PushOverlay(m_ImGuiLayer);
         //-------------Init the ScriptEengine-----------------------//
-        if (scripts.Backend != ScriptBackend::Disabled)
-            ScriptEngine::Init(scripts);
+        StartupEvents::Poll();
+        if (m_Running && scripts.Backend != ScriptBackend::Disabled)
+            RunStartupWork(startup, [&] { ScriptEngine::Init(scripts); });
     }
+    Scope<Window> Application::OpenWindow(const ApplicationSpecification& spec)
+    {
+        WindowSpecification windowSpec;
+        windowSpec.Title           = spec.Name;
+        windowSpec.InitiallyHidden = spec.Player || spec.InitiallyHidden;
+        windowSpec.Height          = spec.Height;
+        windowSpec.Width           = spec.Width;
+        windowSpec.Fullscreen      = spec.Fullscreen;
+        windowSpec.Titlebar        = spec.Titlebar;
+        Scope<Window> window(Window::Create(windowSpec));
+        window->Init();
+        return window;
+    }
+
     Application::~Application()
     {
         if (!m_Window)

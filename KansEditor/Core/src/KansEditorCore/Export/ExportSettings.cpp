@@ -34,7 +34,8 @@ namespace Kans
             fs::u8path(Name).u8string() != Name)
             throw std::runtime_error("Choose a valid game name of up to 100 characters");
         VersionNumbers();
-        for (const auto* path : {&Icon, &StartupScene})
+        Splash.Validate();
+        for (const auto* path : {&Icon, &StartupScene, &Splash.Picture})
             if (path->has_root_path() || path->generic_u8string().find_first_of(":\\") != std::string::npos ||
                 std::find(path->begin(), path->end(), "..") != path->end())
                 throw std::runtime_error("Choose a file inside the project: " + path->u8string());
@@ -69,7 +70,8 @@ namespace Kans
                                "Configuration",
                                "Scripts",
                                "Encrypt",
-                               "RunInBackground"});
+                               "RunInBackground",
+                               "Splash"});
             if (node["FormatVersion"].as<std::string>() != "1")
                 throw std::runtime_error("Unsupported export settings version");
             auto field = [&](const char* key, const std::string& fallback) {
@@ -95,6 +97,7 @@ namespace Kans
                 value.Encrypt = node["Encrypt"].as<bool>();
             if (node["RunInBackground"])
                 value.RunInBackground = node["RunInBackground"].as<bool>();
+            value.Splash = SplashSettings::Load(node["Splash"]);
             value.Validate();
             return value;
         }
@@ -117,6 +120,7 @@ namespace Kans
         node["Scripts"]         = Scripts == ScriptBackend::CoreCLR ? "CoreCLR" : "NativeAot";
         node["Encrypt"]         = Encrypt;
         node["RunInBackground"] = RunInBackground;
+        node["Splash"]          = Splash.Save();
         YAML::Emitter out;
         out << node;
         if (auto error = ProjectYaml::Save(root / "Export.yaml", out))

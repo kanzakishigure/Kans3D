@@ -28,6 +28,14 @@ namespace Kans
         void                  Store(const ProjectKey& project) const;
         std::filesystem::path m_Folder;
     };
-    void       PersonalizePlayer(const std::filesystem::path& executable, const PackageKey& key, bool development);
-    PackageKey ReadPlayerKey(bool& development);
+    enum class PlayerContent : uint16_t
+    {
+        Game   = 301,
+        Splash = 302
+    };
+    void       PersonalizePlayer(const std::filesystem::path& executable,
+                                 const PackageKey&            key,
+                                 bool                         development,
+                                 PlayerContent                content = PlayerContent::Game);
+    PackageKey ReadPlayerKey(bool& development, PlayerContent content = PlayerContent::Game);
 } // namespace Kans

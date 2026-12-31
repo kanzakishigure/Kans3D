@@ -4,6 +4,7 @@
 #include <GLFW/glfw3.h>
 #include <backends/imgui_impl_glfw.h>
 #include "Kans3D/Core/Window.h"
+#include "Kans3D/Core/WindowStartup.h"
 #include "Kans3D/RHI/FrameCapture.h"
 // Compile the pinned backend once here. Its viewport render-buffer structure is
 // used with our WSI callbacks; its old example WSI code is not used.
@@ -411,7 +412,11 @@ namespace Kans::RenderHardware
                 create.oldSwapchain = Chain;
                 VkSwapchainKHR replacement;
                 ++C.Injected.SwapchainCreations;
-                CheckSurface(vkCreateSwapchainKHR(C.Logical, &create, nullptr, &replacement));
+                // The first driver call can block while it negotiates with the native window.
+                // Keep that window dispatching messages until the new chain is ready.
+                auto* startup = !Chain && Source == StartupEvents::Current() ? Source : nullptr;
+                CheckSurface(RunStartupWork(
+                    startup, [&] { return vkCreateSwapchainKHR(C.Logical, &create, nullptr, &replacement); }));
                 try
                 {
                     RetireImages(false);

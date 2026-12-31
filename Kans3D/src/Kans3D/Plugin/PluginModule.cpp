@@ -21,10 +21,15 @@ namespace Kans
     }
     std::optional<AssetError> PluginHost::Start(const PluginResolution&                      resolution,
                                                 const std::vector<PluginModuleRegistration>& modules,
-                                                bool                                         editor)
+                                                bool                                         editor,
+                                                const std::atomic<bool>*                     cancelled)
     {
         if (!m_Modules.empty())
             return AssetError {AssetErrorCode::InvalidArgument, "Plugin host already started"};
+        auto cancel = [this] {
+            Shutdown();
+            return AssetError {AssetErrorCode::Cancelled, "Plugin startup cancelled"};
+        };
         try
         {
             std::set<std::string> seen;
@@ -45,12 +50,20 @@ namespace Kans
                                                  " is not compiled; rebuild required");
                     if (!seen.insert(module).second)
                         throw std::runtime_error("Duplicate compiled module " + module);
+                    if (cancelled && cancelled->load())
+                        return cancel();
                     m_Modules.push_back({name + "/" + module, plugin.Manifest.Type, {}, {}});
                     found->Register(*this);
                     for (const auto& startup : Current().Startup)
+                    {
+                        if (cancelled && cancelled->load())
+                            return cancel();
                         startup();
+                    }
                 }
             }
+            if (cancelled && cancelled->load())
+                return cancel();
             return std::nullopt;
         }
         catch (const std::exception& e)

@@ -44,7 +44,8 @@ namespace Kans
     {
     public:
         Application(const ApplicationSpecification& spec);
-        Application(const ApplicationSpecification& spec, const ScriptInitOptions& scripts);
+        Application(const ApplicationSpecification& spec, const ScriptInitOptions& scripts, Scope<Window> window = {});
+        static Scope<Window> OpenWindow(const ApplicationSpecification& spec);
 
         // 保证application在派生类调用时，能调用到派生类的虚析构函数
         virtual ~Application();
@@ -106,7 +107,7 @@ namespace Kans
         ApplicationSpecification m_Specification;
 
         Scope<Window> m_Window;
-        ImGuiLayer*   m_ImGuiLayer;
+        ImGuiLayer*   m_ImGuiLayer = nullptr;
         std::string   m_CapturePath;
         uint32_t      m_CaptureAfter = 0, m_CaptureFrame = 0;
         std::function<bool()> m_CloseRequestHandler;

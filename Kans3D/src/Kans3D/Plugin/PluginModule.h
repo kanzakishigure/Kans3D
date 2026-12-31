@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <functional>
 #include <memory>
 #include "Kans3D/Asset/Importer/ImporterRegistry.h"
@@ -51,8 +52,10 @@ namespace Kans
     {
     public:
         ~PluginHost();
-        std::optional<AssetError>
-        Start(const PluginResolution& resolution, const std::vector<PluginModuleRegistration>& modules, bool editor);
+        std::optional<AssetError> Start(const PluginResolution&                      resolution,
+                                        const std::vector<PluginModuleRegistration>& modules,
+                                        bool                                         editor,
+                                        const std::atomic<bool>*                     cancelled = nullptr);
         void                                       Shutdown() noexcept;
         void                                       InstallRenderFeatures(RenderFeatureSet& features) const;
         std::variant<ImporterRegistry, AssetError> CreateImporters() const;

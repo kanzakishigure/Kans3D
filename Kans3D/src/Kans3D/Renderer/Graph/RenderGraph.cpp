@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/ParallelFor.h"
+#include "Kans3D/Core/WindowStartup.h"
 #include "Kans3D/RHI/ProfileSubmission.h"
 #include "Kans3D/Renderer/Shading/Library/ShaderFault.h"
 #include "GraphCapture.h"
@@ -853,6 +854,7 @@ namespace Kans
         {
             for (auto& job : jobs)
             {
+                StartupEvents::Poll();
                 auto&      pass  = m_Passes[job.Pass];
                 const auto start = RenderClockMilliseconds();
                 try
@@ -936,6 +938,8 @@ namespace Kans
                 pass.SideEffect = true;
             if (pass.Submitted)
                 continue;
+            // Only the owner can dispatch window events, never the recording workers.
+            StartupEvents::Poll();
             RenderHardware::Handle<RenderHardware::CommandList> commands;
             if (next < jobs.size() && jobs[next].Pass == p)
             {

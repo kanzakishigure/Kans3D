@@ -160,7 +160,7 @@ namespace Kans
         if (!module)
             throw std::runtime_error("Cannot read player template " + player.u8string());
         auto data       = reinterpret_cast<const uint32_t*>(GetProcAddress(module, "KansPlayerTemplate"));
-        bool compatible = data && data[0] == 1 && data[1] == Scripting::ApiVersion &&
+        bool compatible = data && data[0] == PlayerTemplateVersion && data[1] == Scripting::ApiVersion &&
                           data[2] == uint32_t(configuration) &&
                           (scripts.Backend != ScriptBackend::CoreCLR || data[3]) &&
                           (scripts.Backend != ScriptBackend::NativeAot || data[4]);

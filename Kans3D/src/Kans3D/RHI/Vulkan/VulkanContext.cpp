@@ -8,6 +8,7 @@
 #include <tuple>
 #include <GLFW/glfw3.h>
 #include "VulkanInternal.h"
+#include "Kans3D/Core/WindowStartup.h"
 
 namespace Kans::RenderHardware::VulkanDetail
 {
@@ -670,6 +671,27 @@ namespace Kans::RenderHardware::VulkanDetail
             Injected.FenceWaits.pop_front();
             if (result != VK_SUCCESS)
                 return result;
+        }
+        // Retire the frame on its owner. Keep the original stall deadline across
+        // short waits, including time spent dispatching window messages.
+        if (StartupEvents::Current())
+        {
+            constexpr uint64_t slice  = 8'000'000;
+            const auto         budget = nanoseconds;
+            const auto         start  = std::chrono::steady_clock::now();
+            while (nanoseconds > slice)
+            {
+                const auto result = vkWaitForFences(Logical, 1, &fence, VK_TRUE, slice);
+                if (result != VK_TIMEOUT)
+                    return result;
+                StartupEvents::Poll();
+                const auto elapsed =
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
+                        .count();
+                if (uint64_t(elapsed) >= budget)
+                    return VK_TIMEOUT;
+                nanoseconds = budget - uint64_t(elapsed);
+            }
         }
         return vkWaitForFences(Logical, 1, &fence, VK_TRUE, nanoseconds);
     }

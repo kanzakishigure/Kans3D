@@ -129,7 +129,8 @@ namespace Kans
         std::shared_ptr<RenderAssetCache>    AcquireAssetCache(AssetManager& assets);
         std::shared_ptr<EnvironmentLighting> PrepareEnvironment(const std::filesystem::path& path,
                                                                 EnvironmentPrecomputeSizes   sizes   = {},
-                                                                bool                         refresh = false);
+                                                                bool                         refresh = false,
+                                                                Window*                      startup = nullptr);
         std::shared_ptr<EnvironmentLighting> UpdateEnvironment(const std::filesystem::path& path,
                                                                EnvironmentPrecomputeSizes   sizes = {});
         uint64_t GetEnvironmentPrecomputeCount() const { return m_EnvironmentPrecomputeCount; }

@@ -10,6 +10,7 @@
 #include "Kans3D/Asset/Importer/Texture/TextureSource.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Application.h"
+#include "Kans3D/Core/WindowStartup.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Project/GamePackage.h"
 #include "Kans3D/RHI/DeviceLost.h"
@@ -331,8 +332,10 @@ namespace Kans
         return PrepareEnvironment(path, sizes, true);
     }
 
-    std::shared_ptr<EnvironmentLighting>
-    Renderer::PrepareEnvironment(const std::filesystem::path& path, EnvironmentPrecomputeSizes sizes, bool refresh)
+    std::shared_ptr<EnvironmentLighting> Renderer::PrepareEnvironment(const std::filesystem::path& path,
+                                                                      EnvironmentPrecomputeSizes   sizes,
+                                                                      bool                         refresh,
+                                                                      Window*                      startup)
     {
         KANS_PROFILE_SCOPE("Prepare image-based lighting");
         using namespace RenderHardware;
@@ -351,7 +354,7 @@ namespace Kans
         TextureImportSettings settings;
         settings.FlipY        = true;
         settings.GenerateMips = false;
-        auto decoded          = [&]() -> std::variant<TextureData, AssetError> {
+        auto decode           = [&]() -> std::variant<TextureData, AssetError> {
 #ifdef _WIN32
             if (auto game = GamePackage::Active())
             {
@@ -371,7 +374,10 @@ namespace Kans
             }
 #endif
             return ParseTextureSource(std::filesystem::absolute(path), settings);
-        }();
+        };
+        std::optional<std::variant<TextureData, AssetError>> result;
+        RunStartupWork(startup, [&] { result.emplace(decode()); });
+        auto& decoded = *result;
         if (auto* error = std::get_if<AssetError>(&decoded))
         {
             if (Log::GetCoreLogger())
@@ -389,17 +395,19 @@ namespace Kans
         }
         const uint32_t        width = source.Width, height = source.Height;
         std::vector<uint16_t> half(size_t(width) * height * 4);
-        for (size_t i = 0; i < half.size(); ++i)
-        {
-            const auto* bytes = source.Mips[0].Pixels.data() + i * 4;
-            uint32_t    word  = uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) | (uint32_t(bytes[2]) << 16) |
-                                (uint32_t(bytes[3]) << 24);
-            float       value;
-            std::memcpy(&value, &word, sizeof(value));
-            // A sun disk in a Radiance image can exceed binary16. Infinite
-            // samples contaminate the whole irradiance convolution and tone map.
-            half[i] = glm::packHalf1x16(std::isfinite(value) ? std::clamp(value, 0.f, 65504.f) : 0.f);
-        }
+        RunStartupWork(startup, [&] {
+            for (size_t i = 0; i < half.size(); ++i)
+            {
+                const auto* bytes = source.Mips[0].Pixels.data() + i * 4;
+                uint32_t    word  = uint32_t(bytes[0]) | (uint32_t(bytes[1]) << 8) | (uint32_t(bytes[2]) << 16) |
+                                    (uint32_t(bytes[3]) << 24);
+                float       value;
+                std::memcpy(&value, &word, sizeof(value));
+                // A sun disk in a Radiance image can exceed binary16. Infinite
+                // samples contaminate the whole irradiance convolution and tone map.
+                half[i] = glm::packHalf1x16(std::isfinite(value) ? std::clamp(value, 0.f, 65504.f) : 0.f);
+            }
+        });
         TextureDesc hdrDesc;
         hdrDesc.Width       = width;
         hdrDesc.Height      = height;
@@ -1155,6 +1163,7 @@ namespace Kans
         statistics.ProxiesCreated               = world.GetStats().Created;
         statistics.ProxiesUpdated               = world.GetStats().Updated;
         statistics.ProxiesRemoved               = world.GetStats().Removed;
+        StartupEvents::Poll();
         const auto spriteStart = RenderClockMilliseconds();
         {
             KANS_PROFILE_SCOPE("Prepare render view UI and sprites");
@@ -1332,6 +1341,7 @@ namespace Kans
         std::unique_ptr<RenderFrame> sceneFrame;
         RenderFrame*                 rendering = &frame;
         {
+            StartupEvents::Poll();
             KANS_PROFILE_SCOPE("Prepare render view targets");
             const bool reference = view.DebugMode == SceneViewMode::PathTraced;
             if (!reference)
@@ -1440,6 +1450,7 @@ namespace Kans
                     sceneView->GPUExposure = view.GPUExposure;
             }
             {
+                StartupEvents::Poll();
                 KANS_PROFILE_SCOPE("Prepare view pipeline and features");
                 const auto* gpuCulling    = std::getenv("KANS_GPU_MESH_CULLING");
                 const auto  cullingSwitch = gpuCulling ? std::string_view(gpuCulling) : std::string_view();
@@ -1475,6 +1486,7 @@ namespace Kans
                         draw.ViewMode = SceneViewMode::Lit;
                 rendering->PrepareDrawLists();
                 {
+                    StartupEvents::Poll();
                     KANS_PROFILE_SCOPE("Prepare render pipeline");
                     auto& prepared = rendering->View;
                     pipeline->Prepare(prepared);
@@ -1580,6 +1592,7 @@ namespace Kans
                                                          m_Device->GetCoordinateConventions()));
                 }
             }
+            StartupEvents::Poll();
             result.Graph.SetExecutionDebug(&target.GetFrameProfiler(), statistics.Frame, capture.get());
             auto& graphCache = target.GetGraphCompileCache();
             result.Graph.ReserveDeclarations(graphCache);
@@ -1613,6 +1626,7 @@ namespace Kans
             statistics.CompileMilliseconds = RenderClockMilliseconds() - compileStart;
             statistics.RecordedBeforeExecuteMilliseconds = result.Graph.PassRecordMilliseconds();
             executeStart                   = RenderClockMilliseconds();
+            StartupEvents::Poll();
             result.Graph.Execute(*m_Device, target.GetTransientPool());
             if (view.SeparatePixelSprites && !view.PostOnly)
             {

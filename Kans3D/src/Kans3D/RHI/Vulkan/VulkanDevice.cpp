@@ -24,6 +24,7 @@
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Core/ParallelFor.h"
 #include "Kans3D/Core/Window.h"
+#include "Kans3D/Core/WindowStartup.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/RHI/DeferredDestruction.h"
 #include "Kans3D/RHI/LoadCounters.h"
@@ -292,7 +293,9 @@ namespace Kans::RenderHardware
                 }
                 if (!CacheIdentity.empty())
                     std::memcpy(entry.data() + PipelineCachePrefixBytes, CacheIdentity.data(), CacheIdentity.size());
-                if (WriteUserCacheEntry(PipelineCacheFile, entry))
+                // Vulkan owns the snapshot above. Only the file encoding and write can leave this thread.
+                if (RunStartupWork(StartupEvents::Current(),
+                                   [&] { return WriteUserCacheEntry(PipelineCacheFile, entry); }))
                     SavedPipelineCreations = creations;
                 else
                     WarnCache("disk full or not writable");
@@ -3210,12 +3213,14 @@ namespace Kans::RenderHardware
                 std::lock_guard lock(RetainMutex);
                 return Retained.size();
             }
-            VKDevice(DeviceDesc desc, const VulkanDeviceOptions& options) : Desc(desc)
+            VKDevice(DeviceDesc desc, const VulkanDeviceOptions& options, Window* startup = nullptr) : Desc(desc)
             {
                 Require(desc.FramesInFlight > 0, "FramesInFlight must be positive");
                 Require(!(options.AsynchronousWindowFrames && options.AsynchronousHeadlessFrames),
                         "A device cannot use both windowed and headless frame submission");
-                Owner = std::make_shared<State>(desc, options);
+                Owner = RunStartupWork(startup, [&] { return std::make_shared<State>(desc, options); });
+                // The worker has joined. From here on only the rendering thread owns the device.
+                Owner->Thread = std::this_thread::get_id();
             }
             ~VKDevice() override
             {
@@ -4578,7 +4583,7 @@ namespace Kans::RenderHardware
         options.Validation                = true;
         options.SynchronizationValidation = true;
 #endif
-        return CreateVulkanDevice(desc, options);
+        return std::make_unique<VKDevice>(desc, options, StartupEvents::Current() == &window ? &window : nullptr);
     }
     void ConfigurePlayerCache(const std::filesystem::path& directory, const std::string& identity)
     {

@@ -1,6 +1,5 @@
 #include "kspch.h"
 #include "ExportService.h"
-#include "CheckProgress.h"
 #include <chrono>
 #include <deque>
 #include <fstream>
@@ -10,13 +9,15 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/Project/PlayerSettings.h"
+#include "CheckProgress.h"
 #include "ExportDestination.h"
 #include "ExportProtection.h"
 #include "ExportReport.h"
-#include "KansEditorCore/Assets/EditorAssetImportService.h"
 #include "KansEditorCore/Agent/HeadlessSession.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
 #include "KansEditorCore/Script/ScriptSession.h"
 #include "PlayerResources.h"
+#include "SplashPicture.h"
 #ifdef _WIN32
 #include <ShlObj.h>
 #include <Windows.h>
@@ -547,6 +548,20 @@ namespace Kans
                     throw std::runtime_error("Cannot find the game icon: " + file.u8string());
                 settingsFiles[file] = fingerprint(file);
             }
+            if (!config.Splash.Picture.empty())
+            {
+                try
+                {
+                    const auto file     = SplashSourcePath(root, config.Splash.Picture);
+                    settingsFiles[file] = fingerprint(file);
+                }
+                catch (const std::exception& error)
+                {
+                    result.Warnings.push_back("Cannot use splash picture " + config.Splash.Picture.generic_u8string() +
+                                              ". " + error.what());
+                    config.Splash.Picture.clear();
+                }
+            }
             settings.Name            = config.Name;
             settings.RunInBackground = config.RunInBackground;
             if (!config.StartupScene.empty())
@@ -732,14 +747,43 @@ namespace Kans
                     throw std::runtime_error("Cannot copy " + file.Source.u8string() + ": " +
                                              std::system_category().message(GetLastError()));
             }
-            if (config.Icon.empty() && fs::exists(inputs.Resources / "Icon/Kans3D.ico"))
+            std::optional<PackageKey> splashKey;
+            if (!config.Splash.Picture.empty())
             {
-                auto defaults = config;
-                defaults.Icon = "Icon/Kans3D.ico";
-                WritePlayerResources(exe, inputs.Resources, defaults);
+                const auto    path = root / config.Splash.Picture;
+                SplashPicture picture;
+                try
+                {
+                    // Collection may create import metadata. Check the version used to decode the picture.
+                    auto sidecar = path;
+                    sidecar += ".kmeta";
+                    settingsFiles[sidecar] = fingerprint(sidecar);
+                    picture = PrepareSplashPicture(root, config.Splash);
+                }
+                catch (const std::exception& error)
+                {
+                    result.Warnings.push_back("Cannot use splash picture " + path.u8string() + ". " + error.what());
+                    config.Splash.Picture.clear();
+                }
+                if (!picture.Pixels.empty())
+                {
+                    poll();
+                    PackageContents contents;
+                    contents.Manifest = std::to_string(picture.Size.x) + " " + std::to_string(picture.Size.y);
+                    contents.Entries.push_back(
+                        {PackageKind::SplashPicture, "Picture", {}, [&] { return picture.Pixels; }});
+                    std::optional<ProjectKey> master;
+                    if (options.Encrypt)
+                        master = keys.Load(settings.ExportKeyId);
+                    auto splashOptions   = options;
+                    splashOptions.Stored = {};
+                    splashKey            = ExportPackageWriter::Write(
+                        stage / "Splash.kpak", std::move(contents), master ? &*master : nullptr, splashOptions);
+                }
             }
-            else
-                WritePlayerResources(exe, root, config);
+            WritePlayerResources(exe, root, config, &settings);
+            if (splashKey)
+                PersonalizePlayer(exe, *splashKey, options.Development, PlayerContent::Splash);
             PersonalizePlayer(exe, key, options.Development);
             phase("Verify", archive);
             GamePackage::Open(archive, key, options.Development);
