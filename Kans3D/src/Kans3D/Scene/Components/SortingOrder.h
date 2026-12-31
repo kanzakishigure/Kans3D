@@ -110,14 +110,15 @@ namespace Kans
         return access(entity.GetComponent<TransformComponent>());
     }
 
-    template<class T, class Value>
-    Value SortingValue(Entity entity, Value T::* member, const Value* write)
+    template<class T = void, class Owner, class Value>
+    Value SortingValue(Entity entity, Value Owner::* member, const Value* write)
     {
-        auto value = entity.GetComponent<T>().*member;
+        using Component = std::conditional_t<std::is_void_v<T>, Owner, T>;
+        auto value = entity.GetComponent<Component>().*member;
         if (write && *write != value)
         {
             value = *write;
-            entity.PatchComponent<T>([&](T& data) { data.*member = value; });
+            entity.PatchComponent<Component>([&](Component& data) { data.*member = value; });
         }
         return value;
     }

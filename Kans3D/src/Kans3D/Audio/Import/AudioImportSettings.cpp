@@ -35,7 +35,7 @@ namespace Kans
             }
             else if (key == "volume" || key == "loop_begin" || key == "loop_end")
             {
-                auto parse = [&](auto& number) {
+                auto parse = [&value = value](auto& number) {
                     const auto end    = value.data() + value.size();
                     const auto parsed = std::from_chars(value.data(), end, number);
                     return parsed.ec == std::errc {} && parsed.ptr == end && std::isfinite(number);

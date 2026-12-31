@@ -181,14 +181,15 @@ namespace Kans::Hub
                     return Target;
                 const float t     = std::clamp(float((now - Started) / Duration), 0.f, 1.f);
                 auto        blend = [t](ImU32 a, ImU32 b) {
-                    // Fade a transparent surface without a black fringe.
-                    if (!a)
-                        a = b & ~IM_COL32_A_MASK;
-                    if (!b)
-                        b = a & ~IM_COL32_A_MASK;
-                    auto x = ImGui::ColorConvertU32ToFloat4(a), y = ImGui::ColorConvertU32ToFloat4(b);
-                    return ImGui::ColorConvertFloat4ToU32(
-                        {x.x + (y.x - x.x) * t, x.y + (y.y - x.y) * t, x.z + (y.z - x.z) * t, x.w + (y.w - x.w) * t});
+                    // Weight RGB by visible coverage, then return straight alpha for ImGui.
+                    const auto  x = ImGui::ColorConvertU32ToFloat4(a), y = ImGui::ColorConvertU32ToFloat4(b);
+                    const float left = x.w * (1.f - t), right = y.w * t;
+                    const float alpha = left + right;
+                    const float weight = alpha > 0.f ? right / alpha : 0.f;
+                    return ImGui::ColorConvertFloat4ToU32({x.x + (y.x - x.x) * weight,
+                                                         x.y + (y.y - x.y) * weight,
+                                                         x.z + (y.z - x.z) * weight,
+                                                         alpha});
                 };
                 return {blend(From.Fill, Target.Fill),
                         blend(From.Text, Target.Text),

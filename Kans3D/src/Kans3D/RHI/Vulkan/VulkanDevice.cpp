@@ -4278,11 +4278,11 @@ namespace Kans::RenderHardware
                     image->UIViews.push_back({desc, sampler, set, samplerSet});
                     auto previous        = std::move(image->Memory.Delete);
                     image->Memory.Delete = [previous = std::move(previous),
-                                            device   = Owner->Native.Logical,
-                                            pool,
-                                            set,
-                                            samplerPool,
-                                            samplerSet] {
+                                            device      = Owner->Native.Logical,
+                                            pool        = pool,
+                                            set         = set,
+                                            samplerPool = samplerPool,
+                                            samplerSet  = samplerSet] {
                         vkFreeDescriptorSets(device, pool, 1, &set);
                         vkFreeDescriptorSets(device, samplerPool, 1, &samplerSet);
                         previous();

@@ -156,7 +156,7 @@ namespace Kans
                         return;
                     }
                     if (auto source = Sources.find(file); source != Sources.end() && Built.count(source->second))
-                        Attempt(file.u8string(), [&] {
+                        Attempt(file.u8string(), [&, &file = file] {
                             const auto current = Game.GetSourceAssetDatabase().FindByID(source->second);
                             auto       sidecar = file;
                             sidecar += ".kmeta";

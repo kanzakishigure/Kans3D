@@ -1493,7 +1493,8 @@ namespace Kans::Vfx
         for (const auto& [name, value] : parameters)
         {
             const auto& declared = system.Settings.UserParameters;
-            auto at = std::find_if(declared.begin(), declared.end(), [&](const auto& p) { return p.Name == name; });
+            auto        at       = std::find_if(
+                declared.begin(), declared.end(), [&name = name](const auto& p) { return p.Name == name; });
             if (at == declared.end())
             {
                 if (dropped)

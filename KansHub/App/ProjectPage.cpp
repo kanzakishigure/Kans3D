@@ -318,7 +318,9 @@ namespace Kans::Hub
         const bool hover = !state.Disabled && (selected || state.Hovered || state.Focused);
         bool       menu =
             ImGui::IsItemClicked(ImGuiMouseButton_Right) || (state.Focused && ImGui::IsKeyPressed(ImGuiKey_Menu));
-        auto paint = Animate(Style::Colors(List ? Style::Kind::Row : Style::Kind::Card, state, List ? 0 : Surface));
+        // Keep keyboard focus on the project, but start each layout with its own paint.
+        auto paint = Animate(Style::Colors(List ? Style::Kind::Row : Style::Kind::Card, state, List ? 0 : Surface),
+                             ImGui::GetID(List ? "project row" : "project card"));
         if (selected && !state.Disabled)
         {
             paint.Fill   = Selected;

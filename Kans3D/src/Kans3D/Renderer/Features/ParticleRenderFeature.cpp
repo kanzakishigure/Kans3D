@@ -123,7 +123,7 @@ namespace Kans
                 if (bounds.IsValid() && !frustum.Intersects(bounds))
                     continue;
                 const auto& renderers = e.Compiled->Settings.Renderers;
-                if (std::any_of(renderers.begin(), renderers.end(), [&](const auto& renderer) {
+                if (std::any_of(renderers.begin(), renderers.end(), [&, &instance = instance](const auto& renderer) {
                     if (!renderer.ReceiveShadows)
                         return false;
                     auto samples = [&](AssetID material) {

@@ -24,7 +24,8 @@ namespace Kans
             return *e;
         const auto resources = MaterialShaderResources(std::get<std::vector<ShaderStageReflection>>(inspected));
         for (const auto& [name, role] : source.TextureFallbacks)
-            if (std::any_of(resources.begin(), resources.end(), [&](const auto& b) { return b.Name == name; }))
+            if (std::any_of(
+                    resources.begin(), resources.end(), [&name = name](const auto& b) { return b.Name == name; }))
                 data.TextureFallbacks.emplace(name, role);
         if (auto library = GetShaderLibrary())
         {

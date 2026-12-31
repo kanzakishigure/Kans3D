@@ -1295,7 +1295,8 @@ namespace Kans
                 shader->Domain != ShaderDomain::Surface)
                 continue;
             if (!tag.empty() &&
-                (!draw.Ready || std::none_of(shader->Passes.begin(), shader->Passes.end(), [&](const auto& pass) {
+                (!draw.Ready ||
+                 std::none_of(shader->Passes.begin(), shader->Passes.end(), [&, bindings = bindings](const auto& pass) {
                     return pass.Tag == tag && bindings->PassEnabled(pass.Name);
                 })))
                 continue;
@@ -1444,7 +1445,7 @@ namespace Kans
             pass.Environment        = environment;
             if (prepass && !IsTransparentMaterial(item.Render.AlphaMode) &&
                 (IsStandardShader(bindings->Shader) ||
-                 std::any_of(shader->Passes.begin(), shader->Passes.end(), [&](const auto& p) {
+                 std::any_of(shader->Passes.begin(), shader->Passes.end(), [bindings = bindings](const auto& p) {
                      return p.Tag == "DepthNormals" && bindings->PassEnabled(p.Name);
                  })))
                 pass.AmbientOcclusion = AmbientOcclusion;

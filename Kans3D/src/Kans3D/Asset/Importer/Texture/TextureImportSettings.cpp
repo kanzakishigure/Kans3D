@@ -158,7 +158,7 @@ namespace Kans
             }
             else
             {
-                auto number = [&](auto& target, bool positive) {
+                auto number = [&value = value](auto& target, bool positive) {
                     auto parsed = std::from_chars(value.data(), value.data() + value.size(), target);
                     return parsed.ec == std::errc {} && parsed.ptr == value.data() + value.size() &&
                            std::isfinite(double(target)) && (!positive || target > 0);

@@ -320,7 +320,8 @@ std::function<void(Scene&, bool)> PrefabFileHistory(const AssetDocuments* docume
     PrefabWrites files;
     for (const auto& [path, change] : writes)
     {
-        auto existing = std::find_if(files.begin(), files.end(), [&](const auto& file) { return file.first == path; });
+        auto existing =
+            std::find_if(files.begin(), files.end(), [&path = path](const auto& file) { return file.first == path; });
         if (existing != files.end())
             existing->second.After = change.After;
         else if (change.Before)

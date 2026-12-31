@@ -149,9 +149,9 @@ namespace Kans::Hub
                 (ImGui::GetItemFlags() & ImGuiItemFlags_Disabled) != 0};
     }
 
-    Style::Paint Pages::Animate(Style::Paint paint)
+    Style::Paint Pages::Animate(Style::Paint paint, ImGuiID id)
     {
-        return Transitions[ImGui::GetItemID()].Update(paint, ImGui::GetTime(), ImGui::GetFrameCount(), Redraw);
+        return Transitions[id].Update(paint, ImGui::GetTime(), ImGui::GetFrameCount(), Redraw);
     }
 
     bool Pages::Hit(const char* id, float x, float y, float width, float height)
@@ -185,8 +185,7 @@ namespace Kans::Hub
         auto       kind    = icon == Icon::Close && height == Style::CaptionHeight && width == Style::CaptionWidth ?
                                  Style::Kind::Close :
                                  Style::Kind::Button;
-        auto       paint   = Transitions[ImGui::GetID(id)].Update(
-            Style::Colors(kind, state, color, ink), ImGui::GetTime(), ImGui::GetFrameCount(), Redraw);
+        auto       paint   = Animate(Style::Colors(kind, state, color, ink), ImGui::GetID(id));
         if (opacity < 1)
         {
             paint.Fill = Style::Fade(paint.Fill, opacity);

@@ -1792,7 +1792,7 @@ namespace Kans
             const auto& entries = ComponentRegistry::Runtime().Entries();
             for (const auto& [name, text] : edits.PluginComponents)
             {
-                auto it = std::find_if(entries.begin(), entries.end(), [&](const auto& entry) {
+                auto it = std::find_if(entries.begin(), entries.end(), [&name = name](const auto& entry) {
                     return entry.Name == name && !entry.SceneKey.empty();
                 });
                 if (it != entries.end())

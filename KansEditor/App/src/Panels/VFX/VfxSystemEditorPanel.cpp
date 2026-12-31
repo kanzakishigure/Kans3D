@@ -1913,7 +1913,7 @@ namespace Kans
                 });
             for (const auto& [diName, binding] : e.DataInterfaces)
                 if (binding.Kind == "Grid3D" && ImGui::MenuItem(("Over grid " + ShownName(diName)).c_str()))
-                    Apply([&](Vfx::System& x, const Context& c) {
+                    Apply([&, &diName = diName](Vfx::System& x, const Context& c) {
                         return AddSimulationStage(x, c, handle, "GridStage", Vfx::IterationSource::DataInterface, diName, 1);
                     });
             ImGui::EndPopup();
@@ -2274,7 +2274,7 @@ namespace Kans
             if (PropertyGrid::BeginGroup((ShownName(name) + " \xC2\xB7 " + binding.Kind).c_str(), nullptr, nullptr, false))
             {
                 auto       b    = binding;
-                const auto edit = [&](bool continuous) {
+                const auto edit = [&, &name = name](bool continuous) {
                     Apply([&](Vfx::System& x, const Context& c) { return SetDataInterface(x, c, handle, name, b); }, continuous);
                 };
                 ImGui::BeginDisabled(!own);
@@ -2342,7 +2342,9 @@ namespace Kans
                 ImGui::EndDisabled();
                 PropertyGrid::BeginFree();
                 if (own && ImGui::SmallButton(ICON_FA_TRASH "  Remove"))
-                    Apply([&](Vfx::System& x, const Context& c) { return RemoveDataInterface(x, c, handle, name); });
+                    Apply([&, &name = name](Vfx::System& x, const Context& c) {
+                        return RemoveDataInterface(x, c, handle, name);
+                    });
                 PropertyGrid::EndFree();
                 PropertyGrid::EndGroup();
             }

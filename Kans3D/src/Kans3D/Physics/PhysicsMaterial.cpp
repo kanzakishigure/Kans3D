@@ -108,7 +108,7 @@ namespace Kans
         }
         auto       values = defaults;
         const auto read   = [&](const char* key, auto& coefficients) {
-            if (const auto field = node[key])
+            if (const YAML::Node field = node[key])
             {
                 if (!field.IsSequence() || field.size() != coefficients.size())
                     throw std::runtime_error(std::string("Acoustics.") + key + " requires three bands");

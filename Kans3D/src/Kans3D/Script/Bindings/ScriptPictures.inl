@@ -61,7 +61,8 @@ struct ScriptPictures
                 continue;
             }
             auto& maps  = data.Bindings->Textures;
-            auto  match = std::find_if(maps.begin(), maps.end(), [&](const auto& m) { return m.Binding == binding; });
+            auto  match = std::find_if(
+                maps.begin(), maps.end(), [binding = binding](const auto& m) { return m.Binding == binding; });
             if (match != maps.end())
                 data.Textures.at(match->TextureIndex).Texture = texture;
             else

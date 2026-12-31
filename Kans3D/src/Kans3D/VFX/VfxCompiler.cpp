@@ -677,7 +677,8 @@ namespace Kans::Vfx
                     resolved[p.Name] = Convert(v, p.Kind, id, "", p.Name);
                 }
                 for (const auto& [name, value] : inputs)
-                    if (std::none_of(m.Inputs.begin(), m.Inputs.end(), [&](const auto& p) { return p.Name == name; }))
+                    if (std::none_of(
+                            m.Inputs.begin(), m.Inputs.end(), [&name = name](const auto& p) { return p.Name == name; }))
                         Error(id, "", name, "Unknown module input");
                 Calls.push_back(id);
                 std::map<std::string, const Node*> nodes;

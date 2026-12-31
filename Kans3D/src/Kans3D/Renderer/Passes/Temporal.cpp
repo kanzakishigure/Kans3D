@@ -768,7 +768,8 @@ void main() {
                              other->Reset ? other->Current.Transform : other->Previous->Transform});
                 }
             }
-            const auto upload = [&](Handle<RenderHardware::Buffer>& buffer, const std::vector<glm::mat4>& data) {
+            const auto upload = [&, mesh = mesh](Handle<RenderHardware::Buffer>& buffer,
+                                                 const std::vector<glm::mat4>&   data) {
                 flush();
                 if (rendering)
                 {
@@ -859,7 +860,7 @@ void main() {
                 {
                     // The quad has local Z=0. Its unused Z column, homogeneous
                     // row and two pick slots hold the previous plane's axes and origin.
-                    auto instance = [&](size_t order) {
+                    auto instance = [&, mesh = mesh](size_t order) {
                         const auto     index = View.MaterialOrder[order].DrawIndex;
                         const auto&    part  = View.Draws[index];
                         VelocityObject scratch;

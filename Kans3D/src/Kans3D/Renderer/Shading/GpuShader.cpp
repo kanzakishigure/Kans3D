@@ -76,7 +76,7 @@ namespace Kans
             return *error;
         const auto resources = MaterialShaderResources(reflection);
         for (const auto& [name, role] : data.TextureFallbacks)
-            if (std::none_of(resources.begin(), resources.end(), [&](const auto& resource) {
+            if (std::none_of(resources.begin(), resources.end(), [&name = name](const auto& resource) {
                     return resource.Kind == ShaderBindingKind::CombinedImageSampler && resource.Name == name;
                 }))
                 return Failure("texture fallback '" + name + "' does not name a material sampler");

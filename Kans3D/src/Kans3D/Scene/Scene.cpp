@@ -1344,7 +1344,7 @@ namespace Kans
             for (auto& [name, entry] : drivers.PoseOverrides)
             {
                 auto end   = values.begin() + next;
-                auto found = std::find_if(values.begin(), end, [&](auto& p) { return p.Parameter == name; });
+                auto found = std::find_if(values.begin(), end, [&name = name](auto& p) { return p.Parameter == name; });
                 if (found == end)
                 {
                     if (values.size() == next)
@@ -1374,7 +1374,9 @@ namespace Kans
             for (const auto& [name, v] : overrides)
             {
                 auto found =
-                    std::find_if(output->begin(), output->end(), [&](const auto& p) { return p.Parameter == name; });
+                    std::find_if(output->begin(), output->end(), [&name = name](const auto& p) {
+                        return p.Parameter == name;
+                    });
                 InstanceMaterialParameter parameter {name, v, true, true};
                 if (found == output->end())
                     output->push_back(parameter);

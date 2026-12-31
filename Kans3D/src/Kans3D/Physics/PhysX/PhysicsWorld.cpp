@@ -1808,7 +1808,8 @@ namespace Kans
             {
                 b.ReconcileSleeping = false;
                 auto*      d        = b.Actor->is<PxRigidDynamic>();
-                const bool touching = std::any_of(i.ContactPairs.begin(), i.ContactPairs.end(), [&](const auto& pair) {
+                const bool touching =
+                    std::any_of(i.ContactPairs.begin(), i.ContactPairs.end(), [id = id](const auto& pair) {
                     return pair.second.BodyA == id || pair.second.BodyB == id;
                 });
                 if (d && touching && d->getLinearVelocity().magnitudeSquared() <= 2 * i.Settings.SleepThreshold &&
@@ -1990,7 +1991,9 @@ namespace Kans
                         const auto& joint =
                             *std::find_if(r.Source->GetData().Constraints.begin(),
                                           r.Source->GetData().Constraints.end(),
-                                          [&](auto& c) { return c.Bone == r.Source->GetData().Bodies[j].Bone; });
+                                          [&, &r = r](auto& c) {
+                                              return c.Bone == r.Source->GetData().Bodies[j].Bone;
+                                          });
                         auto      frame  = matrix * joint.Frame.Matrix();
                         auto      origin = glm::vec3(frame[3]);
                         glm::vec3 previous;

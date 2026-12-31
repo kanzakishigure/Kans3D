@@ -1174,7 +1174,9 @@ namespace Kans
                 {
                     const auto counts = std::find_if(sample.Shadows.begin(),
                                                      sample.Shadows.end(),
-                                                     [&](const auto& pass) { return cache.CullName == pass.Name; });
+                                                     [&cache = cache](const auto& pass) {
+                                                         return cache.CullName == pass.Name;
+                                                     });
                     if (counts != sample.Shadows.end())
                         cache.Casters = counts->StaticCastersRendered;
                     cache.CasterCullFrame = 0;

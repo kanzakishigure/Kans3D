@@ -123,13 +123,13 @@ namespace Kans
             bool              all = true;
             for (auto& [key, value] : settings)
             {
-                auto number = [&](auto& dst) {
+                auto number = [&key = key, &value = value](auto& dst) {
                     auto end    = value.data() + value.size();
                     auto result = std::from_chars(value.data(), end, dst);
                     if (result.ec != std::errc() || result.ptr != end || !std::isfinite(double(dst)))
                         throw std::runtime_error("Invalid " + key);
                 };
-                auto flag = [&]() {
+                auto flag = [&key = key, &value = value]() {
                     if (value != "true" && value != "false")
                         throw std::runtime_error("Invalid " + key);
                     return value == "true";

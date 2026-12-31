@@ -647,7 +647,7 @@ if(lane==0){partials[gl_WorkGroupID.x*2]=lower[0];partials[gl_WorkGroupID.x*2+1]
                     GraphPassKind::Transfer,
                     {{graph.ImportBuffer("VFX events", buffer), GraphAccess::TransferWrite}},
                     // Keep the cumulative overflow word across batched ticks and a full readback ring.
-                    [buffer](auto& ctx) { ctx.Commands.FillBuffer(buffer, 0, 12, 0); },
+                    [buffer = buffer](auto& ctx) { ctx.Commands.FillBuffer(buffer, 0, 12, 0); },
                     true);
             auto stage = [&](const Program& program, const Kernel& kernel, bool eventDispatch = false) {
                 std::vector<glm::uvec4> words;

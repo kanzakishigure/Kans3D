@@ -82,7 +82,7 @@ namespace Kans
                 mesh->Points.push_back({uv, w.Result()});
                 for (auto& [name, d] : mesh->Shapes)
                 {
-                    auto delta = [&](uint32_t i) { return d.count(i) ? d.at(i) : glm::vec2(0); };
+                    auto delta = [&d = d](uint32_t i) { return d.count(i) ? d.at(i) : glm::vec2(0); };
                     auto value = glm::mix(delta(a), delta(b), f);
                     if (value != glm::vec2(0))
                         d[entry->second] = value;

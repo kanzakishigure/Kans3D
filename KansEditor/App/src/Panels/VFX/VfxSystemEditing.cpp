@@ -2218,7 +2218,8 @@ namespace Kans::VfxSystemEditing
                 {
                     if (input.Kind == InputKind::Link && !NamespaceOf(input.Link).empty())
                     {
-                        auto spec = std::find_if(m.Inputs.begin(), m.Inputs.end(), [&](const auto& p) { return p.Name == name; });
+                        auto spec = std::find_if(
+                            m.Inputs.begin(), m.Inputs.end(), [&name = name](const auto& p) { return p.Name == name; });
                         AddUnique(known.At(input.Link, spec != m.Inputs.end() ? spec->Kind : Type::Float).Readers, info->Name);
                     }
                     if (input.Kind == InputKind::DynamicInput)
@@ -2477,7 +2478,7 @@ namespace Kans::VfxSystemEditing
                 {
                     if (input.Kind == InputKind::DataInterface && input.Interface.Kind == "EmitterParticles" &&
                         FindHandle(s, input.Interface.SourceEmitter) &&
-                        std::none_of(r.begin(), r.end(), [&](const Dependency& d) {
+                        std::none_of(r.begin(), r.end(), [&, &input = input](const Dependency& d) {
                             return d.From == input.Interface.SourceEmitter && d.To == h.Guid && d.Kind == "Reader";
                         }))
                         r.push_back({input.Interface.SourceEmitter, h.Guid, "Reader", "Particles"});

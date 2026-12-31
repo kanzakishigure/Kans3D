@@ -60,7 +60,8 @@ namespace Kans
             if (push && id != m_UI.TopScreen())
             {
                 auto& stack = m_UI.m_Stack;
-                auto  at = std::find_if(stack.begin(), stack.end(), [id](const auto& item) { return item.ID == id; });
+                auto  at =
+                    std::find_if(stack.begin(), stack.end(), [id = id](const auto& item) { return item.ID == id; });
                 if (at != stack.end())
                     stack.erase(at);
             }
@@ -87,7 +88,7 @@ namespace Kans
         stack.erase(std::remove_if(stack.begin(),
                                    stack.end(),
                                    [&](auto& entry) {
-                                       auto e = GetEntityByUUID(entry.ID);
+                                       Entity e = GetEntityByUUID(entry.ID);
                                        if (!e || !IsEntityActive(e) || !e.HasComponent<UIScreenComponent>())
                                            return true;
                                        auto& c     = e.GetComponent<UIScreenComponent>();

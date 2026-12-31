@@ -1660,7 +1660,9 @@ namespace Kans
         for (auto& [id, target] : m_AutoBindings)
         {
             bool present =
-                std::any_of(m_Data.Bindings.begin(), m_Data.Bindings.end(), [&](const auto& b) { return b.ID == id; });
+                std::any_of(m_Data.Bindings.begin(), m_Data.Bindings.end(), [id = id](const auto& b) {
+                    return b.ID == id;
+                });
             auto& map = m_Parents.empty() ? Component()->Bindings :
                                             m_Parents.back().Data.Subsequences.at(m_Parents.back().Section).Entities;
             if (present)
@@ -1689,7 +1691,7 @@ namespace Kans
                     binding = b.ID;
                     break;
                 }
-            auto ensureBinding = [&] {
+            auto ensureBinding = [&, uuid = uuid] {
                 if (!binding.empty())
                     return;
                 binding = "Actor" + std::to_string(uint64_t(uuid));
@@ -1824,7 +1826,7 @@ namespace Kans
                     m_Status = "No transform track. Edit was not keyed.";
             }
             if (keyed)
-                e.PatchComponent<TransformComponent>([&](auto& pose) {
+                e.PatchComponent<TransformComponent>([keyed, &sample = sample](auto& pose) {
                     if (keyed & 1)
                         pose.Position = sample.Pose.Position;
                     if (keyed & 2)

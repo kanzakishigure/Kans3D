@@ -205,7 +205,7 @@ namespace Kans
         const auto row = [&](auto&& self, const YAML::Node& node) -> void {
             if (!node || !node.IsMap())
                 return;
-            if (const auto audio = node["AudioSourceComponent"])
+            if (const YAML::Node audio = node["AudioSourceComponent"])
                 summary.UsesHrtf |= audio["Spatializer"].as<int>(0) == 1;
             const auto parentPart = ref.Part;
             if (node["Node"] && !ref.Owner().empty())
@@ -288,7 +288,9 @@ namespace Kans
                             {
                                 ref.Type = AssetType::None;
                                 VisitStoredScriptAssets(text,
-                                                        [&](const std::string& id) { emit(id, prefix + fieldName); });
+                                                        [&, &fieldName = fieldName](const std::string& id) {
+                                                            emit(id, prefix + fieldName);
+                                                        });
                             }
                             auto result = ScriptEngine::ProjectCommand(
                                 "export:" + Json {{"class", name}, {"fields", fields}}.dump());

@@ -63,6 +63,7 @@ namespace Kans::Hub
         glfwSetWindowPos(window, x + (w - width) / 2, y + (h - height) / 2);
 #endif
         glfwMakeContextCurrent(window);
+        glClearColor(0, 0, 0, 1);
         glfwSwapInterval(1);
         ImGui::CreateContext();
         auto& io       = ImGui::GetIO();
@@ -223,7 +224,10 @@ namespace Kans::Hub
                 glfwGetFramebufferSize(window, &fw, &fh);
                 glViewport(0, 0, fw, fh);
                 glClear(GL_COLOR_BUFFER_BIT);
+                // OpenGL2 applies source alpha to all channels. Keep the opaque window's alpha intact.
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
                 ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
+                glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
                 if (observe)
                     observe(window, pages);
                 glfwSwapBuffers(window);

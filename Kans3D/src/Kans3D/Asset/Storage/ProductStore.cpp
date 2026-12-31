@@ -464,7 +464,7 @@ namespace Kans
             auto found = state.Targets.find(target);
             if (found == state.Targets.end())
                 continue;
-            const auto add = [&](SourceAssetID source) {
+            const auto add = [&, id = id](SourceAssetID source) {
                 auto& users = result[source];
                 if (users.empty() || users.back() != id)
                     users.push_back(id);

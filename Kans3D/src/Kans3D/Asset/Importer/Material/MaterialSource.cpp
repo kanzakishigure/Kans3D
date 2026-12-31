@@ -437,7 +437,9 @@ namespace Kans
             {
                 const auto found = std::find_if(schema.Parameters.begin(),
                                                 schema.Parameters.end(),
-                                                [&](const auto& parameter) { return parameter.Name == name; });
+                                                [&name = name](const auto& parameter) {
+                                                    return parameter.Name == name;
+                                                });
                 if (found == schema.Parameters.end() || found->ValueCount() != values.size())
                     return Invalid("Shader default '" + name + "' does not match a material parameter of " +
                                    std::to_string(values.size()) + " values");
@@ -447,7 +449,9 @@ namespace Kans
             {
                 const auto found = std::find_if(schema.Parameters.begin(),
                                                 schema.Parameters.end(),
-                                                [&](const auto& parameter) { return parameter.Name == name; });
+                                                [&name = name](const auto& parameter) {
+                                                    return parameter.Name == name;
+                                                });
                 if (found == schema.Parameters.end())
                     return Invalid("Shader hint '" + name + "' does not name a material parameter");
                 if (hint.Type == ShaderParameterHint::Kind::Color &&
@@ -495,7 +499,7 @@ namespace Kans
                 effective.DisabledPasses.push_back(name);
         for (const auto& [name, values] : instance.Parameters)
         {
-            if (std::none_of(schema.Parameters.begin(), schema.Parameters.end(), [&](const auto& parameter) {
+            if (std::none_of(schema.Parameters.begin(), schema.Parameters.end(), [&name = name](const auto& parameter) {
                     return parameter.Name == name;
                 }))
                 return Invalid("unknown parameter override '" + name + "'");

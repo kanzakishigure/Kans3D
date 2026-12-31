@@ -525,7 +525,7 @@ struct VKSet
         }
         auto [pool, set] = Memory.Owner->AllocateSet(layout.Native);
         Native           = set;
-        Memory.Delete    = [device, pool, set] { Check(vkFreeDescriptorSets(device, pool, 1, &set)); };
+        Memory.Delete    = [device, pool = pool, set = set] { Check(vkFreeDescriptorSets(device, pool, 1, &set)); };
     }
 };
 struct VKGroup final : BindGroup

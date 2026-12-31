@@ -287,7 +287,7 @@ namespace Kans
         {
             for (auto [id, type] : OriginalBodies)
                 if (auto e = scene.GetEntityByUUID(id); e && e.HasComponent<RigidBodyComponent>())
-                    e.PatchComponent<RigidBodyComponent>([&](auto& body) { body.Type = type; });
+                    e.PatchComponent<RigidBodyComponent>([type = type](auto& body) { body.Type = type; });
             OriginalBodies.clear();
             for (const auto& [id, simulation] : Simulations)
                 if (auto e = scene.GetEntityByUUID(id); simulation && e && e.HasComponent<ClothComponent>())
@@ -635,7 +635,7 @@ namespace Kans
         for (const auto& [id, s] : m_State->Entities)
             if (auto e = m_Scene.GetEntityByUUID(id))
             {
-                auto keyed = [&](std::string_view prefix) {
+                auto keyed = [this, id = id](std::string_view prefix) {
                     auto it = m_State->Properties.lower_bound({id, prefix});
                     return it != m_State->Properties.end() && it->first.first == id &&
                            it->first.second.rfind(prefix, 0) == 0;

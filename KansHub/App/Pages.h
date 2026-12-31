@@ -55,7 +55,7 @@ namespace Kans::Hub
         ImVec2                               At(float x, float y) const;
         std::map<ImGuiID, Style::Transition> Transitions;
         Style::State                         ItemState() const;
-        Style::Paint                         Animate(Style::Paint paint);
+        Style::Paint                         Animate(Style::Paint paint, ImGuiID id = ImGui::GetItemID());
         bool                                 Hit(const char* id, float x, float y, float width, float height);
         float                                Measure(const std::string& value, float size, bool bold = false) const;
         void                                 Symbol(float x, float y, Icon icon, float size, ImU32 color);
