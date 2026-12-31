@@ -209,7 +209,7 @@ namespace Kans
         }
         FocusGameImage(m_Hovered);
         m_Focused = shown && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-        CaptureKeyboard();
+        CaptureGameKeyboard(m_Keyboard, m_Focused);
         ImGui::End();
         if (!open)
         {
@@ -219,17 +219,17 @@ namespace Kans
         return true;
     }
 
-    void PlayWindow::CaptureKeyboard()
+    void CaptureGameKeyboard(UIInputState& input, bool focused)
     {
         // ImGui's platform backend receives this OS window's keys and characters; the editor's own
         // events come from the main window only.
-        if (!m_Focused)
+        if (!focused)
         {
             // Focus went elsewhere: whatever is held comes up (the game must not see it stuck down).
-            for (const KeyCode key : m_Keyboard.Keys)
-                m_Keyboard.KeyUp.insert(key);
-            m_Keyboard.Keys.clear();
-            m_Keyboard.Shift = m_Keyboard.Control = m_Keyboard.Alt = m_Keyboard.Super = false;
+            for (const KeyCode key : input.Keys)
+                input.KeyUp.insert(key);
+            input.Keys.clear();
+            input.Shift = input.Control = input.Alt = input.Super = false;
             return;
         }
         for (int k = ImGuiKey_NamedKey_BEGIN; k < ImGuiKey_NamedKey_END; ++k)
@@ -239,13 +239,13 @@ namespace Kans
                 continue;
             if (ImGui::IsKeyPressed(ImGuiKey(k), false))
             {
-                m_Keyboard.KeyDown.insert(*code);
-                m_Keyboard.Keys.insert(*code);
+                input.KeyDown.insert(*code);
+                input.Keys.insert(*code);
             }
             if (ImGui::IsKeyReleased(ImGuiKey(k)))
             {
-                m_Keyboard.KeyUp.insert(*code);
-                m_Keyboard.Keys.erase(*code);
+                input.KeyUp.insert(*code);
+                input.Keys.erase(*code);
             }
         }
         const ImGuiIO& io = ImGui::GetIO();
@@ -256,12 +256,12 @@ namespace Kans
                 continue;
             const char32_t c = event.Text.Char;
             if (c <= 0x10ffff && !(c >= 0xd800 && c <= 0xdfff))
-                m_Keyboard.Typed += c;
+                input.Typed += c;
         }
-        m_Keyboard.Shift   = io.KeyShift;
-        m_Keyboard.Control = io.KeyCtrl;
-        m_Keyboard.Alt     = io.KeyAlt;
-        m_Keyboard.Super   = io.KeySuper;
+        input.Shift   = io.KeyShift;
+        input.Control = io.KeyCtrl;
+        input.Alt     = io.KeyAlt;
+        input.Super   = io.KeySuper;
     }
 
     void PlayWindow::GameInput(UIInputState& input)

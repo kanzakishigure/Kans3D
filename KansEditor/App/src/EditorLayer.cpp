@@ -642,6 +642,8 @@ namespace Kans
             return;
 #ifdef _WIN32
         m_Export.Poll(m_Progress, m_ProjectFile);
+        if (!m_Panels.IsOpen(PanelID::ExportGame))
+            m_Export.ReleasePreview();
 #endif
         PumpSceneOpen();
         auto importStart = EditorLink::Clock::now();
@@ -717,6 +719,7 @@ namespace Kans
     {
         m_GameInput.Owned = false;
         ScenePlaySession::ReleaseInput(m_UIInput);
+        Input::SetGameWindow(nullptr);
         // A paused scene won't sample the unfocused frame until it resumes.
         if (m_Play.GetState() == ScenePlaySession::State::Paused)
             ScriptInput::Frame(m_UIInput, {}, false);
@@ -752,7 +755,6 @@ namespace Kans
                 if (!input.GameFocused || ScriptInput::CursorLocked())
                     input.PointerInside = false;
                 auto view    = m_ViewportPanel.GameViewport();
-                view.Window  = ImGui::GetMainViewport()->PlatformHandle;
                 view.Desktop = true;
                 m_Play.FeedUIInput(input, view);
             }
@@ -764,11 +766,20 @@ namespace Kans
             m_UIInput = {};
     }
 
+    bool EditorLayer::GameKeyPressed(KeyCode key)
+    {
+        m_GameCommand = m_GameInput.Press(key, m_UIInput.Control, m_UIInput.Shift);
+        if (key == KeyCode::Escape)
+            ScriptInput::AllowCursorCapture(false);
+        return m_GameCommand != ViewportInput::Action::Game;
+    }
+
     void EditorLayer::OnEvent(Event& e)
     {
         m_AudioEvents.OnEvent(e);
-        // The separate Play window gets its keyboard exclusively from PlayWindow::GameInput.
-        if (!m_GameInput.Owned || m_PlayWindow.IsOpen())
+        // These events come from the main window. ImGui handles the other platform windows.
+        if (!m_GameInput.Owned || m_PlayWindow.IsOpen() ||
+            Input::GameNativeWindow() != ImGui::GetMainViewport()->PlatformHandle)
             return;
         const auto type = e.GetEventType();
         if (type == EventType::WindowResize)
@@ -783,17 +794,9 @@ namespace Kans
         else if (e.IsInCategory(EventCategoryKeyboard))
         {
             e.Handled = true;
-            if (m_GameCommand != ViewportInput::Action::Game)
+            if (m_GameCommand != ViewportInput::Action::Game ||
+                (type == EventType::KeyPressed && GameKeyPressed(static_cast<KeyPressedEvent&>(e).GetKeyCode())))
                 return;
-            if (type == EventType::KeyPressed)
-            {
-                const auto key = static_cast<KeyPressedEvent&>(e).GetKeyCode();
-                m_GameCommand = m_GameInput.Press(key, m_UIInput.Control, m_UIInput.Shift);
-                if (m_GameCommand != ViewportInput::Action::Game)
-                    return;
-                if (key == KeyCode::Escape)
-                    ScriptInput::AllowCursorCapture(false);
-            }
             m_UIInput.Feed(e);
         }
         else if (ScriptInput::CursorLocked() && e.IsInCategory(EventCategoryMouse))

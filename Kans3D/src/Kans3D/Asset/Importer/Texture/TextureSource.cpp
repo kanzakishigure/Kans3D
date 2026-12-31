@@ -1200,13 +1200,8 @@ namespace Kans
         return result;
     }
 
-    std::variant<TextureData, AssetError> ParseTextureSource(const std::filesystem::path& file,
-                                                             const TextureImportSettings& settings,
-                                                             std::vector<std::string>*    warnings,
-                                                             int*                         sourceChannels)
+    std::variant<std::vector<std::byte>, AssetError> ReadTextureSourceBytes(const std::filesystem::path& file)
     {
-        if (const auto checked = ValidateTextureImportSettings(settings); std::holds_alternative<AssetError>(checked))
-            return std::get<AssetError>(checked);
         if (!file.is_absolute())
             return AssetError {AssetErrorCode::InvalidArgument, "Texture source path must be absolute"};
         std::error_code error;
@@ -1217,7 +1212,17 @@ namespace Kans
             return AssetError {AssetErrorCode::IoError, "Cannot inspect Texture source: " + error.message()};
         if (!std::filesystem::is_regular_file(status))
             return AssetError {AssetErrorCode::InvalidArgument, "Texture source must be a regular file"};
-        auto read = ReadProductFile(file, SourceBudget);
+        return ReadProductFile(file, SourceBudget);
+    }
+
+    std::variant<TextureData, AssetError> ParseTextureSource(const std::filesystem::path& file,
+                                                             const TextureImportSettings& settings,
+                                                             std::vector<std::string>*    warnings,
+                                                             int*                         sourceChannels)
+    {
+        if (const auto checked = ValidateTextureImportSettings(settings); std::holds_alternative<AssetError>(checked))
+            return std::get<AssetError>(checked);
+        auto read = ReadTextureSourceBytes(file);
         if (const auto* failure = std::get_if<AssetError>(&read))
             return *failure;
         const auto& owned = std::get<std::vector<std::byte>>(read);

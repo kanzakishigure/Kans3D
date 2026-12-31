@@ -55,7 +55,7 @@ namespace Kans::ScriptInput
             std::array<bool, 8> Buttons {};
             std::array<Pad, 4>  Pads {};
 
-            void Filter(UIInputState& input)
+            void Filter(UIInputState& input, bool switchedWindow)
             {
                 if (input.Baseline)
                 {
@@ -69,7 +69,15 @@ namespace Kans::ScriptInput
                 {
                     input.KeyDown.clear();
                     input.Typed.clear();
+                    // The press that focused a different game window is new, even though the
+                    // button is already down in that window's first sample.
+                    const bool click = switchedWindow && input.PointerInside && input.ButtonDown[0];
                     input.ButtonDown.fill(false);
+                    if (click)
+                    {
+                        Buttons[0]          = false;
+                        input.ButtonDown[0] = true;
+                    }
                     input.Scroll = {};
                 }
                 if (!focused)
@@ -336,6 +344,7 @@ namespace Kans::ScriptInput
         auto window = Window();
         if (!simulated && window && !glfwGetWindowAttrib(window, GLFW_FOCUSED))
             input.GameFocused = false;
+        const bool switchedWindow = window && window != previousWindow && !simulatedLast && boundary == Boundary::None;
         if (simulatedLast != bool(simulated) || window != previousWindow)
         {
             previousPads = {};
@@ -368,7 +377,7 @@ namespace Kans::ScriptInput
                    std::any_of(input.Buttons.begin(), input.Buttons.end(), [](bool down) { return down; }) ||
                    std::any_of(input.ButtonDown.begin(), input.ButtonDown.end(), [](bool down) { return down; });
         if (!simulated)
-            inactive.Filter(input);
+            inactive.Filter(input, switchedWindow);
         if (input.GameFocused || boundary != Boundary::Resume)
             boundary = Boundary::None;
     }

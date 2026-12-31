@@ -548,17 +548,17 @@ namespace Kans
                     throw std::runtime_error("Cannot find the game icon: " + file.u8string());
                 settingsFiles[file] = fingerprint(file);
             }
+            SplashSource splash;
             if (!config.Splash.Picture.empty())
             {
                 try
                 {
-                    const auto file     = SplashSourcePath(root, config.Splash.Picture);
-                    settingsFiles[file] = fingerprint(file);
+                    splash                     = ReadSplashSource(root, config.Splash.Picture);
+                    settingsFiles[splash.File] = ComputeContentDigest(splash.Bytes);
                 }
                 catch (const std::exception& error)
                 {
-                    result.Warnings.push_back("Cannot use splash picture " + config.Splash.Picture.generic_u8string() +
-                                              ". " + error.what());
+                    result.Warnings.push_back(SplashWarning(config.Splash.Picture, error));
                     config.Splash.Picture.clear();
                 }
             }
@@ -750,19 +750,19 @@ namespace Kans
             std::optional<PackageKey> splashKey;
             if (!config.Splash.Picture.empty())
             {
-                const auto    path = root / config.Splash.Picture;
                 SplashPicture picture;
                 try
                 {
-                    // Collection may create import metadata. Check the version used to decode the picture.
-                    auto sidecar = path;
+                    // Collection may create import metadata. Record the bytes used by the decoder.
+                    auto sidecar = splash.File;
                     sidecar += ".kmeta";
-                    settingsFiles[sidecar] = fingerprint(sidecar);
-                    picture = PrepareSplashPicture(root, config.Splash);
+                    std::string digest;
+                    picture                = PrepareSplashPicture(splash.Decode(&digest), config.Splash.Background);
+                    settingsFiles[sidecar] = std::move(digest);
                 }
                 catch (const std::exception& error)
                 {
-                    result.Warnings.push_back("Cannot use splash picture " + path.u8string() + ". " + error.what());
+                    result.Warnings.push_back(SplashWarning(config.Splash.Picture, error));
                     config.Splash.Picture.clear();
                 }
                 if (!picture.Pixels.empty())

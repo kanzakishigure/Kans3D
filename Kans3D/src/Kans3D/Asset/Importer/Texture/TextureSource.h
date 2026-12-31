@@ -11,6 +11,8 @@ namespace Kans
         std::vector<std::string>* warnings = nullptr, int* sourceChannels = nullptr);
     std::variant<std::vector<std::byte>, AssetError> BuildTextureBytes(std::variant<TextureData, AssetError> parsed,
         const TextureImportSettings& configuration, int channels);
+    [[nodiscard]] std::variant<std::vector<std::byte>, AssetError>
+    ReadTextureSourceBytes(const std::filesystem::path& file);
     // Owned CPU decoding. Never modifies the legacy renderer's stb configuration.
     [[nodiscard]] std::variant<TextureData, AssetError> ParseTextureSource(const std::filesystem::path& file,
                                                                            const TextureImportSettings& settings = {},

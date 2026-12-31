@@ -275,23 +275,4 @@ namespace Kans::AudioSpatialEditing
         }
         return std::nullopt;
     }
-
-    std::optional<AssetError> ProjectAudioSettings::Save()
-    {
-        if (m_File.empty())
-            return AssetError {AssetErrorCode::InvalidArgument, "No project file to save audio settings to"};
-        auto loaded = LoadProjectFile(m_File);
-        if (const auto* error = std::get_if<AssetError>(&loaded))
-            return *error;
-        auto project                     = std::get<ProjectFile>(std::move(loaded));
-        project.AudioHRTF                = m_Values.HRTF;
-        project.DefaultAudioSpatializer  = m_Values.DefaultSpatializer;
-        project.DefaultAudioOcclusion    = m_Values.DefaultOcclusion;
-        project.MaxOcclusionRaysPerFrame = m_Values.MaxOcclusionRaysPerFrame;
-        project.OcclusionStaleFrames     = m_Values.OcclusionStaleFrames;
-        if (auto error = SaveProjectFile(m_File, project))
-            return error;
-        m_Dirty = false;
-        return std::nullopt;
-    }
 } // namespace Kans::AudioSpatialEditing

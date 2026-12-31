@@ -1,6 +1,5 @@
 #pragma once
 #ifdef _WIN32
-#include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Core/FileSystem/Picker.h"
 #include "Kans3D/Platform/Windows/WindowsSplash.h"
 #include "KansEditorCore/Export/ExportProtection.h"
@@ -34,6 +33,7 @@ namespace Kans
         std::filesystem::path Waiting;
         bool                  Busy() const { return Task || !Waiting.empty(); }
         Action                Draw();
+        void                  ReleasePreview();
 
         std::shared_ptr<ExportTask> Task;
         ExportProgress              Progress;
@@ -51,6 +51,8 @@ namespace Kans
         void             AskKey(ExportProtection::Action action);
 
     private:
+        friend struct ViewportInputTest;
+        PathPicker::Choose                m_ChoosePicture = PickPath;
         PathPicker                        m_Picker;
         bool                              m_Agent = false;
         std::weak_ptr<nlohmann::json>     m_Client;
@@ -81,9 +83,8 @@ namespace Kans
         void                               DrawIconPreview();
         void                               DrawSplash();
         WindowsSplash                      m_Splash;
-        TextureData                        m_SplashTexture;
         glm::uvec2                         m_PreviewResolution {};
-        std::string                        m_PictureError;
+        std::string                        m_PictureError, m_RefusedPicture;
     };
 } // namespace Kans
 #endif

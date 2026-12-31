@@ -613,6 +613,16 @@ namespace Kans
         ImGui::EndPopup();
     }
 
+    void ExportGamePanel::ReleasePreview()
+    {
+        if (m_Splash.Image)
+        {
+            m_Splash            = {};
+            m_PreviewResolution = {};
+            m_PictureError.clear();
+        }
+    }
+
     void ExportGamePanel::DrawSplash()
     {
         if (!Grid::BeginGroup("Splash screen"))
@@ -628,22 +638,27 @@ namespace Kans
                   "Browse",
                   selected ? ImGui::GetFrameHeight() + EditorTheme::Px(4) : 0);
             if (ImGui::Button("Browse"))
-            {
-                if (auto file = PickPath(root / Project.AssetDirectory,
-                                         "Splash picture",
-                                         ".png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd;*.hdr;*.dds;*.ktex",
-                                         Status))
-                {
-                    const auto relative = file->lexically_relative(root);
-                    if (relative.empty() || *relative.begin() == "..")
-                        Status = "Choose a picture inside the project";
-                    else
-                        path = relative;
-                }
-            }
+                m_Picker.Start(
+                    root / Project.AssetDirectory,
+                    "Splash picture",
+                    ".png;*.jpg;*.jpeg;*.bmp;*.tga;*.psd;*.hdr;*.dds;*.ktex",
+                    m_RefusedPicture,
+                    [this, root](const fs::path& file) {
+                        const auto relative = file.lexically_relative(root);
+                        if (relative.empty() || *relative.begin() == "..")
+                            m_RefusedPicture = "Choose a picture inside the project";
+                        else
+                            Settings.Splash.Picture = relative;
+                    },
+                    m_ChoosePicture);
             if (Grid::RowReset(selected))
+            {
                 path.clear();
+                m_RefusedPicture.clear();
+            }
         }
+        if (!m_RefusedPicture.empty())
+            Message("Picture issue", m_RefusedPicture);
         Grid::Color3("Background", splash.Background);
         int fit = int(splash.Fit);
         if (Grid::Combo("Fit", SplashFitNames, 3, fit))
@@ -660,33 +675,28 @@ namespace Kans
             auto        size       = glm::max(glm::ivec2(1), glm::ivec2(glm::round(resolution * scale)));
             auto        icon       = Settings.Icon.empty() ? fs::path {} : root / Settings.Icon;
             if (m_PreviewResolution != Project.GameResolution || m_Splash.Size != size ||
-                !(m_Splash.Settings == splash) || m_Splash.Icon != icon || m_Splash.Name != Settings.Name)
+                m_Splash.Settings.Picture != path || m_Splash.Settings.Background != splash.Background ||
+                m_Splash.Settings.Fit != splash.Fit || m_Splash.Icon != icon || m_Splash.Name != Settings.Name)
             {
-                const bool reload = m_PreviewResolution == glm::uvec2 {} || m_Splash.Settings.Picture != path;
-                if (reload)
-                {
-                    m_PictureError.clear();
-                    m_Splash.Picture = {};
-                    m_SplashTexture  = {};
-                }
-                try
-                {
-                    if (reload && !path.empty())
-                        m_SplashTexture = LoadSplashTexture(root, path);
-                    if (!m_SplashTexture.Mips.empty() && (reload || m_Splash.Settings.Background != splash.Background))
-                        m_Splash.Picture = PrepareSplashPicture(m_SplashTexture, splash.Background);
-                }
-                catch (const std::exception& error)
-                {
-                    m_PictureError   = error.what();
-                    m_Splash.Picture = {};
-                }
                 m_PreviewResolution = Project.GameResolution;
                 m_Splash.Settings   = splash;
                 m_Splash.Name       = Settings.Name;
                 m_Splash.Icon       = icon;
+                m_PictureError.clear();
+                try
+                {
+                    if (!path.empty())
+                        m_Splash.Picture = PrepareSplashPicture(root, splash);
+                }
+                catch (const std::exception& error)
+                {
+                    m_PictureError = error.what();
+                }
                 m_Splash.Render(size, scale, scale);
+                m_Splash.Picture = {};
             }
+            m_Splash.Settings.ProgressBar = splash.ProgressBar;
+            m_Splash.Settings.BarColour   = splash.BarColour;
             auto pos = ImGui::GetCursorScreenPos();
             m_Splash.Draw({pos.x, pos.y}, .6f, 1.f, true);
             ImGui::Dummy({float(size.x), float(size.y)});

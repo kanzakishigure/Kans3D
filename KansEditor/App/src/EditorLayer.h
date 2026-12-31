@@ -522,6 +522,7 @@ namespace Kans
         void FinishViewportInput(ImGuiLayer& overlay);
         void UpdateGameInput();
         void ReleaseGameInput();
+        bool  GameKeyPressed(KeyCode key);
         // Records a history step once an interaction that may have edited the scene ends.
         void TrackSceneEdits();
         void CommitSceneEdits();

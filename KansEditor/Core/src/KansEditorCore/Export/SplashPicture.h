@@ -1,14 +1,23 @@
 #pragma once
+#include <exception>
 #include <filesystem>
-#ifdef _WIN32
 #include "Kans3D/Asset/Runtime/TextureData.h"
+#ifdef _WIN32
 #include "Kans3D/Platform/Windows/WindowsSplash.h"
 #endif
 namespace Kans
 {
-    std::filesystem::path SplashSourcePath(const std::filesystem::path& root, const std::filesystem::path& picture);
+    struct SplashSource
+    {
+        std::filesystem::path  File, Picture;
+        std::vector<std::byte> Bytes;
+
+        // Decoding consumes the source bytes.
+        TextureData Decode(std::string* metadataDigest = nullptr);
+    };
+    SplashSource ReadSplashSource(const std::filesystem::path& root, const std::filesystem::path& picture);
+    std::string  SplashWarning(const std::filesystem::path& picture, const std::exception& error);
 #ifdef _WIN32
-    TextureData   LoadSplashTexture(const std::filesystem::path& root, const std::filesystem::path& picture);
     SplashPicture PrepareSplashPicture(const TextureData& texture, glm::vec3 background);
     SplashPicture PrepareSplashPicture(const std::filesystem::path& root, const SplashSettings& settings);
 #endif

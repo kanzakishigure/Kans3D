@@ -976,14 +976,14 @@ namespace Kans
         {
             try
             {
-                const auto path = SplashSourcePath(file.parent_path(), picture);
-                plan.Entries.push_back(
-                    {"Splash picture", picture.generic_u8string(), "Splash screen", fs::file_size(path)});
+                auto       source = ReadSplashSource(file.parent_path(), picture);
+                const auto bytes  = source.Bytes.size();
+                source.Decode();
+                plan.Entries.push_back({"Splash picture", picture.generic_u8string(), "Splash screen", bytes});
             }
             catch (const std::exception& error)
             {
-                plan.Warnings.push_back("Cannot use splash picture " + picture.generic_u8string() + ". " +
-                                        error.what());
+                plan.Warnings.push_back(SplashWarning(picture, error));
             }
         }
         auto     entries = nlohmann::json::array();

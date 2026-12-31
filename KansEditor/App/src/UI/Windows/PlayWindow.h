@@ -21,6 +21,8 @@ namespace Kans
     // The game's pointer input: presses and the wheel only over the image; releases anywhere, so a
     // drag can end outside it.
     void GameImageInput(bool overImage, UIInputState& input);
+    // ImGui receives keys and characters for platform windows outside the main window.
+    void CaptureGameKeyboard(UIInputState& input, bool focused);
     // The image's screen rectangle and the scale from it to the `pixels` the game renders.
     UIViewport GameImageViewport(const ViewportImageRect& image, glm::uvec2 pixels);
 
@@ -64,7 +66,6 @@ namespace Kans
         void GameInput(UIInputState& input);
 
     private:
-        void CaptureKeyboard();
         UIInputState m_Keyboard; // Keys held, and this window's key edges and text not yet delivered.
         bool                m_Open = false, m_Appearing = false, m_Hovered = false, m_Focused = false;
         PlayWindowPlacement m_Placement;

@@ -592,28 +592,48 @@ namespace Kans
     void EditorLayer::FinishViewportInput(ImGuiLayer& overlay)
     {
         auto& io = ImGui::GetIO();
-        auto focus = ImGui::GetPlatformIO().Platform_GetWindowFocus;
-        const bool active = !io.AppFocusLost && (!focus || focus(ImGui::GetMainViewport()));
         bool prompt = m_Question || !m_Recovery.empty() || m_Unsaved.Asking() || m_SceneFileDialog.IsOpen();
         for (auto* editor : AssetEditors())
             prompt |= editor->IsAsking();
         const bool owned = m_GameInput.Owned;
         const bool click = m_ViewportPanel.GameClicked();
-        m_GameInput.Update({PlayingHere(), m_Play.IsSimulating(), m_PlayWindow.IsOpen(),
-                            m_ViewportPanel.ShowsSceneCamera(), m_Play.GetState() == ScenePlaySession::State::Paused,
-                            active && m_MajorTabs.SceneActive() && m_ViewportPanel.GameFocused(),
-                            ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup), prompt,
+        m_GameInput.Update({PlayingHere(),
+                            m_Play.IsSimulating(),
+                            m_PlayWindow.IsOpen(),
+                            m_ViewportPanel.ShowsSceneCamera(),
+                            m_Play.GetState() == ScenePlaySession::State::Paused,
+                            !io.AppFocusLost && m_MajorTabs.SceneActive() && m_ViewportPanel.GameFocused(),
+                            ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup),
+                            prompt,
                             io.WantTextInput || ImGui::GetCurrentContext()->PlatformImeData.WantTextInput},
-                           m_FocusGame, click);
+                           m_FocusGame,
+                           click);
         m_FocusGame = false;
         if (owned && !m_GameInput.Owned)
             ReleaseGameInput();
+        bool detached = false;
         if (m_GameInput.Owned)
         {
+            auto* window     = m_ViewportPanel.GameViewport().Window;
+            detached         = window != ImGui::GetMainViewport()->PlatformHandle;
+            const bool moved = owned && Input::GameNativeWindow() != window;
+            if (moved)
+                ScenePlaySession::ReleaseInput(m_UIInput);
+            Input::SetGameWindow(detached ? window : nullptr);
             if (!owned)
                 m_InputSince = ImGui::GetTime();
-            if (!owned || click)
+            if (!owned || click || moved)
                 ScriptInput::AllowCursorCapture(true);
+            if (detached)
+            {
+                CaptureGameKeyboard(m_UIInput, true);
+                for (auto key : m_UIInput.KeyDown)
+                    if (GameKeyPressed(key))
+                    {
+                        m_UIInput.Keys.erase(key);
+                        break;
+                    }
+            }
             // EndFrame clears the wheel before the next scene update.
             if (!ScriptInput::CursorLocked())
                 m_ViewportPanel.GameInput(m_UIInput);
@@ -624,7 +644,7 @@ namespace Kans
         if (m_GameInput.Owned)
         {
             m_GameFlags =
-                (ImGuiConfigFlags_NoKeyboard |
+                ((detached ? 0 : ImGuiConfigFlags_NoKeyboard) |
                  (m_UIInput.PointerInside || ScriptInput::CursorLocked() ? ImGuiConfigFlags_NoMouseCursorChange : 0) |
                  (ScriptInput::CursorLocked() ? ImGuiConfigFlags_NoMouse : 0)) &
                 ~io.ConfigFlags;

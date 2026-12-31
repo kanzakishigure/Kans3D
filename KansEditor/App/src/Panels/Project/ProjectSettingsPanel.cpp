@@ -429,10 +429,12 @@ namespace Kans
                                                            std::optional<std::string> recovery,
                                                            const ProjectFile*         disk)
     {
-        // The project reader has validated both physics sections. Audio also has editor budget limits.
+        // An older project can have audio budgets outside the editor's range.
         const auto audio = AudioSpatialEditing::ProjectAudioValues::From(project);
-        if (auto error = m_Audio.Apply(audio, m_Engine, m_Assets))
-            return error;
+        const bool updateAudio = audio != m_Audio.Get();
+        if (updateAudio)
+            if (auto error = m_Audio.Apply(audio, m_Engine, m_Assets))
+                return error;
         KansFileSystem::SetProjectPhysicsSettings(project.Physics);
         KansFileSystem::Physics2D() = project.Physics2D;
         SetProjectUIStyles(project.UIStyles);
@@ -452,7 +454,7 @@ namespace Kans
         }
         if (updateExport && ExportChanged)
             ExportChanged(m_Project);
-        if (m_AudioChanged)
+        if (updateAudio && m_AudioChanged)
             m_AudioChanged(audio);
         return std::nullopt;
     }

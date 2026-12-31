@@ -554,19 +554,4 @@ namespace Kans::PhysicsEditing
         m_Flat = settings;
         KansFileSystem::Physics2D() = settings;
     }
-    std::optional<AssetError> ProjectPhysicsSettings::Save()
-    {
-        if (m_File.empty())
-            return AssetError {AssetErrorCode::InvalidArgument, "No project file to save physics settings to"};
-        auto loaded = LoadProjectFile(m_File);
-        if (const auto* error = std::get_if<AssetError>(&loaded))
-            return *error;
-        auto project    = std::get<ProjectFile>(std::move(loaded));
-        project.Physics = m_Settings;
-        project.Physics2D = m_Flat;
-        if (auto error = SaveProjectFile(m_File, project))
-            return error;
-        m_Dirty = false;
-        return std::nullopt;
-    }
 } // namespace Kans::PhysicsEditing

@@ -503,12 +503,22 @@ namespace Kans
         HandleShortcuts();
     }
 
-    UIViewport ViewportPanel::GameViewport() const { return GameImageViewport(m_Image, m_Size); }
+    UIViewport ViewportPanel::GameViewport() const
+    {
+        auto view = GameImageViewport(m_Image, m_Size);
+        if (m_GameWindow && m_GameWindow->Viewport)
+            view.Window = m_GameWindow->Viewport->PlatformHandle;
+        return view;
+    }
 
     bool ViewportPanel::GameFocused() const
     {
         const auto* focused = ImGui::GetCurrentContext()->NavWindow;
-        return m_GameWindow && focused && focused->RootWindow == m_GameWindow->RootWindow;
+        if (!m_GameWindow || !focused || focused->RootWindow != m_GameWindow->RootWindow)
+            return false;
+        auto* viewport = m_GameWindow->Viewport;
+        auto  focus    = ImGui::GetPlatformIO().Platform_GetWindowFocus;
+        return viewport && (!focus || (viewport->PlatformWindowCreated && focus(viewport)));
     }
 
     void ViewportPanel::DrawInputHint(bool recent) const

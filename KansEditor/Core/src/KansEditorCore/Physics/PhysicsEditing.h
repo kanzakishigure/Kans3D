@@ -144,9 +144,7 @@ namespace Kans::PhysicsEditing
 
     // ---- Project settings ----
 
-    // The project's physics settings while the editor edits them. The project file keeps them
-    // (ProjectFile::Physics, which becomes ProjectConfig::Physics when the project opens) and the
-    // runtime reads KansFileSystem's copy; Apply updates both, Save writes the file.
+    // Edits update the runtime copy in KansFileSystem. ProjectSettingsPanel saves the project.
     class ProjectPhysicsSettings
     {
     public:
@@ -160,8 +158,6 @@ namespace Kans::PhysicsEditing
         const PhysicsSettings2D& Get2D() const { return m_Flat; }
         void Apply2D(const PhysicsSettings2D& settings);
         bool                       IsDirty() const { return m_Dirty; }
-        // Writes the settings into the project file, keeping its other fields.
-        std::optional<AssetError> Save();
 
     private:
         std::filesystem::path m_File;

@@ -146,8 +146,7 @@ namespace Kans::AudioSpatialEditing
     };
     inline constexpr uint32_t MaxRaysPerFrameLimit = 4096, MaxStaleFramesLimit = 600;
 
-    // The project's audio settings: read from the .kproj, applied to the editor's engine at once and
-    // written back (keeping the file's other fields) when Save is called.
+    // Edits apply to the engine immediately. ProjectSettingsPanel saves the project.
     class ProjectAudioSettings
     {
     public:
@@ -161,7 +160,6 @@ namespace Kans::AudioSpatialEditing
         // reason is kept in GetHRTFError().
         std::optional<std::string> Apply(const ProjectAudioValues& values, AudioEngine* engine, AssetManager* assets);
         bool                       IsDirty() const { return m_Dirty; }
-        std::optional<AssetError>  Save();
         const std::string&         GetHRTFError() const { return m_HRTFError; }
 
     private:

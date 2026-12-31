@@ -64,10 +64,15 @@ namespace Kans
     namespace
     {
         // Treat Windows separators/drive roots consistently even when reading a project on Linux.
+        std::string ProjectPath(std::string text)
+        {
+            std::replace(text.begin(), text.end(), '\\', '/');
+            return text;
+        }
+
         bool RelativePath(const fs::path& path)
         {
-            auto text = path.generic_u8string();
-            std::replace(text.begin(), text.end(), '\\', '/');
+            const auto text = ProjectPath(path.generic_u8string());
             if (text.find('\0') != std::string::npos || (!text.empty() && text.front() == '/') ||
                 (text.size() >= 2 && text[1] == ':') || path.has_root_path())
                 return false;
@@ -447,11 +452,11 @@ namespace Kans
             if (const auto stale = field("OcclusionStaleFrames"))
                 project.OcclusionStaleFrames = stale.as<uint32_t>();
             if (field("StartupScene"))
-                project.StartupScene = fs::u8path(field("StartupScene").as<std::string>());
+                project.StartupScene = fs::u8path(ProjectPath(field("StartupScene").as<std::string>()));
             if (field("AssetDirectory"))
-                project.AssetDirectory = fs::u8path(field("AssetDirectory").as<std::string>());
+                project.AssetDirectory = fs::u8path(ProjectPath(field("AssetDirectory").as<std::string>()));
             if (field("CacheDirectory"))
-                project.CacheDirectory = fs::u8path(field("CacheDirectory").as<std::string>());
+                project.CacheDirectory = fs::u8path(ProjectPath(field("CacheDirectory").as<std::string>()));
             if (field("Plugins"))
             {
                 if (!field("Plugins").IsMap())

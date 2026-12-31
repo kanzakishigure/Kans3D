@@ -1,6 +1,7 @@
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Core/Utilities/StringUtils.h"
 #include "Importer/Sprite/SpriteImport.h"
+#include "Product/ContentDigest.h"
 #include "SourceImportConfigurationYaml.h"
 #include "Storage/ProductFiles.h"
 
@@ -54,8 +55,11 @@ namespace Kans
     } // namespace
 
     std::variant<SourceAssetMetadata, AssetError> SourceAssetMetaSerializer::Load(const std::filesystem::path& metaPath,
-                                                                                  const AssetPath& sourcePath)
+                                                                                  const AssetPath& sourcePath,
+                                                                                  std::string*     digest)
     {
+        if (digest)
+            digest->clear();
         if (metaPath.empty())
             return MakeMetaError(AssetErrorCode::InvalidArgument, metaPath, "Empty .kmeta path");
         if (!sourcePath.IsValid())
@@ -69,6 +73,8 @@ namespace Kans
             if (const auto* error = std::get_if<AssetError>(&bytes))
                 return *error;
             const auto& data = std::get<std::vector<std::byte>>(bytes);
+            if (digest)
+                *digest = ComputeContentDigest(data);
             if (data.empty())
                 return MakeMetaError(AssetErrorCode::InvalidData, metaPath, "Empty .kmeta");
             const auto documents = YAML::LoadAll(std::string(reinterpret_cast<const char*>(data.data()), data.size()));

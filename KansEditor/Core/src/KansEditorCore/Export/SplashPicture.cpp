@@ -4,31 +4,35 @@
 #include <glm/gtc/color_space.hpp>
 #include <glm/gtc/packing.hpp>
 #include <glm/gtc/type_precision.hpp>
+#endif
 #include "Kans3D/Asset/Importer/Texture/TextureSource.h"
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Project/PlayerAssets.h"
-#endif
 
 namespace Kans
 {
-    std::filesystem::path SplashSourcePath(const std::filesystem::path& root, const std::filesystem::path& picture)
+    SplashSource ReadSplashSource(const std::filesystem::path& root, const std::filesystem::path& picture)
     {
         const auto path = root / picture;
         const auto relative =
             std::filesystem::weakly_canonical(path).lexically_relative(std::filesystem::canonical(root));
         if (relative.empty() || *relative.begin() == "..")
             throw std::runtime_error("Choose a picture inside the project");
-        return path;
+        return {path, picture.lexically_normal(), Player::Require(ReadTextureSourceBytes(path), path)};
     }
 
-#ifdef _WIN32
-    TextureData LoadSplashTexture(const std::filesystem::path& root, const std::filesystem::path& picture)
+    std::string SplashWarning(const std::filesystem::path& picture, const std::exception& error)
     {
-        const auto path    = SplashSourcePath(root, picture);
-        auto       sidecar = path;
+        return "Cannot use splash picture " + picture.generic_u8string() + ". " + error.what();
+    }
+
+    TextureData SplashSource::Decode(std::string* metadataDigest)
+    {
+        auto bytes   = std::move(Bytes);
+        auto sidecar = File;
         sidecar += ".kmeta";
-        auto                  metadata = SourceAssetMetaSerializer::Load(sidecar, AssetPath(picture.lexically_normal()));
+        auto                  metadata = SourceAssetMetaSerializer::Load(sidecar, AssetPath(Picture), metadataDigest);
         TextureImportSettings options;
         const auto*           error = std::get_if<AssetError>(&metadata);
         if (!error || error->Code != AssetErrorCode::NotFound)
@@ -37,17 +41,18 @@ namespace Kans
             options     = Player::Require(ParseTextureImportSettings(source.Import.Settings), sidecar);
         }
         options.GenerateMips = false;
-        auto texture         = Player::Require(ParseTextureSource(path, options), path);
+        auto texture         = Player::Require(ParseTextureBytes(File, bytes, options), File);
         if (texture.Kind != TextureKind::Texture2D || texture.RenderTexture || texture.Mips.empty())
             throw std::runtime_error("Choose a 2D texture for the splash picture");
         if (IsBlockCompressed(texture.Format))
-            texture = Player::Require(DecodeTextureBlocks(texture, 1), path);
+            texture = Player::Require(DecodeTextureBlocks(texture, 1), File);
         return texture;
     }
 
+#ifdef _WIN32
     SplashPicture PrepareSplashPicture(const std::filesystem::path& root, const SplashSettings& settings)
     {
-        return PrepareSplashPicture(LoadSplashTexture(root, settings.Picture), settings.Background);
+        return PrepareSplashPicture(ReadSplashSource(root, settings.Picture).Decode(), settings.Background);
     }
 
     SplashPicture PrepareSplashPicture(const TextureData& texture, glm::vec3 background)
