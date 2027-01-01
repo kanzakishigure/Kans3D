@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <atomic>
 #include <cstring>
 #include <functional>
@@ -37,7 +38,7 @@ namespace Kans
     {
         return format == TexturePixelFormat::BC3 || (format >= TexturePixelFormat::BC1 && format <= TexturePixelFormat::BC7);
     }
-    uint32_t TexturePixelBlockBytes(TexturePixelFormat format);
+    KANS_API uint32_t TexturePixelBlockBytes(TexturePixelFormat format);
     enum class TextureColorSpace : uint16_t
     {
         Linear = 0,
@@ -129,7 +130,7 @@ namespace Kans
         TextureAsset(TextureData tail, Ref<const TextureRangeSource> ranges) :
             m_Data(std::move(tail)), m_Ranges(std::move(ranges))
         {}
-        const TextureData&                   GetData() const;
+        KANS_API const TextureData&          GetData() const;
         const TextureData&                   Resident() const { return m_Data; }
         const Ref<const TextureRangeSource>& Ranges() const { return m_Ranges; }
         bool WritePixels(uint32_t x, uint32_t y, uint32_t width, uint32_t height, const void* pixels, size_t bytes)

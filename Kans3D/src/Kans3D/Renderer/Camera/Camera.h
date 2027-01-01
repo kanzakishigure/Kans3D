@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <optional>
 #include <glm/glm.hpp>
 #include "Kans3D/Renderer/Passes/AntiAliasing.h"
@@ -12,16 +13,16 @@ namespace Kans
     {
     public:
         Camera() = default;
-        Camera(const glm::mat4& ProjectionMatrix);
+        KANS_API Camera(const glm::mat4& ProjectionMatrix);
         virtual ~Camera() = default;
 
         const glm::mat4& GetProjectionMatrix() const { return m_ProjectionMatrix; }
         void SetProjectionMatirx(const glm::mat4& ProjectionMatrix) { m_ProjectionMatrix = ProjectionMatrix; }
-        void SetPerspectiveProjectionMatrix(const float radFov,
-                                            const float width,
-                                            const float height,
-                                            const float nearP,
-                                            const float farP);
+        KANS_API void    SetPerspectiveProjectionMatrix(const float radFov,
+                                                        const float width,
+                                                        const float height,
+                                                        const float nearP,
+                                                        const float farP);
 
         const std::optional<PostProcessSettings>& GetPostProcessOverride() const { return m_PostProcessOverride; }
         void                                      SetPostProcessOverride(std::optional<PostProcessSettings> settings)

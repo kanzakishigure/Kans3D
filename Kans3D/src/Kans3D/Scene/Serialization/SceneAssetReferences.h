@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <set>
 #include <vector>
@@ -38,14 +39,14 @@ namespace Kans
         PublishedScripts,
         NoScripts
     };
-    SceneReferenceSummary VisitSceneReferences(const YAML::Node&            document,
-                                               const SceneReferenceVisitor& visit,
-                                               SceneReferenceMode           mode = SceneReferenceMode::Stored);
+    KANS_API SceneReferenceSummary VisitSceneReferences(const YAML::Node&            document,
+                                                        const SceneReferenceVisitor& visit,
+                                                        SceneReferenceMode           mode = SceneReferenceMode::Stored);
     // Keep the derived Assets list in existing files in field order. Loading always reads Fields.
     void VisitStoredScriptAssets(const std::string& value, const std::function<void(const std::string&)>& visit);
     // Includes scene settings, prefab overrides and generated entities. Invalid IDs are omitted.
     // Does not load assets, expand prefabs, mutate the scene or write files.
-    std::set<AssetID> CollectSceneAssetReferences(const Scene& scene);
+    KANS_API std::set<AssetID> CollectSceneAssetReferences(const Scene& scene);
     // The same from a scene document, on any thread.
-    std::set<AssetID> CollectSceneAssetReferences(const YAML::Node& document);
+    KANS_API std::set<AssetID> CollectSceneAssetReferences(const YAML::Node& document);
 } // namespace Kans

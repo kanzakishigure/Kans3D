@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include <set>
 #include <string>
@@ -35,23 +36,26 @@ namespace Kans::TimelineFollow
 
     // The marker of event `index`: fired when it is in `fired`, flashing while `now` is within
     // FlashSeconds of `firedAt[index]`.
-    Marker EventMarker(size_t index, const std::set<size_t>& fired, const std::map<size_t, double>& firedAt, double now);
+    KANS_EDITOR_API Marker EventMarker(size_t                          index,
+                                       const std::set<size_t>&         fired,
+                                       const std::map<size_t, double>& firedAt,
+                                       double                          now);
 
     // The scroll (the time at the left edge) that keeps `time` in a view `viewSeconds` wide: it is
     // kept while the time is in view, otherwise the time is placed a tenth in from the left.
-    double FollowScroll(double scroll, double viewSeconds, double time);
+    KANS_EDITOR_API double FollowScroll(double scroll, double viewSeconds, double time);
 
     class Model
     {
     public:
         // Call once a frame. `now` is a clock in seconds, for the event flashes.
-        void Update(const Scene* scene, AssetID timeline, bool playing, double now);
+        KANS_EDITOR_API void       Update(const Scene* scene, AssetID timeline, bool playing, double now);
         Mode                       GetMode() const { return m_Mode; }
         bool                       ReadOnly() const { return m_Mode != Mode::Editing; }
         const std::vector<Target>& Targets() const { return m_Targets; }
         // The followed entity (0 unless Following) and its name.
         UUID               Followed() const { return m_Followed; }
-        const std::string& FollowedName() const;
+        KANS_EDITOR_API const std::string& FollowedName() const;
         // Picks another of Targets() to follow from the next Update on.
         void Follow(UUID entity) { m_Choice = entity; }
         // The followed player's time and fired events at the last Update.

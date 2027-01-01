@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <future>
 #include <memory>
@@ -22,7 +23,7 @@ namespace Kans
         explicit VfxThumbnailRenderer(AssetManager* assets) : m_Assets(assets) {}
 
         // RGBA8 pixels, top row first; empty until they are ready (ask again) and for an effect that shows nothing.
-        std::vector<uint8_t> Render(AssetID id, uint32_t size, const Compile& compile);
+        KANS_EDITOR_API std::vector<uint8_t> Render(AssetID id, uint32_t size, const Compile& compile);
         // Assets changed: what failed before may work now.
         void Retry()
         {

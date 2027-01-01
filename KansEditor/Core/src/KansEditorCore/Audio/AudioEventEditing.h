@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -23,14 +24,14 @@ namespace Kans::AudioEventEditing
     // ---- Entries ----
     // Each entry's share of a Random pick in percent (weight / sum of weights). Entries whose
     // weight is not a positive finite number get 0; all are 0 when no weight is positive.
-    std::vector<float> SelectionShares(const AudioEventData& data);
+    KANS_EDITOR_API std::vector<float> SelectionShares(const AudioEventData& data);
     // Appends an entry playing `clip` (weight 1, no offsets); returns its index.
-    size_t AddEntry(AudioEventData& data, AssetID clip);
-    bool   RemoveEntry(AudioEventData& data, size_t index);
+    KANS_EDITOR_API size_t AddEntry(AudioEventData& data, AssetID clip);
+    KANS_EDITOR_API bool   RemoveEntry(AudioEventData& data, size_t index);
     // Moves an entry (to: the index it ends up at); false when either index is out of range.
-    bool MoveEntry(AudioEventData& data, size_t from, size_t to);
+    KANS_EDITOR_API bool MoveEntry(AudioEventData& data, size_t from, size_t to);
     // The largest Avoid Repeating Last that still leaves an entry to pick: entries - 1 (0 for one).
-    uint32_t MaxAvoidRepeatingLast(const AudioEventData& data);
+    KANS_EDITOR_API uint32_t MaxAvoidRepeatingLast(const AudioEventData& data);
 
     // ---- Ranges ----
     enum class RangeKind
@@ -47,10 +48,10 @@ namespace Kans::AudioEventEditing
     public:
         // Shows `stored` again unless one of the fields is being typed or dragged. The last refusal's
         // reason stays shown until an edit is accepted or the stored range changes elsewhere (undo).
-        void Sync(AudioEventRange stored, bool editing);
+        KANS_EDITOR_API void Sync(AudioEventRange stored, bool editing);
         // The user changed one side (`upper`: max, else min) to `value`. Returns the range to store when the pair is
         // valid; otherwise none, and GetError says why.
-        std::optional<AudioEventRange> Edit(bool upper, float value, RangeKind kind);
+        KANS_EDITOR_API std::optional<AudioEventRange> Edit(bool upper, float value, RangeKind kind);
         AudioEventRange                GetShown() const { return m_Shown; }
         const std::string&             GetError() const { return m_Error; }
 
@@ -60,10 +61,10 @@ namespace Kans::AudioEventEditing
     };
 
     // ---- Comparison and text ----
-    bool        Equal(const AudioEventData& a, const AudioEventData& b);
+    KANS_EDITOR_API bool        Equal(const AudioEventData& a, const AudioEventData& b);
     const char* SelectionName(AudioEventSelection selection);
     const char* RuleName(AudioConcurrencyRule rule);
-    const char* StatusName(AudioEventTriggerStatus status);
+    KANS_EDITOR_API const char* StatusName(AudioEventTriggerStatus status);
 
     // ---- The edited event ----
     // The event as edited, with its undo history. Every edit is kept (also one that makes the
@@ -74,24 +75,24 @@ namespace Kans::AudioEventEditing
     public:
         static constexpr size_t MaxHistory = 200;
 
-        void                  Reset(AudioEventData data, bool saved = true);
+        KANS_EDITOR_API void  Reset(AudioEventData data, bool saved = true);
         const AudioEventData& Get() const { return m_Data; }
         uint64_t              GetRevision() const { return m_Revision; }
         // False when `next` equals the current event (nothing recorded).
-        bool Commit(AudioEventData next, bool continuous = false);
+        KANS_EDITOR_API bool Commit(AudioEventData next, bool continuous = false);
         // Closes the open gesture; one that ends where it began (a typed value cancelled with Escape, a drag back to
         // its start) leaves no undo step and gives back the redo steps it cleared.
-        void EndGesture();
+        KANS_EDITOR_API void EndGesture();
         // A continuous edit (a field held) is still joining the last undo step.
         bool IsGestureOpen() const { return m_GestureOpen; }
         bool CanUndo() const { return !m_Undo.empty(); }
         bool CanRedo() const { return !m_Redo.empty(); }
-        bool Undo();
-        bool Redo();
+        KANS_EDITOR_API bool Undo();
+        KANS_EDITOR_API bool Redo();
         bool IsDirty() const { return !m_Saved || !Equal(m_Data, *m_Saved); }
         void MarkSaved() { m_Saved = m_Data; }
         // ValidateAudioEvent's reason, or none when the event can be saved.
-        std::optional<std::string> GetError() const;
+        KANS_EDITOR_API std::optional<std::string> GetError() const;
 
     private:
         void Set(AudioEventData data);
@@ -106,27 +107,28 @@ namespace Kans::AudioEventEditing
 
     // ---- Files ----
     // An event playing each clip once (weight 1), in order; Random selection.
-    AudioEventData FromClips(const std::vector<AssetID>& clips);
+    KANS_EDITOR_API AudioEventData FromClips(const std::vector<AssetID>& clips);
     // Paths in use other than on disk (files open in the editor): a new file's name picks none of them.
     using PathTaken = std::function<bool(const std::filesystem::path&)>;
     // `directory`/`stem`.audioevent, or `stem` 2, 3... when that file exists or `taken` says it is in use.
     std::filesystem::path
     UniqueEventFile(const std::filesystem::path& directory, const std::string& stem, const PathTaken& taken = {});
     // Writes `data` (which must be valid) to a new file beside the others (UniqueEventFile); returns its path.
-    std::variant<std::filesystem::path, AssetError> CreateEventFile(const std::filesystem::path& directory,
-                                                                    const std::string&           stem,
-                                                                    const AudioEventData&        data,
-                                                                    const PathTaken&             taken = {});
+    KANS_EDITOR_API std::variant<std::filesystem::path, AssetError>
+                    CreateEventFile(const std::filesystem::path& directory,
+                                    const std::string&           stem,
+                                    const AudioEventData&        data,
+                                    const PathTaken&             taken = {});
     // Writes `data` to `file`; refuses an invalid event without touching the file.
-    std::optional<AssetError>
+    KANS_EDITOR_API std::optional<AssetError>
     SaveEventFile(const std::filesystem::path& file, const AudioEventData& data, AssetDocuments* sources = nullptr);
-    std::variant<AudioEventData, AssetError> LoadEventFile(const std::filesystem::path& file);
+    KANS_EDITOR_API std::variant<AudioEventData, AssetError> LoadEventFile(const std::filesystem::path& file);
 
     // ---- Statistics ----
     using StatsRows = std::vector<std::pair<std::string, std::string>>;
     // Real, virtual and allocated voices, steals (this frame / total), rejected starts, then one
     // row per concurrency group ("Group <name>": its active count).
-    StatsRows VoiceStatsRows(const AudioVoiceStats& stats);
+    KANS_EDITOR_API StatsRows VoiceStatsRows(const AudioVoiceStats& stats);
     // "2 active, 14 triggers, 3 cooldown, 1 limit".
-    std::string EventStatsText(const AudioEventStats& stats);
+    KANS_EDITOR_API std::string EventStatsText(const AudioEventStats& stats);
 } // namespace Kans::AudioEventEditing

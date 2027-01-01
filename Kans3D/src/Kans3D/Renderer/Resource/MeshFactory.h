@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <glm/glm.hpp>
 #include "Kans3D/Asset/Runtime/MeshData.h"
 
@@ -8,6 +9,6 @@ namespace Kans
     class MeshFactory
     {
     public:
-        static MeshData         CreateCubeData(const glm::vec3& size);
+        static KANS_API MeshData CreateCubeData(const glm::vec3& size);
     };
 } // namespace Kans

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include <variant>
 #include <vector>
@@ -41,5 +42,6 @@ namespace Kans
     };
 
     // Versioned, deterministic SHA256 build key. No IO or mutable shared state.
-    [[nodiscard]] std::variant<std::string, AssetError> ComputeImportFingerprint(const ImportFingerprintInput& input);
+    [[nodiscard]] KANS_API std::variant<std::string, AssetError>
+                           ComputeImportFingerprint(const ImportFingerprintInput& input);
 } // namespace Kans

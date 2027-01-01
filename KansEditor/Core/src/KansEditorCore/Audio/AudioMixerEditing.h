@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -21,12 +22,12 @@ namespace Kans::AudioMixerEditing
     inline constexpr float FaderMinDb = -80.0f, FaderMaxDb = 6.0f;
     // Fader travel 0..1 for a level in dB: a fourth-root gain law, so the top of the travel has the
     // finest steps. -inf is 0; levels outside -80..+6 dB are clamped.
-    float DbToFader(float db);
+    KANS_EDITOR_API float DbToFader(float db);
     // The inverse; the bottom of the travel (below half of the -80 dB position) is -inf.
-    float FaderToDb(float position);
+    KANS_EDITOR_API float FaderToDb(float position);
     // Meter height 0..1 for a level in dBFS, on the fader's scale (so one dB scale reads for both);
     // levels at or below -80 dB are empty.
-    float MeterPosition(float db);
+    KANS_EDITOR_API float MeterPosition(float db);
     // Linear full-scale amplitude to dBFS (-inf for 0).
     float AmplitudeToDb(float amplitude);
 
@@ -47,9 +48,9 @@ namespace Kans::AudioMixerEditing
         };
 
         // `meter` may have 0..8 channels; extra channels are ignored, missing ones fall silent.
-        void           Update(const AudioBusMeter& meter, float deltaSeconds);
+        KANS_EDITOR_API void Update(const AudioBusMeter& meter, float deltaSeconds);
         void           Reset();
-        void           ClearClip();
+        KANS_EDITOR_API void ClearClip();
         size_t         GetChannelCount() const { return m_Count; }
         const Channel& GetChannel(size_t index) const { return m_Channels[index]; }
         bool           AnyClip() const;
@@ -66,25 +67,26 @@ namespace Kans::AudioMixerEditing
         size_t Index = 0;
         int    Depth = 0;
     };
-    std::vector<TreeEntry> TreeOrder(const AudioBusLayout& layout);
+    KANS_EDITOR_API std::vector<TreeEntry> TreeOrder(const AudioBusLayout& layout);
     // The bus at `index` and every bus below it in the parent tree.
-    std::vector<size_t> Subtree(const AudioBusLayout& layout, size_t index);
+    KANS_EDITOR_API std::vector<size_t> Subtree(const AudioBusLayout& layout, size_t index);
     int                 FindBus(const AudioBusLayout& layout, const std::string& name);
     // `base`, or "base 2", "base 3"... whichever no bus uses yet.
     std::string UniqueBusName(const AudioBusLayout& layout, const std::string& base);
 
     // Renames the bus and every reference to it (children's parent, send targets, ducking sources).
-    std::optional<std::string> RenameBus(AudioBusLayout& layout, size_t index, const std::string& name);
-    std::optional<std::string> SetParent(AudioBusLayout& layout, size_t index, const std::string& parent);
+    KANS_EDITOR_API std::optional<std::string> RenameBus(AudioBusLayout& layout, size_t index, const std::string& name);
+    KANS_EDITOR_API                            std::optional<std::string>
+    SetParent(AudioBusLayout& layout, size_t index, const std::string& parent);
     // Appends a bus under `parent`; returns its index.
-    size_t AddBus(AudioBusLayout& layout, const std::string& parent = MasterAudioBus);
+    KANS_EDITOR_API size_t AddBus(AudioBusLayout& layout, const std::string& parent = MasterAudioBus);
     // Master cannot be removed. Children move to the removed bus's parent, sends to it are dropped
     // and ducking effects that listened to it listen to Master.
-    std::optional<std::string> RemoveBus(AudioBusLayout& layout, size_t index);
+    KANS_EDITOR_API std::optional<std::string> RemoveBus(AudioBusLayout& layout, size_t index);
     // Moves an effect within one bus's chain (to: the index it ends up at).
-    std::optional<std::string> MoveEffect(AudioBusLayout& layout, size_t bus, size_t from, size_t to);
+    KANS_EDITOR_API std::optional<std::string> MoveEffect(AudioBusLayout& layout, size_t bus, size_t from, size_t to);
     // Default parameters of a built-in effect type (AudioEffectType order), or a custom DSP slot.
-    AudioBusEffect MakeEffect(size_t type, const std::string& customName = {});
+    KANS_EDITOR_API AudioBusEffect MakeEffect(size_t type, const std::string& customName = {});
 
     // The edited layout, its undo history and the engine it plays through. Every accepted edit is
     // applied to the engine at once, so it is heard while editing (also in Play mode: the layout is
@@ -97,7 +99,7 @@ namespace Kans::AudioMixerEditing
         void         Bind(AudioEngine* engine) { m_Engine = engine; }
         AudioEngine* GetEngine() const { return m_Engine; }
         // Starts editing `layout` (a loaded or new file): clears the history and plays it.
-        void                  Reset(AudioBusLayout layout, bool saved = true);
+        KANS_EDITOR_API void  Reset(AudioBusLayout layout, bool saved = true);
         const AudioBusLayout& Get() const { return m_Layout; }
         // Changes whenever the layout does (an edit, undo, redo or reset).
         uint64_t GetRevision() const { return m_Revision; }
@@ -105,14 +107,14 @@ namespace Kans::AudioMixerEditing
         // Replaces the layout when it is valid; otherwise leaves everything as it was and returns why.
         // A continuous edit (a fader or field being dragged) joins the open gesture: the whole drag is
         // one undo step, closed by EndGesture (the panel calls it once nothing is active).
-        std::optional<std::string> Commit(AudioBusLayout next, bool continuous = false);
+        KANS_EDITOR_API std::optional<std::string> Commit(AudioBusLayout next, bool continuous = false);
         void                       EndGesture() { m_GestureOpen = false; }
         bool                       IsGestureOpen() const { return m_GestureOpen; }
 
         bool CanUndo() const { return !m_Undo.empty(); }
         bool CanRedo() const { return !m_Redo.empty(); }
-        bool Undo();
-        bool Redo();
+        KANS_EDITOR_API bool Undo();
+        KANS_EDITOR_API bool Redo();
 
         // Whether the layout differs from the one last loaded or saved.
         bool IsDirty() const { return m_Text != m_SavedText; }
@@ -132,10 +134,10 @@ namespace Kans::AudioMixerEditing
     };
 
     // The layout's .audiobus text, or empty when it cannot be serialized.
-    std::string ToText(const AudioBusLayout& layout);
+    KANS_EDITOR_API std::string ToText(const AudioBusLayout& layout);
 
     // The note a bus strip shows while the game runs: "Paused" while the game pause (or a time scale
     // of 0 on a bus that follows it) holds its voices, "Time scale 0.50x" while the bus follows a
     // time scale other than 1 (its pitch bends by it); empty otherwise or for an unknown bus.
-    std::string BusPlayStatus(const AudioEngine& engine, const std::string& bus);
+    KANS_EDITOR_API std::string BusPlayStatus(const AudioEngine& engine, const std::string& bus);
 } // namespace Kans::AudioMixerEditing

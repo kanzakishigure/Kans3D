@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Core/Debug/Profiler.h"
 
 #include <atomic>
@@ -94,10 +95,10 @@ namespace Kans
     class AssetManager
     {
     public:
-        AssetManager(Ref<IAssetProvider>       provider,
-                     Ref<const AssetRegistry>  registry,
-                     AssetManagerSpecification spec = {});
-        ~AssetManager();
+        KANS_API AssetManager(Ref<IAssetProvider>       provider,
+                              Ref<const AssetRegistry>  registry,
+                              AssetManagerSpecification spec = {});
+        KANS_API ~AssetManager();
         AssetManager(const AssetManager&)            = delete;
         AssetManager& operator=(const AssetManager&) = delete;
 
@@ -129,9 +130,9 @@ namespace Kans
         }
 
         // Queue a Product and its registered dependencies using their declared types.
-        void RequestProducts(const std::vector<AssetID>& ids);
-        void RefreshLoadRequests(AssetLoadRequests& requests) const;
-        void RecordLoadIssue(AssetID id, AssetType type, const std::optional<AssetError>& error) const;
+        KANS_API void RequestProducts(const std::vector<AssetID>& ids);
+        KANS_API void RefreshLoadRequests(AssetLoadRequests& requests) const;
+        KANS_API void RecordLoadIssue(AssetID id, AssetType type, const std::optional<AssetError>& error) const;
 
         // Returns the loaded asset without starting a load.
         template<typename T>
@@ -145,9 +146,9 @@ namespace Kans
             return m_ProductDamaged && error && error->Code == AssetErrorCode::DamagedProduct;
         }
         using ScriptPaths = std::map<AssetID, std::string>;
-        void                   IndexPaths(ScriptPaths paths);
-        std::vector<AssetID>   FindPaths(AssetType type, const std::string& path, bool prefix) const;
-        AssetLoadStatus<Asset> Preload(AssetID id);
+        KANS_API void IndexPaths(ScriptPaths paths);
+        KANS_API std::vector<AssetID> FindPaths(AssetType type, const std::string& path, bool prefix) const;
+        KANS_API AssetLoadStatus<Asset> Preload(AssetID id);
         // Optional main-thread texture demand from the active rendering device.
         using TextureDemand = std::function<bool(AssetID)>;
         std::weak_ptr<TextureDemand> SpriteTextures;
@@ -156,31 +157,32 @@ namespace Kans
             auto demand = SpriteTextures.lock();
             return !demand || (*demand)(id);
         }
-        AssetID                FromHandle(uint64_t source, uint64_t local) const;
-        void    IndexModels(const std::unordered_map<SourceAssetID, AssetPath>& sources);
-        AssetID ResolveModelPath(const std::string& name);
+        KANS_API AssetID FromHandle(uint64_t source, uint64_t local) const;
+        KANS_API void    IndexModels(const std::unordered_map<SourceAssetID, AssetPath>& sources);
+        KANS_API AssetID ResolveModelPath(const std::string& name);
 
         // Replace the Registry. Cached assets whose Product content changed or was
         // removed are evicted, so the next request loads the new version.
-        [[nodiscard]] std::variant<ProductChangeSet, AssetError> SetRegistry(Ref<const AssetRegistry> registry);
-        Ref<const AssetRegistry>                                 GetRegistry() const;
+        [[nodiscard]] KANS_API std::variant<ProductChangeSet, AssetError>
+                               SetRegistry(Ref<const AssetRegistry> registry);
+        KANS_API Ref<const AssetRegistry>                        GetRegistry() const;
         const std::string&                                       GetTarget() const { return m_Target; }
 
         // Sources whose import is still to come: a Product of theirs that the Registry lacks is loading, not failed. The
         // next Registry, or a list without the source, decides.
-        void SetExpectedSources(std::set<SourceAssetID> sources);
+        KANS_API void SetExpectedSources(std::set<SourceAssetID> sources);
 
-        std::shared_ptr<AssetChangeObserver> ObserveChanges(bool includeRuntime = true);
+        KANS_API std::shared_ptr<AssetChangeObserver> ObserveChanges(bool includeRuntime = true);
         uint64_t GetChangeRevision() const { return m_ChangeRevision.load(std::memory_order_acquire); }
-        void                     PublishRuntime(Ref<const Asset> asset);
-        void                     PublishRuntimeMaterial(Ref<const class MaterialDataAsset> material);
-        void                     PublishRuntimeTexture(Ref<const class TextureAsset> texture);
+        KANS_API void            PublishRuntime(Ref<const Asset> asset);
+        KANS_API void            PublishRuntimeMaterial(Ref<const class MaterialDataAsset> material);
+        KANS_API void            PublishRuntimeTexture(Ref<const class TextureAsset> texture);
         std::weak_ptr<const int> Lifetime() const { return m_Lifetime; }
-        void   Unload(AssetID id);
-        void                     ReleaseRuntime(AssetID id, const std::string& name);
-        bool                     IsRuntimeReleased(AssetID id) const;
-        size_t CollectUnused();
-        size_t GetResidentCount() const;
+        KANS_API void            Unload(AssetID id);
+        KANS_API void            ReleaseRuntime(AssetID id, const std::string& name);
+        KANS_API bool            IsRuntimeReleased(AssetID id) const;
+        KANS_API size_t          CollectUnused();
+        KANS_API size_t          GetResidentCount() const;
 
     private:
         friend class AudioEngine;
@@ -200,14 +202,14 @@ namespace Kans
             bool                      RuntimeAsset = false;
         };
 
-        std::variant<Ref<const Asset>, AssetError>
-        LoadBlocking(AssetID id, AssetType type, const ProductRecord* expectedGeometry = nullptr);
-        AssetLoadStatus<Asset>                     RequestUntyped(AssetID id, AssetType type);
+        KANS_API std::variant<Ref<const Asset>, AssetError>
+                 LoadBlocking(AssetID id, AssetType type, const ProductRecord* expectedGeometry = nullptr);
+        KANS_API AssetLoadStatus<Asset>            RequestUntyped(AssetID id, AssetType type);
         AssetLoadStatus<Asset>                     RequestEntry(AssetID id, AssetType type);
-        Ref<const Asset>                           GetLoadedUntyped(AssetID id, AssetType type) const;
+        KANS_API Ref<const Asset> GetLoadedUntyped(AssetID id, AssetType type) const;
         bool IsExpected(AssetID id, const Entry& entry) const; // m_Mutex held
         // Starts a load under m_Mutex; returns the ticket identifying this attempt.
-        uint64_t                                   BeginLoad(AssetID id, AssetType type);
+        KANS_API uint64_t                          BeginLoad(AssetID id, AssetType type);
         void                                       RunLoad(AssetID id, uint64_t ticket);
         std::variant<Ref<const Asset>, AssetError> ReadAndDecode(AssetID id, AssetType type);
         void                                       WorkerLoop();

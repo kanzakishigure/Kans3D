@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -62,7 +63,7 @@ namespace Kans::Benchmark
                           const std::vector<FrameTiming>&         frameTimings = {},
                           const std::map<uint64_t, CompileNames>& compileNames = {},
                           bool                                    passFrames   = false);
-    YAML::Node ReadReport(const std::filesystem::path& file);
+    KANS_EDITOR_API YAML::Node ReadReport(const std::filesystem::path& file);
     void       WriteReport(const std::filesystem::path& file, const YAML::Node& report);
 
     struct ComparisonRow

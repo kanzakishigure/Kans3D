@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -27,19 +28,20 @@ namespace Kans
             std::map<SourceAssetID, Revision>            Revisions;
             std::set<SourceAssetID>                      Published;
             std::vector<SourceAssetID>                   Unpublished;
-            StartupIndex(const AssetRegistry& registry, const std::vector<SourceAssetMetadata>& sources);
+            KANS_EDITOR_API                              StartupIndex(const AssetRegistry&                    registry,
+                                                                      const std::vector<SourceAssetMetadata>& sources);
         };
         void PrepareRematch(Scope<StartupIndex> index) { m_StartupIndex = std::move(index); }
 
         SceneAssetImportQueue() = default;
-        ~SceneAssetImportQueue();
+        KANS_EDITOR_API ~SceneAssetImportQueue();
         SceneAssetImportQueue(const SceneAssetImportQueue&)            = delete;
         SceneAssetImportQueue& operator=(const SceneAssetImportQueue&) = delete;
 
         // Reads every scene file of the project on a worker. What they use is imported after the assets of the
         // captured scene, so that a later scene switch finds it.
-        void CollectProject(const EditorAssetImportService& service);
-        std::variant<std::monostate, AssetError>
+        KANS_EDITOR_API void CollectProject(const EditorAssetImportService& service);
+        KANS_EDITOR_API      std::variant<std::monostate, AssetError>
         StartStartupSweep(EditorAssetImportService& service, AssetBuildOptions options, bool pictures);
         // Assets a running game waits for, imported before everything else. Call every frame with those still missing.
         struct Requirement
@@ -47,28 +49,30 @@ namespace Kans
             float       Item = 0; // How much of the current import is done.
             std::string Error;    // Why one of them cannot come, with its file.
         };
-        Requirement Require(EditorAssetImportService& service, const std::vector<AssetID>& missing);
+        KANS_EDITOR_API Requirement Require(EditorAssetImportService& service, const std::vector<AssetID>& missing);
         // Files the user asked to import, in this order and before the assets of scenes, also those that are
         // published already. Works while an import runs: they follow it. Cancelling one drops the rest.
-        void Background(const std::vector<std::filesystem::path>& files);
-        void UpdateBackground(const AssetFolderWatch::Change& change);
+        KANS_EDITOR_API void Background(const std::vector<std::filesystem::path>& files);
+        KANS_EDITOR_API void UpdateBackground(const AssetFolderWatch::Change& change);
         void ClearBackground() { m_Background.clear(); }
-        void Request(const std::vector<std::filesystem::path>& files);
+        KANS_EDITOR_API void Request(const std::vector<std::filesystem::path>& files);
         // Whether a requested file still waits for its import.
-        bool Requested(const std::filesystem::path& file) const;
+        KANS_EDITOR_API bool Requested(const std::filesystem::path& file) const;
         // How far the import of a file is; `file` as CanonicalFile gives it.
-        AssetChoiceImport::State StateOf(const EditorAssetImportService& service, const std::filesystem::path& file) const;
+        KANS_EDITOR_API AssetChoiceImport::State StateOf(const EditorAssetImportService& service,
+                                                         const std::filesystem::path&    file) const;
         // Asked before a requested source is built; true when it was handled otherwise.
         std::function<bool(const SourceAssetMetadata&)> Intercept;
-        std::variant<std::monostate, AssetError> Collect(EditorAssetImportService& service, const Scene& scene);
+        KANS_EDITOR_API std::variant<std::monostate, AssetError> Collect(EditorAssetImportService& service,
+                                                                         const Scene&              scene);
         // Matches the sources against the references the last Collect captured, without
         // reading the scene again: for a sweep's completion, which adds sources, not references.
-        std::variant<std::monostate, AssetError> Rematch(EditorAssetImportService& service);
-        std::variant<std::monostate, AssetError> StartNext(EditorAssetImportService& service);
+        KANS_EDITOR_API std::variant<std::monostate, AssetError> Rematch(EditorAssetImportService& service);
+        KANS_EDITOR_API std::variant<std::monostate, AssetError> StartNext(EditorAssetImportService& service);
         // The sources that are still to be imported, the one being built included.
-        std::set<SourceAssetID> Expected(const EditorAssetImportService& service);
+        KANS_EDITOR_API std::set<SourceAssetID> Expected(const EditorAssetImportService& service);
         // How many of them the scene of the last Collect uses.
-        size_t                                   PendingOfScene(const EditorAssetImportService& service);
+        KANS_EDITOR_API size_t PendingOfScene(const EditorAssetImportService& service);
         size_t PendingCount() const { return m_Requests.size() + m_AutoImports.size() + m_Background.size(); }
         bool   Empty() const { return m_Requests.empty() && m_AutoImports.empty() && m_Background.empty(); }
 

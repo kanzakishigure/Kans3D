@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include "Kans3D/Asset/Asset.h"
 #include "Kans3D/Asset/Importer/AssetImporterBase.h"
@@ -16,7 +17,7 @@ namespace Kans
     class ModelAsset;
     struct PrefabNodeState;
     struct PrefabField;
-    std::string PrefabFieldBase(const PrefabNodeState& state, const PrefabField& field, bool& lost);
+    KANS_API std::string PrefabFieldBase(const PrefabNodeState& state, const PrefabField& field, bool& lost);
 
     struct AuthoredPrefabData
     {
@@ -43,19 +44,20 @@ namespace Kans
         AuthoredPrefabData m_Data;
     };
 
-    YAML::Node PrefabPlacement(const YAML::Node& row);
+    KANS_API YAML::Node PrefabPlacement(const YAML::Node& row);
     using PrefabResult = std::variant<AuthoredPrefabData, AssetError>;
-    PrefabResult                                     ParsePrefabSource(const std::string& text);
-    std::optional<AssetError> ValidatePrefabGraph(const AuthoredPrefabData& data, const ImportContext& context);
+    KANS_API PrefabResult ParsePrefabSource(const std::string& text);
+    KANS_API std::optional<AssetError>               ValidatePrefabGraph(const AuthoredPrefabData& data,
+                                                                         const ImportContext&      context);
     PrefabResult                                     DecodePrefabProduct(const std::byte* bytes, size_t size);
-    std::variant<std::vector<std::byte>, AssetError> EncodePrefabProduct(const std::string& text);
-    std::variant<std::string, AssetError>            EncodePrefabSource(Scene& scene, Entity root);
-    std::optional<AssetError>                        PreparePrefab(AssetManager& assets, AssetID id);
-    std::variant<Entity, AssetError>                 InstantiatePrefabChecked(Scene& scene, AssetID id, uint64_t parent);
-    void VisitEntityReferences(Entity                                   entity,
-                               const std::function<uint64_t(uint64_t)>& reference,
-                               bool                                     plugins     = true,
-                               bool                                     attachments = true);
+    KANS_API std::variant<std::vector<std::byte>, AssetError> EncodePrefabProduct(const std::string& text);
+    KANS_API std::variant<std::string, AssetError> EncodePrefabSource(Scene& scene, Entity root);
+    KANS_API std::optional<AssetError> PreparePrefab(AssetManager& assets, AssetID id);
+    KANS_API std::variant<Entity, AssetError> InstantiatePrefabChecked(Scene& scene, AssetID id, uint64_t parent);
+    KANS_API void                             VisitEntityReferences(Entity                                   entity,
+                                                                    const std::function<uint64_t(uint64_t)>& reference,
+                                                                    bool                                     plugins = true,
+                                                                    bool                                     attachments = true);
 
     class PrefabImporter final : public AssetImporterBase
     {

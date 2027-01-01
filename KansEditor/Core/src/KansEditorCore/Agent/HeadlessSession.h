@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include "Kans3D/Project/Project.h"
 
@@ -13,16 +14,16 @@ namespace Kans
     class HeadlessSession
     {
     public:
-        explicit HeadlessSession(const std::filesystem::path& project);
-        ~HeadlessSession();
+        explicit KANS_EDITOR_API HeadlessSession(const std::filesystem::path& project);
+        KANS_EDITOR_API ~HeadlessSession();
         HeadlessSession(const HeadlessSession&)            = delete;
         HeadlessSession& operator=(const HeadlessSession&) = delete;
 
-        Project&                                       GetProject() const;
+        KANS_EDITOR_API Project&                       GetProject() const;
         EditorAssetImportService&                      Imports() const { return *m_Imports; }
         const std::filesystem::path&                   GetProjectFile() const { return m_ProjectFile; }
-        std::filesystem::path                          ResolveScene(const std::filesystem::path& path) const;
-        const std::shared_ptr<RenderHardware::Device>& Device(uint32_t framesInFlight = 1);
+        KANS_EDITOR_API std::filesystem::path ResolveScene(const std::filesystem::path& path) const;
+        KANS_EDITOR_API const std::shared_ptr<RenderHardware::Device>& Device(uint32_t framesInFlight = 1);
 
     private:
         std::filesystem::path                   m_ProjectFile, m_ConfigFile;

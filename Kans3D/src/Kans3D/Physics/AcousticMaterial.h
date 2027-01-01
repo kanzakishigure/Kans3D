@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <array>
 #include <cstdint>
@@ -32,6 +33,6 @@ namespace Kans
         }
     };
 
-    const char*      AcousticMaterialPresetName(AcousticMaterialPreset preset);
-    AcousticMaterial GetAcousticMaterialPreset(AcousticMaterialPreset preset);
+    KANS_API const char*      AcousticMaterialPresetName(AcousticMaterialPreset preset);
+    KANS_API AcousticMaterial GetAcousticMaterialPreset(AcousticMaterialPreset preset);
 } // namespace Kans

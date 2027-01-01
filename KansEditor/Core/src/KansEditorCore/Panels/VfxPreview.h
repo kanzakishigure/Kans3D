@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <map>
 #include <optional>
@@ -46,13 +47,17 @@ namespace Kans::VfxPreview
         std::optional<Vfx::Value> Get(size_t row, const std::string& column) const;
     };
     // The number of scalar components a column shows (x, y, z, w).
-    uint32_t ColumnComponents(Vfx::Type);
-    float    ComponentOf(const Vfx::Value&, uint32_t component);
+    KANS_EDITOR_API uint32_t ColumnComponents(Vfx::Type);
+    KANS_EDITOR_API float    ComponentOf(const Vfx::Value&, uint32_t component);
     // The row order by one component of a column; ties keep the capture order.
-    std::vector<size_t> SortRows(const Capture&, size_t column, uint32_t component, bool ascending);
+    KANS_EDITOR_API std::vector<size_t> SortRows(const Capture&, size_t column, uint32_t component, bool ascending);
     // The rows of `rows` whose column component lies in [min, max].
-    std::vector<size_t> FilterRows(const Capture&, const std::vector<size_t>& rows, size_t column, uint32_t component,
-                                   float min, float max);
+    KANS_EDITOR_API std::vector<size_t> FilterRows(const Capture&,
+                                                   const std::vector<size_t>& rows,
+                                                   size_t                     column,
+                                                   uint32_t                   component,
+                                                   float                      min,
+                                                   float                      max);
 
     // ---- Grid3D slices ----
     struct GridView
@@ -98,7 +103,7 @@ namespace Kans::VfxPreview
 
     // The GPU time of the VFX passes (simulation, sorting, drawing) of a completed timed frame;
     // nothing when the device has no timestamps.
-    std::optional<double> VfxGpuMilliseconds(const FrameStatistics&);
+    KANS_EDITOR_API std::optional<double> VfxGpuMilliseconds(const FrameStatistics&);
 
     // The time a system runs before it completes (the longest finite EmitterState duration with its
     // delay and loops); nothing when it runs forever.
@@ -110,8 +115,8 @@ namespace Kans::VfxPreview
         static constexpr double SliceInterval   = 0.25; // Seconds between grid readbacks while playing.
         static constexpr int    MaxStepsPerFrame = 16;  // A slow frame drops the rest instead of spiralling.
 
-        Session();
-        ~Session();
+        KANS_EDITOR_API Session();
+        KANS_EDITOR_API ~Session();
         Session(const Session&)            = delete;
         Session& operator=(const Session&) = delete;
 
@@ -122,70 +127,70 @@ namespace Kans::VfxPreview
         // Rebuilds the instance from a compile product and replays to the current time with the
         // preview's parameter values; on failure the previous instance stays and the preview is
         // outdated with the reason.
-        bool                 SetProduct(Vfx::CompiledSystem product);
+        KANS_EDITOR_API bool SetProduct(Vfx::CompiledSystem product);
         // A compile failed: the last good preview stays, marked outdated.
-        void                 SetOutdated(std::string reason);
+        KANS_EDITOR_API void SetOutdated(std::string reason);
         bool                 IsOutdated() const { return m_Outdated; }
         const std::string&   OutdatedReason() const { return m_Reason; }
-        Vfx::SystemInstance* Instance() const;
-        const Vfx::CompiledSystem* Product() const;
+        KANS_EDITOR_API Vfx::SystemInstance* Instance() const;
+        KANS_EDITOR_API const Vfx::CompiledSystem* Product() const;
         size_t               Builds() const { return m_Builds; }
 
         // ---- Playback ----
-        void     Play();
-        void     Pause();
+        KANS_EDITOR_API void Play();
+        KANS_EDITOR_API void Pause();
         bool     IsPlaying() const { return m_Playing; }
         // One fixed step, paused (with auto capture, captures afterwards).
-        void     StepFrame();
+        KANS_EDITOR_API void StepFrame();
         // Back to 0 with the same seed and warmup.
-        void     Restart();
+        KANS_EDITOR_API void Restart();
         // Deterministic: reset, warmup, then fixed steps to the target (forwards from the current
         // state when the target is later).
-        void     Seek(double seconds);
+        KANS_EDITOR_API void Seek(double seconds);
         // Plays `realSeconds` of wall time at the speed in fixed steps; loops or stops at the duration.
-        void     Advance(double realSeconds);
+        KANS_EDITOR_API void Advance(double realSeconds);
         double   Time() const { return double(m_Steps) * double(m_FixedStep); }
         uint64_t Steps() const { return m_Steps; }
-        void     SetSpeed(float speed); // 0.1 to 4.
+        KANS_EDITOR_API void SetSpeed(float speed); // 0.1 to 4.
         float    Speed() const { return m_Speed; }
-        void     SetFixedStep(float seconds); // 1/1000 to 1/10; replays to the current time.
+        KANS_EDITOR_API void SetFixedStep(float seconds); // 1/1000 to 1/10; replays to the current time.
         float    FixedStep() const { return m_FixedStep; }
-        void     SetDuration(double seconds);
+        KANS_EDITOR_API void SetDuration(double seconds);
         double   Duration() const { return m_Duration; }
         // What a camera frames to show the effect as it is now.
-        Bounds   FocusBounds() const;
+        KANS_EDITOR_API Bounds FocusBounds() const;
         bool     Loop = true;
         // The camera position (distance culling) and frame refresh: colliders, fields and the sun.
         glm::vec3 Camera {0, 0, 5};
 
         // ---- User parameters (preview values; the asset keeps its defaults) ----
-        bool                     SetUserParameter(const std::string& name, const Vfx::Value& value);
-        void                     ClearUserParameter(const std::string& name);
+        KANS_EDITOR_API bool     SetUserParameter(const std::string& name, const Vfx::Value& value);
+        KANS_EDITOR_API void     ClearUserParameter(const std::string& name);
         const Vfx::ParameterMap& UserOverrides() const { return m_UserOverrides; }
 
         // ---- Events ----
         // Adds `count` particles to an emitter's next step (by handle GUID).
-        bool Emit(const std::string& handle, uint32_t count);
+        KANS_EDITOR_API bool Emit(const std::string& handle, uint32_t count);
 
         // ---- Solo and mute (the preview compiles a masked copy; the asset is unchanged) ----
-        void                         SetMuted(const std::string& handle, bool muted);
+        KANS_EDITOR_API void         SetMuted(const std::string& handle, bool muted);
         bool                         IsMuted(const std::string& handle) const { return m_Muted.count(handle) != 0; }
-        void                         SetSolo(const std::string& handle); // "" clears.
+        KANS_EDITOR_API void         SetSolo(const std::string& handle); // "" clears.
         const std::string&           Solo() const { return m_Solo; }
         bool                         HasMask() const { return !m_Solo.empty() || !m_Muted.empty(); }
         // The system with muted emitters (or every emitter but the soloed one) disabled.
-        Vfx::System                  Masked(const Vfx::System&) const;
+        KANS_EDITOR_API Vfx::System Masked(const Vfx::System&) const;
         // What the mask was when the product was compiled (a change needs a new preview compile).
         uint64_t                     MaskRevision() const { return m_MaskRevision; }
 
         // ---- Statistics ----
-        std::vector<EmitterStats> Stats() const;
+        KANS_EDITOR_API std::vector<EmitterStats> Stats() const;
         // GPU time of the preview's VFX passes in the last timed frame (nothing: no timestamps).
         std::optional<double> GpuMilliseconds;
 
         // ---- Spreadsheet ----
         // Reads the first `limit` particles of an emitter once (GPU emitters wait for the device).
-        Capture                         CaptureEmitter(const std::string& handle, size_t limit = 64);
+        KANS_EDITOR_API Capture         CaptureEmitter(const std::string& handle, size_t limit = 64);
         const std::optional<Capture>&   LastCapture() const { return m_Capture; }
         bool                            AutoCapture = false;
         std::string                     CaptureHandle; // The emitter Step captures with auto capture on.
@@ -194,23 +199,23 @@ namespace Kans::VfxPreview
         size_t                          Readbacks() const { return m_Readbacks; }
 
         // ---- Grid3D slices ----
-        void                            SetGridView(std::optional<GridView> view);
+        KANS_EDITOR_API void            SetGridView(std::optional<GridView> view);
         const std::optional<GridView>&  GetGridView() const { return m_GridView; }
         // Reads the slice when the view changed, after a step while paused, or at most every
         // SliceInterval while playing; call once a frame with the time in seconds.
-        void                            UpdateSlice(double now);
+        KANS_EDITOR_API void            UpdateSlice(double now);
         const std::optional<GridSlice>& Slice() const { return m_Slice; }
         void                            SetGridReader(GridReader reader) { m_GridReader = std::move(reader); }
         // Grid data interfaces of an emitter (names), for the slice picker.
-        std::vector<std::string>        Grids(const std::string& handle) const;
+        KANS_EDITOR_API std::vector<std::string> Grids(const std::string& handle) const;
 
         // ---- Debug draw ----
-        std::vector<DebugLine> DebugLines(const DebugOptions&) const;
+        KANS_EDITOR_API std::vector<DebugLine> DebugLines(const DebugOptions&) const;
 
         // ---- Preview scene ----
-        void SetFloor(bool shown);
-        void SetSphere(bool shown);
-        void SetSun(bool shown, glm::vec3 direction);
+        KANS_EDITOR_API void SetFloor(bool shown);
+        KANS_EDITOR_API void SetSphere(bool shown);
+        KANS_EDITOR_API void SetSun(bool shown, glm::vec3 direction);
         bool HasFloor() const { return bool(m_Floor); }
         bool HasSphere() const { return bool(m_Sphere); }
         bool HasSun() const { return bool(m_Sun); }

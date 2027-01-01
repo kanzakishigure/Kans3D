@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Asset/Importer/AssetImporterBase.h"
 #include "SpriteImport.h"
 
@@ -11,9 +12,9 @@ namespace Kans
         bool                     Compress = false;
         TextureFilter            Filter   = TextureFilter::Linear;
     };
-    std::variant<SpriteAtlasSettings, AssetError> ParseSpriteAtlas(const std::string& text);
-    std::variant<SpriteAtlasSettings, AssetError> ReadSpriteAtlas(const std::filesystem::path& file);
-    std::string                                   WriteSpriteAtlas(const SpriteAtlasSettings& settings);
+    KANS_API std::variant<SpriteAtlasSettings, AssetError> ParseSpriteAtlas(const std::string& text);
+    KANS_API std::variant<SpriteAtlasSettings, AssetError> ReadSpriteAtlas(const std::filesystem::path& file);
+    KANS_API std::string WriteSpriteAtlas(const SpriteAtlasSettings& settings);
 
     struct AtlasFrame
     {

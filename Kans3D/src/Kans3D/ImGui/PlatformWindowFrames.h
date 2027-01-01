@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include "Kans3D/Core/WindowGeometry.h"
 
@@ -17,26 +18,26 @@ namespace Kans::PlatformWindowFrames
 
     // Call after the platform backend is initialised; Uninstall before it shuts down. Platform windows that
     // already exist are checked too.
-    void Install(FramedPredicate framed);
-    void Uninstall();
+    KANS_API void Install(FramedPredicate framed);
+    KANS_API void Uninstall();
     bool IsInstalled();
     // Checks the existing platform windows again: ImGui hands a platform window from a floating panel to the dock
     // node that hosts it after it was created. Call once a frame after the windows were submitted.
-    void Refresh();
+    KANS_API void Refresh();
 
     // Whether the viewport's platform window draws the Kans3D titlebar.
     bool IsFramed(const ImGuiViewport* viewport);
     // Whether it has the native frame (Windows): Windows then owns its maximize button and its blank titlebar.
-    bool HasNativeFrame(const ImGuiViewport* viewport);
+    KANS_API bool HasNativeFrame(const ImGuiViewport* viewport);
     // The titlebar layout the window procedure asks; an empty function makes the whole window client.
-    void SetHitTest(const ImGuiViewport* viewport, HitTest hitTest);
+    KANS_API void SetHitTest(const ImGuiViewport* viewport, HitTest hitTest);
     // The maximize button's hover and press as Windows reports them.
-    TitlebarButtonState GetButtonState(const ImGuiViewport* viewport);
+    KANS_API TitlebarButtonState GetButtonState(const ImGuiViewport* viewport);
     // The colour of the native window edge (Windows 11), as the main window's.
-    void SetWindowEdgeColor(float r, float g, float b);
+    KANS_API void SetWindowEdgeColor(float r, float g, float b);
 
     // Window commands on a platform window; nothing without the GLFW platform backend.
-    void Minimize(ImGuiViewport* viewport);
-    void ToggleMaximize(ImGuiViewport* viewport);
-    bool IsMaximized(const ImGuiViewport* viewport);
+    KANS_API void Minimize(ImGuiViewport* viewport);
+    KANS_API void ToggleMaximize(ImGuiViewport* viewport);
+    KANS_API bool IsMaximized(const ImGuiViewport* viewport);
 } // namespace Kans::PlatformWindowFrames

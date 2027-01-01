@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "ShaderData.h"
 #include <algorithm>
 
@@ -41,5 +42,5 @@ namespace Kans
         uint64_t                           m_Inspections = 0;
     };
 
-    inline thread_local ShaderInspectionCache ShaderInspections;
+    KANS_API ShaderInspectionCache& ShaderInspections();
 } // namespace Kans

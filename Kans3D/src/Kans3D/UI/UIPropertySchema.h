@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include <string>
 #include <vector>
@@ -12,6 +13,6 @@ namespace Kans
         std::vector<std::string> Choices;
     };
 
-    const std::map<std::string, UIPropertyInfo>& UIPropertySchema();
-    const std::map<std::string, AssetType>&      UIAssetProperties();
+    KANS_API const std::map<std::string, UIPropertyInfo>& UIPropertySchema();
+    KANS_API const std::map<std::string, AssetType>& UIAssetProperties();
 } // namespace Kans

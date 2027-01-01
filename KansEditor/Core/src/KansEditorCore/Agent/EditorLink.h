@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <atomic>
 #include <chrono>
 #include <filesystem>
@@ -56,12 +57,14 @@ namespace Kans
         }
         using Handler = std::function<Json(Client&, const std::string&, const Json&, Clock::duration)>;
         static std::string EncodeResult(const Json& result);
-        explicit EditorLink(const std::filesystem::path& root, const std::filesystem::path& project = {});
-        ~EditorLink();
+        explicit KANS_EDITOR_API EditorLink(const std::filesystem::path& root,
+                                            const std::filesystem::path& project = {});
+        KANS_EDITOR_API ~EditorLink();
         // Scripted capture uses the same frame queue, access checks and activity list.
-        void SubmitLocal(std::string client, std::string op, Json args, std::function<void(Json)> complete);
-        void                 Pump(const Handler& handler);
-        std::vector<Client*> Clients();
+        KANS_EDITOR_API void
+        SubmitLocal(std::string client, std::string op, Json args, std::function<void(Json)> complete);
+        KANS_EDITOR_API void Pump(const Handler& handler);
+        KANS_EDITOR_API std::vector<Client*> Clients();
         bool                 Stopped = false;
 
     private:
@@ -72,17 +75,16 @@ namespace Kans
     class EditorConnection
     {
     public:
-        explicit EditorConnection(const std::filesystem::path& root,
-                                  bool                         required,
-                                  const std::filesystem::path& project = {});
-        ~EditorConnection();
-        bool           Connected() const;
+        explicit KANS_EDITOR_API
+        EditorConnection(const std::filesystem::path& root, bool required, const std::filesystem::path& project = {});
+        KANS_EDITOR_API ~EditorConnection();
+        KANS_EDITOR_API bool Connected() const;
         std::string    Name = "KansCLI";
-        nlohmann::json Call(std::string              operation,
-                            nlohmann::json           args,
-                            bool                     readOnly   = false,
-                            bool                     fullAccess = false,
-                            const std::atomic<bool>* cancel     = nullptr);
+        KANS_EDITOR_API nlohmann::json Call(std::string              operation,
+                                            nlohmann::json           args,
+                                            bool                     readOnly   = false,
+                                            bool                     fullAccess = false,
+                                            const std::atomic<bool>* cancel     = nullptr);
 
     private:
         struct Impl;

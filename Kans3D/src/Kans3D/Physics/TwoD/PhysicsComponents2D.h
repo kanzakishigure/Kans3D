@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <vector>
 #include "Kans3D/Physics/Scene/PhysicsComponents.h"
 #include "Kans3D/Physics/PhysicsSettings.h"
@@ -221,7 +222,7 @@ namespace Kans
     class AssetManager;
     class AssetID;
     AssetID SpriteForPhysics2D(Entity entity);
-    void    RegisterPhysics2D(ComponentRegistry&);
-    bool    FitSprite2D(Entity entity, AssetManager& assets, BoxCollider2DComponent& shape);
-    bool    FitSprite2D(Entity entity, AssetManager& assets, PolygonCollider2DComponent& shape);
+    KANS_API void RegisterPhysics2D(ComponentRegistry&);
+    KANS_API bool FitSprite2D(Entity entity, AssetManager& assets, BoxCollider2DComponent& shape);
+    KANS_API bool FitSprite2D(Entity entity, AssetManager& assets, PolygonCollider2DComponent& shape);
 } // namespace Kans

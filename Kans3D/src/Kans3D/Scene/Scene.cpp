@@ -1,4 +1,6 @@
 #include "kspch.h"
+#include "Kans3D/Scene/Prefab/AuthoredPrefab.h"
+#include "Kans3D/Renderer/Camera/Picture.h"
 #include "Kans3D/Tiles/Tilemap.h"
 #include <thread>
 #include "Kans3D/Animation/SpriteRig.h"
@@ -85,7 +87,7 @@ namespace Kans
     }
 
     template<>
-    void Scene::OnComponentAdd<VideoPlayerComponent>(Entity, VideoPlayerComponent&)
+    KANS_API void Scene::OnComponentAdd<VideoPlayerComponent>(Entity, VideoPlayerComponent&)
     {}
 
     static void StopRemovedTimeline(bool& clearing, entt::registry& registry, entt::entity handle)
@@ -95,6 +97,8 @@ namespace Kans
             if (auto player = registry.get<TimelinePlayerComponent>(handle).Player)
                 player->Stop();
     }
+
+    Scene::Scene() : Scene("UntitledScene") {}
 
     Scene::Scene(const std::string& name) : m_Name(name)
     {
@@ -1989,40 +1993,40 @@ namespace Kans
     }
 
     template<>
-    void Scene::OnComponentAdd<RigidBodyComponent>(Entity, RigidBodyComponent&)
+    KANS_API void Scene::OnComponentAdd<RigidBodyComponent>(Entity, RigidBodyComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<BoxColliderComponent>(Entity, BoxColliderComponent&)
+    KANS_API void Scene::OnComponentAdd<BoxColliderComponent>(Entity, BoxColliderComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<SphereColliderComponent>(Entity, SphereColliderComponent&)
+    KANS_API void Scene::OnComponentAdd<SphereColliderComponent>(Entity, SphereColliderComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<CapsuleColliderComponent>(Entity, CapsuleColliderComponent&)
+    KANS_API void Scene::OnComponentAdd<CapsuleColliderComponent>(Entity, CapsuleColliderComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<MeshColliderComponent>(Entity, MeshColliderComponent&)
+    KANS_API void Scene::OnComponentAdd<MeshColliderComponent>(Entity, MeshColliderComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<CharacterControllerComponent>(Entity, CharacterControllerComponent&)
+    KANS_API void Scene::OnComponentAdd<CharacterControllerComponent>(Entity, CharacterControllerComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<SpringBoneComponent>(Entity, SpringBoneComponent&)
+    KANS_API void Scene::OnComponentAdd<SpringBoneComponent>(Entity, SpringBoneComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<GeometryCacheComponent>(Entity, GeometryCacheComponent&)
+    KANS_API void Scene::OnComponentAdd<GeometryCacheComponent>(Entity, GeometryCacheComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<ClothComponent>(Entity, ClothComponent&)
+    KANS_API void Scene::OnComponentAdd<ClothComponent>(Entity, ClothComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<MotionColliderComponent>(Entity, MotionColliderComponent&)
+    KANS_API void Scene::OnComponentAdd<MotionColliderComponent>(Entity, MotionColliderComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<JointComponent>(Entity, JointComponent&)
+    KANS_API void Scene::OnComponentAdd<JointComponent>(Entity, JointComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<ForceFieldComponent>(Entity, ForceFieldComponent&)
+    KANS_API void Scene::OnComponentAdd<ForceFieldComponent>(Entity, ForceFieldComponent&)
     {}
     void Scene::UpdateVfxPreview(float delta, glm::vec3 camera)
     {
@@ -2030,29 +2034,29 @@ namespace Kans
         m_VfxWorld->Tick(delta, true, camera);
     }
     template<>
-    void Scene::OnComponentAdd<ParticleSystemComponent>(Entity, ParticleSystemComponent&)
+    KANS_API void Scene::OnComponentAdd<ParticleSystemComponent>(Entity, ParticleSystemComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<RagdollComponent>(Entity, RagdollComponent&)
+    KANS_API void Scene::OnComponentAdd<RagdollComponent>(Entity, RagdollComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<VehicleComponent>(Entity, VehicleComponent&)
+    KANS_API void Scene::OnComponentAdd<VehicleComponent>(Entity, VehicleComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<WindZoneComponent>(Entity, WindZoneComponent&)
+    KANS_API void Scene::OnComponentAdd<WindZoneComponent>(Entity, WindZoneComponent&)
     {}
 
     template<>
-    void Scene::OnComponentAdd<AudioSourceComponent>(Entity, AudioSourceComponent&)
+    KANS_API void Scene::OnComponentAdd<AudioSourceComponent>(Entity, AudioSourceComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<MusicSetPlayerComponent>(Entity, MusicSetPlayerComponent&)
+    KANS_API void Scene::OnComponentAdd<MusicSetPlayerComponent>(Entity, MusicSetPlayerComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<AudioListenerComponent>(Entity, AudioListenerComponent&)
+    KANS_API void Scene::OnComponentAdd<AudioListenerComponent>(Entity, AudioListenerComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<AudioReverbZoneComponent>(Entity, AudioReverbZoneComponent&)
+    KANS_API void Scene::OnComponentAdd<AudioReverbZoneComponent>(Entity, AudioReverbZoneComponent&)
     {
         const auto count = m_Registry.view<AudioReverbZoneComponent>().size();
         if (count > m_AudioZones.capacity())
@@ -2060,46 +2064,46 @@ namespace Kans
     }
 
     template<>
-    void Scene::OnComponentAdd<MaterialParameterDriversComponent>(Entity, MaterialParameterDriversComponent&)
+    KANS_API void Scene::OnComponentAdd<MaterialParameterDriversComponent>(Entity, MaterialParameterDriversComponent&)
     {}
 
     template<>
-    void Scene::OnComponentAdd<AimConstraintComponent>(Entity, AimConstraintComponent&)
+    KANS_API void Scene::OnComponentAdd<AimConstraintComponent>(Entity, AimConstraintComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<MultiParentConstraintComponent>(Entity, MultiParentConstraintComponent&)
+    KANS_API void Scene::OnComponentAdd<MultiParentConstraintComponent>(Entity, MultiParentConstraintComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<SurfaceAnchorComponent>(Entity, SurfaceAnchorComponent&)
+    KANS_API void Scene::OnComponentAdd<SurfaceAnchorComponent>(Entity, SurfaceAnchorComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<PoseDriverComponent>(Entity, PoseDriverComponent&)
+    KANS_API void Scene::OnComponentAdd<PoseDriverComponent>(Entity, PoseDriverComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<IKComponent>(Entity, IKComponent&)
+    KANS_API void Scene::OnComponentAdd<IKComponent>(Entity, IKComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<ShapeKeysComponent>(Entity, ShapeKeysComponent&)
+    KANS_API void Scene::OnComponentAdd<ShapeKeysComponent>(Entity, ShapeKeysComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<TimelinePlayerComponent>(Entity, TimelinePlayerComponent&)
+    KANS_API void Scene::OnComponentAdd<TimelinePlayerComponent>(Entity, TimelinePlayerComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<ActiveComponent>(Entity entity, ActiveComponent&)
+    KANS_API void Scene::OnComponentAdd<ActiveComponent>(Entity entity, ActiveComponent&)
     {
         DirtySubtree(entity);
     }
     template<>
-    void Scene::OnComponentAdd<ModelPoseComponent>(Entity, ModelPoseComponent&)
+    KANS_API void Scene::OnComponentAdd<ModelPoseComponent>(Entity, ModelPoseComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<AnimatorComponent>(Entity, AnimatorComponent& component)
+    KANS_API void Scene::OnComponentAdd<AnimatorComponent>(Entity, AnimatorComponent& component)
     {
         component.InstanceID = UUID();
     }
 
     template<>
-    void Scene::OnComponentAdd<CameraComponent>(Entity entity, CameraComponent& component)
+    KANS_API void Scene::OnComponentAdd<CameraComponent>(Entity entity, CameraComponent& component)
     {
         // Copies arrive here too: a constrained camera keeps the ratio it was given.
         if (!component.FixedAspectRatio && m_ViewportWidth > 0 && m_ViewportHeight > 0)
@@ -2107,34 +2111,34 @@ namespace Kans
     }
 
     template<>
-    void Scene::OnComponentAdd<TransformComponent>(Entity entity, TransformComponent& component)
+    KANS_API void Scene::OnComponentAdd<TransformComponent>(Entity entity, TransformComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<UIScreenComponent>(Entity, UIScreenComponent&)
+    KANS_API void Scene::OnComponentAdd<UIScreenComponent>(Entity, UIScreenComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<UIWorldComponent>(Entity, UIWorldComponent&)
+    KANS_API void Scene::OnComponentAdd<UIWorldComponent>(Entity, UIWorldComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<TextComponent>(Entity, TextComponent&)
+    KANS_API void Scene::OnComponentAdd<TextComponent>(Entity, TextComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<MeshComponent>(Entity entity, MeshComponent& component)
+    KANS_API void Scene::OnComponentAdd<MeshComponent>(Entity entity, MeshComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<EditableMeshComponent>(Entity entity, EditableMeshComponent& component)
+    KANS_API void Scene::OnComponentAdd<EditableMeshComponent>(Entity entity, EditableMeshComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<BoundsComponent>(Entity entity, BoundsComponent& component)
+    KANS_API void Scene::OnComponentAdd<BoundsComponent>(Entity entity, BoundsComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<PrefabOwnedComponent>(Entity entity, PrefabOwnedComponent& component)
+    KANS_API void Scene::OnComponentAdd<PrefabOwnedComponent>(Entity entity, PrefabOwnedComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<PrefabAttachmentComponent>(Entity entity, PrefabAttachmentComponent& component)
+    KANS_API void Scene::OnComponentAdd<PrefabAttachmentComponent>(Entity entity, PrefabAttachmentComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<PrefabInstanceComponent>(Entity entity, PrefabInstanceComponent& component)
+    KANS_API void Scene::OnComponentAdd<PrefabInstanceComponent>(Entity entity, PrefabInstanceComponent& component)
     {
         if (!component.SubmissionOrder)
             component.SubmissionOrder = m_NextSubmissionOrder++;
@@ -2142,69 +2146,69 @@ namespace Kans
             m_NextSubmissionOrder = std::max(m_NextSubmissionOrder, component.SubmissionOrder + 1);
     }
     template<>
-    void Scene::OnComponentAdd<TagComponent>(Entity entity, TagComponent& component)
+    KANS_API void Scene::OnComponentAdd<TagComponent>(Entity entity, TagComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<NativeScriptComponent>(Entity entity, NativeScriptComponent& component)
+    KANS_API void Scene::OnComponentAdd<NativeScriptComponent>(Entity entity, NativeScriptComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<LineComponent>(Entity, LineComponent&)
+    KANS_API void Scene::OnComponentAdd<LineComponent>(Entity, LineComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<TrailComponent>(Entity, TrailComponent& trail)
+    KANS_API void Scene::OnComponentAdd<TrailComponent>(Entity, TrailComponent& trail)
     {
         trail.History.clear();
         trail.Recording = false;
     }
     template<>
-    void Scene::OnComponentAdd<SortingGroupComponent>(Entity, SortingGroupComponent&)
+    KANS_API void Scene::OnComponentAdd<SortingGroupComponent>(Entity, SortingGroupComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<SpriteMaskComponent>(Entity, SpriteMaskComponent&)
+    KANS_API void Scene::OnComponentAdd<SpriteMaskComponent>(Entity, SpriteMaskComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<SpriteAnimatorComponent>(Entity, SpriteAnimatorComponent&)
+    KANS_API void Scene::OnComponentAdd<SpriteAnimatorComponent>(Entity, SpriteAnimatorComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<SpriteRendererComponent>(Entity entity, SpriteRendererComponent& component)
+    KANS_API void Scene::OnComponentAdd<SpriteRendererComponent>(Entity entity, SpriteRendererComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<DirLightComponent>(Entity entity, DirLightComponent& component)
+    KANS_API void Scene::OnComponentAdd<DirLightComponent>(Entity entity, DirLightComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<PointLightComponent>(Entity entity, PointLightComponent& component)
+    KANS_API void Scene::OnComponentAdd<PointLightComponent>(Entity entity, PointLightComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<ReflectionProbeComponent>(Entity entity, ReflectionProbeComponent& component)
+    KANS_API void Scene::OnComponentAdd<ReflectionProbeComponent>(Entity entity, ReflectionProbeComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<VolumeComponent>(Entity entity, VolumeComponent& component)
+    KANS_API void Scene::OnComponentAdd<VolumeComponent>(Entity entity, VolumeComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<IrradianceVolumeComponent>(Entity entity, IrradianceVolumeComponent& component)
+    KANS_API void Scene::OnComponentAdd<IrradianceVolumeComponent>(Entity entity, IrradianceVolumeComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<SpotLightComponent>(Entity entity, SpotLightComponent& component)
+    KANS_API void Scene::OnComponentAdd<SpotLightComponent>(Entity entity, SpotLightComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<FogVolumeComponent>(Entity entity, FogVolumeComponent& component)
+    KANS_API void Scene::OnComponentAdd<FogVolumeComponent>(Entity entity, FogVolumeComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<Light2DComponent>(Entity, Light2DComponent&)
+    KANS_API void Scene::OnComponentAdd<Light2DComponent>(Entity, Light2DComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<ShadowCaster2DComponent>(Entity, ShadowCaster2DComponent&)
+    KANS_API void Scene::OnComponentAdd<ShadowCaster2DComponent>(Entity, ShadowCaster2DComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<AreaLightComponent>(Entity entity, AreaLightComponent& component)
+    KANS_API void Scene::OnComponentAdd<AreaLightComponent>(Entity entity, AreaLightComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<IDComponent>(Entity entity, IDComponent& component)
+    KANS_API void Scene::OnComponentAdd<IDComponent>(Entity entity, IDComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<ScriptComponent>(Entity entity, ScriptComponent& component)
+    KANS_API void Scene::OnComponentAdd<ScriptComponent>(Entity entity, ScriptComponent& component)
     {}
     template<>
-    void Scene::OnComponentAdd<RelationshipComponent>(Entity entity, RelationshipComponent& component)
+    KANS_API void Scene::OnComponentAdd<RelationshipComponent>(Entity entity, RelationshipComponent& component)
     {}
 } // namespace Kans

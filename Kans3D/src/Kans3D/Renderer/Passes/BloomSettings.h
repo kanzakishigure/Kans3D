@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <glm/glm.hpp>
 #include "Kans3D/Asset/Asset.h"
 
@@ -21,7 +22,7 @@ namespace Kans
         float     AnamorphicRatio = 0;
 
         // Non-finite runtime inputs fall back to defaults; persistence rejects them.
-        BloomSettings Validated() const;
-        bool          operator==(const BloomSettings& other) const;
+        KANS_API BloomSettings Validated() const;
+        KANS_API bool          operator==(const BloomSettings& other) const;
     };
 } // namespace Kans

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <glm/glm.hpp>
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
 #include "Kans3D/Renderer/Passes/AntiAliasingPass.h"
@@ -35,15 +36,14 @@ namespace Kans
             return false;
         }
         const ErrorBoundary& GetError() const { return m_Error; }
-        explicit ViewTarget(std::shared_ptr<RenderHardware::Device> device,
-                            uint32_t                                outputs      = 2,
-                            bool                                    sampledDepth = true);
+        explicit KANS_API
+        ViewTarget(std::shared_ptr<RenderHardware::Device> device, uint32_t outputs = 2, bool sampledDepth = true);
         ViewTarget(const ViewTarget&)                                                                    = delete;
         ViewTarget&                                                         operator=(const ViewTarget&) = delete;
         void                                                                Resize(glm::uvec2 size);
         ViewTarget&                        ConfigureRenderTarget(glm::uvec2 size, float ratio);
         const std::shared_ptr<ViewTarget>& GetRenderTarget() const { return m_RenderTarget; }
-        void                                                                EnsureSampledDepth();
+        KANS_API void                      EnsureSampledDepth();
         void                                                                EnsureNormalRoughness();
         RenderHardware::Handle<RenderHardware::Texture>                     EnsureContactDepth();
         void                                                                EnsureVelocity();
@@ -92,7 +92,7 @@ namespace Kans
         DynamicResolutionController&  GetDynamicResolution() { return m_DynamicResolution; }
         ViewTarget*                   PictureTarget() const { return m_Picture.get(); }
         FrameProfiler& GetFrameProfiler() { return m_PresentationProfiler ? *m_PresentationProfiler : m_Profiler; }
-        std::shared_ptr<GraphCapture> GetGraphCapture(); // Lazy; only allocated on request.
+        KANS_API std::shared_ptr<GraphCapture> GetGraphCapture(); // Lazy; only allocated on request.
         const std::shared_ptr<RenderHardware::Device>&                      GetDevice() const { return m_Device; }
         glm::uvec2                                                          GetSize() const { return m_Size; }
         const std::vector<RenderHardware::Handle<RenderHardware::Texture>>& GetColors() const { return m_Colors; }
@@ -106,15 +106,15 @@ namespace Kans
         TransientTexturePool&                                               GetTransientPool() { return m_Pool; }
         const TransientTexturePool&                                         GetTransientPool() const { return m_Pool; }
         RenderGraph::CompileCache&    GetGraphCompileCache() { return m_GraphCompileCache; }
-        RenderHardware::RenderingDesc Target(RenderHardware::LoadOp load, bool hdr = false) const;
+        KANS_API RenderHardware::RenderingDesc Target(RenderHardware::LoadOp load, bool hdr = false) const;
         // Compatibility: output indices 2 and 3 select depth with two colors.
-        uintptr_t GetOutput(uint32_t index) const;
+        KANS_API uintptr_t GetOutput(uint32_t index) const;
 
         std::shared_ptr<struct ClusterHistory> Clusters;
         std::shared_ptr<GpuMeshCulling>& GetGpuMeshCulling() { return m_GpuMeshCulling; }
 
     private:
-        void                                                         RecoverFailedFrame();
+        KANS_API void                                                RecoverFailedFrame();
         ErrorBoundary                                                m_Error;
         uint32_t                                                     m_OutputCount;
         bool                                                         m_SampledDepth;

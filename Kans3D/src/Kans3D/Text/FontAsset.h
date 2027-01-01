@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <hb.h>
 #include <variant>
 #include "Kans3D/Asset/Asset.h"
@@ -71,5 +72,5 @@ namespace Kans
     {
         uint32_t Value, Byte, End;
     };
-    std::vector<TextCodepoint> DecodeText(const std::string&);
+    KANS_API std::vector<TextCodepoint> DecodeText(const std::string&);
 } // namespace Kans

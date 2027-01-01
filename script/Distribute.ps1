@@ -84,6 +84,15 @@ foreach ($program in @('KansCLI','KansPlayer','KansEditor')) {
     Copy-EngineFile "$buildRoot\$program\Release\$program.exe" "$program.exe"
     if ($Symbols) { Copy-EngineFile "$buildRoot\$program\Release\$program.pdb" "$program.pdb" }
 }
+foreach ($library in @('Kans3D','KansEditorCore')) {
+    if (![IO.File]::Exists("$editor\$library.dll")) { throw "Missing $library.dll" }
+    if ($Symbols) { Copy-EngineFile "$buildRoot\$library\Release\$library.pdb" "$library.pdb" }
+}
+$cache = "$buildRoot\CMakeCache.txt"
+if ([IO.File]::Exists($cache) -and (Select-String -LiteralPath $cache -Pattern '^KANS_PLAYER_PROJECT:BOOL=OFF$' -Quiet)) {
+    Copy-EngineFile "$buildRoot\KansPlayer\Release\KansCooked.dll" "KansCooked.dll"
+    if ($Symbols) { Copy-EngineFile "$buildRoot\Kans3D\cooked\Release\KansCooked.pdb" "KansCooked.pdb" }
+}
 foreach ($dll in Get-ChildItem -LiteralPath $editor -Filter '*.dll') {
     if ($dll.Name -ne 'nethost.dll' -or $EngineOnly) {
         Copy-EngineFile $dll.FullName $dll.Name
@@ -189,7 +198,7 @@ function Add-EngineRecord([string]$name) {
     $length = [IO.FileInfo]::new($file).Length
     # Keep CodeView offsets and the PDB identity intact. Rewrite only staged
     # copies, carrying the tail across blocks for paths split at a boundary.
-    if ($name -match '^Kans(Editor|Player|CLI)\.pdb$') {
+    if ($name -match '^Kans(3D|Cooked|EditorCore|Editor|Player|CLI)\.pdb$') {
         $stream = [IO.File]::Open($file, 'Open', 'ReadWrite')
         try {
             $buffer = [byte[]]::new(16MB)
@@ -232,7 +241,7 @@ function Add-EngineRecord([string]$name) {
         } finally { $stream.Dispose() }
         $bytes = $null
     } else { $bytes = [IO.File]::ReadAllBytes($file) }
-    if ($null -ne $bytes -and $name -match '^(Kans(Editor|Hub|Player|CLI)\.exe|Resources/Scripts/.*\.dll)$') {
+    if ($null -ne $bytes -and $name -match '^(Kans(Editor|Hub|Player|CLI)\.exe|Kans(3D|Cooked|EditorCore)\.dll|Resources/Scripts/.*\.dll)$') {
         # MSVC profiling strings have explicit lengths. Preserve byte counts, PE offsets and PDB identifiers.
         $text = $binary.GetString($bytes)
         foreach ($spelling in @($root,$root.Replace('\','/'))) {

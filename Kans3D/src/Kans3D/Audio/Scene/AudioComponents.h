@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include <memory>
 #include <optional>
@@ -43,14 +44,14 @@ namespace Kans
         float                 MinDistance = 1, MaxDistance = 100, Rolloff = 1, DopplerFactor = 1;
         float                 ConeInnerAngle = 360, ConeOuterAngle = 360, ConeOuterGain = 0;
 
-        AudioSourceComponent();
-        ~AudioSourceComponent();
-        AudioSourceComponent(const AudioSourceComponent&);
-        AudioSourceComponent& operator=(const AudioSourceComponent&);
-        AudioSourceComponent(AudioSourceComponent&&) noexcept;
-        AudioSourceComponent&            operator=(AudioSourceComponent&&) noexcept;
-        AudioVoiceHandle                 GetVoiceHandle() const;
-        const std::optional<AssetError>& GetLastError() const;
+        KANS_API AudioSourceComponent();
+        KANS_API ~AudioSourceComponent();
+        KANS_API                       AudioSourceComponent(const AudioSourceComponent&);
+        KANS_API AudioSourceComponent& operator=(const AudioSourceComponent&);
+        KANS_API                       AudioSourceComponent(AudioSourceComponent&&) noexcept;
+        KANS_API AudioSourceComponent& operator=(AudioSourceComponent&&) noexcept;
+        KANS_API AudioVoiceHandle      GetVoiceHandle() const;
+        KANS_API const std::optional<AssetError>& GetLastError() const;
 
     private:
         friend class Scene;
@@ -76,7 +77,7 @@ namespace Kans
         };
         std::unique_ptr<Runtime> m_Runtime;
     };
-    bool operator==(const AudioSourceComponent&, const AudioSourceComponent&);
+    KANS_API bool operator==(const AudioSourceComponent&, const AudioSourceComponent&);
 
     class MusicSetPlayer;
     struct MusicSetEvent;
@@ -97,12 +98,12 @@ namespace Kans
 
     struct MusicSetPlayerComponent : MusicSetPlayerSettings
     {
-        MusicSetPlayerComponent();
-        ~MusicSetPlayerComponent();
-        MusicSetPlayerComponent(const MusicSetPlayerComponent& other);
-        MusicSetPlayerComponent& operator=(const MusicSetPlayerComponent& other);
-        MusicSetPlayerComponent(MusicSetPlayerComponent&&) noexcept;
-        MusicSetPlayerComponent& operator=(MusicSetPlayerComponent&&) noexcept;
+        KANS_API MusicSetPlayerComponent();
+        KANS_API ~MusicSetPlayerComponent();
+        KANS_API                          MusicSetPlayerComponent(const MusicSetPlayerComponent& other);
+        KANS_API MusicSetPlayerComponent& operator=(const MusicSetPlayerComponent& other);
+        KANS_API                          MusicSetPlayerComponent(MusicSetPlayerComponent&&) noexcept;
+        KANS_API MusicSetPlayerComponent& operator=(MusicSetPlayerComponent&&) noexcept;
         bool                     operator==(const MusicSetPlayerComponent& other) const;
         bool                     operator!=(const MusicSetPlayerComponent& other) const { return !(*this == other); }
 

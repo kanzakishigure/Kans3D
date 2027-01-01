@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -24,7 +25,7 @@ namespace Kans
 
     // `columns` peaks of an envelope: each column is the largest peak of the envelope's buckets
     // it covers (a bucket wider than a column repeats), so a short click stays visible at any size.
-    std::vector<uint8_t> AudioPeakColumns(const std::vector<uint8_t>& peaks, size_t columns);
+    KANS_EDITOR_API std::vector<uint8_t> AudioPeakColumns(const std::vector<uint8_t>& peaks, size_t columns);
 
     // Summaries of the published editor AudioClips by source, read from the first bytes of each
     // Product file (DecodeAudioProductPreview) once per Product content: a reimport reads again.
@@ -33,10 +34,10 @@ namespace Kans
     public:
         // The clip of `source` in `registry`, whose Products live in `productDirectory`; null when
         // the source has no published clip or its Product cannot be read.
-        const AudioClipSummary* Find(const Ref<const AssetRegistry>& registry,
-                                     const std::filesystem::path&    productDirectory,
-                                     SourceAssetID                   source);
-        void                    Clear();
+        KANS_EDITOR_API const AudioClipSummary* Find(const Ref<const AssetRegistry>& registry,
+                                                     const std::filesystem::path&    productDirectory,
+                                                     SourceAssetID                   source);
+        KANS_EDITOR_API void                    Clear();
 
     private:
         Ref<const AssetRegistry>                                         m_Indexed;

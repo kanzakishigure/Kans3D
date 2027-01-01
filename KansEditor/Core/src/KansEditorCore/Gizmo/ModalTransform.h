@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <string>
 #include <vector>
@@ -48,11 +49,16 @@ namespace Kans::Gizmo
         // Starts `op` from `mouse`. `pivot` holds the position and the toolbar orientation's axes;
         // `orientation` names that orientation and `local` is the active object's (or the
         // selected elements') frame, the alternative a second key press switches to.
-        void Start(Operation op, const View& view, const Pivot& pivot, Orientation orientation, const glm::mat3& local,
-                   const Settings& settings, glm::vec2 mouse);
+        KANS_EDITOR_API void Start(Operation        op,
+                                   const View&      view,
+                                   const Pivot&     pivot,
+                                   Orientation      orientation,
+                                   const glm::mat3& local,
+                                   const Settings&  settings,
+                                   glm::vec2        mouse);
         // One frame: keys, the pointer, confirm or cancel. Dragged while it goes on (the delta is
         // from the start), Committed once with the final delta, Cancelled with the identity.
-        Event Update(const View& view, const ModalInput& input);
+        KANS_EDITOR_API Event Update(const View& view, const ModalInput& input);
         // Drops the operation without an event.
         void Reset() { m_Active = false; }
 
@@ -60,7 +66,7 @@ namespace Kans::Gizmo
         Operation              GetOperation() const { return m_Op; }
         bool                   IsTrackball() const { return m_Trackball; }
         const ModalConstraint& GetConstraint() const { return m_Constraint; }
-        bool                   IsNumeric() const;
+        KANS_EDITOR_API bool   IsNumeric() const;
         bool                   IsSnapping() const { return m_Snap; }
         const Delta&           GetDelta() const { return m_Delta; }
         // The constrained axes in a space (0: the toolbar orientation, 1: the other one).
@@ -71,12 +77,12 @@ namespace Kans::Gizmo
 
         // The status line, like Blender's header: the operation, the lock, the value, and whether
         // the value is typed.
-        std::string Status() const;
+        KANS_EDITOR_API std::string Status() const;
         // The value near the cursor ("+2.500", "90.0°", "x2.000").
-        std::string Readout() const;
+        KANS_EDITOR_API std::string Readout() const;
         glm::vec2   ReadoutPosition() const { return m_Mouse + glm::vec2(18.0f, 14.0f); }
         // Guide lines for the lock, and a dashed line from the pivot to the cursor (rotate and scale).
-        void AppendDraws(std::vector<GizmoDraw>& out) const;
+        KANS_EDITOR_API void AppendDraws(std::vector<GizmoDraw>& out) const;
 
     private:
         struct Component

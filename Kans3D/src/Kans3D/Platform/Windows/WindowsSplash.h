@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #ifdef _WIN32
 #include "Kans3D/Project/SplashSettings.h"
 #include "Kans3D/Renderer/Resource/Texture.h"
@@ -23,9 +24,9 @@ namespace Kans
         std::vector<uint32_t> Pixels;
         Ref<Texture2D>        Image;
 
-        void Render(glm::ivec2 size, float scale, float centreScale = 1);
-        void Paint(void* dc, float progress) const;
-        void Draw(glm::vec2 position, float progress, float opacity = 1, bool preview = false);
+        KANS_API void Render(glm::ivec2 size, float scale, float centreScale = 1);
+        KANS_API void Paint(void* dc, float progress) const;
+        KANS_API void Draw(glm::vec2 position, float progress, float opacity = 1, bool preview = false);
     };
 } // namespace Kans
 #endif

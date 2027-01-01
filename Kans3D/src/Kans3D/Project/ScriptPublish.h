@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Script/ScriptBuild.h"
 #include "Kans3D/Script/ScriptEngine.h"
 
@@ -17,12 +18,12 @@ namespace Kans
 #ifdef _WIN32
     std::string ScriptRuntimeVersion(const std::filesystem::path& sdk);
     // Empty when the local x64 toolchain is ready.
-    std::string NativeScriptIssue(const std::filesystem::path& projectRoot);
+    KANS_API std::string NativeScriptIssue(const std::filesystem::path& projectRoot);
     // Scratch must be a fresh directory outside the project, retained until PackGame finishes.
-    PublishedScripts PublishScripts(const std::filesystem::path& projectRoot,
-                                    const std::filesystem::path& scratch,
-                                    ScriptBackend                backend  = ScriptBackend::CoreCLR,
-                                    ScriptBuild::LineCallback    progress = {},
-                                    ScriptBuild::Cancellation*   cancel   = nullptr);
+    KANS_API PublishedScripts PublishScripts(const std::filesystem::path& projectRoot,
+                                             const std::filesystem::path& scratch,
+                                             ScriptBackend                backend  = ScriptBackend::CoreCLR,
+                                             ScriptBuild::LineCallback    progress = {},
+                                             ScriptBuild::Cancellation*   cancel   = nullptr);
 #endif
 } // namespace Kans

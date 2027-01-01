@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <deque>
 #include <unordered_map>
 #include <unordered_set>
@@ -40,7 +41,7 @@ namespace Kans
         void                                            Touch(uint32_t glyph);
         const AtlasGlyph*                               Find(uint32_t glyph) const;
         size_t                                          Rasterize(size_t glyphBudget = 4);
-        bool                                            EnsureGlyphs(const std::vector<uint32_t>&);
+        KANS_API bool                                   EnsureGlyphs(const std::vector<uint32_t>&);
         size_t                                          PendingCount() const { return m_Queue.size(); }
         uint64_t                                        Generation() const { return m_Generation; }
         const std::vector<GlyphAtlasPage>&              Pages() const { return m_Pages; }

@@ -145,7 +145,7 @@ namespace Kans
             m_PhysicsWorld->Step(step);
             if (m_PhysicsWorld2D)
                 m_PhysicsWorld2D->Step(float(step));
-            KANS_FRAME_STAT(++ProfileFixedSteps;)
+            KANS_FRAME_STAT(++ProfileFixedSteps();)
             m_PhysicsWorld->WriteTransforms(1);
             if (m_PhysicsWorld2D)
                 m_PhysicsWorld2D->WriteTransforms(1);
@@ -167,7 +167,7 @@ namespace Kans
                 m_PhysicsAccumulator = std::max(0., m_PhysicsAccumulator - step);
                 ++count;
             }
-            KANS_FRAME_STAT(ProfileFixedSteps += count;)
+            KANS_FRAME_STAT(ProfileFixedSteps() += count;)
             if (m_PhysicsAccumulator + epsilon >= step)
             {
                 const auto dropped   = std::floor((m_PhysicsAccumulator + epsilon) / step) * step;

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Project/ScriptPublish.h"
@@ -15,9 +16,9 @@ namespace Kans
 
         SplashSettings Splash;
 
-        static ExportSettings   Load(const std::filesystem::path& root, const ProjectFile& project);
-        void                    Save(const std::filesystem::path& root) const;
+        static KANS_EDITOR_API ExportSettings Load(const std::filesystem::path& root, const ProjectFile& project);
+        KANS_EDITOR_API void                  Save(const std::filesystem::path& root) const;
         std::array<uint16_t, 4> VersionNumbers() const;
-        void                    Validate() const;
+        KANS_EDITOR_API void                  Validate() const;
     };
 } // namespace Kans

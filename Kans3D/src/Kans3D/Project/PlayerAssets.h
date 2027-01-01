@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Project.h"
 
@@ -19,11 +20,11 @@ namespace Kans::Player
         std::string Path, Digest;
     };
     using ModuleIndex = std::map<SourceAssetID, ModuleSource>;
-    ModuleIndex ReadModuleIndex();
+    KANS_API ModuleIndex ReadModuleIndex();
 
-    Scope<AssetManager> OpenAssets(const ProjectConfig&     config,
-                                   const std::set<AssetID>& roots,
-                                   const PluginHost*        plugins    = nullptr,
-                                   const PluginResolution*  resolution = nullptr,
-                                   const ModuleIndex*       modules    = nullptr);
+    KANS_API Scope<AssetManager> OpenAssets(const ProjectConfig&     config,
+                                            const std::set<AssetID>& roots,
+                                            const PluginHost*        plugins    = nullptr,
+                                            const PluginResolution*  resolution = nullptr,
+                                            const ModuleIndex*       modules    = nullptr);
 } // namespace Kans::Player

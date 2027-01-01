@@ -1,4 +1,5 @@
 #include "SceneOperations.h"
+#include "Kans3D/Renderer/View/Sorting.h"
 #include "Kans3D/Tiles/Tilemap.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Asset/Runtime/SpriteAsset.h"
@@ -67,11 +68,6 @@
 #endif
 namespace Kans
 {
-    namespace ComponentEditors
-    {
-        const char* ShapeName(ShapeType);
-        void        CreateShape(Entity, ShapeType);
-    } // namespace ComponentEditors
     namespace
     {
         using J      = nlohmann::json;

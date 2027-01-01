@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdint>
 #include <exception>
 #include <string>
@@ -27,8 +28,8 @@ namespace Kans
                 return false;
             }
         }
-        void               Failed(const std::string& name, std::exception_ptr exception);
-        void               Recovered(const std::string& name);
+        KANS_API void      Failed(const std::string& name, std::exception_ptr exception);
+        KANS_API void      Recovered(const std::string& name);
         const std::string& Message() const { return m_Message; }
         uint64_t           Count() const { return m_Count; }
         std::exception_ptr Exception() const { return m_Exception; }

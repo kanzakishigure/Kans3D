@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include <tuple>
 #include <unordered_map>
@@ -16,7 +17,7 @@ namespace Kans
         explicit GpuUniformBuffer(size_t                                  bytes,
                                   const void*                             data   = nullptr,
                                   std::shared_ptr<RenderHardware::Device> device = {});
-        ~GpuUniformBuffer();
+        KANS_API ~GpuUniformBuffer();
         GpuUniformBuffer(GpuUniformBuffer&& other) noexcept;
         GpuUniformBuffer& operator=(GpuUniformBuffer&& other) noexcept;
         GpuUniformBuffer(const GpuUniformBuffer&)            = delete;
@@ -81,7 +82,7 @@ namespace Kans
     public:
         // Validates the material contract; the owning device must be current.
         // Omitting the device is a transitional current-context construction path.
-        [[nodiscard]] static std::variant<GpuShader, AssetError>
+        [[nodiscard]] static KANS_API std::variant<GpuShader, AssetError>
         Create(const ShaderData& data, std::shared_ptr<RenderHardware::Device> device = {});
 
         GpuShader                                                       Snapshot() const;
@@ -112,8 +113,8 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Shader>
         PrepareDepthOnlyPrepass(size_t pass, bool skinned, bool smoothNormalFallback = false) const;
         mutable std::map<MaterialPipelineKey, RenderHardware::Handle<RenderHardware::Shader>> SurfacePrograms;
-        ~GpuShader();
-        GpuShader(GpuShader&& other) noexcept;
+        KANS_API ~GpuShader();
+        KANS_API   GpuShader(GpuShader&& other) noexcept;
         GpuShader& operator=(GpuShader&& other) noexcept;
         GpuShader(const GpuShader&)            = delete;
         GpuShader& operator=(const GpuShader&) = delete;

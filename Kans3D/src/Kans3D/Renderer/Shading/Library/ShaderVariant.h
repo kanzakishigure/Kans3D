@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/ShaderData.h"
 
@@ -48,5 +49,5 @@ namespace Kans
     std::vector<ShaderVariantDesc> SurfaceVariants(const SurfaceOutputs& outputs, const MaterialRenderState& render);
     ShaderProgramCode ApplySurfaceVariants(ShaderProgramCode code, const std::vector<ShaderVariantDesc>& variants);
     bool              PatchInstanceModule(ShaderModuleCode& module);
-    std::string       ShaderVariantKey(const ShaderProgramCode& input, const ShaderVariantDesc& variant);
+    KANS_API std::string ShaderVariantKey(const ShaderProgramCode& input, const ShaderVariantDesc& variant);
 } // namespace Kans

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstddef>
 #include <filesystem>
 #include <optional>
@@ -6,8 +7,9 @@
 
 namespace Kans
 {
-    std::filesystem::path GetUserCacheDirectory();
+    KANS_API std::filesystem::path GetUserCacheDirectory();
     // Store a checksummed entry by atomically replacing its destination.
-    bool WriteUserCacheEntry(const std::filesystem::path&, const std::vector<std::byte>&);
-    std::optional<std::vector<std::byte>> ReadUserCacheEntry(const std::filesystem::path&, size_t maximumBytes);
+    KANS_API bool WriteUserCacheEntry(const std::filesystem::path&, const std::vector<std::byte>&);
+    KANS_API std::optional<std::vector<std::byte>> ReadUserCacheEntry(const std::filesystem::path&,
+                                                                      size_t maximumBytes);
 } // namespace Kans

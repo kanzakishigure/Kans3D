@@ -16,7 +16,7 @@
 #include <spirv-tools/optimizer.hpp>
 #include <spirv_cross/spirv_cross.hpp>
 #include "Kans3D/Asset/Product/ContentDigest.h"
-#include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
+#include "Kans3D/RHI/PipelineDiagnostics.h"
 #include "Kans3D/Asset/Runtime/ShaderData.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -31,8 +31,6 @@
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/RHI/ProfileSubmission.h"
 #include "Kans3D/RHI/RayTracing.h"
-#include "Kans3D/Renderer/Shading/Library/ShaderFault.h"
-#include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
 #include "PipelineShard.h"
 #include "VulkanInternal.h"
 #include "VulkanPresentation.h"
@@ -40,27 +38,6 @@
 
 namespace Kans::RenderHardware
 {
-#ifndef KANS_COOKED_PLAYER
-    ShaderData CompileRayTracingShader(ShaderProductStage stage, const std::string& source, const std::string& name)
-    {
-        if (auto library = GetShaderLibrary())
-            return LookupShader(
-                *library, ShaderSourceKey(ShaderOperation::Ray, source, {}, {}, uint32_t(stage)), name, "ray tracing");
-        constexpr shaderc_shader_kind kinds[] = {shaderc_raygen_shader, shaderc_intersection_shader,
-            shaderc_anyhit_shader, shaderc_closesthit_shader, shaderc_miss_shader, shaderc_callable_shader};
-        if (stage < ShaderProductStage::RayGeneration || stage > ShaderProductStage::Callable)
-            throw std::invalid_argument("Expected a ray shader stage");
-        auto result = CompileRuntimeShader(source, kinds[uint32_t(stage) - uint32_t(ShaderProductStage::RayGeneration)], name.c_str());
-        if (!result.Error.empty())
-            throw std::invalid_argument(result.Error);
-        ShaderData data;
-        data.DebugName = name;
-        data.DebugSources[stage] = source;
-        data.Code.Modules.push_back({stage, "main", std::move(result.Words)});
-        return data;
-    }
-#endif
-
     namespace
     {
         using namespace VulkanDetail;
@@ -3062,7 +3039,7 @@ namespace Kans::RenderHardware
                 if (auto code = d.Program->GetProgramCode())
                     for (const auto& module : code->Modules)
                         fields[module.Stage == ShaderProductStage::Vertex ? "vertex" : "fragment"] =
-                            ShaderVariantKey({{module}}, {ShaderOperation::Original});
+                            ShaderProgramKey({{module}});
                 add("pushBytes", d.PushConstantBytes);
                 add("samples", d.Samples);
                 add("alphaToCoverage", d.AlphaToCoverage);
@@ -3401,7 +3378,7 @@ namespace Kans::RenderHardware
             {
                 if (DeferredKeys.empty())
                     return false;
-                const auto program = ShaderVariantKey(*desc.Program->GetProgramCode(), {ShaderOperation::Original});
+                const auto program = ShaderProgramKey(*desc.Program->GetProgramCode());
                 desc.Program.reset();
                 return DeferredKeys.count(program + GraphicsKey(desc));
             }
@@ -3545,7 +3522,7 @@ namespace Kans::RenderHardware
                     Owner->CheckThread();
                 if (!Player)
                     return std::make_shared<VKShader>(Owner, data);
-                const auto      key = ShaderVariantKey(data.Code, {ShaderOperation::Original});
+                const auto      key   = ShaderProgramKey(data.Code);
                 auto&           cache = Programs[std::hash<std::string> {}(key) % Programs.size()];
                 const auto      start = Clock::now();
                 std::lock_guard lock(cache.Mutex);
@@ -4631,9 +4608,7 @@ namespace Kans::RenderHardware
         auto* native = dynamic_cast<VKDevice*>(&device);
         if (!native || native->PackagedTraces.empty() || !launch.RayGeneration)
             return {};
-        auto digest = [](const Handle<Shader>& shader) {
-            return ShaderVariantKey(*shader->GetProgramCode(), {ShaderOperation::Original});
-        };
+        auto digest = [](const Handle<Shader>& shader) { return ShaderProgramKey(*shader->GetProgramCode()); };
         PlayerTraceLaunch key {launch.PushConstantBytes, launch.MaxRecursionDepth, launch.PayloadBytes,
                                launch.AttributeBytes};
         key.Generation = digest(launch.RayGeneration);

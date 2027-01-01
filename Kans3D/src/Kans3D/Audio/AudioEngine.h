@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <array>
 #include <cstddef>
@@ -218,18 +219,18 @@ namespace Kans
     class AudioEngine
     {
     public:
-        AudioEngine();
-        ~AudioEngine();
+        KANS_API AudioEngine();
+        KANS_API ~AudioEngine();
         AudioEngine(const AudioEngine&) = delete;
         AudioEngine& operator=(const AudioEngine&) = delete;
 
-        [[nodiscard]] std::optional<std::string> Init(const AudioEngineConfig& config);
+        [[nodiscard]] KANS_API std::optional<std::string> Init(const AudioEngineConfig& config);
         void Shutdown();
-        bool IsInitialized() const;
-        AudioOutputMode GetMode() const;
-        uint32_t GetSampleRate() const;
-        uint32_t GetChannels() const;
-        uint64_t                                 GetInstanceID() const;
+        KANS_API bool                                     IsInitialized() const;
+        KANS_API AudioOutputMode                          GetMode() const;
+        KANS_API uint32_t                                 GetSampleRate() const;
+        KANS_API uint32_t                                 GetChannels() const;
+        KANS_API uint64_t                                 GetInstanceID() const;
         // Absolute engine output frames mixed since Init, including Offline renders.
         uint64_t GetClockFrames() const;
         // First output frame available to schedule on the main thread.
@@ -246,44 +247,44 @@ namespace Kans
         double   GetPlaybackClockFrames() const;
         void SetMasterVolume(float linear);
         float GetMasterVolume() const;
-        uint64_t Render(float* out, uint64_t frameCount);
-        void Update();
-        std::vector<AudioOutputDevice> EnumerateOutputDevices() const;
-        bool                           SetOutputDevice(std::string_view id = DefaultAudioOutputDevice);
-        bool                           SetSpeakerMode(SpeakerMode mode);
-        SpeakerMode                    GetSpeakerMode() const;
+        KANS_API uint64_t Render(float* out, uint64_t frameCount);
+        KANS_API void     Update();
+        KANS_API std::vector<AudioOutputDevice> EnumerateOutputDevices() const;
+        KANS_API bool                           SetOutputDevice(std::string_view id = DefaultAudioOutputDevice);
+        KANS_API bool                           SetSpeakerMode(SpeakerMode mode);
+        KANS_API SpeakerMode                    GetSpeakerMode() const;
         // GetChannels() reports the bus mix. Offline Render writes the output format.
-        AudioOutputFormat        GetOutputFormat() const;
-        const AudioDeviceChange& GetLastDeviceChange() const;
+        KANS_API AudioOutputFormat        GetOutputFormat() const;
+        KANS_API const AudioDeviceChange& GetLastDeviceChange() const;
         // Test seam. Offline only. The next Update handles this snapshot like a backend notification.
         void                                SimulateOutputDevices(std::vector<AudioOutputDevice> devices);
-        const AudioUserSettings&            GetUserSettings() const;
+        KANS_API const AudioUserSettings&   GetUserSettings() const;
         std::optional<std::string>          LoadUserSettings(const std::filesystem::path& file);
         std::optional<std::string>          LoadUserSettings();
-        std::optional<std::string>          SaveUserSettings() const;
+        KANS_API std::optional<std::string> SaveUserSettings() const;
         // Where Load/SaveUserSettings read and write; empty while storage is disabled.
-        const std::filesystem::path&        GetUserSettingsFile() const;
-        std::optional<AudioUserBusSettings> GetUserBusSettings(const std::string& bus) const;
-        bool                                SetUserBusVolumeDb(const std::string& bus, float db);
-        bool                                SetUserBusMute(const std::string& bus, bool mute);
+        KANS_API const std::filesystem::path& GetUserSettingsFile() const;
+        KANS_API std::optional<AudioUserBusSettings> GetUserBusSettings(const std::string& bus) const;
+        KANS_API bool                                SetUserBusVolumeDb(const std::string& bus, float db);
+        KANS_API bool                                SetUserBusMute(const std::string& bus, bool mute);
         void     SetMaxRealVoices(uint32_t count);
         void     SetVirtualizationThreshold(float linear);
         // The timing switch is sampled once per device callback or offline mix block. Profile reads are main-thread
         // only.
-        void              SetProfilingEnabled(bool enabled);
-        bool              IsProfilingEnabled() const;
-        AudioProfileStats GetProfileStats();
+        KANS_API void              SetProfilingEnabled(bool enabled);
+        KANS_API bool              IsProfilingEnabled() const;
+        KANS_API AudioProfileStats GetProfileStats();
         // Names are borrowed until the next audio update or control change.
-        void GetVoiceSnapshot(std::vector<AudioVoiceInfo>& out);
+        KANS_API void GetVoiceSnapshot(std::vector<AudioVoiceInfo>& out);
         // Indices refer to GetBuses() and its effect slots. Refresh after a bus layout edit.
-        void GetProfileNodeSnapshot(std::vector<AudioProfileNode>& out);
+        KANS_API void GetProfileNodeSnapshot(std::vector<AudioProfileNode>& out);
         // Start a fresh cursor after Init. Read retained entries in publication order and count missed entries.
-        size_t ReadProfileEvents(AudioProfileEventCursor& cursor, AudioProfileEvent* out, size_t capacity);
+        KANS_API size_t ReadProfileEvents(AudioProfileEventCursor& cursor, AudioProfileEvent* out, size_t capacity);
 
         // Counts are published by Update. Groups count admitted starts, including virtual and scheduled voices.
-        const AudioVoiceStats&  GetVoiceStats() const;
-        AudioEventPlayer&       GetEventPlayer();
-        const AudioEventPlayer& GetEventPlayer() const;
+        KANS_API const AudioVoiceStats&  GetVoiceStats() const;
+        KANS_API AudioEventPlayer&       GetEventPlayer();
+        KANS_API const AudioEventPlayer& GetEventPlayer() const;
         bool                    IsVoiceReleasing(AudioVoiceHandle handle) const;
         // Configure before playing. Reducing a group's limit applies on subsequent starts.
         bool DefineConcurrencyGroup(const std::string& name, const AudioConcurrencyGroup& group);
@@ -292,28 +293,28 @@ namespace Kans
 
         // Auto-releases the voice and the registry reference. Stop(handle) also releases it.
         // Returns an invalid handle for an unavailable clip or a rejected start.
-        AudioVoiceHandle PlayOneShot(AudioClipRegistry&                           registry,
-                                     const std::shared_ptr<const AudioClipAsset>& clip,
-                                     const AudioOneShotParams&                    params = {});
+        KANS_API AudioVoiceHandle PlayOneShot(AudioClipRegistry&                           registry,
+                                              const std::shared_ptr<const AudioClipAsset>& clip,
+                                              const AudioOneShotParams&                    params = {});
 
         // Runtime settings are copies of the asset. Send indices follow the order in GetBuses().
-        [[nodiscard]] std::optional<std::string> ApplyBusLayout(const AudioBusLayout& layout);
-        const std::vector<AudioBusDefinition>&   GetBuses() const;
+        [[nodiscard]] KANS_API std::optional<std::string> ApplyBusLayout(const AudioBusLayout& layout);
+        KANS_API const std::vector<AudioBusDefinition>& GetBuses() const;
         std::optional<float>                     GetBusVolumeDb(const std::string& bus) const;
-        bool                                     IsBusPaused(const std::string& bus) const;
+        KANS_API bool                                   IsBusPaused(const std::string& bus) const;
         // Freeze the output clock, including buses independent of game pause.
-        void SuspendOutput(bool suspended);
-        void                                     SetGamePaused(bool paused);
+        KANS_API void                            SuspendOutput(bool suspended);
+        KANS_API void                            SetGamePaused(bool paused);
         void                                     SetTimeScale(float scale);
-        float                                    GetTimeScale() const;
+        KANS_API float                           GetTimeScale() const;
         bool                                     SetBusVolumeDb(const std::string& bus, float db);
         bool                                     SetBusMute(const std::string& bus, bool mute);
         bool                                     SetBusSolo(const std::string& bus, bool solo);
         bool                                     SetBusBypass(const std::string& bus, bool bypass);
         bool                                     SetBusSendLevelDb(const std::string& bus, size_t sendIndex, float db);
-        std::optional<AudioBusMeter>             GetBusMeter(const std::string& bus) const;
+        KANS_API std::optional<AudioBusMeter> GetBusMeter(const std::string& bus) const;
         // GetBusMeter into a caller-owned meter, reusing its channel storage (no allocation once sized).
-        bool ReadBusMeter(const std::string& bus, AudioBusMeter& meter) const;
+        KANS_API bool ReadBusMeter(const std::string& bus, AudioBusMeter& meter) const;
 
         // Effect indices follow chain order. Reacquire the view after structural edits or ApplyBusLayout.
         const std::vector<AudioBusEffect>& GetBusEffects(const std::string& bus) const;
@@ -326,7 +327,7 @@ namespace Kans
              SetBusEffectParameters(const std::string& bus, size_t index, const AudioBusEffectParameters& parameters);
         bool SetBusEffectEnabled(const std::string& bus, size_t index, bool enabled);
         // Positive attenuation in dB, excluding compressor makeup gain. Available for dynamics effects.
-        std::optional<float> GetBusEffectGainReductionDb(const std::string& bus, size_t index) const;
+        KANS_API std::optional<float> GetBusEffectGainReductionDb(const std::string& bus, size_t index) const;
 
         // Registrations are engine-local. Registering a name rebinds every slot that already references it.
         bool RegisterCustomDSP(const std::string& name, AudioDSPCallback callback, void* user = nullptr);
@@ -334,7 +335,7 @@ namespace Kans
         // The callback and user data may be released as soon as this returns.
         bool UnregisterCustomDSP(const std::string& name);
         // Names of the registered custom DSP effects, sorted.
-        std::vector<std::string> GetCustomDSPNames() const;
+        KANS_API std::vector<std::string> GetCustomDSPNames() const;
 
         std::optional<std::string> RegisterSound(AudioSoundID id, std::shared_ptr<const std::vector<std::byte>> encodedBytes);
         std::optional<std::string> RegisterSound(AudioSoundID id, std::vector<std::byte> encodedBytes)
@@ -354,14 +355,14 @@ namespace Kans
         // PCM is interleaved. Push returns accepted input frames, and underruns count missing input frames.
         uint32_t PushGeneratorFrames(AudioVoiceHandle handle, const float* pcm, size_t sampleCount);
         uint32_t GetFramesAvailableToPush(AudioVoiceHandle handle) const;
-        uint64_t GetGeneratorUnderrunFrames(AudioVoiceHandle handle) const;
+        KANS_API uint64_t GetGeneratorUnderrunFrames(AudioVoiceHandle handle) const;
         // Empty or unknown names route to Master. Returns false for an invalid handle or failed attachment.
         bool                       SetVoiceBus(AudioVoiceHandle handle, const std::string& bus);
         std::optional<std::string> GetVoiceBus(AudioVoiceHandle handle) const;
-        void DestroyVoice(AudioVoiceHandle handle);
-        bool IsVoiceValid(AudioVoiceHandle handle) const;
+        KANS_API void              DestroyVoice(AudioVoiceHandle handle);
+        KANS_API bool              IsVoiceValid(AudioVoiceHandle handle) const;
         // Returns false for an invalid handle or a start rejected by its concurrency group.
-        bool Play(AudioVoiceHandle handle);
+        KANS_API bool Play(AudioVoiceHandle handle);
         // Schedule playback from the current source position (or zero after EOF). A past start skips
         // the elapsed engine frames at the voice's current pitch and starts at the first available frame.
         // Explicit starts reserve a real voice through their first output frame.
@@ -373,20 +374,20 @@ namespace Kans
                           uint64_t         clockFrame,
                           uint64_t         fadeFrames = 0,
                           AudioFadeCurve   curve      = AudioFadeCurve::Linear);
-        void Stop(AudioVoiceHandle handle);
+        KANS_API void Stop(AudioVoiceHandle handle);
         void Pause(AudioVoiceHandle handle);
         bool UnPause(AudioVoiceHandle handle);
         void SeekSeconds(AudioVoiceHandle handle, double seconds);
         bool IsPlaying(AudioVoiceHandle handle) const;
-        bool HasEnded(AudioVoiceHandle handle) const;
+        KANS_API bool HasEnded(AudioVoiceHandle handle) const;
         void SetVolume(AudioVoiceHandle handle, float linear);
         void SetPitch(AudioVoiceHandle handle, float pitch);
         // Balance pan: -1 = left, +1 = right; attenuates the opposite channel by 1 - abs(pan).
         void SetPan(AudioVoiceHandle handle, float pan);
         void SetLooping(AudioVoiceHandle handle, bool looping);
-        void SeekFrames(AudioVoiceHandle handle, uint64_t frame);
+        KANS_API void SeekFrames(AudioVoiceHandle handle, uint64_t frame);
         // Decoder cursor in source frames; may lead audible playback by one processing block.
-        uint64_t GetCursorFrames(AudioVoiceHandle handle) const;
+        KANS_API uint64_t GetCursorFrames(AudioVoiceHandle handle) const;
         // Source position on the latency-compensated transport, including pitch and loop wraps.
         // Before the start or while paused, returns the source position held by the transport.
         uint64_t GetVoicePositionFrames(AudioVoiceHandle handle) const;
@@ -398,19 +399,19 @@ namespace Kans
         void SetSpatialParams(AudioVoiceHandle handle, const AudioSpatialParams& params);
         void                 SetVoiceOcclusion(AudioVoiceHandle, const AudioOcclusionOverrides&);
         AudioOcclusionResult GetVoiceOcclusion(AudioVoiceHandle) const;
-        void SetOcclusionDefaults(const AudioOcclusionOverrides&, uint32_t budget, uint32_t staleFrames);
-        AudioOcclusionSettings GetOcclusionDefaults() const;
+        KANS_API void SetOcclusionDefaults(const AudioOcclusionOverrides&, uint32_t budget, uint32_t staleFrames);
+        KANS_API AudioOcclusionSettings GetOcclusionDefaults() const;
         // The ray budget SetOcclusionDefaults set (the profiler shows rays against it).
-        uint32_t               GetMaxOcclusionRaysPerFrame() const;
+        KANS_API uint32_t      GetMaxOcclusionRaysPerFrame() const;
         void                   SetOcclusionQuery(const AudioOcclusionQuery&);
         void                   ClearOcclusionQuery(const void* context);
-        void                   SetOcclusionDebugDraw(AudioOcclusionDebugDraw, void* context = nullptr);
+        KANS_API void          SetOcclusionDebugDraw(AudioOcclusionDebugDraw, void* context = nullptr);
         void SetVoiceSpatializer(AudioVoiceHandle handle, std::optional<AudioSpatializer> spatializer, float blend);
-        void SetDefaultSpatializer(AudioSpatializer spatializer);
-        AudioSpatializer           GetDefaultSpatializer() const;
-        bool                       IsHRTFAvailable() const;
+        KANS_API void SetDefaultSpatializer(AudioSpatializer spatializer);
+        KANS_API AudioSpatializer  GetDefaultSpatializer() const;
+        KANS_API bool              IsHRTFAvailable() const;
         AssetID                    GetActiveHRTF() const;
-        std::optional<std::string> SetActiveHRTF(AssetManager* assets, AssetID id);
+        KANS_API std::optional<std::string> SetActiveHRTF(AssetManager* assets, AssetID id);
         // An empty ID restores an event's authored asset, or the voice's built-in settings.
         void SetVoiceAttenuationAsset(AudioVoiceHandle handle, AssetManager* assets, AssetID id);
         void SetListener(uint32_t index, const AudioListenerState& state);

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <unordered_set>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
@@ -7,10 +8,10 @@
 namespace Kans
 {
     bool InheritedPrefabRemoval(Scene& scene, Entity root, const std::string& key);
-    void RefreshPrefabFieldValues(const Scene&                               scene,
-                                  UUID                                       owner,
-                                  std::map<std::string, PrefabNodeOverride>& overrides,
-                                  const std::function<uint64_t(uint64_t)>&   remap = {});
+    KANS_API void RefreshPrefabFieldValues(const Scene&                               scene,
+                                           UUID                                       owner,
+                                           std::map<std::string, PrefabNodeOverride>& overrides,
+                                           const std::function<uint64_t(uint64_t)>&   remap = {});
 
     // Removing a parent also hides unedited descendants. Those IDs are in the
     // model even when neither the live hierarchy nor the override map lists them.

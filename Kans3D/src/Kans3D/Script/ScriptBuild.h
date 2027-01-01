@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -25,7 +26,7 @@ namespace Kans
             Done
         };
         // Pure English dotnet/MSBuild output classifier. Unrecognized lines retain previous.
-        static Step StepForLine(std::string_view line, Step previous);
+        static KANS_API Step StepForLine(std::string_view line, Step previous);
         using LineCallback = std::function<void(std::string_view)>;
         enum class Config
         {
@@ -47,7 +48,7 @@ namespace Kans
             std::vector<Diagnostic> Diagnostics;
         };
         // Includes the executable; an empty ScriptCore directory preserves the csproj default.
-        static std::vector<std::string>
+        static KANS_API std::vector<std::string>
         Arguments(const std::filesystem::path& csproj, Config config, const std::filesystem::path& scriptCoreDir = {});
         // Executes Arguments directly, with combined stdout/stderr capture.
         // Optional callback runs on the calling/build thread, once per line (without
@@ -74,12 +75,12 @@ namespace Kans
             std::filesystem::path Directory;
             std::filesystem::path NativeProject;
         };
-        static bool   LaunchEditor(std::vector<std::string> args);
-        static Result Build(const std::filesystem::path& csproj,
-                            Config                       config,
-                            const std::filesystem::path& scriptCoreDir = {},
-                            LineCallback                 onLine        = {},
-                            Cancellation*                cancel        = nullptr,
-                            const Publication*           publication   = nullptr);
+        static KANS_API bool   LaunchEditor(std::vector<std::string> args);
+        static KANS_API Result Build(const std::filesystem::path& csproj,
+                                     Config                       config,
+                                     const std::filesystem::path& scriptCoreDir = {},
+                                     LineCallback                 onLine        = {},
+                                     Cancellation*                cancel        = nullptr,
+                                     const Publication*           publication   = nullptr);
     };
 } // namespace Kans

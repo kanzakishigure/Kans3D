@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -15,14 +16,14 @@ namespace Kans
             Automatic,
             Portable
         };
-        explicit ContentHasher(Backend backend = Backend::Automatic);
-        ~ContentHasher();
+        explicit KANS_API ContentHasher(Backend backend = Backend::Automatic);
+        KANS_API ~ContentHasher();
         ContentHasher(const ContentHasher&)            = delete;
         ContentHasher& operator=(const ContentHasher&) = delete;
 
-        void Update(const void* data, size_t size);
+        KANS_API void Update(const void* data, size_t size);
         // Finalizes this stream. Use a new hasher for the next message.
-        std::string Finish();
+        KANS_API std::string Finish();
 
     private:
         std::array<uint32_t, 8>
@@ -35,7 +36,7 @@ namespace Kans
         void (*m_Compress)(std::array<uint32_t, 8>&, const uint8_t*);
     };
 
-    std::string ComputeContentDigest(const void* data, size_t size);
-    std::string ComputeContentDigest(const std::vector<std::byte>& bytes);
-    bool        IsContentDigest(const std::string& digest);
+    KANS_API std::string ComputeContentDigest(const void* data, size_t size);
+    KANS_API std::string ComputeContentDigest(const std::vector<std::byte>& bytes);
+    KANS_API bool        IsContentDigest(const std::string& digest);
 } // namespace Kans

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Core/UUID.h"
 #include "Animation.h"
 #include "JointLimits.h"
@@ -46,8 +47,8 @@ namespace Kans
         glm::vec3 JointWorld {0}, TargetWorld {0};
         bool Valid = false;
     };
-    const std::vector<IKResidual>& FullBodyResiduals(const IKComponent&, size_t constraint);
-    void DrawFullBodyDebug(const IKComponent&, class DebugDraw&, glm::vec4 dim, glm::vec4 warning);
+    KANS_API const std::vector<IKResidual>& FullBodyResiduals(const IKComponent&, size_t constraint);
+    KANS_API void DrawFullBodyDebug(const IKComponent&, class DebugDraw&, glm::vec4 dim, glm::vec4 warning);
     struct TwistTarget
     {
         std::string Joint;
@@ -86,8 +87,8 @@ namespace Kans
         Ref<const SkeletonAsset> SkeletonSource;
         mutable Ref<IKRuntime>   Runtime;
         IKComponent() = default;
-        IKComponent(const IKComponent&);
-        IKComponent& operator=(const IKComponent&);
+        KANS_API              IKComponent(const IKComponent&);
+        KANS_API IKComponent& operator=(const IKComponent&);
         IKComponent(IKComponent&&) noexcept            = default;
         IKComponent& operator=(IKComponent&&) noexcept = default;
         void         ImportLegacy(const AnimationControllerData&);
@@ -99,7 +100,7 @@ namespace Kans
         AssetID                      Expression, Skeleton;
         Ref<const ExpressionAsset>   ExpressionSource;
         Ref<const SkeletonAsset>     SkeletonSource;
-        bool                         ApplyPreset(const std::string& name, float weight = 1);
+        KANS_API bool                ApplyPreset(const std::string& name, float weight = 1);
     };
     // Per-scene cache for roots without playback. Never serialized or copied.
     struct ModelPoseComponent
@@ -111,14 +112,14 @@ namespace Kans
         std::vector<UUID>        JointEntities;
         uint64_t                 PoseVersion = 0;
     };
-    bool operator==(const IKComponent&, const IKComponent&);
-    bool operator==(const ShapeKeysComponent&, const ShapeKeysComponent&);
+    KANS_API bool operator==(const IKComponent&, const IKComponent&);
+    KANS_API bool operator==(const ShapeKeysComponent&, const ShapeKeysComponent&);
     void EvaluateIKConstraints(const SkeletonData&,
                                const IKComponent&,
                                AnimationPose&,
                                const glm::mat4& world,
                                const Animator::IKEntityResolver&,
                                const IKEvaluationContext& = {});
-    void
+    KANS_API void
     DrawFootPlacementDebug(const IKComponent&, DebugDraw&, glm::vec4 rayColor, glm::vec4 hitColor, glm::vec4 lockColor);
 } // namespace Kans

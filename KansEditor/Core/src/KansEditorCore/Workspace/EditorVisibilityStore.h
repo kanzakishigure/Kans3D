@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <map>
 #include <string>
@@ -13,29 +14,30 @@ namespace Kans
     class EditorVisibilityStore
     {
     public:
-        explicit EditorVisibilityStore(std::filesystem::path file = {});
+        explicit KANS_EDITOR_API EditorVisibilityStore(std::filesystem::path file = {});
         // Tests explicit eye state; RenderWorld resolves inherited hiding for a view.
         bool IsHidden(UUID entity) const;
         void SetHidden(UUID entity, bool hidden);
         // Keeps the chosen subtrees and their ancestors visible; hides all other entities.
         void                            Isolate(const std::unordered_set<UUID>& entities);
-        void                            ShowAll();
-        const std::unordered_set<UUID>& Hidden() const;
+        KANS_EDITOR_API void            ShowAll();
+        KANS_EDITOR_API const std::unordered_set<UUID>& Hidden() const;
         // The scene must outlive this binding. A supplied key is a project-relative asset path;
         // otherwise use the scene asset ID. Unsaved scenes have session-only preferences.
-        void Load(const Scene& scene, std::string key = {});
+        KANS_EDITOR_API void Load(const Scene& scene, std::string key = {});
         // Drops the scene binding and live preferences, retaining the configured storage file.
         void Unload();
         // Associates the current preferences with a saved/renamed scene without reloading them.
-        void SetSceneKey(std::string key);
-        bool Save() const;
+        KANS_EDITOR_API void SetSceneKey(std::string key);
+        KANS_EDITOR_API bool Save() const;
         // The key a scene's editor preferences are stored under (this store and the editor view
         // state): `key`, a project-relative asset path, when given, otherwise the scene asset ID;
         // empty for an unsaved scene. Paths are normalized, so "a/../b.kans" and "b.kans" match.
-        static std::string SceneKey(const Scene& scene, std::string key = {});
+        static KANS_EDITOR_API std::string SceneKey(const Scene& scene, std::string key = {});
         static std::string NormalizeKey(std::string key);
         // The asset path key of a scene file in a project (empty path: empty key).
-        static std::string ProjectKey(const std::filesystem::path& file, const std::filesystem::path& projectRoot);
+        static KANS_EDITOR_API std::string ProjectKey(const std::filesystem::path& file,
+                                                      const std::filesystem::path& projectRoot);
         // Replaces `file` with `text` through a temporary beside it; on failure the old file stays.
         static bool WriteFile(const std::filesystem::path& file, const std::string& text);
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #ifdef _WIN32
 #include <atomic>
 #include <mutex>
@@ -42,20 +43,21 @@ namespace Kans
     {
     public:
         // One instance per job. Live jobs run on the import coordinator owner thread.
-        ExportResult Run(const ExportRequest& request, EditorAssetImportService* editor = nullptr);
+        KANS_EDITOR_API ExportResult Run(const ExportRequest& request, EditorAssetImportService* editor = nullptr);
         // The coordinator polls and joins this job. Only progress crosses threads before Poll finishes.
-        static std::shared_ptr<ExportTask> Start(ExportRequest request, EditorAssetImportService& editor);
-        void                               Cancel();
+        static KANS_EDITOR_API std::shared_ptr<ExportTask> Start(ExportRequest             request,
+                                                                 EditorAssetImportService& editor);
+        KANS_EDITOR_API void                               Cancel();
         const std::atomic<bool>*           Cancellation() const { return &m_Cancelled; }
-        static nlohmann::json
+        static KANS_EDITOR_API                             nlohmann::json
         CheckGame(const std::filesystem::path& folder, unsigned frames, const std::filesystem::path& input, bool trace);
         static nlohmann::json ReadCheckLog(const std::filesystem::path& program, const std::filesystem::path& log,
                                            unsigned frames, unsigned code, bool trace, bool timeout);
-        static std::filesystem::path PlayerProgram();
-        static unsigned
+        static KANS_EDITOR_API std::filesystem::path PlayerProgram();
+        static KANS_EDITOR_API unsigned
         RunGame(const std::filesystem::path& program, const std::filesystem::path& log = {}, unsigned frames = 0);
-        static nlohmann::json Status(const ExportRequest& request);
-        static nlohmann::json Reply(const ExportResult& result);
+        static KANS_EDITOR_API nlohmann::json Status(const ExportRequest& request);
+        static KANS_EDITOR_API nlohmann::json Reply(const ExportResult& result);
 
     private:
         ExportResult      Execute(const ExportRequest& request, EditorAssetImportService* editor, Project* worker);

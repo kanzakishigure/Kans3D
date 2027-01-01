@@ -1,4 +1,6 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
+#include "Kans3D/RHI/PipelineDiagnostics.h"
 #include <stdexcept>
 #include <string>
 
@@ -10,14 +12,11 @@ namespace Kans
         MissingShader(const std::string& key, const std::string& material, const std::string& pass);
     };
 
-    std::string ShaderFaultMessage();
-    unsigned    MissingShaderCount();
-    unsigned    MissingPipelineCount();
-    unsigned    FailedPipelineCount();
-    void        ReportPipelineFailure(const std::string& name, const std::string& reason);
-    void        CheckPackagedPipelines();
-    bool        CheckingPackagedPipelines();
-    void        ReportPipelineMiss(const char* kind, const std::string& key, const std::string& detail = {});
+    KANS_API std::string ShaderFaultMessage();
+    KANS_API unsigned    MissingShaderCount();
+    KANS_API unsigned    MissingPipelineCount();
+    KANS_API unsigned    FailedPipelineCount();
+    KANS_API void        CheckPackagedPipelines();
     class ShaderDrawScope
     {
     public:

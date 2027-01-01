@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -39,14 +40,15 @@ namespace Kans::Launcher
         static constexpr const char* EditorName   = "Editor";
 
         // `scale` multiplies the default and minimum sizes (EditorTheme::Px).
-        explicit WindowPlacementFlow(std::filesystem::path file  = WindowPlacementStore::DefaultStorageFile(),
-                                     float                 scale = 1.0f);
+        explicit KANS_EDITOR_API
+        WindowPlacementFlow(std::filesystem::path file  = WindowPlacementStore::DefaultStorageFile(),
+                            float                 scale = 1.0f);
 
         // Startup: with --project this process is the editor, otherwise the Hub.
-        WindowSetup Start(bool project);
+        KANS_EDITOR_API WindowSetup Start(bool project);
         // Keeps this process's placement (the Hub launching a project or closing, the editor
         // exiting or switching projects). False when it could not be written.
-        bool Remember(const WindowPlacement& current);
+        KANS_EDITOR_API bool Remember(const WindowPlacement& current);
         Mode GetMode() const { return m_Mode; }
 
     private:
@@ -59,7 +61,7 @@ namespace Kans::Launcher
 
     // The client size to create the main window at, so a setup never resizes it at start:
     // the saved placement's (restored) size, otherwise the default.
-    WindowSize InitialWindowSize(const WindowSetup& setup);
+    KANS_EDITOR_API WindowSize InitialWindowSize(const WindowSetup& setup);
 
     // Starts an editor process for a project; returns an error message on failure.
     using EditorLauncher = std::function<std::optional<std::string>(const std::filesystem::path& project)>;
@@ -71,12 +73,12 @@ namespace Kans::Launcher
     // The Hub opening `project` (made absolute: the new process starts in another folder):
     // after a successful launch it keeps the Hub's placement and closes; a failed launch
     // keeps it open with the error and saves nothing.
-    HubLaunch LaunchFromHub(WindowPlacementFlow&         hub,
-                            const std::filesystem::path& project,
-                            const WindowPlacement&       current,
-                            const EditorLauncher&        launch);
+    KANS_EDITOR_API HubLaunch LaunchFromHub(WindowPlacementFlow&         hub,
+                                            const std::filesystem::path& project,
+                                            const WindowPlacement&       current,
+                                            const EditorLauncher&        launch);
 
     // Applies a setup to the main window: the minimum size first (so the previous mode's
     // minimum never bends this placement), then the saved placement or the centred default.
-    void ApplyWindowSetup(Window& window, const WindowSetup& setup);
+    KANS_EDITOR_API void ApplyWindowSetup(Window& window, const WindowSetup& setup);
 } // namespace Kans::Launcher

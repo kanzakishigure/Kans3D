@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include <memory>
 #include <optional>
@@ -18,28 +19,28 @@ namespace Kans
     class MusicSetPreview
     {
     public:
-        MusicSetPreview();
+        KANS_EDITOR_API MusicSetPreview();
         ~MusicSetPreview() { Bind(nullptr, nullptr); }
         MusicSetPreview(const MusicSetPreview&)            = delete;
         MusicSetPreview& operator=(const MusicSetPreview&) = delete;
 
-        void Bind(AudioEngine* engine, AssetManager* assets);
+        KANS_EDITOR_API void Bind(AudioEngine* engine, AssetManager* assets);
         bool IsAvailable() const { return m_Engine && m_Assets && m_Engine->IsInitialized(); }
 
         // Loads `data` and plays `state` (empty: the first). False with the reason in GetError otherwise.
-        bool Play(const MusicSetData& data, const std::string& state = {});
-        void Stop();
-        bool IsPlaying() const;
-        bool SetState(const std::string& state);
-        bool SetParameter(const std::string& name, float value);
-        bool TriggerStinger(const std::string& name);
+        KANS_EDITOR_API bool Play(const MusicSetData& data, const std::string& state = {});
+        KANS_EDITOR_API void Stop();
+        KANS_EDITOR_API bool IsPlaying() const;
+        KANS_EDITOR_API bool SetState(const std::string& state);
+        KANS_EDITOR_API bool SetParameter(const std::string& name, float value);
+        KANS_EDITOR_API bool TriggerStinger(const std::string& name);
         // Once per frame: runs the player, and reloads it when `revision` (the document's) changed while playing.
-        void Update(const MusicSetData& data, uint64_t revision);
+        KANS_EDITOR_API void Update(const MusicSetData& data, uint64_t revision);
 
-        std::optional<MusicSetPosition>          GetPosition() const;
-        std::optional<MusicSetPendingTransition> GetPendingTransition() const;
+        KANS_EDITOR_API std::optional<MusicSetPosition> GetPosition() const;
+        KANS_EDITOR_API std::optional<MusicSetPendingTransition> GetPendingTransition() const;
         // The value the player uses (the parameter's default until set); none when not loaded.
-        std::optional<float> GetParameter(const std::string& name) const;
+        KANS_EDITOR_API std::optional<float> GetParameter(const std::string& name) const;
         const std::string&   GetError() const { return m_Error; }
         MusicSetPlayer*      GetPlayer() { return m_Player.get(); }
 

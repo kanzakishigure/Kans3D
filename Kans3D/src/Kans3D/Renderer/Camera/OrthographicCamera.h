@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <glm/glm.hpp>
 namespace Kans
 {
@@ -13,9 +14,9 @@ namespace Kans
     class OrthographicCamera
     {
     public:
-        OrthographicCamera(float left, float right, float bottom, float top);
+        KANS_API OrthographicCamera(float left, float right, float bottom, float top);
 
-        void SetProjection(float left, float right, float bottom, float top);
+        KANS_API void SetProjection(float left, float right, float bottom, float top);
 
         const glm::vec3& GetPosition() { return m_Position; }
         void             SetPosition(glm::vec3 position)
@@ -36,7 +37,7 @@ namespace Kans
         const glm::mat4& GetViewProjectionMatrtix() const { return m_ViewProjectionMatrtix; }
 
     private:
-        void RecalculateViewMatrix();
+        KANS_API void RecalculateViewMatrix();
 
     private:
         glm::mat4 m_ProjectionMatrix;

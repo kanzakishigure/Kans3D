@@ -3,7 +3,6 @@
 #include <deque>
 #include <spdlog/sinks/base_sink.h>
 #include "Kans3D/Core/Engine.h"
-#include "Kans3D/Project/RecentProjects.h"
 #include "spdlog/sinks/basic_file_sink.h"
 #include "spdlog/sinks/stdout_color_sinks.h"
 
@@ -171,7 +170,7 @@ namespace Kans
             else if (const auto* userHome = _wgetenv(L"HOME"); userHome && *userHome)
                 directories.emplace_back(std::filesystem::path(userHome) / L".config/Kans3D/Logs");
 #else
-            directories.push_back(RecentProjects::DefaultStorageFile().parent_path() / "Logs");
+            directories.push_back(EngineUserDirectory() / "Logs");
 #endif
         }
         if (directory.empty() && explicitFile.empty())

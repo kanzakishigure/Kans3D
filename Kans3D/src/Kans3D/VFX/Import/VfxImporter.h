@@ -1,9 +1,10 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Asset/Importer/AssetImporterBase.h"
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 namespace Kans
 {
-    AssetType VfxReferenceType(const std::string& key, const std::string& kind);
+    KANS_API AssetType VfxReferenceType(const std::string& key, const std::string& kind);
     class VfxImporter final : public AssetImporterBase
     {
     public:

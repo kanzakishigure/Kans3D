@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <variant>
 #include <vector>
 #include <glm/gtc/quaternion.hpp>
@@ -18,7 +19,7 @@ namespace Kans::Physics
         glm::vec3 Position {0};
         glm::quat Rotation {1, 0, 0, 0};
         glm::vec3 Scale {1};
-        glm::mat4 Matrix() const;
+        KANS_API glm::mat4 Matrix() const;
     };
     struct Sphere
     {
@@ -60,11 +61,11 @@ namespace Kans::Physics
         bool      Reflected = false;
         glm::vec3 SignedScale() const { return Reflected ? -Scale : Scale; }
     };
-    WorldShape TransformShape(const ShapeOffset&, const glm::mat4& world);
+    KANS_API WorldShape TransformShape(const ShapeOffset&, const glm::mat4& world);
     // Absolute world scale: sphere uses max(X,Y,Z); capsule uses max of the
     // two radial axes for radius and its longitudinal axis for half height.
-    float  ScaledRadius(const Sphere&, const WorldShape&);
-    void   CapsuleSegment(const Capsule&, const WorldShape&, glm::vec3& a, glm::vec3& b, float& radius);
+    KANS_API float ScaledRadius(const Sphere&, const WorldShape&);
+    KANS_API void  CapsuleSegment(const Capsule&, const WorldShape&, glm::vec3& a, glm::vec3& b, float& radius);
     Bounds WorldAABB(const Shape&, const glm::mat4& world, const Bounds& meshBounds = {});
     struct PointContact
     {

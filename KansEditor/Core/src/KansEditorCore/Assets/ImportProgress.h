@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "KansEditorCore/Workspace/EditorProgress.h"
 #include "SceneAssetImportQueue.h"
 
@@ -10,7 +11,8 @@ namespace Kans
     class ImportProgressReporter
     {
     public:
-        void Poll(EditorProgress& progress, EditorAssetImportService& service, const SceneAssetImportQueue& queue);
+        KANS_EDITOR_API void
+        Poll(EditorProgress& progress, EditorAssetImportService& service, const SceneAssetImportQueue& queue);
         std::optional<EditorProgressID> Task() const { return m_Task; }
 
     private:

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <map>
 #include <shared_mutex>
@@ -23,8 +24,8 @@ namespace Kans
         glm::ivec3 Size {};
         float Spacing = 1;
         uint32_t Count() const { return Size.x * Size.y * Size.z; }
-        glm::vec3 Position(uint32_t index) const;
-        IrradianceGrid(const IrradianceVolumeComponent&, glm::mat4, uint32_t limit);
+        KANS_API glm::vec3 Position(uint32_t index) const;
+        KANS_API           IrradianceGrid(const IrradianceVolumeComponent&, glm::mat4, uint32_t limit);
     };
     struct RadianceProbe
     {
@@ -39,7 +40,7 @@ namespace Kans
         uint64_t Signature;
         std::vector<RadianceProbe> Samples;
         Ref<const TextureAsset> Previous;
-        TextureData Finish() const;
+        KANS_API TextureData       Finish() const;
     };
     class ViewTarget;
     class SpriteBatch;
@@ -75,50 +76,51 @@ namespace Kans
     class Renderer : public std::enable_shared_from_this<Renderer>
     {
     public:
-        static std::shared_ptr<Renderer> Acquire(std::shared_ptr<RenderHardware::Device> device = {});
-        static void                      Init();
-        static void                      Init(const Scope<Window>& window);
-        static void Shutdown();
-        static Ref<Texture2D> GetWhiteTexture();
-        ~Renderer();
-        IrradianceBake BeginIrradianceBake(RenderWorld&, UUID);
-        bool AdvanceIrradianceBake(RenderWorld&, IrradianceBake&, const RenderView* parent = nullptr);
-        RadianceProbe ProjectIrradiance(const RenderHardware::Handle<RenderHardware::Texture>&);
-        TextureData BakeReflectionProbe(RenderWorld&, UUID);
-        void FilterReflectionProbe(const RenderHardware::Handle<RenderHardware::Texture>& source,
-                                   const RenderHardware::Handle<RenderHardware::Texture>& atlas,
-                                   uint32_t slice, bool prefiltered = false);
-        RenderResult      Render(RenderWorld& world, const RenderView& view, ViewTarget& target);
-        bool              CaptureCamera(RenderWorld&,
-                                        const CameraPass&,
-                                        const std::shared_ptr<RenderAssetCache>&,
-                                        std::optional<uint32_t>                 layers,
-                                        std::optional<std::unordered_set<UUID>> objects,
-                                        float                                   time);
-        Ref<Texture2D>    PreviewCamera(RenderWorld&,
-                                        const CameraPass&,
-                                        const std::shared_ptr<RenderAssetCache>&,
-                                        uint64_t frame,
-                                        float    time);
+        static KANS_API std::shared_ptr<Renderer> Acquire(std::shared_ptr<RenderHardware::Device> device = {});
+        static KANS_API void                      Init();
+        static KANS_API void                      Init(const Scope<Window>& window);
+        static KANS_API void                      Shutdown();
+        static KANS_API Ref<Texture2D> GetWhiteTexture();
+        KANS_API ~Renderer();
+        KANS_API IrradianceBake BeginIrradianceBake(RenderWorld&, UUID);
+        KANS_API bool          AdvanceIrradianceBake(RenderWorld&, IrradianceBake&, const RenderView* parent = nullptr);
+        KANS_API RadianceProbe ProjectIrradiance(const RenderHardware::Handle<RenderHardware::Texture>&);
+        KANS_API TextureData   BakeReflectionProbe(RenderWorld&, UUID);
+        KANS_API void          FilterReflectionProbe(const RenderHardware::Handle<RenderHardware::Texture>& source,
+                                                     const RenderHardware::Handle<RenderHardware::Texture>& atlas,
+                                                     uint32_t                                               slice,
+                                                     bool                                                   prefiltered = false);
+        KANS_API RenderResult  Render(RenderWorld& world, const RenderView& view, ViewTarget& target);
+        KANS_API bool          CaptureCamera(RenderWorld&,
+                                             const CameraPass&,
+                                             const std::shared_ptr<RenderAssetCache>&,
+                                             std::optional<uint32_t>                 layers,
+                                             std::optional<std::unordered_set<UUID>> objects,
+                                             float                                   time);
+        KANS_API Ref<Texture2D> PreviewCamera(RenderWorld&,
+                                              const CameraPass&,
+                                              const std::shared_ptr<RenderAssetCache>&,
+                                              uint64_t frame,
+                                              float    time);
         enum class PickMode
         {
             Surface,
             EditorSelection,
             MaterialDrop
         };
-        ScenePickHit      PickSceneSurface(RenderWorld&      world,
-                                          const RenderView& view,
-                                          glm::uvec2        pixel,
-                                          PickMode          mode = PickMode::Surface,
-                                          std::vector<ScenePickHit>* stack = nullptr);
-        void              AppendEntityDraws(RenderWorld&           world,
-                                            const RenderView&      view,
-                                            UUID                   entity,
-                                            uint32_t               id,
-                                            std::vector<MeshDraw>& draws);
-        SpriteBatch&      GetSpriteBatch();
-        TextRenderer&     GetTextRenderer();
-        UIRenderer&       GetUIRenderer();
+        KANS_API ScenePickHit  PickSceneSurface(RenderWorld&               world,
+                                                const RenderView&          view,
+                                                glm::uvec2                 pixel,
+                                                PickMode                   mode  = PickMode::Surface,
+                                                std::vector<ScenePickHit>* stack = nullptr);
+        KANS_API void          AppendEntityDraws(RenderWorld&           world,
+                                                 const RenderView&      view,
+                                                 UUID                   entity,
+                                                 uint32_t               id,
+                                                 std::vector<MeshDraw>& draws);
+        KANS_API SpriteBatch&  GetSpriteBatch();
+        KANS_API TextRenderer& GetTextRenderer();
+        KANS_API UIRenderer&   GetUIRenderer();
         SelectionOutline& GetOutlineService() { return m_Outline; }
         Renderer(const Renderer&)            = delete;
         Renderer& operator=(const Renderer&) = delete;
@@ -126,31 +128,32 @@ namespace Kans
         std::shared_ptr<RenderHardware::Device> GetDevice() const { return m_Device; }
         // Manager must outlive all its cache leases. Last lease releases the cache,
         // allowing a manager to be destroyed without a dangling module-owned cache.
-        std::shared_ptr<RenderAssetCache>    AcquireAssetCache(AssetManager& assets);
-        std::shared_ptr<EnvironmentLighting> PrepareEnvironment(const std::filesystem::path& path,
-                                                                EnvironmentPrecomputeSizes   sizes   = {},
-                                                                bool                         refresh = false,
-                                                                Window*                      startup = nullptr);
-        std::shared_ptr<EnvironmentLighting> UpdateEnvironment(const std::filesystem::path& path,
-                                                               EnvironmentPrecomputeSizes   sizes = {});
+        KANS_API std::shared_ptr<RenderAssetCache> AcquireAssetCache(AssetManager& assets);
+        KANS_API std::shared_ptr<EnvironmentLighting> PrepareEnvironment(const std::filesystem::path& path,
+                                                                         EnvironmentPrecomputeSizes   sizes   = {},
+                                                                         bool                         refresh = false,
+                                                                         Window* startup = nullptr);
+        KANS_API std::shared_ptr<EnvironmentLighting> UpdateEnvironment(const std::filesystem::path& path,
+                                                                        EnvironmentPrecomputeSizes   sizes = {});
         uint64_t GetEnvironmentPrecomputeCount() const { return m_EnvironmentPrecomputeCount; }
-        std::array<RenderHardware::Handle<RenderHardware::Texture>, 3>
-        GetMaterialEnvironment(const EnvironmentLighting& lighting, bool asynchronous = false);
+        KANS_API std::array<RenderHardware::Handle<RenderHardware::Texture>, 3>
+                 GetMaterialEnvironment(const EnvironmentLighting& lighting, bool asynchronous = false);
         const RenderHardware::Handle<RenderHardware::Sampler>& GetMaterialEnvironmentSampler() const
         {
             return m_IBLSampler;
         }
         EntityPicker&    GetPickingService() { return m_Picker; }
         std::shared_ptr<FrameUniforms> AcquireFrameUniforms() { return FrameUniforms::Acquire(m_Uniforms); }
-        RenderHardware::Handle<RenderHardware::ComputePipeline> GetParticleLightingPipeline();
+        KANS_API RenderHardware::Handle<RenderHardware::ComputePipeline> GetParticleLightingPipeline();
         ToneMappingPass& GetToneMapping() { return m_ToneMapping; }
         AntiAliasingPass& GetAntiAliasing() { return m_AntiAliasing; }
-        const GpuMesh&   GetCube();
-        RenderHardware::Handle<RenderHardware::Shader>
-        GetInternalProgram(const char* name, const char* vertex, const char* fragment);
-        RenderHardware::Handle<RenderHardware::Pipeline> CachedPipeline(const RenderHardware::PipelineDesc& desc);
-        RenderHardware::PipelineDesc
-        ScenePipeline(const char* name, const char* vertex, const char* fragment, bool sampled);
+        KANS_API const GpuMesh&                                          GetCube();
+        KANS_API                                                         RenderHardware::Handle<RenderHardware::Shader>
+                 GetInternalProgram(const char* name, const char* vertex, const char* fragment);
+        KANS_API RenderHardware::Handle<RenderHardware::Pipeline>
+                 CachedPipeline(const RenderHardware::PipelineDesc& desc);
+        KANS_API RenderHardware::PipelineDesc
+                 ScenePipeline(const char* name, const char* vertex, const char* fragment, bool sampled);
 
     private:
         RenderResult RenderCameras(RenderWorld&, const RenderView&, ViewTarget&);
@@ -181,7 +184,7 @@ namespace Kans
         void PrepareReflectionProbes(RenderWorld&, RenderView&, FrameStatistics::ProbeStats&);
         RenderHardware::Handle<RenderHardware::ComputePipeline> m_ProbeFilter;
         RenderHardware::Handle<RenderHardware::ComputePipeline> m_ProbeCopy;
-        explicit Renderer(std::shared_ptr<RenderHardware::Device> device);
+        explicit KANS_API                           Renderer(std::shared_ptr<RenderHardware::Device> device);
         std::shared_ptr<RenderHardware::Device> m_Device;
         std::vector<std::shared_ptr<FrameUniforms>> m_Uniforms;
         Ref<Texture2D>                          m_White;

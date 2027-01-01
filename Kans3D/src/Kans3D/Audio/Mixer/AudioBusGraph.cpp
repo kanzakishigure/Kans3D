@@ -117,7 +117,7 @@ namespace Kans
 
             static ma_result BeforeInput(ma_node* node, ma_uint32, ma_uint32*)
             {
-                if (auto* profile = AudioProfileActiveMix; profile && profile->Frame)
+                if (auto* profile = AudioProfileActiveMix(); profile && profile->Frame)
                 {
                     auto& fader         = *static_cast<FaderNode*>(static_cast<ma_node_base*>(node));
                     fader.ProfileNested = profile->BusNanoseconds;
@@ -188,7 +188,7 @@ namespace Kans
                             outputs[i + 1][offset + channel] = frameSource[channel] * tap * level;
                     }
                 }
-                if (auto* capture = OfflineBusCapture::Active)
+                if (auto* capture = OfflineBusCapture::Active())
                     capture->Samples(fader.ProfileKey.Index, dry, frames, channels);
                 fader.Sidechain.Publish(ma_node_graph_get_time(fader.Graph),
                                         *std::max_element(peak.begin(), peak.begin() + channels));
@@ -202,7 +202,7 @@ namespace Kans
                 for (size_t i = 0; i < fader.SendCount; ++i)
                     fader.Sends[i].Level.Publish();
                 *inputFrames = *outputFrames = frames;
-                if (auto* profile = AudioProfileActiveMix; profile && profile->Frame)
+                if (auto* profile = AudioProfileActiveMix(); profile && profile->Frame)
                 {
                     const auto end       = AudioProfileClock::now();
                     const auto inclusive = ProfileNanoseconds(end - fader.ProfileStart);

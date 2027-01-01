@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "ModelData.h"
 #include "ShaderData.h"
 
@@ -30,19 +31,19 @@ namespace Kans
     }
 
     // Reserved engine identity, never a project dependency or file.
-    [[nodiscard]] AssetID                      StandardShaderID();
+    [[nodiscard]] KANS_API AssetID             StandardShaderID();
     [[nodiscard]] AssetID                      RibbonBlendMaterialID();
-    [[nodiscard]] AssetID                      SpriteLitMaterialID();
-    [[nodiscard]] AssetID                      SpriteUnlitMaterialID();
-    [[nodiscard]] Ref<const MaterialDataAsset> GetSpriteMaterialAsset(AssetID id);
-    [[nodiscard]] const char*                  SpriteMaterialError(MaterialAlphaMode mode, const ShaderData& shader);
-    [[nodiscard]] AssetID                      SixWaySmokeShaderID();
-    [[nodiscard]] AssetID                      SixWaySmokeMaterialID();
+    [[nodiscard]] KANS_API AssetID             SpriteLitMaterialID();
+    [[nodiscard]] KANS_API AssetID             SpriteUnlitMaterialID();
+    [[nodiscard]] KANS_API Ref<const MaterialDataAsset> GetSpriteMaterialAsset(AssetID id);
+    [[nodiscard]] KANS_API const char*         SpriteMaterialError(MaterialAlphaMode mode, const ShaderData& shader);
+    [[nodiscard]] KANS_API AssetID             SixWaySmokeShaderID();
+    [[nodiscard]] KANS_API AssetID             SixWaySmokeMaterialID();
     [[nodiscard]] Ref<const MaterialDataAsset> GetSixWaySmokeMaterialAsset();
-    [[nodiscard]] bool                         IsStandardShader(AssetID id);
-    [[nodiscard]] bool                         IsBuiltinAsset(AssetID id);
+    [[nodiscard]] KANS_API bool                IsStandardShader(AssetID id);
+    [[nodiscard]] KANS_API bool                IsBuiltinAsset(AssetID id);
     // Compiled and reflected once on the CPU; requires no graphics context.
-    [[nodiscard]] const ShaderData&          GetStandardShader(bool particle = false, bool volume = false);
+    [[nodiscard]] KANS_API const ShaderData& GetStandardShader(bool particle = false, bool volume = false);
     [[nodiscard]] Ref<const ShaderDataAsset> GetStandardShaderAsset();
     // Kans3D/SixWaySmoke has its own schema; mesh use evaluates lighting per pixel.
     [[nodiscard]] const ShaderData&          GetSixWaySmokeShader(bool particle = false, bool volume = false);

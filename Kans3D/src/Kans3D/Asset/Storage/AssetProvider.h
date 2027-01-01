@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "ProductFiles.h"
 
 namespace Kans
@@ -35,9 +36,10 @@ namespace Kans
     class LooseFileAssetProvider final : public IAssetProvider
     {
     public:
-        [[nodiscard]] static std::variant<Ref<LooseFileAssetProvider>, AssetError>
-                                                                       Open(const std::filesystem::path& root);
-        [[nodiscard]] std::variant<std::vector<std::byte>, AssetError> Read(const ProductRecord& record) const override;
+        [[nodiscard]] static KANS_API std::variant<Ref<LooseFileAssetProvider>, AssetError>
+                                      Open(const std::filesystem::path& root);
+        [[nodiscard]] KANS_API        std::variant<std::vector<std::byte>, AssetError>
+                                      Read(const ProductRecord& record) const override;
         const std::filesystem::path&                                   GetRoot() const { return m_Root; }
 
     private:

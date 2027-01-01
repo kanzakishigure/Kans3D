@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <chrono>
 #include <future>
 #include <map>
@@ -35,32 +36,32 @@ namespace Kans
         void AfterLoad(std::function<bool()> attach) { m_Pending.push_back(std::move(attach)); }
         void OnAssemblyLoaded() { m_AttachReady = !m_Pending.empty(); }
         ~ScriptSession() { Close(); }
-        void Open(Project project, Hooks hooks, bool automatic = true, bool capture = false);
-        void Close();
-        void Rebuild();
+        KANS_EDITOR_API void Open(Project project, Hooks hooks, bool automatic = true, bool capture = false);
+        KANS_EDITOR_API void Close();
+        KANS_EDITOR_API void Rebuild();
         // True when a pending Play request can start on this frame.
-        bool                            Tick(bool playing, bool automatic);
-        bool                            RequestPlay();
+        KANS_EDITOR_API bool            Tick(bool playing, bool automatic);
+        KANS_EDITOR_API bool            RequestPlay();
         bool                            Enabled() const { return m_Enabled; }
         bool                            WaitingForPlay() const { return m_Wait; }
         bool                            Building() const { return m_Work.valid(); }
-        std::string                     Status() const;
+        KANS_EDITOR_API std::string     Status() const;
         std::string                     FirstError;
-        static Inputs                   Scan(const Project& project);
+        static KANS_EDITOR_API Inputs   Scan(const Project& project);
         static bool                     Outdated(const Project& project, const Inputs& inputs);
-        static bool                     Launch(const std::string&                                   editor,
+        static KANS_EDITOR_API bool     Launch(const std::string&                                   editor,
                                                const std::string&                                   custom,
                                                const Path&                                          file,
                                                int                                                  line,
                                                int                                                  column,
                                                const Path&                                          root,
                                                const std::function<bool(std::vector<std::string>)>& launcher);
-        static std::vector<std::string> Command(const std::string& editor,
-                                                const std::string& custom,
-                                                const Path&        file,
-                                                int                line,
-                                                int                column,
-                                                const Path&        root);
+        static KANS_EDITOR_API std::vector<std::string> Command(const std::string& editor,
+                                                                const std::string& custom,
+                                                                const Path&        file,
+                                                                int                line,
+                                                                int                column,
+                                                                const Path&        root);
 
     private:
         std::vector<std::function<bool()>> m_Pending;

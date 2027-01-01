@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Animation.h"
 namespace Kans
 {
@@ -85,7 +86,7 @@ namespace Kans
         }
         PoseDriverComponent(PoseDriverComponent&&) noexcept            = default;
         PoseDriverComponent& operator=(PoseDriverComponent&&) noexcept = default;
-        bool                 Validate();
+        KANS_API bool        Validate();
         void                 Evaluate(const SkeletonData&,
                                       AnimationPose&,
                                       Animator*     player = nullptr,
@@ -103,5 +104,5 @@ namespace Kans
                 }
         }
     };
-    bool operator==(const PoseDriverComponent&, const PoseDriverComponent&);
+    KANS_API bool operator==(const PoseDriverComponent&, const PoseDriverComponent&);
 } // namespace Kans

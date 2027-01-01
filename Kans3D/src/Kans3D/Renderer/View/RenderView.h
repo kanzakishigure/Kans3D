@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <optional>
 #include <unordered_set>
@@ -316,7 +317,7 @@ namespace Kans
     };
     struct ViewTextDraw
     {
-        glm::vec3 SortingPoint(const RenderCamera& camera) const;
+        KANS_API glm::vec3               SortingPoint(const RenderCamera& camera) const;
         TextComponent                    Style;
         glm::mat4                        Transform {1};
         UUID                             EntityID = 0, InstanceRoot = 0;
@@ -476,8 +477,8 @@ namespace Kans
         std::string     Name;
         CameraComponent Settings;
         glm::mat4       Transform {1};
-        glm::uvec4      Pixels(glm::uvec2 size) const;
-        RenderCamera    CameraFor(glm::uvec2 size) const;
+        KANS_API glm::uvec4   Pixels(glm::uvec2 size) const;
+        KANS_API RenderCamera CameraFor(glm::uvec2 size) const;
     };
 
     struct RenderView
@@ -522,7 +523,7 @@ namespace Kans
         float                              MeshLodBias           = 0;
         int                                ShadowLodBias         = 1;
         bool                               HalfResolutionEffects = false;
-        void                               ApplyScalability();
+        KANS_API void                      ApplyScalability();
         RenderFeatureSet* Features = nullptr; // Borrowed for this call; owned by the viewport/configuration.
         std::shared_ptr<RenderAssetCache>                 Assets;
         std::map<MeshKey, std::shared_ptr<const GpuMesh>> MeshResources;
@@ -664,8 +665,8 @@ namespace Kans
         bool RequireRayMaterials = false;
     };
     // Scene-camera game view: no editor features, highlights or previews.
-    void ApplyProjectSpotShadows(RenderView& view);
-    std::optional<RenderView> MakeRuntimeView(Scene& scene, glm::uvec2 viewport);
+    KANS_API void ApplyProjectSpotShadows(RenderView& view);
+    KANS_API std::optional<RenderView> MakeRuntimeView(Scene& scene, glm::uvec2 viewport);
     // CPU-only extraction of an available mesh; absent data emits no draws.
     void
     ExtractMeshDraws(RenderView& view, const ViewMeshSubmission& submission, SceneViewMode mode, const GpuMesh* mesh);

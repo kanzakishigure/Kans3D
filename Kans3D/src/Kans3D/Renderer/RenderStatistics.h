@@ -1,5 +1,6 @@
 #pragma once
-#include <chrono>
+#include "Kans3D/Core/Base/Api.h"
+#include "Kans3D/Core/Debug/RenderClock.h"
 #include <functional>
 #include <optional>
 #include <string>
@@ -20,10 +21,6 @@ namespace Kans
     using GraphDebugID = uint64_t;
     // Fixed FNV-1a, independent of std::hash, declaration indices and physical alias slots.
     GraphDebugID  GraphNameID(const std::string& name, bool resource = false, uint32_t occurrence = 0);
-    inline double RenderClockMilliseconds()
-    {
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    }
     struct PassStatistics
     {
         GraphDebugID                                     ID = 0;
@@ -200,16 +197,16 @@ namespace Kans
     class FrameProfiler
     {
     public:
-        RenderHardware::Handle<RenderHardware::TimestampQueryPool>
-        Begin(RenderHardware::Device& device, uint64_t frame, const std::vector<PassStatistics>& passes);
-        void Poll(uint64_t beforeFrame);
+        KANS_API      RenderHardware::Handle<RenderHardware::TimestampQueryPool>
+                      Begin(RenderHardware::Device& device, uint64_t frame, const std::vector<PassStatistics>& passes);
+        KANS_API void Poll(uint64_t beforeFrame);
         // The benchmark needs every completed sample, even when multiple frames finish between polls.
         void SetCompletionCallback(std::function<void(const CompletedGpuFrame&)> callback)
         {
             m_OnCompletion = std::move(callback);
         }
         const std::optional<CompletedGpuFrame>& Latest() const { return m_Latest; }
-        void                                    AbortFrame(uint64_t frame);
+        KANS_API void                           AbortFrame(uint64_t frame);
 
     private:
         struct Pending

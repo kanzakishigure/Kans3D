@@ -25,7 +25,13 @@ function Clear-ReleaseInputs {
 function Get-ProgramHashes {
     $hashes = [ordered]@{}
     foreach ($file in 'KansCLI\Release\KansCLI.exe','KansEditor\Release\KansEditor.exe','KansEditor\Release\KansHub.exe',
+                      'KansEditor\Release\Kans3D.dll','KansEditor\Release\KansEditorCore.dll',
                       'KansPlayer\Release\KansPlayer.exe','KansHub\Release\KansSetup.exe','KansHub\Release\KansHubKey.exe') {
+        $hashes[$file] = Get-Digest "$build\$file"
+    }
+    $cache = "$build\CMakeCache.txt"
+    if ([IO.File]::Exists($cache) -and (Select-String -LiteralPath $cache -Pattern '^KANS_PLAYER_PROJECT:BOOL=OFF$' -Quiet)) {
+        $file = 'KansPlayer\Release\KansCooked.dll'
         $hashes[$file] = Get-Digest "$build\$file"
     }
     return $hashes

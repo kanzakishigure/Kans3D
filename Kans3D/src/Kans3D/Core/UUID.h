@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Core/Base/Base.h"
 
 namespace Kans
@@ -8,9 +9,9 @@ namespace Kans
     {
 
     public:
-        UUID();
-        UUID(uint64_t uuid);
-        UUID(const UUID& other);
+        KANS_API UUID();
+        KANS_API UUID(uint64_t uuid);
+        KANS_API UUID(const UUID& other);
 
         operator uint64_t() { return m_UUID; }
         operator const uint64_t() const { return m_UUID; }

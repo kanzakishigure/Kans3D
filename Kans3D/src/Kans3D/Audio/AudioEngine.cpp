@@ -921,7 +921,7 @@ namespace Kans
             ma_result Read(void* out, uint64_t count, ma_uint64& read)
             {
                 if (Offline)
-                    Fill(AudioProfileActiveMix != nullptr);
+                    Fill(AudioProfileActiveMix() != nullptr);
                 read = 0;
                 if (SeekRevision.load(std::memory_order_relaxed) != ReadyRevision.load(std::memory_order_acquire))
                     return MA_BUSY;
@@ -1652,7 +1652,7 @@ namespace Kans
                         return;
 
                     auto*      direct  = Direct.load(std::memory_order_acquire);
-                    const bool profile = direct && AudioProfileActiveMix && AudioProfileActiveMix->Frame;
+                    const bool profile = direct && AudioProfileActiveMix() && AudioProfileActiveMix()->Frame;
                     const auto start   = profile ? AudioProfileClock::now() : AudioProfileClock::time_point {};
                     for (uint32_t frame = 0; frame < frames; ++frame)
                     {
@@ -1687,7 +1687,7 @@ namespace Kans
                                     output[lane + 1][offset + channel] *= wet;
                     }
                     if (profile)
-                        AudioProfileActiveMix->Frame->Callback.SteamAudioNanoseconds +=
+                        AudioProfileActiveMix()->Frame->Callback.SteamAudioNanoseconds +=
                             ProfileNanoseconds(AudioProfileClock::now() - start);
                 }
 
@@ -3395,10 +3395,10 @@ namespace Kans
         const double    budget = 1e9 * count / Config.SampleRate;
         auto*           frame  = Profile.Begin();
         AudioProfileMix mix {frame};
-        auto*           previous = AudioProfileActiveMix;
-        AudioProfileActiveMix    = &mix;
+        auto*           previous = AudioProfileActiveMix();
+        AudioProfileActiveMix()  = &mix;
         const auto read          = MixBlock(output, count);
-        AudioProfileActiveMix    = previous;
+        AudioProfileActiveMix()  = previous;
         const auto end           = AudioProfileClock::now();
         const auto elapsed       = ProfileNanoseconds(end - start);
         if (frame)

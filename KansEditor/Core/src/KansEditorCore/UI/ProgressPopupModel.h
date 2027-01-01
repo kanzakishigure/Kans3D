@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <chrono>
 #include <optional>
 #include <string>
@@ -26,18 +27,18 @@ namespace Kans::ProgressUI
         std::string          Elapsed;  // "0:07", "1:02:03".
     };
     // Running tasks count their elapsed time up to `now`, finished ones up to when they ended.
-    RowText     FormatRow(const EditorProgressTask& task, Clock::time_point now);
+    KANS_EDITOR_API RowText FormatRow(const EditorProgressTask& task, Clock::time_point now);
     std::string FormatElapsed(Clock::duration elapsed);
 
     // One line for a status bar: the first running task's title, its detail and count, and how
     // many others run. Empty when nothing runs.
-    std::string StatusText(const Tasks& tasks, const SceneLoadState* scene = nullptr);
+    KANS_EDITOR_API std::string StatusText(const Tasks& tasks, const SceneLoadState* scene = nullptr);
 
     class Model
     {
     public:
         // Call once a frame with the registry's tasks.
-        void Update(const Tasks& tasks, Clock::time_point now);
+        KANS_EDITOR_API void Update(const Tasks& tasks, Clock::time_point now);
         // Open while a task runs or a failure is undismissed, and for AutoCloseDelay after the
         // last task finished.
         bool   Visible() const { return m_Visible; }
@@ -46,7 +47,7 @@ namespace Kans::ProgressUI
         size_t Running() const { return m_Running; }
         size_t Failed() const { return m_Failed; }
         // The collapsed pill's text: "2 tasks running", "1 task failed", "Done".
-        std::string PillText() const;
+        KANS_EDITOR_API std::string PillText() const;
 
     private:
         bool   m_Visible = false, m_Collapsed = false;
@@ -66,5 +67,6 @@ namespace Kans::ProgressUI
     // The popup's rectangle: at the bottom right of `panel` (the Content Browser above its status
     // bar) when it is shown, otherwise of `viewport`, `margin` in from both edges. It never leaves
     // its host: a host narrower or shorter than the popup shrinks it.
-    Rect Anchor(const std::optional<Rect>& panel, const Rect& viewport, float width, float height, float margin);
+    KANS_EDITOR_API Rect
+    Anchor(const std::optional<Rect>& panel, const Rect& viewport, float width, float height, float margin);
 } // namespace Kans::ProgressUI

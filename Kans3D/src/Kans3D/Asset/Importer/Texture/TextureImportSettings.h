@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include <optional>
 #include <string>
@@ -58,8 +59,8 @@ namespace Kans
         bool                             Readable = false;
     };
 
-    [[nodiscard]] std::variant<TextureImportSettings, AssetError>
-    ParseTextureImportSettings(const std::map<std::string, std::string>& values);
+    [[nodiscard]] KANS_API std::variant<TextureImportSettings, AssetError>
+                           ParseTextureImportSettings(const std::map<std::string, std::string>& values);
     [[nodiscard]] std::variant<std::monostate, AssetError>
     ValidateTextureImportSettings(const TextureImportSettings& settings);
 } // namespace Kans

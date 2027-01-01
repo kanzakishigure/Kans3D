@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -32,13 +33,13 @@ namespace Kans::RagdollEditing
 {
     // ---- Queries ----
 
-    bool Equal(const RagdollData& a, const RagdollData& b);
+    KANS_EDITOR_API bool Equal(const RagdollData& a, const RagdollData& b);
     // Index of the body (or constraint) on `bone`, or -1.
-    int FindBody(const RagdollData& data, const std::string& bone);
-    int FindConstraint(const RagdollData& data, const std::string& bone);
+    KANS_EDITOR_API int FindBody(const RagdollData& data, const std::string& bone);
+    KANS_EDITOR_API int FindConstraint(const RagdollData& data, const std::string& bone);
     // The skeleton's joints in model space at the bind pose, without scale (the frame a body on the
     // joint uses before its shape offsets).
-    std::vector<glm::mat4> BindFrames(const SkeletonData& skeleton);
+    KANS_EDITOR_API std::vector<glm::mat4> BindFrames(const SkeletonData& skeleton);
     // The body the bone belongs to as the engine binds it: itself, or the nearest bone with a body
     // up its parents; -1 when none.
     int OwningBody(const RagdollData& data, const SkeletonData& skeleton, int32_t joint);
@@ -46,19 +47,19 @@ namespace Kans::RagdollEditing
     // ---- Generation ----
 
     // GenerateRagdoll with the options of the editor's dialog; the reason when it fails.
-    std::variant<RagdollData, std::string> Generate(const SkeletonData&              skeleton,
-                                                    AssetID                          skeletonID,
-                                                    const MeshData*                  mesh,
-                                                    const RagdollGenerationOptions& options);
+    KANS_EDITOR_API std::variant<RagdollData, std::string> Generate(const SkeletonData&             skeleton,
+                                                                    AssetID                         skeletonID,
+                                                                    const MeshData*                 mesh,
+                                                                    const RagdollGenerationOptions& options);
     // Generates again for `bones` (every bone when empty) and keeps the bodies, constraints and
     // collision pairs of the others as they were edited. A selected bone the new generation skips
     // loses its body; masses of the regenerated bodies come from the new generation.
-    std::variant<RagdollData, std::string> Regenerate(const RagdollData&               current,
-                                                      const SkeletonData&              skeleton,
-                                                      AssetID                          skeletonID,
-                                                      const MeshData*                  mesh,
-                                                      const RagdollGenerationOptions& options,
-                                                      const std::vector<std::string>& bones);
+    KANS_EDITOR_API std::variant<RagdollData, std::string> Regenerate(const RagdollData&              current,
+                                                                      const SkeletonData&             skeleton,
+                                                                      AssetID                         skeletonID,
+                                                                      const MeshData*                 mesh,
+                                                                      const RagdollGenerationOptions& options,
+                                                                      const std::vector<std::string>& bones);
 
     // ---- Bodies ----
 
@@ -68,23 +69,23 @@ namespace Kans::RagdollEditing
         Capsule,
         Box
     };
-    PrimitiveKind        KindOf(const RagdollPrimitive& primitive);
-    const char*          KindName(PrimitiveKind kind);
-    Physics::ShapeOffset OffsetOf(const RagdollPrimitive& primitive);
-    void                 SetOffset(RagdollPrimitive& primitive, const Physics::ShapeOffset& offset);
+    KANS_EDITOR_API PrimitiveKind KindOf(const RagdollPrimitive& primitive);
+    KANS_EDITOR_API const char*   KindName(PrimitiveKind kind);
+    KANS_EDITOR_API Physics::ShapeOffset OffsetOf(const RagdollPrimitive& primitive);
+    KANS_EDITOR_API void                 SetOffset(RagdollPrimitive& primitive, const Physics::ShapeOffset& offset);
     // A primitive of `kind` about `size` (metres) across.
-    RagdollPrimitive NewPrimitive(PrimitiveKind kind, float size);
+    KANS_EDITOR_API RagdollPrimitive NewPrimitive(PrimitiveKind kind, float size);
     // The primitive as another kind with the same offset and about the same extent: a capsule's
     // box spans its length and radius, a box's capsule runs along its longest axis.
-    RagdollPrimitive Convert(const RagdollPrimitive& primitive, PrimitiveKind kind);
+    KANS_EDITOR_API RagdollPrimitive Convert(const RagdollPrimitive& primitive, PrimitiveKind kind);
     // Adds a body (one capsule along the bone) on `bone`, with a constraint when a body is above it;
     // false when the bone already has one or is not in the skeleton.
-    bool AddBody(RagdollData&             data,
-                 const SkeletonData&      skeleton,
-                 const std::string&       bone,
-                 const RagdollConstraint& limits = {});
+    KANS_EDITOR_API bool AddBody(RagdollData&             data,
+                                 const SkeletonData&      skeleton,
+                                 const std::string&       bone,
+                                 const RagdollConstraint& limits = {});
     // Removes the body, its constraint and its collision pairs.
-    bool RemoveBody(RagdollData& data, const std::string& bone);
+    KANS_EDITOR_API bool RemoveBody(RagdollData& data, const std::string& bone);
     // Resize handles in the primitive's offset space, as PhysicsEditing's collider handles.
     std::vector<PhysicsEditing::ShapeHandle> Handles(const RagdollPrimitive& primitive);
     RagdollPrimitive DragHandle(const RagdollPrimitive& start, int id, float distance);
@@ -94,32 +95,32 @@ namespace Kans::RagdollEditing
     // Valid authored limits: twist within (-180, 180) and low <= high, swings within (0, 180).
     inline constexpr float MaxTwist = 179.0f, MinSwing = 0.5f, MaxSwing = 179.0f;
     // The constraint's world frame on a body at `boneFrame` (+X twist, +Y swing 1, +Z swing 2).
-    glm::mat4 ConstraintFrame(const glm::mat4& boneFrame, const RagdollConstraint& constraint);
+    KANS_EDITOR_API glm::mat4 ConstraintFrame(const glm::mat4& boneFrame, const RagdollConstraint& constraint);
     // A point on the twist arc at `degrees` about the frame's +X (0 at +Y, 90 at +Z).
-    glm::vec3 TwistPoint(const glm::mat4& frame, float degrees, float radius);
+    KANS_EDITOR_API glm::vec3 TwistPoint(const glm::mat4& frame, float degrees, float radius);
     // The twist axis (+X) swung by `degrees` about +Y (axis 1) or +Z (axis 2).
-    glm::vec3 SwingPoint(const glm::mat4& frame, int axis, float degrees, float radius);
+    KANS_EDITOR_API glm::vec3 SwingPoint(const glm::mat4& frame, int axis, float degrees, float radius);
     // The twist angle (degrees) under a pointer ray, on the frame's YZ plane.
     std::optional<float> TwistAngleAt(const glm::mat4& frame, glm::vec3 origin, glm::vec3 direction);
     // The swing (degrees, 0..180) from +X under a pointer ray, on the plane the swing about `axis`
     // sweeps (XZ for axis 1, XY for axis 2).
     std::optional<float> SwingAngleAt(const glm::mat4& frame, int axis, glm::vec3 origin, glm::vec3 direction);
     // Writes a dragged limit, clamped to the valid range (a twist end never passes the other).
-    void SetTwistLimit(RagdollConstraint& constraint, bool high, float degrees);
-    void SetSwingLimit(RagdollConstraint& constraint, int axis, float degrees);
+    KANS_EDITOR_API void SetTwistLimit(RagdollConstraint& constraint, bool high, float degrees);
+    KANS_EDITOR_API void SetSwingLimit(RagdollConstraint& constraint, int axis, float degrees);
 
     // ---- Collision pairs ----
 
-    bool IsCollisionDisabled(const RagdollData& data, const std::string& a, const std::string& b);
+    KANS_EDITOR_API bool IsCollisionDisabled(const RagdollData& data, const std::string& a, const std::string& b);
     // Adds the pair once (either order counts); never a body with itself or a bone without a body.
-    bool DisableCollision(RagdollData& data, const std::string& a, const std::string& b);
-    bool EnableCollision(RagdollData& data, const std::string& a, const std::string& b);
+    KANS_EDITOR_API bool DisableCollision(RagdollData& data, const std::string& a, const std::string& b);
+    KANS_EDITOR_API bool EnableCollision(RagdollData& data, const std::string& a, const std::string& b);
 
     // ---- Validation ----
 
     // What the engine says about the data: ValidateRagdollData's message, then BindRagdoll's against
     // the skeleton when there is one; empty when the ragdoll binds.
-    std::string Problem(const RagdollData& data, const SkeletonData* skeleton, AssetID skeletonID);
+    KANS_EDITOR_API std::string Problem(const RagdollData& data, const SkeletonData* skeleton, AssetID skeletonID);
 
     // ---- Drawing ----
 
@@ -127,9 +128,11 @@ namespace Kans::RagdollEditing
     inline constexpr glm::vec4 SelectedBodyColor {1.0f, 0.85f, 0.3f, 1.0f};
     inline constexpr glm::vec4 LimitColor {1.0f, 0.7f, 0.0f, 1.0f};
     // A body's primitives at `boneFrame`.
-    void DrawBody(DebugDraw& draw, const glm::mat4& boneFrame, const RagdollBody& body, glm::vec4 color);
+    KANS_EDITOR_API void
+    DrawBody(DebugDraw& draw, const glm::mat4& boneFrame, const RagdollBody& body, glm::vec4 color);
     // The constraint's twist arc and elliptical swing cone at `frame`.
-    void DrawLimits(DebugDraw& draw, const glm::mat4& frame, const RagdollConstraint& constraint, float radius);
+    KANS_EDITOR_API void
+    DrawLimits(DebugDraw& draw, const glm::mat4& frame, const RagdollConstraint& constraint, float radius);
     // The limit radius of the scene view's ragdoll debug draw (metres).
     inline constexpr float SceneLimitRadius = 0.15f;
     struct SceneRagdollCounts
@@ -142,20 +145,21 @@ namespace Kans::RagdollEditing
     // before one is evaluated) and, for each body joined to a parent body, the constraint frame and
     // its limit cone. Nothing without the flag, and nothing while the scene runs: the physics world
     // draws its own ragdolls then.
-    SceneRagdollCounts DrawSceneRagdolls(DebugDraw&                      draw,
-                                         const Scene&                    scene,
-                                         PhysicsDebugFlags               flags,
-                                         const std::unordered_set<UUID>& hidden = {});
+    KANS_EDITOR_API SceneRagdollCounts DrawSceneRagdolls(DebugDraw&                      draw,
+                                                         const Scene&                    scene,
+                                                         PhysicsDebugFlags               flags,
+                                                         const std::unordered_set<UUID>& hidden = {});
 
     // ---- Files ----
 
-    std::variant<RagdollData, AssetError>           LoadRagdollFile(const std::filesystem::path& file);
+    KANS_EDITOR_API std::variant<RagdollData, AssetError> LoadRagdollFile(const std::filesystem::path& file);
     std::optional<AssetError>                       SaveRagdollFile(const std::filesystem::path& file, const RagdollData& data);
     // "<stem>.ragdoll" in `directory`, numbered when taken: by a file, or by `taken` (a path a document already uses).
-    std::variant<std::filesystem::path, AssetError> CreateRagdollFile(const std::filesystem::path&                    directory,
-                                                                      const std::string&                              stem,
-                                                                      const RagdollData&                              data,
-                                                                      const std::function<bool(const std::filesystem::path&)>& taken = {});
+    KANS_EDITOR_API std::variant<std::filesystem::path, AssetError>
+                    CreateRagdollFile(const std::filesystem::path&                             directory,
+                                      const std::string&                                       stem,
+                                      const RagdollData&                                       data,
+                                      const std::function<bool(const std::filesystem::path&)>& taken = {});
 
     // ---- Session ----
 
@@ -166,25 +170,25 @@ namespace Kans::RagdollEditing
     class RagdollSession
     {
     public:
-        void Begin(std::filesystem::path file, RagdollData data);
-        void Close();
+        KANS_EDITOR_API void         Begin(std::filesystem::path file, RagdollData data);
+        KANS_EDITOR_API void         Close();
         bool IsOpen() const { return m_Open; }
         const std::filesystem::path& GetFile() const { return m_File; }
         void                         SetFile(const std::filesystem::path& file) { m_File = file; }
         const RagdollData&           GetData() const { return m_Data; }
 
         // Replaces the working copy without a step (a drag or a field being dragged).
-        void Change(const RagdollData& data);
+        KANS_EDITOR_API void Change(const RagdollData& data);
         // Makes the changes since the last step one step; false when nothing changed.
-        bool Commit(const std::string& label = "Edit ragdoll");
+        KANS_EDITOR_API bool Commit(const std::string& label = "Edit ragdoll");
         // One immediate step: `edit` changes a copy and returns whether it did.
-        bool Apply(const std::string& label, const std::function<bool(RagdollData&)>& edit);
+        KANS_EDITOR_API bool Apply(const std::string& label, const std::function<bool(RagdollData&)>& edit);
         bool CanUndo() const { return !m_Undo.empty(); }
         bool CanRedo() const { return !m_Redo.empty(); }
         // Changed since the last step (an edit in progress, not yet a step).
         bool HasPendingChange() const { return m_Open && !Equal(m_Data, m_Committed); }
-        bool Undo();
-        bool Redo();
+        KANS_EDITOR_API bool     Undo();
+        KANS_EDITOR_API bool     Redo();
         std::vector<std::string> UndoLabels() const;
         // Unsaved: the current step is not the one saved (undoing back to it is clean again).
         bool IsDirty() const { return CurrentStep() != m_SavedStep || !Equal(m_Data, m_Committed); }
@@ -192,7 +196,7 @@ namespace Kans::RagdollEditing
         // Changes with every change, undo and redo.
         uint64_t GetVersion() const { return m_Version; }
         void                      MarkSaved() { m_SavedStep = CurrentStep(); }
-        std::optional<AssetError> Save(AssetDocuments* sources = nullptr);
+        KANS_EDITOR_API std::optional<AssetError> Save(AssetDocuments* sources = nullptr);
         // Closing: at once when nothing is unsaved; otherwise the editor asks (IsAskingToClose) until
         // ResolveClose: Save closes once the file is written (by `save` when given, true on success),
         // Discard closes, Cancel keeps it open.
@@ -239,19 +243,19 @@ namespace Kans::RagdollEditing
     };
     // From one import's products (`target` only): its skeleton, or `skeleton` when valid (a skeleton
     // product), its model, and the first mesh skinned to that skeleton; loaded through `assets`.
-    std::variant<CreateSource, std::string> SourceFromImport(const std::vector<ProductRecord>& products,
-                                                             SourceAssetID                     import,
-                                                             AssetID                           skeleton,
-                                                             AssetManager&                     assets,
-                                                             const std::string&                target);
+    KANS_EDITOR_API std::variant<CreateSource, std::string> SourceFromImport(const std::vector<ProductRecord>& products,
+                                                                             SourceAssetID                     import,
+                                                                             AssetID                           skeleton,
+                                                                             AssetManager&                     assets,
+                                                                             const std::string&                target);
     // From an entity's Animator skeleton (loaded when the Animator has not yet): the controller it
     // plays, its prefab's model, and the skinned mesh under it on that skeleton, else the mesh and
     // model of the skeleton's import. The reason when the entity has no skeleton to use.
-    std::variant<CreateSource, std::string> SourceFromEntity(const Scene&                      scene,
-                                                             Entity                            entity,
-                                                             AssetManager*                     assets,
-                                                             const std::vector<ProductRecord>& products,
-                                                             const std::string&                target);
+    KANS_EDITOR_API std::variant<CreateSource, std::string> SourceFromEntity(const Scene&                      scene,
+                                                                             Entity                            entity,
+                                                                             AssetManager*                     assets,
+                                                                             const std::vector<ProductRecord>& products,
+                                                                             const std::string&                target);
 
     // The ragdoll simulated in a private scene with a ground plane: Simulate drops it from the
     // current pose, Reset puts it back. It works on a copy of the data and never touches the edited
@@ -259,26 +263,26 @@ namespace Kans::RagdollEditing
     class RagdollPreview
     {
     public:
-        RagdollPreview();
-        ~RagdollPreview();
-        void              SetSource(const PreviewSource& source, AssetManager* assets);
+        KANS_EDITOR_API RagdollPreview();
+        KANS_EDITOR_API ~RagdollPreview();
+        KANS_EDITOR_API void                SetSource(const PreviewSource& source, AssetManager* assets);
         const Ref<Scene>& GetScene() const { return m_Scene; }
         bool              HasSkeleton() const;
-        const SkeletonData* GetSkeleton() const;
+        KANS_EDITOR_API const SkeletonData* GetSkeleton() const;
 
-        void Simulate(const RagdollData& data);
-        void Reset();
+        KANS_EDITOR_API void Simulate(const RagdollData& data);
+        KANS_EDITOR_API void Reset();
         bool IsSimulating() const { return m_Simulating; }
-        void Step(double seconds);
+        KANS_EDITOR_API void Step(double seconds);
         // Drives toward the animated pose (needs a controller on the source).
         bool CanPoseMatch() const { return m_Source.Controller.IsValid(); }
-        void SetPoseMatching(bool on);
+        KANS_EDITOR_API void SetPoseMatching(bool on);
         bool IsPoseMatching() const { return m_PoseMatching; }
         // The body's world frame while simulating (the bind frame otherwise); empty without a body.
-        std::optional<glm::mat4> BodyFrame(const std::string& bone) const;
+        KANS_EDITOR_API std::optional<glm::mat4> BodyFrame(const std::string& bone) const;
         float                    GetGroundHeight() const { return m_Ground; }
         // Errors the preview's physics reported.
-        std::vector<std::string> GetErrors() const;
+        KANS_EDITOR_API std::vector<std::string> GetErrors() const;
 
     private:
         void Build();
@@ -299,11 +303,13 @@ namespace Kans::RagdollEditing
     class PendingAssignments
     {
     public:
-        void Add(std::filesystem::path file, const Ref<Scene>& scene, UUID character);
+        KANS_EDITOR_API void Add(std::filesystem::path file, const Ref<Scene>& scene, UUID character);
         // Gives every published ragdoll whose scene is `active`, when `editing`; the others wait, and one whose scene
         // is gone is dropped. `published` is the ragdoll asset of a file (invalid while it is not published). True
         // when a character was given one.
-        bool   Assign(const Ref<Scene>& active, bool editing, const std::function<AssetID(const std::filesystem::path&)>& published);
+        KANS_EDITOR_API bool Assign(const Ref<Scene>&                                           active,
+                                    bool                                                        editing,
+                                    const std::function<AssetID(const std::filesystem::path&)>& published);
         size_t Count() const { return m_Pending.size(); }
 
     private:

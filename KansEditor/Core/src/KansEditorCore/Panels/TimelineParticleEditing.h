@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstddef>
 #include <optional>
 #include <utility>
@@ -15,7 +16,7 @@ namespace Kans::TimelineParticleEditing
     // Adds a section to particle track `track` at `time` with the active-range default length: one second, cut at
     // the timeline's end and at the next section. Refused (nullopt, data unchanged) inside another section, outside
     // the timeline or where less than the minimum length fits. Returns the new section's index.
-    std::optional<size_t> AddSection(TimelineData& data, size_t track, double time);
+    KANS_EDITOR_API std::optional<size_t> AddSection(TimelineData& data, size_t track, double time);
 
     // What a drag on a section changes.
     enum class Edge
@@ -27,18 +28,18 @@ namespace Kans::TimelineParticleEditing
     // Applies a drag of `edge` to `time` on section `index`, starting from `original` (the section when the drag
     // began). The section stays within the timeline, between its neighbours and at least the minimum length long;
     // an end that reaches a bound takes the bound's exact value. True only when Start or End changed.
-    bool DragSection(TimelineData&                  data,
-                     size_t                         track,
-                     size_t                         index,
-                     const TimelineParticleSection& original,
-                     Edge                           edge,
-                     double                         time);
+    KANS_EDITOR_API bool DragSection(TimelineData&                  data,
+                                     size_t                         track,
+                                     size_t                         index,
+                                     const TimelineParticleSection& original,
+                                     Edge                           edge,
+                                     double                         time);
 
     // Removes section `index`; false when there is no such section.
-    bool DeleteSection(TimelineData& data, size_t track, size_t index);
+    KANS_EDITOR_API bool DeleteSection(TimelineData& data, size_t track, size_t index);
 
     // What the particles do when section `index` ends; false when there is no such section.
-    bool SetOnEnd(TimelineData& data, size_t track, size_t index, TimelineParticleOnEnd onEnd);
+    KANS_EDITOR_API bool SetOnEnd(TimelineData& data, size_t track, size_t index, TimelineParticleOnEnd onEnd);
 
     // Which section a press at `mouseX` picks in a lane, from the sections' screen spans [Start, End) (pixels, in
     // order): at most one section and one part. A section narrower than MinimumHitPixels keeps a move target of
@@ -50,5 +51,6 @@ namespace Kans::TimelineParticleEditing
         size_t Section = 0;
         Edge   Part    = Edge::Move;
     };
-    std::optional<SectionHit> HitSection(const std::vector<std::pair<float, float>>& spans, float mouseX);
+    KANS_EDITOR_API std::optional<SectionHit> HitSection(const std::vector<std::pair<float, float>>& spans,
+                                                         float                                       mouseX);
 } // namespace Kans::TimelineParticleEditing

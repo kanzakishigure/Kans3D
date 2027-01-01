@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/ShaderData.h"
@@ -68,24 +69,25 @@ namespace Kans
         std::vector<MaterialParameterGroup> Groups;
     };
 
-    [[nodiscard]] std::variant<MaterialSource, AssetError> ParseMaterialSource(const std::byte* bytes, size_t size);
-    [[nodiscard]] std::string                             SerializeMaterialSource(const MaterialSource& source);
+    [[nodiscard]] KANS_API std::variant<MaterialSource, AssetError> ParseMaterialSource(const std::byte* bytes,
+                                                                                        size_t           size);
+    [[nodiscard]] KANS_API std::string SerializeMaterialSource(const MaterialSource& source);
 
     // Decodes actual packed values, including legacy writes and matrix layouts.
     // Returns a standalone effective source (no Parent), using the material's Shader.
-    [[nodiscard]] std::variant<MaterialSource, AssetError> EditableMaterial(MaterialData      data,
-                                                                            const ShaderData& shader);
+    [[nodiscard]] KANS_API std::variant<MaterialSource, AssetError> EditableMaterial(MaterialData      data,
+                                                                                     const ShaderData& shader);
 
     // Parent must already be effective. Validates overrides against its Shader's
     // schema and returns an effective source suitable for ResolveMaterialSource.
-    [[nodiscard]] std::variant<MaterialSource, AssetError>
+    [[nodiscard]] KANS_API std::variant<MaterialSource, AssetError>
     ApplyMaterialOverrides(const MaterialSource& parent, const MaterialSource& instance, const ShaderData* shader);
 
     // Reflected schema of the engine Standard Shader (shader == nullptr) or of a material Shader.
     // Struct members of material uniform blocks are not exposed and stay zero.
-    [[nodiscard]] std::variant<MaterialSchema, AssetError> DescribeMaterial(const ShaderData* shader);
+    [[nodiscard]] KANS_API std::variant<MaterialSchema, AssetError> DescribeMaterial(const ShaderData* shader);
 
     // Builds the runtime material. `shader` must be the Product of `source.Shader`.
-    [[nodiscard]] std::variant<MaterialData, AssetError> ResolveMaterialSource(const MaterialSource& source,
-                                                                               const ShaderData*     shader);
+    [[nodiscard]] KANS_API std::variant<MaterialData, AssetError> ResolveMaterialSource(const MaterialSource& source,
+                                                                                        const ShaderData*     shader);
 } // namespace Kans

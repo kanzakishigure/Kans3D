@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <vector>
 #include "KansEditorCore/Gizmo/TransformGizmo.h"
 #include "Kans3D/Scene/Components/Components.h"
@@ -19,8 +20,12 @@ namespace Kans::Gizmo
 
     // The pivot for a selection: its position by `mode`, oriented by `orientation` from the
     // active entity (or the first target).
-    Pivot SelectionPivot(const Scene& scene, const std::vector<Entity>& targets, Entity active, PivotMode mode,
-                         Orientation orientation, const View& view);
+    KANS_EDITOR_API Pivot SelectionPivot(const Scene&               scene,
+                                         const std::vector<Entity>& targets,
+                                         Entity                     active,
+                                         PivotMode                  mode,
+                                         Orientation                orientation,
+                                         const View&                view);
 
     // Applies a gizmo delta to entities from the transforms they had when the drag began.
     // Translation moves every target; rotation and scale turn and scale their positions about
@@ -30,16 +35,16 @@ namespace Kans::Gizmo
     class GizmoTargets
     {
     public:
-        void Begin(Scene& scene, const std::vector<Entity>& targets);
-        void Apply(const Delta& delta, bool scaleInFrame = false);
+        KANS_EDITOR_API void Begin(Scene& scene, const std::vector<Entity>& targets);
+        KANS_EDITOR_API void Apply(const Delta& delta, bool scaleInFrame = false);
         // Every target back to its start transform, bit for bit.
-        void Restore();
+        KANS_EDITOR_API void Restore();
         void Clear()
         {
             m_Targets.clear();
             m_Scene = nullptr;
         }
-        bool IsActive() const;
+        KANS_EDITOR_API bool IsActive() const;
 
     private:
         struct Target

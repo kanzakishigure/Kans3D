@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -39,20 +40,20 @@ namespace Kans
 
         State GetState() const { return m_State; }
         bool IsActive() const { return m_State != State::Edit; }
-        static void ShutdownReader();
-        void Play(Scene& scene);
+        static KANS_API void ShutdownReader();
+        KANS_API void        Play(Scene& scene);
         // Start after BeginLoad and PumpLoad have reached a ready state.
-        void PlayLoaded(Scene& scene);
+        KANS_API void PlayLoaded(Scene& scene);
         // Like Play, but without scripts: physics (with animation, timelines and audio) runs from
         // the edit state, and Stop restores it. Resumes a paused session of either kind.
-        void Simulate(Scene& scene);
+        KANS_API void        Simulate(Scene& scene);
         bool IsSimulating() const { return IsActive() && m_Simulating; }
-        void Pause();
-        void Step();
-        static void ReleaseInput(UIInputState& input);
-        void Stop(Scene& scene);
-        void Discard(Scene& scene);
-        bool Update(Scene& scene, TimeStep ts);
+        KANS_API void        Pause();
+        KANS_API void        Step();
+        static KANS_API void ReleaseInput(UIInputState& input);
+        KANS_API void        Stop(Scene& scene);
+        KANS_API void        Discard(Scene& scene);
+        KANS_API bool        Update(Scene& scene, TimeStep ts);
         const std::string& GetLastUpdateError() const { return m_UpdateError; }
         // Feed once per application frame. Pointer is in application coordinates; viewport maps to pixels.
         void FeedUIInput(UIInputState input, UIViewport viewport)
@@ -99,7 +100,7 @@ namespace Kans
         // Counters reset on a new Play and when returning to Edit.
         float    GetPlayTime() const { return float(m_PlayTime); }
         double   GetElapsedSeconds() const { return m_PlayTime; }
-        void     RunOfflineExport(const std::function<void()>& renderAndPublish);
+        KANS_API void RunOfflineExport(const std::function<void()>& renderAndPublish);
         uint64_t GetFrameCount() const { return m_FrameCount; }
         struct Sample
         {
@@ -109,7 +110,7 @@ namespace Kans
             std::optional<uint64_t> Draws, DeviceBytes;
             std::vector<std::pair<std::string, double>> Passes;
         };
-        void RecordRender(const FrameStatistics& frame);
+        KANS_API void             RecordRender(const FrameStatistics& frame);
         const std::deque<Sample>& Samples() const { return m_Samples; }
         struct DeviceEvent
         {
@@ -121,7 +122,7 @@ namespace Kans
             bool GeneratedRelease = false;
         };
         size_t DeliveredInputs() const { return m_DeliveredInputs; }
-        void QueueInput(std::shared_ptr<void> owner, std::vector<DeviceEvent> events);
+        KANS_API void          QueueInput(std::shared_ptr<void> owner, std::vector<DeviceEvent> events);
         static constexpr float FixedStep = 1.0f / 60.0f;
 
     private:

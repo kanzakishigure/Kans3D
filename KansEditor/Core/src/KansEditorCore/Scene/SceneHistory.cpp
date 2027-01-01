@@ -1,11 +1,18 @@
 #include "KansEditorCore/Scene/SceneHistory.h"
 #include <algorithm>
+#include <atomic>
 #include <set>
 #include "Kans3D/Scene/Entity.h"
 #include "KansEditorCore/Scene/EditStamp.h"
 
 namespace Kans
 {
+    uint64_t NextEditStamp()
+    {
+        static std::atomic<uint64_t> clock {0};
+        return ++clock;
+    }
+
     namespace
     {
         template<class Light>

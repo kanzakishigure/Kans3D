@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <algorithm>
 #include <chrono>
 #include "Kans3D/Project/ProjectFile.h"
@@ -18,9 +19,10 @@ namespace Kans::Player
         std::filesystem::path         ShaderLibraryFile;
     };
 
-    Options               Parse(const std::vector<std::string>& args);
-    std::filesystem::path FindProject(const Options& options, const std::filesystem::path& executableDirectory);
-    std::filesystem::path UserDirectory(const std::string& name);
+    KANS_API Options Parse(const std::vector<std::string>& args);
+    KANS_API std::filesystem::path FindProject(const Options&               options,
+                                               const std::filesystem::path& executableDirectory);
+    KANS_API std::filesystem::path UserDirectory(const std::string& name);
 
     struct Settings
     {
@@ -46,7 +48,7 @@ namespace Kans::Player
         {
             Mode = Mode == GameWindowMode::Windowed ? GameWindowMode::Fullscreen : GameWindowMode::Windowed;
         }
-        void Save(const std::filesystem::path& file) const;
+        KANS_API void Save(const std::filesystem::path& file) const;
     };
     inline TimeStep Resume(ScenePlaySession& session, Scene& scene, TimeStep step)
     {
@@ -147,6 +149,6 @@ namespace Kans::Player
         }
     };
 
-    Settings    Resolve(const ProjectFile& project, const std::filesystem::path& file, const Options& options);
+    KANS_API Settings Resolve(const ProjectFile& project, const std::filesystem::path& file, const Options& options);
     inline bool Advance(bool minimized, bool focused, bool background) { return !minimized && (focused || background); }
 } // namespace Kans::Player

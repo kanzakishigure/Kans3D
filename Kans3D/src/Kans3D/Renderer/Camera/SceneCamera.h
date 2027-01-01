@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Renderer/Camera/Camera.h"
 namespace Kans
 {
@@ -15,9 +16,9 @@ namespace Kans
 
     public:
         // 设置相机属性
-        void SetPerspectve(float PerspectiveFOV, float Near, float Far);
-        void SetOrthographic(float Size, float Near, float Far);
-        void SetViewportSize(uint32_t width, uint32_t height);
+        KANS_API void SetPerspectve(float PerspectiveFOV, float Near, float Far);
+        KANS_API void SetOrthographic(float Size, float Near, float Far);
+        KANS_API void SetViewportSize(uint32_t width, uint32_t height);
         // 设置透视摄像机参数
         void SetPerspectiveVerticalFOV(float VerticalFOV)
         {
@@ -71,7 +72,7 @@ namespace Kans
             ReCalcaluteProjection();
         }
 
-        void ReCalcaluteProjection();
+        KANS_API void ReCalcaluteProjection();
 
     private:
         // now didn't support Perspective

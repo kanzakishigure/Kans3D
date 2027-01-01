@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <optional>
 #include <random>
 #include "TileSet.h"
@@ -24,7 +25,7 @@ namespace Kans
         std::mt19937                                 Random {std::random_device {}()};
         std::optional<TileCells>                     Selection;
         bool   Selected(const TileCells& cells) const { return Selection && Selection->Identity() == cells.Identity(); }
-        void   Stroke(TilemapComponent&, const TileSet&, glm::ivec2 a, glm::ivec2 b);
+        KANS_API void Stroke(TilemapComponent&, const TileSet&, glm::ivec2 a, glm::ivec2 b);
         size_t Flood(TilemapComponent&, glm::ivec2 start, TileCell replacement);
     };
 } // namespace Kans

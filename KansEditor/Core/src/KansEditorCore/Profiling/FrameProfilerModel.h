@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -29,7 +30,7 @@ namespace Kans::FrameProfiling
         Rest,          // Everything else in the application frame (scene update, editor UI, present).
         Count
     };
-    const char* StageLabel(CpuStage stage);
+    KANS_EDITOR_API const char* StageLabel(CpuStage stage);
 
     struct PassSample
     {
@@ -92,9 +93,9 @@ namespace Kans::FrameProfiling
         // The application frame when it arrived, else the render call.
         double CpuMilliseconds() const { return HasApplication ? ApplicationMilliseconds : RenderMilliseconds; }
         // One layer of the stacked CPU graph; the layers add up to CpuMilliseconds() (never negative).
-        double   Stage(CpuStage stage) const;
-        uint64_t VramUsageBytes() const;  // Device-local heaps.
-        uint64_t VramBudgetBytes() const; // Device-local heaps.
+        KANS_EDITOR_API double   Stage(CpuStage stage) const;
+        KANS_EDITOR_API uint64_t VramUsageBytes() const;  // Device-local heaps.
+        KANS_EDITOR_API uint64_t VramBudgetBytes() const; // Device-local heaps.
     };
 
     // The last `Capacity` application frames, oldest first.
@@ -104,15 +105,16 @@ namespace Kans::FrameProfiling
         static constexpr size_t Capacity  = 600;
         static constexpr size_t MaxPasses = 128;
 
-        explicit FrameHistory(size_t capacity = Capacity, size_t maxPasses = MaxPasses, size_t nameBytes = 0);
+        explicit KANS_EDITOR_API
+        FrameHistory(size_t capacity = Capacity, size_t maxPasses = MaxPasses, size_t nameBytes = 0);
 
         // Records application frame `frame` with the view's latest statistics (null when there is no
         // view). Statistics whose frame number was already recorded count as "did not render". The
         // completed GPU frame they carry belongs to an earlier frame and is attached to it. Recording
         // the same application frame again replaces it. Ignored while paused; returns whether recorded.
-        bool Record(uint64_t frame, const FrameStatistics* statistics);
+        KANS_EDITOR_API bool Record(uint64_t frame, const FrameStatistics* statistics);
         // The application publishes its totals after the frame ended: they go to the frame they measured.
-        bool AttachApplication(const ApplicationFrameProfile& profile);
+        KANS_EDITOR_API bool AttachApplication(const ApplicationFrameProfile& profile);
         // GPU timings of the view's frame `gpu.SourceFrame` (current render epoch only).
         bool AttachGpu(const CompletedGpuFrame& gpu);
 
@@ -125,8 +127,8 @@ namespace Kans::FrameProfiling
         const FrameSample& At(size_t i) const { return m_Samples[Slot(i)]; } // 0 is the oldest.
         const PassSample*  Passes(size_t i) const { return &m_Passes[Slot(i) * m_MaxPasses]; }
         // Index of application frame `frame`, if it is still in the history.
-        std::optional<size_t> Find(uint64_t frame) const;
-        const std::pmr::string& PassName(GraphDebugID id) const;
+        KANS_EDITOR_API std::optional<size_t> Find(uint64_t frame) const;
+        KANS_EDITOR_API const std::pmr::string& PassName(GraphDebugID id) const;
 
     private:
         size_t Slot(size_t i) const { return (m_Start + i) % m_Samples.size(); }
@@ -154,14 +156,14 @@ namespace Kans::FrameProfiling
     };
     // Indices into `passes`: executed passes sorted (times descend unless `ascending`), culled passes
     // after them in declaration order; ties keep execution order.
-    void OrderPasses(const PassSample*      passes,
-                     size_t                 count,
-                     PassSort               sort,
-                     bool                   ascending,
-                     std::vector<uint32_t>& out,
-                     const FrameHistory*    names = nullptr);
+    KANS_EDITOR_API void OrderPasses(const PassSample*      passes,
+                                     size_t                 count,
+                                     PassSort               sort,
+                                     bool                   ascending,
+                                     std::vector<uint32_t>& out,
+                                     const FrameHistory*    names = nullptr);
     // The three passes with the most GPU time, most first (-1 where fewer were timed).
-    std::array<int, 3> TopGpuPasses(const PassSample* passes, size_t count);
+    KANS_EDITOR_API std::array<int, 3> TopGpuPasses(const PassSample* passes, size_t count);
 
     // ---- Bottleneck ----
     enum class Bottleneck : uint8_t
@@ -187,9 +189,9 @@ namespace Kans::FrameProfiling
     // In order: compiles > 0 -> CompileStutter; frame <= 0 -> NoData; no GPU -> GpuTimingUnavailable;
     // gpu >= GpuBoundShare * frame and gpu >= frame - waits -> GpuBound; waits >= WaitBoundShare * frame
     // -> PresentLimited; otherwise CpuBound.
-    Bottleneck      Classify(const BottleneckInput& input);
-    BottleneckInput InputOf(const FrameSample& sample);
-    const char*     BottleneckLabel(Bottleneck bottleneck);
+    KANS_EDITOR_API Bottleneck      Classify(const BottleneckInput& input);
+    KANS_EDITOR_API BottleneckInput InputOf(const FrameSample& sample);
+    KANS_EDITOR_API const char*     BottleneckLabel(Bottleneck bottleneck);
 
     struct WindowSummary
     {
@@ -201,15 +203,15 @@ namespace Kans::FrameProfiling
         double          TopPassMilliseconds = 0;
     };
     // The `count` frames ending at `newest` (inclusive). `scratch` is reused between calls.
-    WindowSummary Summarize(const FrameHistory&                           history,
-                            size_t                                        newest,
-                            size_t                                        count,
-                            std::vector<std::pair<GraphDebugID, double>>& scratch);
+    KANS_EDITOR_API WindowSummary Summarize(const FrameHistory&                           history,
+                                            size_t                                        newest,
+                                            size_t                                        count,
+                                            std::vector<std::pair<GraphDebugID, double>>& scratch);
     // "GPU-bound (pass Lighting, 3.20 ms)"; `topPass` may be null.
-    void
+    KANS_EDITOR_API void
     FormatBottleneck(Bottleneck bottleneck, const char* topPass, double topPassMilliseconds, char* out, size_t size);
 
-    const char* MissReasonLabel(ShadowCacheMissReason reason);
-    const char* CategoryLabel(RenderHardware::DrawCategory category);
-    const char* PassKindLabel(GraphPassKind kind);
+    KANS_EDITOR_API const char* MissReasonLabel(ShadowCacheMissReason reason);
+    KANS_EDITOR_API const char* CategoryLabel(RenderHardware::DrawCategory category);
+    KANS_EDITOR_API const char* PassKindLabel(GraphPassKind kind);
 } // namespace Kans::FrameProfiling

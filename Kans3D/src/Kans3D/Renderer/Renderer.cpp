@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "Renderer.h"
+#include "Kans3D/Core/Application.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "2D/SpritePlacement.h"
 #include <cstdlib>
 #include <iostream>
@@ -78,6 +80,16 @@ namespace Kans
         m_Outline.SetDevice(m_Device);
     }
     Renderer::~Renderer() { RenderHardware::WaitForShutdown(*m_Device); }
+    void Application::InitRenderer()
+    {
+        if (OffscreenSession::Current)
+            Renderer::Init();
+        else
+            Renderer::Init(m_Window);
+    }
+
+    void Application::ShutdownRenderer() { Renderer::Shutdown(); }
+
     void Renderer::Init()
     {
         ApplicationRenderer = Acquire(RenderHardware::InitializeDevice(RenderHardware::GetBackend()));
@@ -1016,7 +1028,7 @@ namespace Kans
 #ifndef KS_DIST
         const bool profile      = m_Device->IsFrameProfilingEnabled();
         const auto previousWork = profile ? m_Device->GetFrameCounters() : RenderHardware::DeviceFrameCounters {};
-        const auto previousShaderCompiles = ProfileShaderCompiles;
+        const auto previousShaderCompiles = ProfileShaderCompiles();
 #endif
         const auto   totalStart = RenderClockMilliseconds();
         RenderResult result;
@@ -1836,7 +1848,7 @@ namespace Kans
                 statistics.ApplicationFrame = application->GetFrameNumber();
             statistics.DeviceWork     = m_Device->GetFrameCounters().Since(previousWork);
             statistics.Memory         = m_Device->GetMemoryProfile();
-            statistics.ShaderCompiles = ProfileShaderCompiles - previousShaderCompiles;
+            statistics.ShaderCompiles = ProfileShaderCompiles() - previousShaderCompiles;
             statistics.SpotLights     = uint32_t(view.Scene.spotLights.size());
             statistics.AreaLights     = uint32_t(view.Scene.areaLights.size());
             for (const auto& shadow : statistics.Shadows)
@@ -2093,6 +2105,8 @@ namespace Kans
             }
         }
     }
+#ifndef KANS_COOKED_PLAYER
+    // Picking uses the editor selection shaders, which are absent from a cooked game.
     ScenePickHit Renderer::PickSceneSurface(RenderWorld&               world,
                                             const RenderView&          view,
                                             glm::uvec2                 pixel,
@@ -2558,6 +2572,8 @@ namespace Kans
 
 namespace Kans
 {
+#endif
+
     UIRenderer& Renderer::GetUIRenderer()
     {
         if (!m_UI)

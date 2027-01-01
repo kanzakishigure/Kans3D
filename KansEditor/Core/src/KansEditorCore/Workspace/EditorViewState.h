@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -23,7 +24,7 @@ namespace Kans
         std::string                        ReturnView;
         bool                               UnlitSprites = false;
     };
-    bool        operator==(const EditorViewCamera& a, const EditorViewCamera& b);
+    KANS_EDITOR_API bool operator==(const EditorViewCamera& a, const EditorViewCamera& b);
     inline bool operator!=(const EditorViewCamera& a, const EditorViewCamera& b) { return !(a == b); }
 
     // The scene view's display options (its toolbar menus) and toolbar settings. Editor preferences:
@@ -54,7 +55,7 @@ namespace Kans
         bool               Snap        = false;
         float              SnapMove = 0.5f, SnapRotate = 15.0f, SnapScale = 0.1f;
     };
-    bool        operator==(const ViewportOptions& a, const ViewportOptions& b);
+    KANS_EDITOR_API bool operator==(const ViewportOptions& a, const ViewportOptions& b);
     inline bool operator!=(const ViewportOptions& a, const ViewportOptions& b) { return !(a == b); }
 
     struct DockedViewportRefresh
@@ -98,26 +99,26 @@ namespace Kans
     public:
         static constexpr double DebounceSeconds = 1.0;
 
-        explicit EditorViewStateStore(std::filesystem::path file = {});
+        explicit KANS_EDITOR_API EditorViewStateStore(std::filesystem::path file = {});
         // Reads the file, replacing what this store holds.
-        void                   Load();
+        KANS_EDITOR_API void   Load();
         const ViewportOptions& Options() const { return m_Options; }
         // Binds a scene by its key (empty: an unsaved scene, which keeps no camera) and returns its
         // saved camera, if any.
-        std::optional<EditorViewCamera> BindScene(std::string key);
+        KANS_EDITOR_API std::optional<EditorViewCamera> BindScene(std::string key);
         const std::string&              SceneKey() const { return m_Key; }
         // Save As: the bound scene's camera is kept under the new key too.
-        void                            RenameScene(std::string key);
+        KANS_EDITOR_API void            RenameScene(std::string key);
         std::optional<EditorViewCamera> Camera(const std::string& key) const;
-        void                            Track(const EditorViewCamera& camera,
+        KANS_EDITOR_API void            Track(const EditorViewCamera& camera,
                                               const ViewportOptions&  options,
                                               bool                    playing,
                                               double                  seconds,
                                               const TakeSettings*     recorder = nullptr);
-        TakeSettings                    Recorder() const;
+        KANS_EDITOR_API TakeSettings    Recorder() const;
         bool IsDirty() const { return m_Dirty; }
         // Writes pending changes now; false when nothing could be written.
-        bool Flush();
+        KANS_EDITOR_API bool Flush();
 
     private:
         bool                                    Save();

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <optional>
 #include <set>
@@ -46,15 +47,17 @@ namespace Kans::Browser
             m_Service = service;
             m_References.clear();
         }
-        std::variant<FileDrop, AssetError>              Drop(const std::vector<fs::path>& items,
-                                                             const fs::path&              directory,
-                                                             bool                         scene,
-                                                             bool                         playing,
-                                                             DropChoice                   choice = DropChoice::Ask);
-        std::variant<std::vector<fs::path>, AssetError> Related(const std::vector<fs::path>& items, bool rename = false) const;
-        std::variant<std::vector<fs::path>, AssetError> MoveTogether(const std::vector<fs::path>& items,
-                                                                     const fs::path&              directory,
-                                                                     const std::vector<fs::path>& confirmed);
+        KANS_EDITOR_API std::variant<FileDrop, AssetError> Drop(const std::vector<fs::path>& items,
+                                                                const fs::path&              directory,
+                                                                bool                         scene,
+                                                                bool                         playing,
+                                                                DropChoice                   choice = DropChoice::Ask);
+        KANS_EDITOR_API std::variant<std::vector<fs::path>, AssetError> Related(const std::vector<fs::path>& items,
+                                                                                bool rename = false) const;
+        KANS_EDITOR_API                                                 std::variant<std::vector<fs::path>, AssetError>
+             MoveTogether(const std::vector<fs::path>& items,
+                          const fs::path&              directory,
+                          const std::vector<fs::path>& confirmed);
         bool IsAvailable() const { return m_Service != nullptr; }
 
         // Called for each file or folder that Rename or Move has given another path: open documents follow it.
@@ -62,25 +65,26 @@ namespace Kans::Browser
         std::function<void(const fs::path&)> SkippedLink;
 
         // Absolute, normalized asset folder.
-        fs::path AssetRoot() const;
+        KANS_EDITOR_API fs::path AssetRoot() const;
         // Source registered for a file, if any.
         std::optional<SourceAssetMetadata> FindSource(const fs::path& file) const;
         std::vector<SourceAssetMetadata>   SourcesWithin(const fs::path& directory) const;
 
-        std::variant<fs::path, AssetError> CreateFolder(const fs::path& parent, const std::string& name = "New Folder");
+        KANS_EDITOR_API std::variant<fs::path, AssetError> CreateFolder(const fs::path&    parent,
+                                                                        const std::string& name = "New Folder");
         // Renames in place; returns the new path.
-        std::variant<fs::path, AssetError> Rename(const fs::path& item, const std::string& name);
+        KANS_EDITOR_API std::variant<fs::path, AssetError> Rename(const fs::path& item, const std::string& name);
         std::variant<fs::path, AssetError> Transfer(const fs::path& item, const fs::path& target, bool copy);
         std::variant<std::monostate, AssetError>
         RestoreCopy(const fs::path& target, const std::vector<std::byte>& data, const std::vector<std::byte>& metadata);
         // Moves into `directory`, keeping names; returns the new paths.
-        std::variant<std::vector<fs::path>, AssetError> Move(const std::vector<fs::path>& items,
-                                                             const fs::path&              directory);
+        KANS_EDITOR_API std::variant<std::vector<fs::path>, AssetError> Move(const std::vector<fs::path>& items,
+                                                                             const fs::path&              directory);
         // Copies into `directory`, renaming on conflict; returns the new paths.
-        std::variant<std::vector<fs::path>, AssetError> Copy(const std::vector<fs::path>& items,
-                                                             const fs::path&              directory);
-        std::variant<DeletionPreview, AssetError>       PlanDelete(const std::vector<fs::path>& items) const;
-        std::variant<std::monostate, AssetError>        Delete(const std::vector<fs::path>& items);
+        KANS_EDITOR_API std::variant<std::vector<fs::path>, AssetError> Copy(const std::vector<fs::path>& items,
+                                                                             const fs::path&              directory);
+        KANS_EDITOR_API std::variant<DeletionPreview, AssetError> PlanDelete(const std::vector<fs::path>& items) const;
+        KANS_EDITOR_API std::variant<std::monostate, AssetError> Delete(const std::vector<fs::path>& items);
 
     private:
         std::optional<AssetError> FindDropInputs(const std::vector<fs::path>& items, const ImporterRegistry& importers,

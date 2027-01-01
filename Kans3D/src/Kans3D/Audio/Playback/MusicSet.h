@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <functional>
 #include "Kans3D/Audio/Spatial/AudioAttenuation.h"
@@ -75,7 +76,7 @@ namespace Kans
         bool                     Loop = false, PreEntry = false, PostExit = false;
         std::vector<MusicCue>    Cues;
 
-        double SecondsAt(const MusicTime& time) const;
+        KANS_API double SecondsAt(const MusicTime& time) const;
     };
 
     struct MusicPlaylistItem
@@ -131,7 +132,7 @@ namespace Kans
         std::vector<MusicTransition> Transitions;
         std::vector<MusicStinger>    Stingers;
 
-        const MusicTransition* FindTransition(std::string_view from, std::string_view to) const;
+        KANS_API const MusicTransition* FindTransition(std::string_view from, std::string_view to) const;
     };
 
     class MusicSetAsset final : public Asset
@@ -148,7 +149,8 @@ namespace Kans
 
     // The optional resolver checks clip existence and cue bounds against actual source durations.
     using MusicClipDuration = std::function<std::optional<double>(AssetID)>;
-    std::optional<AssetError> ValidateMusicSet(const MusicSetData& data, const MusicClipDuration& duration = {});
-    std::variant<MusicSetData, AssetError> ParseMusicSet(const std::string& text);
-    std::variant<std::string, AssetError>  SerializeMusicSet(const MusicSetData& data);
+    KANS_API std::optional<AssetError> ValidateMusicSet(const MusicSetData&      data,
+                                                        const MusicClipDuration& duration = {});
+    KANS_API std::variant<MusicSetData, AssetError> ParseMusicSet(const std::string& text);
+    KANS_API std::variant<std::string, AssetError> SerializeMusicSet(const MusicSetData& data);
 } // namespace Kans

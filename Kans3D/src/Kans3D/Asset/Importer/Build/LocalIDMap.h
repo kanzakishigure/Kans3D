@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <map>
 #include <variant>
@@ -12,8 +13,8 @@ namespace Kans
 
     // Deleted keys remain reserved. The returned candidate is committed together
     // with its Product set; constructing it never changes the previous mapping.
-    [[nodiscard]] std::variant<LocalIDMap, AssetError> AllocateLocalIDs(const LocalIDMap&               previous,
-                                                                        const std::vector<std::string>& objectKeys);
+    [[nodiscard]] KANS_API std::variant<LocalIDMap, AssetError>
+                           AllocateLocalIDs(const LocalIDMap& previous, const std::vector<std::string>& objectKeys);
 
     struct LocalIDManifest
     {

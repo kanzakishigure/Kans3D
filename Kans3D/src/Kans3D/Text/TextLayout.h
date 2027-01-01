@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <glm/glm.hpp>
 #include "FontSystem.h"
 #include "RichText.h"
@@ -96,5 +97,5 @@ namespace Kans
     // Left-to-right shaping only. RTL and bidi are intentionally outside UI1.
     // Cluster byte offsets refer to original UTF-8, including fallback/script runs.
     // Layout allocates no glyph bitmaps. Rasterize is called separately once per frame.
-    TextLayout Layout(const TextLayoutRequest&);
+    KANS_API TextLayout Layout(const TextLayoutRequest&);
 } // namespace Kans

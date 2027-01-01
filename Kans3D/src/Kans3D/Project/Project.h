@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Physics/TwoD/PhysicsSettings2D.h"
 #include "Kans3D/Renderer/Camera/Picture.h"
 #include "Kans3D/Renderer/View/RenderLayers.h"
@@ -128,59 +129,60 @@ namespace Kans
     public:
         Project(const Project&)            = delete;
         Project& operator=(const Project&) = delete;
-        ~Project();
+        KANS_API ~Project();
 
         // 校验目录并扫描源资产；缓存读写失败与单个文件的错误记录为警告。
-        [[nodiscard]] static std::variant<std::unique_ptr<Project>, AssetError>
-        Open(const ProjectConfig& config, const ProjectOpenOptions& options = {});
+        [[nodiscard]] static KANS_API std::variant<std::unique_ptr<Project>, AssetError>
+                                      Open(const ProjectConfig& config, const ProjectOpenOptions& options = {});
         // The editor can run the file phase on a worker and start plugins on its owner thread.
-        [[nodiscard]] static std::variant<std::unique_ptr<Project>, AssetError>
-             OpenFiles(const ProjectConfig& config, const ProjectOpenOptions& options);
-        void StartPlugins(const ProjectOpenOptions& options);
+        [[nodiscard]] static KANS_API std::variant<std::unique_ptr<Project>, AssetError>
+                                      OpenFiles(const ProjectConfig& config, const ProjectOpenOptions& options);
+        KANS_API void                 StartPlugins(const ProjectOpenOptions& options);
 
         // 重新扫描并按 ID 合并；消失的源保留为 Missing，相同 ID 恢复。
         // 路径身份冲突时保留现有数据库及缓存。
-        [[nodiscard]] std::variant<std::monostate, AssetError> RefreshAssets();
-        [[nodiscard]] std::variant<std::monostate, AssetError> SaveAssetCache() const;
+        [[nodiscard]] KANS_API std::variant<std::monostate, AssetError> RefreshAssets();
+        [[nodiscard]] KANS_API std::variant<std::monostate, AssetError> SaveAssetCache() const;
 
         // Moves a source and its sidecar into an existing directory inside the
         // asset root. Identity and published Products are unchanged.
-        [[nodiscard]] std::variant<std::monostate, AssetError>          MoveSourceAsset(SourceAssetID    id,
+        [[nodiscard]] KANS_API std::variant<std::monostate, AssetError> MoveSourceAsset(SourceAssetID    id,
                                                                                         const AssetPath& destination);
-        [[nodiscard]] std::variant<SourceAssetDeletionPlan, AssetError> PlanSourceAssetDeletion(SourceAssetID id) const;
+        [[nodiscard]] KANS_API std::variant<SourceAssetDeletionPlan, AssetError>
+                               PlanSourceAssetDeletion(SourceAssetID id) const;
         // Unpublishes the source's Products, then deletes the source and its sidecar.
-        [[nodiscard]] std::variant<Ref<const AssetRegistry>, AssetError> DeleteSourceAsset(SourceAssetID id);
+        [[nodiscard]] KANS_API std::variant<Ref<const AssetRegistry>, AssetError> DeleteSourceAsset(SourceAssetID id);
 
         // Writes the sidecar, then updates the database.
-        [[nodiscard]] std::variant<std::monostate, AssetError>
-        SetSourceImportConfiguration(SourceAssetID                    id,
-                                     const SourceImportConfiguration& configuration,
-                                     const std::string*               restoreSprites = nullptr);
+        [[nodiscard]] KANS_API std::variant<std::monostate, AssetError>
+                               SetSourceImportConfiguration(SourceAssetID                    id,
+                                                            const SourceImportConfiguration& configuration,
+                                                            const std::string*               restoreSprites = nullptr);
 
         // Slots from the last published import for target; does not parse current source content.
-        [[nodiscard]] std::variant<std::vector<ModelMaterialSlot>, AssetError>
-        GetModelMaterialSlots(SourceAssetID source, const std::string& target = "default") const;
+        [[nodiscard]] KANS_API std::variant<std::vector<ModelMaterialSlot>, AssetError>
+                               GetModelMaterialSlots(SourceAssetID source, const std::string& target = "default") const;
         // Persists settings only. Caller builds the model afterwards.
-        [[nodiscard]] std::variant<std::monostate, AssetError>
-        SetModelMaterialRemap(SourceAssetID          source,
-                              const std::string&     slot,
-                              std::optional<AssetID> material,
-                              const std::string&     target = "default");
+        [[nodiscard]] KANS_API std::variant<std::monostate, AssetError>
+                               SetModelMaterialRemap(SourceAssetID          source,
+                                                     const std::string&     slot,
+                                                     std::optional<AssetID> material,
+                                                     const std::string&     target = "default");
         // Relative directories are relative to the asset root. Empty slots selects all.
         // All remaps commit in one sidecar write after every source is registered.
         // Later failures return a report with Error and Created, without changing remaps.
-        [[nodiscard]] std::variant<ModelMaterialExtractionResult, AssetError>
-        ExtractModelMaterials(SourceAssetID                   source,
-                              const std::filesystem::path&    directory,
-                              const std::vector<std::string>& slots  = {},
-                              const std::string&              target = "default");
+        [[nodiscard]] KANS_API std::variant<ModelMaterialExtractionResult, AssetError>
+                               ExtractModelMaterials(SourceAssetID                   source,
+                                                     const std::filesystem::path&    directory,
+                                                     const std::vector<std::string>& slots  = {},
+                                                     const std::string&              target = "default");
 
         // Builds the source after building every source it reads or references.
         // RebuildDependents also updates its published dependents for the target.
-        [[nodiscard]] std::variant<AssetBuildGraphResult, AssetError> BuildAsset(SourceAssetID            id,
-                                                                                 const AssetBuildOptions& options);
+        [[nodiscard]] KANS_API std::variant<AssetBuildGraphResult, AssetError>
+                               BuildAsset(SourceAssetID id, const AssetBuildOptions& options);
         // Uses a custom importer set instead of the default importers.
-        [[nodiscard]] std::variant<AssetBuildGraphResult, AssetError>
+        [[nodiscard]] KANS_API std::variant<AssetBuildGraphResult, AssetError>
         BuildAsset(SourceAssetID id, const AssetBuildOptions& options, const ImporterRegistry& importers);
 
         // One outcome per selection, in request order. Force applies only to selected sources.
@@ -192,36 +194,37 @@ namespace Kans
             std::map<SourceAssetID, AssetError> Failed;
             std::map<SourceAssetID, SourceAssetID> Blocked;
         };
-        [[nodiscard]] std::vector<BuildOutcome> BuildAssets(const std::vector<SourceAssetID>& sources,
-                                                            const AssetBuildOptions&          options,
-                                                            const ImporterRegistry&           importers,
-                                                            BuildReport*                      report   = nullptr,
-                                                            const SourceImportConfiguration*  pictures = nullptr,
-                                                            bool batchExistingSettings                 = false);
+        [[nodiscard]] KANS_API std::vector<BuildOutcome>
+                               BuildAssets(const std::vector<SourceAssetID>& sources,
+                                           const AssetBuildOptions&          options,
+                                           const ImporterRegistry&           importers,
+                                           BuildReport*                      report                = nullptr,
+                                           const SourceImportConfiguration*  pictures              = nullptr,
+                                           bool                              batchExistingSettings = false);
 
         // One session over sources with published Products for options.Target.
         // Fingerprints skip current sources; a failed source warns and does not
         // stop other roots. Cancellation stops the session, retaining publications.
-        [[nodiscard]] std::variant<AssetBuildGraphResult, AssetError>
-        BuildPublishedAssets(const AssetBuildOptions& options, bool importNewPictures = false);
+        [[nodiscard]] KANS_API std::variant<AssetBuildGraphResult, AssetError>
+                               BuildPublishedAssets(const AssetBuildOptions& options, bool importNewPictures = false);
 
-        Ref<const AssetRegistry>     GetRuntimeAssetRegistry() const;
+        KANS_API Ref<const AssetRegistry> GetRuntimeAssetRegistry() const;
         // Project must outlive the provider. Do not build concurrently through another coordinator.
         // Runtime cache repair uses the same BuildAsset path as ordinary project imports.
-        [[nodiscard]] Ref<IAssetProvider> CreateAssetProvider();
+        [[nodiscard]] KANS_API Ref<IAssetProvider> CreateAssetProvider();
         std::filesystem::path        GetProductDirectory() const { return m_Config.CacheDirectory / "Products"; }
         const ProductStore&          GetProductStore() const { return *m_ProductStore; }
         const std::string&                PluginStartupError() const { return m_PluginStartupError; }
         PluginHost&                       GetPluginHost() { return m_PluginHost; }
         const PluginResolution&           GetPlugins() const { return m_Plugins; }
         const std::map<std::string, std::filesystem::path>& GetContentMounts() const { return m_ContentMounts; }
-        std::filesystem::path                               ResolveSourcePath(const AssetPath& path) const;
-        bool                                                IsReadOnly(const AssetPath& path) const;
+        KANS_API std::filesystem::path ResolveSourcePath(const AssetPath& path) const;
+        KANS_API bool                  IsReadOnly(const AssetPath& path) const;
         // Builds every enabled plugin content source before packaging the Product store.
-        std::variant<std::vector<AssetBuildGraphResult>, AssetError>
-                                                           BuildPluginContent(const AssetBuildOptions& options);
-        std::variant<Ref<const AssetRegistry>, AssetError> Cook(const std::filesystem::path& output,
-                                                                const AssetBuildOptions&     options);
+        KANS_API std::variant<std::vector<AssetBuildGraphResult>, AssetError>
+                 BuildPluginContent(const AssetBuildOptions& options);
+        KANS_API std::variant<Ref<const AssetRegistry>, AssetError> Cook(const std::filesystem::path& output,
+                                                                         const AssetBuildOptions&     options);
         const ProjectConfig&         GetConfig() const { return m_Config; } // 目录已解析为绝对路径。
         const std::filesystem::path& GetSourceAssetCachePath() const { return m_SourceAssetCachePath; }
         const SourceAssetDatabase&   GetSourceAssetDatabase() const { return m_SourceAssetDatabase; }

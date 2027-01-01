@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "InternalShader.h"
 
 namespace Kans::Shaders
@@ -36,7 +37,7 @@ namespace Kans::Shaders
         Source operator()(unsigned index = 0) const { return Get(index); }
     };
 
-#define KANS_SHADER_FAMILY(id, unit) extern const Family id;
+#define KANS_SHADER_FAMILY(id, unit) extern KANS_API const Family id;
 #include "Kans3D/Renderer/Shading/ShaderFamilies.inc"
 #undef KANS_SHADER_FAMILY
 } // namespace Kans::Shaders

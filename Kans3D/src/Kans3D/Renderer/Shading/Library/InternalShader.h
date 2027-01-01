@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <string>
 #include <variant>
 #include <glm/glm.hpp>
@@ -28,7 +29,7 @@ namespace Kans
     const InternalShaderData& GetBuiltinComputeShaderData(const std::string& name);
     RenderHardware::Handle<RenderHardware::Shader> CreateBuiltinComputeShader(RenderHardware::Device&,
                                                                               const std::string& name);
-    glm::mat4 DeviceProjection(const glm::mat4& projection, RenderHardware::CoordinateConventions coordinates);
+    KANS_API glm::mat4 DeviceProjection(const glm::mat4& projection, RenderHardware::CoordinateConventions coordinates);
     // Render-to-texture projection: canonical UV V=0 maps to stored row zero,
     // independently of the display framebuffer origin.
     glm::mat4 DeviceTextureProjection(const glm::mat4& projection, RenderHardware::CoordinateConventions coordinates);

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <yaml-cpp/yaml.h>
 #include <mutex>
 #include <map>
@@ -39,7 +40,7 @@ namespace Kans
         static AssetType GetStaticType() { return AssetType::Cloth; }
         AssetType        GetAssetType() const override { return GetStaticType(); }
         const ClothData& GetData() const { return m_Data; }
-        bool Matches(AssetID, const Ref<const MeshAsset>&, uint32_t section) const;
+        KANS_API bool    Matches(AssetID, const Ref<const MeshAsset>&, uint32_t section) const;
 
     private:
         ClothData m_Data;
@@ -48,11 +49,14 @@ namespace Kans
         mutable std::map<Revision, bool, std::owner_less<Revision>> m_Bindings;
     };
     // ImportedClothMaxDistance is optional; absence pins every particle. Seams take the minimum map value.
-    ClothData  CreateClothForSection(AssetID mesh, const MeshData&, uint32_t section, float weldEpsilon = 1e-5f);
+    KANS_API ClothData CreateClothForSection(AssetID mesh,
+                                             const MeshData&,
+                                             uint32_t section,
+                                             float    weldEpsilon = 1e-5f);
     void       RebuildClothConstraints(ClothData&);
-    void       WriteClothMap(ClothData&, ClothMap, const std::vector<float>&);
+    KANS_API void      WriteClothMap(ClothData&, ClothMap, const std::vector<float>&);
     void       ValidateClothData(const ClothData&); // Throws; called before publication and by the YAML decoder.
-    bool       ValidateClothBinding(const ClothData&, AssetID, const MeshData&, uint32_t section);
-    YAML::Node EncodeClothNode(const ClothData&);
-    ClothData  DecodeClothNode(const YAML::Node&);
+    KANS_API bool      ValidateClothBinding(const ClothData&, AssetID, const MeshData&, uint32_t section);
+    KANS_API YAML::Node EncodeClothNode(const ClothData&);
+    KANS_API ClothData  DecodeClothNode(const YAML::Node&);
 } // namespace Kans

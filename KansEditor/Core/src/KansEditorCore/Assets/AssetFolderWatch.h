@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -28,12 +29,12 @@ namespace Kans
 
         ~AssetFolderWatch() { Close(); }
         // What the folder holds now is known; only later changes are reported.
-        void Open(Path root);
-        void Close();
+        KANS_EDITOR_API void Open(Path root);
+        KANS_EDITOR_API void Close();
         // What changed since the last report, once two listings in a row agree: a copy in progress is one change.
         using Reader = std::optional<Stamp> (*)(const std::filesystem::directory_entry&);
-        static std::optional<Stamp> EntryStamp(const std::filesystem::directory_entry& entry);
-        Change                      Poll(Time now = std::chrono::steady_clock::now(), Reader read = EntryStamp);
+        static KANS_EDITOR_API std::optional<Stamp> EntryStamp(const std::filesystem::directory_entry& entry);
+        KANS_EDITOR_API Change Poll(Time now = std::chrono::steady_clock::now(), Reader read = EntryStamp);
 
         size_t Listed() const { return m_Count; } // Finished listings.
 

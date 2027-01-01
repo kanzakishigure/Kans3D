@@ -1,14 +1,15 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Core/Base/Base.h"
 #include "Kans3D/Core/Events/Event.h"
 #include "Kans3D/Core/TimeStep.h"
 namespace Kans
 {
-    class Layer
+    class KANS_TYPE_API Layer
     {
     public:
-        Layer(const std::string& name = "Layer");
-        virtual ~Layer();
+        KANS_API Layer(const std::string& name = "Layer");
+        virtual KANS_API ~Layer();
         virtual void OnAttach() {}
         virtual void OnDetach() {}
         virtual void OnMinimized() {}

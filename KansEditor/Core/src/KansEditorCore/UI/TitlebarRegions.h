@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <vector>
 #include "Kans3D/Core/WindowGeometry.h"
 
@@ -19,19 +20,19 @@ namespace Kans
     {
     public:
         // Starts recording a frame's band.
-        void Begin(const TitlebarRect& band);
+        KANS_EDITOR_API void Begin(const TitlebarRect& band);
         // Menus, the icon, the minimize and close buttons and other items the UI handles.
-        void AddClient(const TitlebarRect& rect);
+        KANS_EDITOR_API void AddClient(const TitlebarRect& rect);
         // The maximize button: Windows handles its hover and click (Snap Layouts).
-        void SetMaximize(const TitlebarRect& rect);
+        KANS_EDITOR_API void SetMaximize(const TitlebarRect& rect);
         // Makes the recorded frame the one HitTest answers from.
-        void Publish();
+        KANS_EDITOR_API void Publish();
         // Forgets everything: no band, so every point is client.
-        void Clear();
+        KANS_EDITOR_API void Clear();
 
         // Outside the band: client. Over the maximize button: maximize. Over an
         // interactive item: client. Any other point of the band drags the window.
-        TitlebarHit HitTest(float x, float y) const;
+        KANS_EDITOR_API TitlebarHit HitTest(float x, float y) const;
 
     private:
         struct Layout
@@ -51,7 +52,7 @@ namespace Kans
     {
         TitlebarRect Minimize, Maximize, Close;
     };
-    TitlebarButtonRects LayoutTitlebarButtons(const TitlebarRect& band, float width, float height);
+    KANS_EDITOR_API TitlebarButtonRects LayoutTitlebarButtons(const TitlebarRect& band, float width, float height);
 
     // The title bar of a floating panel window: the top band of the window with its panel tabs on the left and the
     // window buttons on the right; the rest of the band (the blank area) moves the window.
@@ -71,19 +72,20 @@ namespace Kans
         std::vector<TitlebarRect> Tabs;
     };
     // `window` is the floating window's rectangle, `tabs` the tabs drawn in its top band.
-    FloatingTitlebarLayout LayoutFloatingTitlebar(const TitlebarRect&        window,
-                                                  float                      bandHeight,
-                                                  float                      buttonWidth,
-                                                  float                      buttonHeight,
-                                                  std::vector<TitlebarRect> tabs);
+    KANS_EDITOR_API FloatingTitlebarLayout LayoutFloatingTitlebar(const TitlebarRect&       window,
+                                                                  float                     bandHeight,
+                                                                  float                     buttonWidth,
+                                                                  float                     buttonHeight,
+                                                                  std::vector<TitlebarRect> tabs);
     // The buttons cover any tab under them.
-    TitlebarPart FloatingTitlebarPartAt(const FloatingTitlebarLayout& layout, float x, float y);
+    KANS_EDITOR_API TitlebarPart FloatingTitlebarPartAt(const FloatingTitlebarLayout& layout, float x, float y);
     // What the window manager is told (the Win32 hit test): the blank area drags the window, the maximize button
     // is Windows' (Snap Layouts), tabs and the other buttons are the UI's.
-    TitlebarHit FloatingTitlebarHit(const FloatingTitlebarLayout& layout, float x, float y);
+    KANS_EDITOR_API TitlebarHit FloatingTitlebarHit(const FloatingTitlebarLayout& layout, float x, float y);
 
     // Whether a window that draws its own titlebar outlines its edge with a hairline: only while
     // restored without a native edge. A maximized window meets the screen edges and a minimized
     // one has no client area.
-    bool ShowsWindowEdge(bool customTitlebar, bool maximized, bool nativeEdge, float width, float height);
+    KANS_EDITOR_API bool
+    ShowsWindowEdge(bool customTitlebar, bool maximized, bool nativeEdge, float width, float height);
 } // namespace Kans

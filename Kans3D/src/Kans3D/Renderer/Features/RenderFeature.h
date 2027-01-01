@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <memory>
 #include "Kans3D/Renderer/Graph/RenderGraph.h"
 #include "Kans3D/Renderer/View/RenderView.h"
@@ -38,13 +39,13 @@ namespace Kans
     class RenderFeatureSet
     {
     public:
-        void Register(std::string name, std::unique_ptr<RenderFeature> feature, bool enabled = true);
-        void SetEnabled(const std::string& name, bool enabled);
-        bool IsEnabled(const std::string& name) const;
-        bool RunsAt(RenderExtensionPoint point) const;
-        static void ReportPipelineFailure(const std::string& message);
-        void Prepare(RenderView& view, RenderFrame& frame);
-        void Inject(RenderExtensionPoint point, const RenderFeatureContext& context);
+        KANS_API void        Register(std::string name, std::unique_ptr<RenderFeature> feature, bool enabled = true);
+        KANS_API void        SetEnabled(const std::string& name, bool enabled);
+        KANS_API bool        IsEnabled(const std::string& name) const;
+        KANS_API bool        RunsAt(RenderExtensionPoint point) const;
+        static KANS_API void ReportPipelineFailure(const std::string& message);
+        KANS_API void        Prepare(RenderView& view, RenderFrame& frame);
+        KANS_API void        Inject(RenderExtensionPoint point, const RenderFeatureContext& context);
 
     private:
         struct Entry

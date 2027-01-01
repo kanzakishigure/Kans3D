@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <map>
 #include "FontAsset.h"
@@ -12,8 +13,9 @@ namespace Kans
     class FontSystem
     {
     public:
-        explicit FontSystem(std::filesystem::path fontsFolder = {});
-        static FontSystem& Default();
+        explicit FontSystem() : FontSystem(std::filesystem::path {}) {}
+        explicit KANS_API           FontSystem(std::filesystem::path fontsFolder);
+        static KANS_API FontSystem& Default();
         using Resolver  = std::function<Ref<const FontAsset>(AssetID)>;
         using Fallbacks = std::vector<std::pair<AssetID, Ref<const FontAsset>>>;
         Ref<const FontAsset> Resolve(AssetID id, const Resolver& lookup) const
@@ -26,10 +28,10 @@ namespace Kans
                                                 const std::string&          language,
                                                 Fallbacks*                  fallbacks = nullptr,
                                                 const Resolver&             lookup = {});
-        Ref<const FontAsset>              Latin();
+        KANS_API Ref<const FontAsset>     Latin();
         Ref<const FontAsset>              CJK(const std::string& language);
         void                              BeginFrame(uint64_t frame);
-        size_t                            Rasterize(size_t glyphBudget = 16);
+        KANS_API size_t                   Rasterize(size_t glyphBudget = 16);
         static std::string                Region(const std::string& language);
 
     private:

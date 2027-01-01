@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Physics/TwoD/PhysicsSettings2D.h"
 #include <cstdint>
 #include <glm/glm.hpp>
@@ -67,19 +68,19 @@ namespace Kans
         Newer,
         Unordered
     };
-    ProjectVersion CompareProjectVersion(const std::string& version, const std::string& engine);
-    ProjectVersion            CompareProjectVersion(const std::string& version);
-    std::optional<AssetError> ProjectVersionProblem(const ProjectFile& project);
+    KANS_API ProjectVersion CompareProjectVersion(const std::string& version, const std::string& engine);
+    KANS_API ProjectVersion CompareProjectVersion(const std::string& version);
+    KANS_API std::optional<AssetError> ProjectVersionProblem(const ProjectFile& project);
     // The caller must explicitly choose whether to preserve a sibling copy.
-    [[nodiscard]] std::optional<AssetError> UpgradeProject(const std::filesystem::path& file,
-                                                           const std::string&           expectedVersion,
-                                                           bool                         keepCopy,
-                                                           std::filesystem::path&       copy);
+    [[nodiscard]] KANS_API std::optional<AssetError> UpgradeProject(const std::filesystem::path& file,
+                                                                    const std::string&           expectedVersion,
+                                                                    bool                         keepCopy,
+                                                                    std::filesystem::path&       copy);
 
     // Usable as a folder and file name on every platform (no separators or Windows-reserved characters).
-    bool IsValidProjectName(const std::string& name);
-    bool                      IsProjectFileName(const std::filesystem::path& path);
-    std::optional<AssetError> ProjectAncestorProblem(const std::filesystem::path& root);
+    KANS_API bool IsValidProjectName(const std::string& name);
+    KANS_API bool IsProjectFileName(const std::filesystem::path& path);
+    KANS_API std::optional<AssetError> ProjectAncestorProblem(const std::filesystem::path& root);
     enum class ProjectFileMode
     {
         Save,
@@ -90,20 +91,22 @@ namespace Kans
         CurrentEngine,
         Preserve
     };
-    std::string ProjectSourceText(const ProjectFile& project, TemplateVersion version = TemplateVersion::CurrentEngine);
-    std::variant<ProjectFile, AssetError>
+    KANS_API std::string ProjectSourceText(const ProjectFile& project,
+                                           TemplateVersion    version = TemplateVersion::CurrentEngine);
+    KANS_API             std::variant<ProjectFile, AssetError>
     ReadProjectSource(const std::filesystem::path& kproj, std::istream& input, bool recovery = false);
-    [[nodiscard]] std::variant<ProjectFile, AssetError> LoadProjectFile(const std::filesystem::path& kproj);
-    [[nodiscard]] std::optional<AssetError>             SaveProjectFile(const std::filesystem::path& kproj,
-                                                                        const ProjectFile&           project,
-                                                                        ProjectFileMode              mode = ProjectFileMode::Save,
-                                                                        TemplateVersion version = TemplateVersion::CurrentEngine);
-    [[nodiscard]] std::variant<std::filesystem::path, AssetError>
-                  FindProjectFile(const std::filesystem::path& directory);
-    ProjectConfig MakeProjectConfig(const std::filesystem::path& root, const ProjectFile& project);
-    [[nodiscard]] std::variant<std::filesystem::path, AssetError>
-    CreateProjectFromTemplate(const std::filesystem::path& templateDir,
-                              const std::filesystem::path& parentDir,
-                              const std::string&           name,
-                              TemplateVersion              version = TemplateVersion::CurrentEngine);
+    [[nodiscard]] KANS_API std::variant<ProjectFile, AssetError> LoadProjectFile(const std::filesystem::path& kproj);
+    [[nodiscard]] KANS_API                                       std::optional<AssetError>
+                           SaveProjectFile(const std::filesystem::path& kproj,
+                                           const ProjectFile&           project,
+                                           ProjectFileMode              mode    = ProjectFileMode::Save,
+                                           TemplateVersion              version = TemplateVersion::CurrentEngine);
+    [[nodiscard]] KANS_API std::variant<std::filesystem::path, AssetError>
+                           FindProjectFile(const std::filesystem::path& directory);
+    KANS_API ProjectConfig MakeProjectConfig(const std::filesystem::path& root, const ProjectFile& project);
+    [[nodiscard]] KANS_API std::variant<std::filesystem::path, AssetError>
+                           CreateProjectFromTemplate(const std::filesystem::path& templateDir,
+                                                     const std::filesystem::path& parentDir,
+                                                     const std::string&           name,
+                                                     TemplateVersion              version = TemplateVersion::CurrentEngine);
 } // namespace Kans

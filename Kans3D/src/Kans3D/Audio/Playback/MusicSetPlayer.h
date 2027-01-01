@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <random>
 #include <set>
@@ -52,27 +53,27 @@ namespace Kans
         using ClipResolver  = std::function<MusicSetClip(AssetID)>;
         using EventCallback = std::function<void(const MusicSetEvent&)>;
 
-        explicit MusicSetPlayer(AudioEngine& engine, uint32_t seed = 0);
-        ~MusicSetPlayer();
+        explicit KANS_API MusicSetPlayer(AudioEngine& engine, uint32_t seed = 0);
+        KANS_API ~MusicSetPlayer();
         MusicSetPlayer(const MusicSetPlayer&)            = delete;
         MusicSetPlayer& operator=(const MusicSetPlayer&) = delete;
 
-        std::optional<AssetError>       Load(Ref<const MusicSetAsset> asset,
-                                             const ClipResolver&      resolve,
-                                             std::string_view         busOverride = {},
-                                             uint64_t                 entity      = 0);
-        bool                            Play(std::string_view state = {}, double fadeSeconds = 0);
-        void                            Stop(double fadeSeconds = 0);
-        bool                            SetState(std::string_view state);
-        bool                            SetParameter(std::string_view name, float value);
-        bool                            TriggerStinger(std::string_view name);
-        bool                            SeekSeconds(double seconds);
+        KANS_API std::optional<AssetError> Load(Ref<const MusicSetAsset> asset,
+                                                const ClipResolver&      resolve,
+                                                std::string_view         busOverride = {},
+                                                uint64_t                 entity      = 0);
+        KANS_API bool                      Play(std::string_view state = {}, double fadeSeconds = 0);
+        KANS_API void                      Stop(double fadeSeconds = 0);
+        KANS_API bool                      SetState(std::string_view state);
+        KANS_API bool                      SetParameter(std::string_view name, float value);
+        KANS_API bool                      TriggerStinger(std::string_view name);
+        KANS_API bool                      SeekSeconds(double seconds);
         void                            SetPaused(bool paused);
-        void                            Update();
-        std::optional<MusicSetPosition> GetPosition() const;
-        std::optional<MusicSetPendingTransition> GetPendingTransition() const;
+        KANS_API void                      Update();
+        KANS_API std::optional<MusicSetPosition> GetPosition() const;
+        KANS_API std::optional<MusicSetPendingTransition> GetPendingTransition() const;
         // The value a parameter plays with (its default until set); none for an unknown name.
-        std::optional<float>            GetParameter(std::string_view name) const;
+        KANS_API std::optional<float>   GetParameter(std::string_view name) const;
         void                            SetEventCallback(EventCallback callback);
         const MusicSetData*             GetData() const { return m_Asset ? &m_Asset->GetData() : nullptr; }
 

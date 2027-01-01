@@ -1,4 +1,5 @@
 #include "TimelinePanel.h"
+#include "Kans3D/Renderer/View/Sorting.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "KansEditorCore/Timeline/TimelineTiming.h"
 #include "KansEditorCore/Timeline/TimelineEditing.h"

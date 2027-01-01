@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "RenderGraph.h"
+#include "Kans3D/Core/Base/RuntimeState.h"
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
@@ -814,8 +815,7 @@ namespace Kans
         std::vector<Job> jobs;
         std::vector<bool> selected;
         const auto        workers = m_Capture || importedPrefix ? 1u : RecordingWorkerCount(m_RecordingWorkers);
-        static thread_local std::unique_ptr<ParallelFor> pool;
-        ParallelFor*                                     activePool = nullptr;
+        ParallelFor* activePool = nullptr;
         if (workers > 1 && RenderHardware::SupportsGraphRecording(device))
         {
             selected.resize(m_Passes.size());
@@ -837,6 +837,7 @@ namespace Kans
             }
             if (qualifying >= 2)
             {
+                auto& pool = RecordingWorkers();
                 if (!pool || pool->Workers() != workers)
                     pool = std::make_unique<ParallelFor>(workers);
                 activePool = pool.get();
@@ -876,7 +877,7 @@ namespace Kans
                 std::vector<Job>&       Jobs;
                 std::atomic<size_t>     Next {0};
                 KANS_FRAME_STAT(bool CaptureCompiles;)
-            } batch {*this, device, jobs, {0} KANS_FRAME_STAT(, ProfileCompileCapture != nullptr)};
+            } batch {*this, device, jobs, {0} KANS_FRAME_STAT(, ProfileCompileCapture() != nullptr)};
             KANS_PROFILE_SCOPE("FrameGraph dispatch recording");
             const auto start = RenderClockMilliseconds();
             const auto lanes = (std::min)(jobs.size(), size_t(activePool->Workers()));
@@ -896,7 +897,7 @@ namespace Kans
                             auto& job = batch.Jobs[index];
                             if (job.Error)
                                 continue;
-                            KANS_FRAME_STAT(if (batch.CaptureCompiles) ProfileWorkerPipelineCompiles =
+                            KANS_FRAME_STAT(if (batch.CaptureCompiles) ProfileWorkerPipelineCompiles() =
                                                 &job.PipelineCompiles;)
                             try
                             {
@@ -906,7 +907,7 @@ namespace Kans
                             {
                                 job.Error = std::current_exception();
                             }
-                            KANS_FRAME_STAT(ProfileWorkerPipelineCompiles = nullptr;)
+                            KANS_FRAME_STAT(ProfileWorkerPipelineCompiles() = nullptr;)
                         }
                     });
                 },

@@ -168,7 +168,12 @@ namespace Kans
         if (!compatible)
             throw std::runtime_error("Player version, configuration or scripting support does not match " +
                                      player.u8string());
-        auto folder   = player.parent_path();
+        auto        folder  = player.parent_path();
+        const auto  imports = Imports(player);
+        const char* engine  = std::find(imports.begin(), imports.end(), "kanscooked.dll") != imports.end() ?
+                                  "KansCooked.dll" :
+                                  "Kans3D.dll";
+        list.Add(folder / engine, engine, "game engine", {}, true);
         auto vendor   = EngineInstallation().Vendor;
         auto licenses = vendor / "json/LICENSES";
         list.Add(vendor / "imgui/LICENSE.txt", "Licenses/ImGui.txt", "ImGui licence");

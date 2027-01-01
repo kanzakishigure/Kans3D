@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "Project.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/UI/UIAsset.h"
 #include <fstream>
 #include <future>
 #include <yaml-cpp/yaml.h>

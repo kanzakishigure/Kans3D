@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -36,9 +37,9 @@ namespace Kans::RenderHardware
         std::string SelectionReason;
     };
     // Retire the slot before scene update and return the time spent waiting on its fence.
-    double   PrepareVulkanHeadlessFrame(Device& device);
-    bool     VulkanWindowPresented(Window& window);
-    uint64_t GetVulkanQueueSubmits(const Device& device);
+    KANS_API double   PrepareVulkanHeadlessFrame(Device& device);
+    KANS_API bool     VulkanWindowPresented(Window& window);
+    KANS_API uint64_t GetVulkanQueueSubmits(const Device& device);
     struct InitialUpload
     {
         Handle<Buffer>     Staging;
@@ -47,8 +48,8 @@ namespace Kans::RenderHardware
         TextureSubresource Subresource;
     };
     void                    SubmitVulkanInitialUploads(Device&, const std::vector<InitialUpload>&);
-    void                    ConfigurePlayerCache(const std::filesystem::path& directory, const std::string& identity);
-    void                    RetainPlayerPipelines(Device& device);
+    KANS_API void           ConfigurePlayerCache(const std::filesystem::path& directory, const std::string& identity);
+    KANS_API void           RetainPlayerPipelines(Device& device);
     // CPU-batched transparent meshes can also fall back to prepared per-object draws.
     inline bool DeferPlayerGraphics(const PipelineDesc& desc, size_t layouts)
     {
@@ -73,12 +74,12 @@ namespace Kans::RenderHardware
     };
     void RegisterPlayerTrace(Device&, PlayerTraceLaunch, std::function<Handle<RayTracingPipeline>()>);
     Handle<RayTracingPipeline> ResolvePlayerTrace(Device&, const RayTracingPipelineDesc&);
-    std::function<void()>   StartBackgroundGraphics(Device&);
-    uint64_t                VulkanPipelineCount(const Device& device);
+    KANS_API std::function<void()> StartBackgroundGraphics(Device&);
+    KANS_API uint64_t              VulkanPipelineCount(const Device& device);
     // Required pipelines only. Optional material specializations belong to their shader.
-    uint64_t                RetainedPlayerPipelineCount(Device& device);
-    void                    FlushVulkanPipelineCache(Device&) noexcept;
-    VulkanDeviceIdentity    GetVulkanDeviceIdentity(const Device& device);
-    std::unique_ptr<Device> CreateVulkanDevice(const DeviceDesc& desc = {});
-    std::unique_ptr<Device> CreateVulkanDevice(const DeviceDesc& desc, const VulkanDeviceOptions& options);
+    KANS_API uint64_t             RetainedPlayerPipelineCount(Device& device);
+    KANS_API void                 FlushVulkanPipelineCache(Device&) noexcept;
+    KANS_API VulkanDeviceIdentity GetVulkanDeviceIdentity(const Device& device);
+    KANS_API std::unique_ptr<Device> CreateVulkanDevice(const DeviceDesc& desc = {});
+    KANS_API std::unique_ptr<Device> CreateVulkanDevice(const DeviceDesc& desc, const VulkanDeviceOptions& options);
 } // namespace Kans::RenderHardware

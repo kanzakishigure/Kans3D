@@ -14,6 +14,7 @@
 #include "Kans3D/Audio/AudioEngine.h"
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/Application.h"
+#include "Kans3D/Core/Base/RuntimeState.h"
 #include "Kans3D/Core/Debug/FatalError.h"
 #include "Kans3D/Core/Debug/Profiler.h"
 #include "Kans3D/Core/Engine.h"
@@ -1151,12 +1152,13 @@ namespace Kans::Player
             if (options.Profile)
             {
 #ifdef TRACY_ENABLE
-                // Outlive any function-local static locks created during play.
                 static ProfilerSession profiler;
 #else
                 throw std::invalid_argument("This player was built without Tracy profiling");
 #endif
             }
+            // Destroy the engine workers before the optional profiler.
+            static RuntimeWorkerLifetime workers;
             if (!options.LogFile.empty())
                 log = fs::absolute(options.LogFile);
             const auto        executable = KansFileSystem::GetExecutableDirectory();

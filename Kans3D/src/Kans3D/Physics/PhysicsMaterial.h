@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <variant>
 #include <vector>
 #include <yaml-cpp/yaml.h>
@@ -25,8 +26,9 @@ namespace Kans
                                               const AcousticMaterial&   defaults = {});
     YAML::Node       EncodeAcousticMaterial(const AcousticMaterial&);
     AcousticMaterial DecodeAcousticMaterial(const YAML::Node&, std::vector<std::string>* reasons = nullptr);
-    YAML::Node                                       EncodePhysicsMaterialNode(const PhysicsMaterialValues&);
-    PhysicsMaterialValues DecodePhysicsMaterialNode(const YAML::Node&, std::vector<std::string>* reasons = nullptr);
+    KANS_API YAML::Node            EncodePhysicsMaterialNode(const PhysicsMaterialValues&);
+    KANS_API PhysicsMaterialValues DecodePhysicsMaterialNode(const YAML::Node&,
+                                                             std::vector<std::string>* reasons = nullptr);
     std::variant<std::vector<std::byte>, AssetError> EncodePhysicsMaterialProduct(const PhysicsMaterialValues&);
     std::variant<PhysicsMaterialValues, AssetError>  DecodePhysicsMaterialProduct(const std::byte*, size_t);
 } // namespace Kans

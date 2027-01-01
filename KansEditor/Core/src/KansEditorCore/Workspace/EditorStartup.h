@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <optional>
 #include <string>
@@ -17,20 +18,20 @@ namespace Kans
         using Step = std::function<std::optional<std::string>()>;
 
         // `weight` is the stage's share of the progress bar (negative counts as none).
-        void Add(std::string label, float weight, Step step);
+        KANS_EDITOR_API void Add(std::string label, float weight, Step step);
 
         // Runs the next stage; false when nothing ran (finished or failed).
-        bool RunNext();
+        KANS_EDITOR_API bool RunNext();
 
         bool Running() const { return !Failed() && m_Next < m_Stages.size(); }
         bool Finished() const { return !Failed() && m_Next == m_Stages.size(); }
         bool Failed() const { return m_Error.has_value(); }
         // Why the startup stopped; empty unless Failed().
-        const std::string& Error() const;
+        KANS_EDITOR_API const std::string& Error() const;
         // The stage that runs next, or the one that failed; empty when finished.
-        const std::string& CurrentLabel() const;
+        KANS_EDITOR_API const std::string& CurrentLabel() const;
         // The finished stages' share of the total weight, 0 to 1.
-        float  Progress() const;
+        KANS_EDITOR_API float Progress() const;
         size_t StageCount() const { return m_Stages.size(); }
 
     private:

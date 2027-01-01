@@ -101,8 +101,10 @@ int main(int argc, char** argv)
                                    module + ",std::filesystem::u8path(" + Cpp(p.Directory.generic_u8string()) + ")," +
                                    Cpp(p.Manifest.Version) + "},\n";
                 (isEditor ? editorEntries : runtimeEntries) += entry;
-                cmake << "target_link_libraries(" << (isEditor ? "KansEditorPlugins" : "Kans3D") << " PUBLIC " << module
-                      << ")\n";
+                if (isEditor)
+                    cmake << "kans_embed_editor_module(" << module << ")\n";
+                else
+                    cmake << "kans_embed_runtime_module(" << module << ")\n";
             }
         }
         runtime << "std::vector<Kans::PluginModuleRegistration> Kans::CompiledRuntimePluginModules() { return {\n"

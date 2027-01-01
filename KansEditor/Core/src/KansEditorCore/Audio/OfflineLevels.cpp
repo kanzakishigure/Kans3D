@@ -50,10 +50,10 @@ namespace Kans
             bus.Energy.resize((bus.Frames + count + m_Hop - 1) / m_Hop);
         struct Restore
         {
-            OfflineBusCapture* Previous = Active;
-            ~Restore() { OfflineBusCapture::Active = Previous; }
+            OfflineBusCapture* Previous = Active();
+            ~Restore() { OfflineBusCapture::Active() = Previous; }
         } restore;
-        Active       = this;
+        Active()     = this;
         auto written = engine.Render(output, count);
         if (m_Changed)
             throw std::runtime_error("Audio bus layout changed during export");

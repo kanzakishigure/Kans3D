@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <atomic>
 #include "Kans3D/Script/ScriptBuild.h"
 #include "KansEditorCore/Workspace/EditorProgress.h"
@@ -9,11 +10,11 @@ namespace Kans
     {
     public:
         // Begin/Poll/Finish: editor thread. One build at a time per adapter.
-        void Begin(EditorProgress& progress);
-        void Poll(EditorProgress& progress);
-        void Finish(EditorProgress& progress, const ScriptBuild::Result& result);
+        KANS_EDITOR_API void Begin(EditorProgress& progress);
+        KANS_EDITOR_API void Poll(EditorProgress& progress);
+        KANS_EDITOR_API void Finish(EditorProgress& progress, const ScriptBuild::Result& result);
         // Build thread only. A bounded hand-off; no worker accesses the registry.
-        void OutputLine(std::string_view line);
+        KANS_EDITOR_API void OutputLine(std::string_view line);
 
     private:
         std::atomic<ScriptBuild::Step>  m_Step {ScriptBuild::Step::Restoring};

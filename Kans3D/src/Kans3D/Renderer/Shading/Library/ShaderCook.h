@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <optional>
 #include <set>
@@ -27,7 +28,7 @@ namespace Kans
         std::vector<std::string> Warnings;
 
         std::function<bool()> Cancel;
-        void                  Game(const ExportPlan& plan, const IAssetProvider& provider);
+        KANS_API void         Game(const ExportPlan& plan, const IAssetProvider& provider);
         bool UsesSamples(uint32_t count) const { return !GameOnly || (Samples & count) || (count > 1 && Samples > 1); }
         bool UsesTemporal() const { return !GameOnly || Temporal; }
         bool UsesSharpSprites() const { return !GameOnly || SharpSprites; }

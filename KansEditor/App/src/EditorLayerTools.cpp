@@ -1,4 +1,5 @@
 #include <ctime>
+#include "Kans3D/Renderer/View/Sorting.h"
 #include <regex>
 #include <set>
 #include <yaml-cpp/yaml.h>

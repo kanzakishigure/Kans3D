@@ -49,11 +49,54 @@ endif()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_kans_manifests}
     "${PROJECT_SOURCE_DIR}/script/PluginConfigure/main.cpp"
     "${PROJECT_SOURCE_DIR}/Kans3D/src/Kans3D/Plugin/PluginManifest.cpp")
-target_sources(Kans3D PRIVATE "${_kans_plugin_generated}/RuntimePlugins.cpp")
+# A compiled-in module must use the headers of its host without importing
+# the DLL that contains it. PRIVATE archive links also appear as LINK_ONLY.
+function(kans_embed_module module host headers)
+    set_target_properties(${module} PROPERTIES C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN YES)
+    get_property(folder TARGET ${module} PROPERTY FOLDER)
+    if(NOT folder)
+        set_property(TARGET ${module} PROPERTY FOLDER "Plugins")
+    endif()
+    foreach(property LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+        get_target_property(links ${module} ${property})
+        if(links)
+            list(REMOVE_ITEM links "${host}" "$<LINK_ONLY:${host}>" "Kans3D" "$<LINK_ONLY:Kans3D>")
+            set_property(TARGET ${module} PROPERTY ${property} "${links}")
+        endif()
+    endforeach()
+    set_property(TARGET ${module} APPEND PROPERTY LINK_LIBRARIES ${headers})
+endfunction()
+
+function(kans_embed_runtime_module module)
+    kans_embed_module(${module} Kans3D KansRuntimeHeaders)
+    target_compile_definitions(${module} PRIVATE KANS_BUILD_ENGINE YAML_CPP_STATIC_DEFINE)
+    target_link_libraries(Kans3DObjects PRIVATE ${module})
+    get_target_property(kind ${module} TYPE)
+    if(kind STREQUAL "OBJECT_LIBRARY")
+        # Object files do not propagate through a second object library.
+        target_sources(Kans3D PRIVATE "$<TARGET_OBJECTS:${module}>")
+        if(TARGET KansCooked)
+            target_sources(KansCooked PRIVATE "$<TARGET_OBJECTS:${module}>")
+        endif()
+        if(TARGET KansTestEngine)
+            target_sources(KansTestEngine PRIVATE "$<TARGET_OBJECTS:${module}>")
+        endif()
+    endif()
+endfunction()
+
+target_sources(Kans3DObjects PRIVATE "${_kans_plugin_generated}/RuntimePlugins.cpp")
 add_library(KansEditorPlugins STATIC "${_kans_plugin_generated}/EditorPlugins.cpp")
-target_link_libraries(KansEditorPlugins PUBLIC KansEditorCore)
-target_link_libraries(KansEditor PRIVATE KansEditorPlugins)
-set_target_properties(KansEditorPlugins PROPERTIES FOLDER "Plugins")
+target_link_libraries(KansEditorPlugins PRIVATE KansEditorHeaders)
+target_compile_definitions(KansEditorPlugins PRIVATE KANS_BUILD_EDITOR)
+function(kans_embed_editor_module module)
+    kans_embed_module(${module} KansEditorCore KansEditorHeaders)
+    target_compile_definitions(${module} PRIVATE KANS_BUILD_EDITOR)
+    target_link_libraries(KansEditorPlugins PRIVATE ${module})
+endfunction()
+
+set_target_properties(KansEditorPlugins PROPERTIES FOLDER "Plugins"
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 # Stage only the runtime files declared by each engine plugin's manifest.
 add_custom_target(KansPlayerPlugins)
 set_target_properties(KansPlayerPlugins PROPERTIES FOLDER "Plugins")

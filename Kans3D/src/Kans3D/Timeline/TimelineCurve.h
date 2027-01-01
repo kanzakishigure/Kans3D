@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdint>
 #include <optional>
 #include <vector>
@@ -24,9 +25,9 @@ namespace Kans
     struct TimelineCurve
     {
         std::vector<TimelineKey> Keys;
-        glm::vec4                Sample(double time, glm::vec4 fallback = {}) const;
+        KANS_API glm::vec4 Sample(double time, glm::vec4 fallback = {}) const;
     };
-    bool ValidateTimelineCurve(const TimelineCurve&, double length, unsigned width = 4);
-    YAML::Node EncodeTimelineCurve(const TimelineCurve&);
+    KANS_API bool ValidateTimelineCurve(const TimelineCurve&, double length, unsigned width = 4);
+    KANS_API YAML::Node EncodeTimelineCurve(const TimelineCurve&);
     TimelineCurve DecodeTimelineCurve(const YAML::Node&, unsigned width = 0);
 }

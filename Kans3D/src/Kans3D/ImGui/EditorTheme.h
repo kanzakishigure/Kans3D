@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <imgui.h>
 
 // The editor's visual tokens. Regions are told apart by tone and gaps rather
@@ -43,12 +44,12 @@ namespace Kans::EditorTheme
         ImVec4 DrawerShadow {0.0f, 0.0f, 0.0f, 0.42f};
     };
 
-    const Palette& Colors();
+    KANS_API const Palette& Colors();
 
     // Applies colours and sizes to the current ImGui style. Every size is
     // multiplied by `scale`, fonts included.
-    void Apply(float scale = 1.0f);
-    float Scale();
+    KANS_API void  Apply(float scale = 1.0f);
+    KANS_API float Scale();
     // A size in pixels at scale 1, converted to the current scale.
     inline float Px(float pixels) { return pixels * Scale(); }
 

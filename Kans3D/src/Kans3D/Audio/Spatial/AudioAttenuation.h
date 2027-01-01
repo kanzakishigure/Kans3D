@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <optional>
 #include <string>
@@ -66,11 +67,11 @@ namespace Kans
         float Gain = 1, CutoffHz = 0, Spread = 0; // A zero cutoff means bypass.
     };
 
-    std::optional<AssetError>                      ValidateAudioAttenuation(const AudioAttenuationData& data);
-    std::variant<AudioAttenuationData, AssetError> ParseAudioAttenuation(const std::string& text);
-    std::variant<std::string, AssetError>          SerializeAudioAttenuation(const AudioAttenuationData& data);
+    KANS_API std::optional<AssetError> ValidateAudioAttenuation(const AudioAttenuationData& data);
+    KANS_API std::variant<AudioAttenuationData, AssetError> ParseAudioAttenuation(const std::string& text);
+    KANS_API std::variant<std::string, AssetError> SerializeAudioAttenuation(const AudioAttenuationData& data);
 
     // Uses validated data. Distances outside a curve hold its endpoint values.
-    AudioAttenuationSample EvaluateAttenuation(const AudioAttenuationData& data, float distance);
-    float                  EvaluateAttenuationPreset(const AudioAttenuationPreset& preset, float distance);
+    KANS_API AudioAttenuationSample EvaluateAttenuation(const AudioAttenuationData& data, float distance);
+    KANS_API float                  EvaluateAttenuationPreset(const AudioAttenuationPreset& preset, float distance);
 } // namespace Kans

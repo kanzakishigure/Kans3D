@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include "Kans3D/Audio/Playback/AudioClipRegistry.h"
 #include "Timeline.h"
@@ -19,25 +20,25 @@ namespace Kans
         // Drift this large (a hitch or clock jump) is corrected at once, even during the cooldown.
         static constexpr double ImmediateResyncDriftSeconds = .5;
 
-        TimelineAudioPlayer(AudioEngine&,
-                            Ref<const TimelineAsset>,
-                            ClipResolver,
-                            SpatialResolver = {},
-                            uint64_t owner  = 0);
-        ~TimelineAudioPlayer();
+        KANS_API TimelineAudioPlayer(AudioEngine&,
+                                     Ref<const TimelineAsset>,
+                                     ClipResolver,
+                                     SpatialResolver = {},
+                                     uint64_t owner  = 0);
+        KANS_API ~TimelineAudioPlayer();
 
-        void Play(double time, double speed = 1, double offset = 0, std::optional<size_t> masterTrack = {});
-        void Update(double time, double speed = 1, double offset = 0, std::optional<size_t> masterTrack = {});
-        void Pause();
+        KANS_API void Play(double time, double speed = 1, double offset = 0, std::optional<size_t> masterTrack = {});
+        KANS_API void Update(double time, double speed = 1, double offset = 0, std::optional<size_t> masterTrack = {});
+        KANS_API void Pause();
         void SetGamePaused(bool paused);
         // A playing seek rearms playback at the cursor. A paused seek is silent.
         void Seek(double time);
         // Silent editor scrubbing. Play(Time(), ...) resumes from the new cursor.
-        void Scrub(double time);
+        KANS_API void Scrub(double time);
         void Stop();
 
         double                Time() const { return m_Time; }
-        std::optional<double> GetClockTime(size_t track) const;
+        KANS_API std::optional<double> GetClockTime(size_t track) const;
         TimelineAudioStats    GetStats() const { return m_Stats; }
         AudioVoiceHandle      GetTrackVoice(size_t track) const;
 

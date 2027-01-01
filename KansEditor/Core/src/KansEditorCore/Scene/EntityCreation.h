@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <optional>
 #include <string>
@@ -9,6 +10,12 @@
 #include "Kans3D/Scene/Entity.h"
 namespace Kans
 {
+    namespace ComponentEditors
+    {
+        KANS_EDITOR_API const char* ShapeName(ShapeType type);
+        KANS_EDITOR_API void        CreateShape(Entity entity, ShapeType type);
+    } // namespace ComponentEditors
+
     class Scene;
     struct ComponentEntry;
     class SceneHistory;
@@ -18,15 +25,15 @@ namespace Kans
         AssetID     ID;
         std::string Name;
     };
-    Entity
+    KANS_EDITOR_API Entity
     PlaceModel(Scene& scene, AssetID model, const std::string& name, UUID parent, std::optional<glm::vec3> position);
-    std::vector<Entity> PlaceDroppedAssets(Scene&                             scene,
-                                           SceneHistory&                      history,
-                                           Entity                             parent,
-                                           std::optional<glm::vec3>           position,
-                                           const std::vector<DroppedAsset>&   assets,
-                                           bool                               topView = false,
-                                           const std::function<void(Entity)>& snap    = {});
+    KANS_EDITOR_API std::vector<Entity> PlaceDroppedAssets(Scene&                             scene,
+                                                           SceneHistory&                      history,
+                                                           Entity                             parent,
+                                                           std::optional<glm::vec3>           position,
+                                                           const std::vector<DroppedAsset>&   assets,
+                                                           bool                               topView = false,
+                                                           const std::function<void(Entity)>& snap    = {});
     struct EntityPreset
     {
         std::type_index Type;
@@ -39,15 +46,15 @@ namespace Kans
                        const std::string&       name,
                        Entity                   parent   = {},
                        std::optional<glm::vec3> position = {});
-    void                             ResetEditorText(Entity);
-    void                             AddEditorSprite(Entity);
-    void                             ResetEditorSprite(Entity);
-    void                             ResetEditorVideo(Entity);
-    void                             AddEditorMesh(Entity);
-    void                             ResetEditorPrefab(Entity);
-    void                             AddEditorVehicle(Entity);
-    void                             ResetEditorVehicle(Entity);
-    void                             AddEditorText(Entity);
+    KANS_EDITOR_API void             ResetEditorText(Entity);
+    KANS_EDITOR_API void             AddEditorSprite(Entity);
+    KANS_EDITOR_API void             ResetEditorSprite(Entity);
+    KANS_EDITOR_API void             ResetEditorVideo(Entity);
+    KANS_EDITOR_API void             AddEditorMesh(Entity);
+    KANS_EDITOR_API void             ResetEditorPrefab(Entity);
+    KANS_EDITOR_API void             AddEditorVehicle(Entity);
+    KANS_EDITOR_API void             ResetEditorVehicle(Entity);
+    KANS_EDITOR_API void             AddEditorText(Entity);
     const std::vector<EntityPreset>& CreationPresets();
-    void                             ConfigureCreation(ComponentEntry& entry);
+    KANS_EDITOR_API void             ConfigureCreation(ComponentEntry& entry);
 } // namespace Kans

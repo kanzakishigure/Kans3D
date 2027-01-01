@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Core/Base/Base.h"
 
 #include <glm/gtx/string_cast.hpp>
@@ -34,18 +35,19 @@ namespace Kans
             uint64_t Position;
             std::string LevelName, Source, Text;
         };
-        static uint64_t Position();
-        static std::vector<Entry> Since(uint64_t position);
-        static void                                    Init();
-        static void                                    ShutDown();
+        static KANS_API uint64_t Position();
+        static KANS_API std::vector<Entry> Since(uint64_t position);
+        static KANS_API void               Init();
+        static KANS_API void               ShutDown();
         // Init stays console-only for library users/tests. Applications opt in at startup.
-        static bool                         StartFileLogging(const std::filesystem::path& directory = {},
-                                                     size_t keep = 10, const std::filesystem::path& explicitFile = {});
-        static const std::filesystem::path& GetFilePath();
-        static void                         Flush();
+        static KANS_API bool  StartFileLogging(const std::filesystem::path& directory    = {},
+                                               size_t                       keep         = 10,
+                                               const std::filesystem::path& explicitFile = {});
+        static KANS_API const std::filesystem::path& GetFilePath();
+        static KANS_API void                         Flush();
         // Timestamped names sort chronologically; unrelated files are never selected.
-        static std::vector<std::filesystem::path>      SelectFilesToDelete(std::vector<std::filesystem::path> files,
-                                                                           size_t                             keep = 10);
+        static KANS_API std::vector<std::filesystem::path> SelectFilesToDelete(std::vector<std::filesystem::path> files,
+                                                                               size_t keep = 10);
         inline static std::shared_ptr<spdlog::logger>& GetCoreLogger() { return s_CoreLogger; }
         inline static std::shared_ptr<spdlog::logger>& GetClientLogger() { return s_ClientLogger; }
 
@@ -69,8 +71,8 @@ namespace Kans
         };
 
     private:
-        static std::shared_ptr<spdlog::logger> s_CoreLogger;
-        static std::shared_ptr<spdlog::logger> s_ClientLogger;
+        static KANS_API std::shared_ptr<spdlog::logger> s_CoreLogger;
+        static KANS_API std::shared_ptr<spdlog::logger> s_ClientLogger;
     };
 
 } // namespace Kans

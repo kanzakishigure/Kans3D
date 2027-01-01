@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <set>
 #include "TimelineCurve.h"
 #include "Kans3D/Animation/Animation.h"
@@ -55,7 +56,7 @@ namespace Kans
         {
             return Path.size() >= 13 && Path.compare(Path.size() - 13, 13, ".RenderLayers") == 0;
         }
-        glm::vec4     Sample(double time, glm::vec4 fallback = {}) const;
+        KANS_API glm::vec4 Sample(double time, glm::vec4 fallback = {}) const;
         bool          UseTimelineTime = false;
         std::string   FieldType;
         uint64_t      InstanceID = 0;
@@ -164,10 +165,10 @@ namespace Kans
         std::map<std::string,UUID> Entities;
         // Zero preserves the original layout, one row per section.
         uint64_t Row = 0;
-        double Elapsed(double) const;
-        std::optional<double> Local(double time, double length, double parentLength = -1) const;
+        KANS_API double Elapsed(double) const;
+        KANS_API std::optional<double> Local(double time, double length, double parentLength = -1) const;
     };
-    double TimelineMap(const TimelineCurve&, double, double* rate=nullptr);
+    KANS_API double TimelineMap(const TimelineCurve&, double, double* rate = nullptr);
     struct TimelineGeometrySection
     {
         std::string Binding;
@@ -187,11 +188,12 @@ namespace Kans
         double Fraction = 0;
     };
     // Each marker starts a new bar. The first meter extends backwards.
-    std::optional<BeatPosition> TimelineBeat(const TempoMap&, double time);
+    KANS_API std::optional<BeatPosition> TimelineBeat(const TempoMap&, double time);
     std::optional<double> TimelineSeconds(const TempoMap&, BeatPosition);
     // Zero divisions means whole bars.
-    double SnapBeat(const TempoMap&, double time, int divisions);
-    std::vector<double> TimelineGrid(const TempoMap&, double from, double to, int divisions, double spacing = 0);
+    KANS_API double SnapBeat(const TempoMap&, double time, int divisions);
+    KANS_API        std::vector<double>
+                    TimelineGrid(const TempoMap&, double from, double to, int divisions, double spacing = 0);
 
     enum class PatternOrder : uint8_t { Forward, Reverse, FromCentre, ToCentre, Alternating, Random };
     enum class PatternCombine : uint8_t { Replace, Multiply, Add };
@@ -202,11 +204,12 @@ namespace Kans
         PatternOrder Order = PatternOrder::Forward;
         unsigned GroupSize = 1, Seed = 1;
         PatternCombine Combine = PatternCombine::Replace;
-        double Phase(size_t member, size_t count) const;
+        KANS_API double Phase(size_t member, size_t count) const;
     };
     struct TimelinePhaseCache
     {
-        const std::vector<double>& Get(const TimelinePattern&, size_t count);
+        KANS_API const std::vector<double>& Get(const TimelinePattern&, size_t count);
+
     private:
         std::vector<double> m_Phases;
         unsigned m_Group = 0, m_Seed = 0;
@@ -220,8 +223,12 @@ namespace Kans
         double PeriodScale = 1, PhaseOffset = 0;
         TimelinePattern Pattern;
         AssetID Preset;
-        glm::vec4 Apply(const TimelinePattern&, const TempoMap&, double time, double delay, glm::vec4 base,
-                        double length = -1) const;
+        KANS_API glm::vec4 Apply(const TimelinePattern&,
+                                 const TempoMap&,
+                                 double    time,
+                                 double    delay,
+                                 glm::vec4 base,
+                                 double    length = -1) const;
     };
     struct TimelinePatternTrack
     {
@@ -266,13 +273,13 @@ namespace Kans
         std::vector<size_t>              CameraCuts;
     };
     // Same clamping as Evaluate; loop=true wraps as Advance does, including exact Length -> 0.
-    TimelineActiveSections TimelineSectionsAt(const TimelineData&, double time, bool loop = false);
+    KANS_API TimelineActiveSections TimelineSectionsAt(const TimelineData&, double time, bool loop = false);
     using TimelineAsset = AnimationDataAsset<TimelineData, AssetType::Timeline>;
     using TimelineResolver = std::function<Ref<const TimelineAsset>(AssetID)>;
-    AnimationValidation ValidateTimelineTree(const TimelineData&, AssetID, const TimelineResolver&);
-    AnimationValidation ValidateTimeline(const TimelineData&);
+    KANS_API AnimationValidation ValidateTimelineTree(const TimelineData&, AssetID, const TimelineResolver&);
+    KANS_API AnimationValidation ValidateTimeline(const TimelineData&);
     AnimationValidation ValidateTimelineParticleParameters(const TimelineParticleTrack&, const VfxSystemAsset&);
-    TimelineRange       TimelineBindingRange(const TimelineData&, const TimelineBinding&);
+    KANS_API TimelineRange       TimelineBindingRange(const TimelineData&, const TimelineBinding&);
     enum class TimelineWrapMode : uint8_t
     {
         Hold,
@@ -297,12 +304,12 @@ namespace Kans
         Ref<const TimelineAsset>    Source;
         Ref<class TimelinePlayer>   Player;
         TimelinePlayerComponent() = default;
-        TimelinePlayerComponent(const TimelinePlayerComponent& other);
-        TimelinePlayerComponent& operator=(const TimelinePlayerComponent& other);
+        KANS_API                          TimelinePlayerComponent(const TimelinePlayerComponent& other);
+        KANS_API TimelinePlayerComponent& operator=(const TimelinePlayerComponent& other);
         TimelinePlayerComponent(TimelinePlayerComponent&&) noexcept            = default;
         TimelinePlayerComponent& operator=(TimelinePlayerComponent&&) noexcept = default;
     };
-    bool operator==(const TimelinePlayerComponent&, const TimelinePlayerComponent&);
+    KANS_API bool operator==(const TimelinePlayerComponent&, const TimelinePlayerComponent&);
     class Scene;
     struct TimelineBoundState;
     class TimelineAudioPlayer;
@@ -315,22 +322,22 @@ namespace Kans
     class TimelinePlayer
     {
     public:
-        TimelinePlayer(Scene&, UUID owner, Ref<const TimelineAsset>);
-        ~TimelinePlayer();
+        KANS_API TimelinePlayer(Scene&, UUID owner, Ref<const TimelineAsset>);
+        KANS_API ~TimelinePlayer();
         TimelinePlayer(const TimelinePlayer&)            = delete;
         TimelinePlayer& operator=(const TimelinePlayer&) = delete;
         std::function<void(const std::string&)> Diagnostic;
         std::function<void(UUID, const TimelinePropertyTrack&, glm::vec4)> PreviewField;
-        bool            Play();
+        KANS_API bool                                                      Play();
         void            Pause();
-        void            Stop();
-        bool            Seek(double time);
-        bool            Evaluate(double time); // Silent, including when playing. Does not change the playback cursor.
+        KANS_API void                                                      Stop();
+        KANS_API bool                                                      Seek(double time);
+        KANS_API bool   Evaluate(double time); // Silent, including when playing. Does not change the playback cursor.
         void            Advance(double seconds);
         bool   CaptureBoundState(); // Idempotent until restore/Stop. Captures before PrepareAnimator mutates data.
-        void   RestoreBoundState();
+        KANS_API void               RestoreBoundState();
         bool   SetBinding(const std::string& nameOrID, UUID entity);
-        TimelineAudioStats GetAudioStats() const;
+        KANS_API TimelineAudioStats GetAudioStats() const;
         AudioVoiceHandle   GetAudioVoice(size_t track) const;
         // CPU fixtures may provide clips without a scene AssetManager.
         std::map<AssetID, Ref<const AudioClipAsset>> AudioClips;

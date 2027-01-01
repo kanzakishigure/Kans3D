@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <unordered_set>
 #include "Kans3D/Renderer/View/RenderView.h"
 #include "KansEditorCore/Gizmo/GizmoTargets.h"
@@ -25,17 +26,17 @@ namespace Kans::Gizmo
         glm::mat2 Axes {1}; // Full width and height vectors. Parents can shear the result.
         glm::vec2 Extent() const { return .5f * (glm::abs(Axes[0]) + glm::abs(Axes[1])); }
         glm::vec2 At(glm::vec2 handle) const { return Center + Axes * handle; }
-        bool      Touches(glm::vec2 a, glm::vec2 b, bool enclose) const;
+        KANS_EDITOR_API bool Touches(glm::vec2 a, glm::vec2 b, bool enclose) const;
     };
 
-    bool     HasFrame(Scene& scene, Entity entity);
-    Frame2D  ObjectFrame(Scene& scene, Entity entity, Plane plane, bool placing = false);
+    KANS_EDITOR_API bool     HasFrame(Scene& scene, Entity entity);
+    KANS_EDITOR_API Frame2D  ObjectFrame(Scene& scene, Entity entity, Plane plane, bool placing = false);
     void     IsolateLayer(Scene& scene, RenderView& view, uint32_t layer);
-    uint32_t OuterLayer(Scene& scene, Entity entity);
-    bool     CanTransform(Scene& scene, Entity entity);
+    KANS_EDITOR_API uint32_t OuterLayer(Scene& scene, Entity entity);
+    KANS_EDITOR_API bool     CanTransform(Scene& scene, Entity entity);
 
-    Frame2D             SelectionFrame(Scene& scene, const std::vector<Entity>& selection, Plane plane);
-    std::vector<Entity> PlanarObjects(Scene& scene, const std::unordered_set<UUID>& hidden);
+    KANS_EDITOR_API Frame2D SelectionFrame(Scene& scene, const std::vector<Entity>& selection, Plane plane);
+    KANS_EDITOR_API std::vector<Entity> PlanarObjects(Scene& scene, const std::unordered_set<UUID>& hidden);
 
     struct Snap2D
     {
@@ -48,9 +49,9 @@ namespace Kans::Gizmo
     {
         std::vector<float>   Lines[2];
         std::optional<float> Guide[2];
-        void
+        KANS_EDITOR_API void
         Build(Scene& scene, const std::vector<Entity>& selection, Plane plane, const std::unordered_set<UUID>& hidden);
-        glm::vec2
+        KANS_EDITOR_API glm::vec2
         Move(const Frame2D& frame, glm::vec2 delta, float step, float tolerance, glm::bvec2 axes = {true, true});
         glm::vec2 Point(glm::vec2 point, float step, float tolerance);
     };
@@ -62,12 +63,12 @@ namespace Kans::Gizmo
         Forward,
         Front
     };
-    void ChangeOrder(Scene&                          scene,
-                     const std::vector<Entity>&      selection,
-                     const std::unordered_set<UUID>& hidden,
-                     const RenderView&               view,
-                     OrderChange                     change);
-    void
+    KANS_EDITOR_API void ChangeOrder(Scene&                          scene,
+                                     const std::vector<Entity>&      selection,
+                                     const std::unordered_set<UUID>& hidden,
+                                     const RenderView&               view,
+                                     OrderChange                     change);
+    KANS_EDITOR_API void
     Arrange(Scene& scene, const std::vector<Entity>& selection, Plane plane, int axis, float anchor, bool distribute);
 
     enum class RectAction
@@ -85,21 +86,21 @@ namespace Kans::Gizmo
     };
     constexpr glm::vec2 RectHandles[] =
         {{-.5f, -.5f}, {0, -.5f}, {.5f, -.5f}, {.5f, 0}, {.5f, .5f}, {0, .5f}, {-.5f, .5f}, {-.5f, 0}};
-    RectHit HitRect(const Frame2D& frame, glm::vec2 point, float radius);
+    KANS_EDITOR_API RectHit HitRect(const Frame2D& frame, glm::vec2 point, float radius);
 
     class RectDrag
     {
     public:
-        void Begin(Scene&                     scene,
-                   const std::vector<Entity>& selection,
-                   Plane                      plane,
-                   Frame2D                    frame,
-                   RectHit                    hit,
-                   glm::vec2                  mouse);
+        KANS_EDITOR_API void Begin(Scene&                     scene,
+                                   const std::vector<Entity>& selection,
+                                   Plane                      plane,
+                                   Frame2D                    frame,
+                                   RectHit                    hit,
+                                   glm::vec2                  mouse);
         bool Active() const { return m_Hit.Action != RectAction::None; }
-        std::string
-             Update(glm::vec2 mouse, bool shift, bool alt, SnapIndex* snap, float step, float tolerance, float degrees);
-        void End(bool cancel);
+        KANS_EDITOR_API      std::string
+        Update(glm::vec2 mouse, bool shift, bool alt, SnapIndex* snap, float step, float tolerance, float degrees);
+        KANS_EDITOR_API void End(bool cancel);
         glm::vec2 PivotPosition() const { return m_Pivot; }
 
     private:

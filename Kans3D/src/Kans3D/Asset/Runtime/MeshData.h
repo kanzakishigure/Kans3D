@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <array>
 #include <mutex>
@@ -125,11 +126,11 @@ namespace Kans
         bool IsDeformed() const { return !Skin.empty() || !MorphTargets.empty(); }
         float                        UvDensity = -1.f; // UV units per mesh-space unit. Procedural data can omit it.
     };
-    MeshletData BuildMeshlets(const MeshData&, uint32_t vertexLimit = 64, uint32_t triangleLimit = 124);
+    KANS_API MeshletData BuildMeshlets(const MeshData&, uint32_t vertexLimit = 64, uint32_t triangleLimit = 124);
 
     // Explicit construction helper for procedural single-material meshes. Importers
     // build their sections and bounds in source mesh space instead.
-    void                                                   BuildSingleSection(MeshData& mesh);
+    KANS_API void                                          BuildSingleSection(MeshData& mesh);
     void                                                   GenerateSmoothNormals(MeshData& mesh);
     float                                                  ComputeMeshUvDensity(const MeshData& mesh);
     void                                                   BuildMorphBounds(MeshMorphTarget&);
@@ -161,9 +162,9 @@ namespace Kans
         {
             return m_Geometry ? m_AliasSlots : m_Data.MaterialSlots;
         }
-        const MeshData& GetData() const;
-        uint64_t TopologyHash() const;
-        const std::array<uint32_t, 8>& IncidentTriangles(uint32_t vertex) const;
+        KANS_API const MeshData& GetData() const;
+        KANS_API uint64_t        TopologyHash() const;
+        KANS_API const std::array<uint32_t, 8>& IncidentTriangles(uint32_t vertex) const;
 
     private:
         mutable std::once_flag m_TopologyOnce;

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <chrono>
 #include <filesystem>
 #include <functional>
@@ -26,7 +27,7 @@ namespace Kans
         int64_t               Time    = 0;
         size_t                Depth   = 0;
         bool                  Changed = false, Missing = false, Selected = true;
-        std::string           Read() const;
+        KANS_EDITOR_API std::string Read() const;
     };
 
     class Autosave
@@ -34,19 +35,20 @@ namespace Kans
     public:
         using Clock  = std::chrono::steady_clock;
         using Writer = std::function<void(const std::filesystem::path&, const std::string&)>;
-        explicit Autosave(std::filesystem::path root, std::function<Clock::time_point()> now = Clock::now);
-        ~Autosave();
-        void                      Tick(bool busy, bool force, const std::function<AutosaveBatch()>& capture);
+        explicit KANS_EDITOR_API Autosave(std::filesystem::path              root,
+                                          std::function<Clock::time_point()> now = Clock::now);
+        KANS_EDITOR_API ~Autosave();
+        KANS_EDITOR_API void      Tick(bool busy, bool force, const std::function<AutosaveBatch()>& capture);
         void                      Wait();
-        std::vector<AutosaveCopy> List() const;
-        std::vector<AutosaveCopy> BeginSession();
-        std::vector<AutosaveCopy> PendingRecovery();
-        void                      BeginRecovery();
-        void                      KeepRecovered(const AutosaveCopy& copy);
-        void                      FinishRecovery();
-        void                      EndSession();
-        void                      FileMoved(const std::filesystem::path& from, const std::filesystem::path& to);
-        void                      SceneSaved(const std::filesystem::path& file);
+        KANS_EDITOR_API std::vector<AutosaveCopy> List() const;
+        KANS_EDITOR_API std::vector<AutosaveCopy> BeginSession();
+        KANS_EDITOR_API std::vector<AutosaveCopy> PendingRecovery();
+        KANS_EDITOR_API void                      BeginRecovery();
+        KANS_EDITOR_API void                      KeepRecovered(const AutosaveCopy& copy);
+        KANS_EDITOR_API void                      FinishRecovery();
+        KANS_EDITOR_API void                      EndSession();
+        KANS_EDITOR_API void      FileMoved(const std::filesystem::path& from, const std::filesystem::path& to);
+        KANS_EDITOR_API void      SceneSaved(const std::filesystem::path& file);
         bool                      Interrupted = false;
         Writer                    Write;
         std::function<std::chrono::system_clock::time_point()> Timestamp = std::chrono::system_clock::now;

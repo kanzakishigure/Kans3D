@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <functional>
 #include <map>
@@ -163,16 +164,16 @@ namespace Kans::Vfx
         float       Frequency = 1, Strength = 1;
         uint32_t    Octaves = 1, Seed = 1;
     };
-    YAML::Node        EncodeVectorField(const VectorFieldSource&);
-    VectorFieldSource DecodeVectorField(const YAML::Node&);
+    KANS_API YAML::Node        EncodeVectorField(const VectorFieldSource&);
+    KANS_API VectorFieldSource DecodeVectorField(const YAML::Node&);
     // Packed immutable grid: min, max, resolution, then x-fastest vec4 vectors (w=0).
-    InterfaceBinding       ImportVectorField(const VectorFieldSource&, const std::filesystem::path&);
+    KANS_API InterfaceBinding ImportVectorField(const VectorFieldSource&, const std::filesystem::path&);
     std::vector<std::byte> EncodeVectorFieldProduct(const InterfaceBinding&);
     InterfaceBinding       DecodeVectorFieldProduct(const std::byte*, size_t);
     void                   ValidateVectorField(const InterfaceBinding&);
     std::optional<glm::ivec3> VectorFieldGridResolution(const InterfaceBinding&);
-    glm::vec3              SampleVectorField(const InterfaceBinding&, glm::vec3);
-    bool                   IsVectorFieldOperation(const std::string&);
+    KANS_API glm::vec3 SampleVectorField(const InterfaceBinding&, glm::vec3);
+    KANS_API bool      IsVectorFieldOperation(const std::string&);
     struct Input
     {
         InputKind                    Kind = InputKind::Literal;
@@ -478,36 +479,36 @@ namespace Kans::Vfx
     using EmitterResolver = std::function<Emitter(AssetID)>;
     using ModuleResolver  = std::function<Module(AssetID)>;
     // Why a simulation stage record is invalid (the decoder's own check), or nothing.
-    std::optional<std::string>       SimulationStageError(const SimulationStage&);
+    KANS_API std::optional<std::string> SimulationStageError(const SimulationStage&);
     // Module-level overrides find their use by GUID in any stack (its recorded stack first), so they
     // stay valid when a use moves to another stage. With `modules`, a MoveModule into another stage is
     // checked against the module's AllowedStages (MoveAcrossStagesError gives the message).
-    Emitter     MergeEmitter(const Emitter&, const EmitterResolver&, const ModuleResolver* modules = nullptr);
-    void        ApplyOverrides(Emitter&, const std::vector<Override>&, const ModuleResolver* modules = nullptr);
+    KANS_API Emitter MergeEmitter(const Emitter&, const EmitterResolver&, const ModuleResolver* modules = nullptr);
+    KANS_API void    ApplyOverrides(Emitter&, const std::vector<Override>&, const ModuleResolver* modules = nullptr);
     std::string MoveAcrossStagesError(const std::string& use, Stage to);
-    std::map<std::string, Parameter> BuiltinParameters();
+    KANS_API std::map<std::string, Parameter> BuiltinParameters();
     uint32_t                         Hash(uint32_t);
     uint32_t                         StableHash(const std::string&);
-    uint32_t                         Components(Type);
-    const char*                      TypeName(Type);
+    KANS_API uint32_t                         Components(Type);
+    KANS_API const char*                      TypeName(Type);
     const char*                      StageName(Stage);
     YAML::Node                       EncodeValue(const Value&);
     Value                            DecodeValue(const YAML::Node&);
-    YAML::Node                       EncodeModule(const Module&);
-    Module                           DecodeModule(const YAML::Node&);
-    YAML::Node                       EncodeEmitter(const Emitter&);
-    Emitter                          DecodeEmitter(const YAML::Node&);
-    YAML::Node                       EncodeSystem(const System&);
-    System                           DecodeSystem(const YAML::Node&);
+    KANS_API YAML::Node EncodeModule(const Module&);
+    KANS_API Module     DecodeModule(const YAML::Node&);
+    KANS_API YAML::Node EncodeEmitter(const Emitter&);
+    KANS_API Emitter    DecodeEmitter(const YAML::Node&);
+    KANS_API YAML::Node              EncodeSystem(const System&);
+    KANS_API System                  DecodeSystem(const YAML::Node&);
     YAML::Node                       EncodeEventLayout(const EventLayout&);
     EventLayout                      DecodeEventLayout(const YAML::Node&);
-    YAML::Node                       EncodeInterface(const InterfaceBinding&);
+    KANS_API YAML::Node              EncodeInterface(const InterfaceBinding&);
     InterfaceBinding                 DecodeInterface(const YAML::Node&);
     YAML::Node                       EncodeParameters(const ParameterMap&);
     ParameterMap                     DecodeParameters(const YAML::Node&);
     // Stable IDs are declared by each source asset. The root is used only by importers/tools.
-    AssetID                                  BuiltinModuleID(const std::string& name);
-    std::filesystem::path                    BuiltinModuleRoot();
-    void                                     SetBuiltinModuleRoot(std::filesystem::path);
-    std::map<AssetID, std::filesystem::path> FindBuiltinModules();
+    KANS_API AssetID BuiltinModuleID(const std::string& name);
+    KANS_API std::filesystem::path BuiltinModuleRoot();
+    KANS_API void                  SetBuiltinModuleRoot(std::filesystem::path);
+    KANS_API std::map<AssetID, std::filesystem::path> FindBuiltinModules();
 } // namespace Kans::Vfx

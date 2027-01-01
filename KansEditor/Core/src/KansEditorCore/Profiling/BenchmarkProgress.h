@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -20,7 +21,7 @@ namespace Kans::Benchmark
         Writing,
         Done
     };
-    const char* PhaseLabel(Phase phase);
+    KANS_EDITOR_API const char* PhaseLabel(Phase phase);
 
     struct Progress
     {
@@ -46,7 +47,7 @@ namespace Kans::Benchmark
         static constexpr uint32_t Interval = 10;
         explicit ProgressWriter(std::filesystem::path file) : m_File(std::move(file)) {}
         static bool ShouldWrite(const std::optional<Progress>& last, const Progress& next);
-        void        Report(Phase phase, uint32_t frame, uint32_t total);
+        KANS_EDITOR_API void Report(Phase phase, uint32_t frame, uint32_t total);
 
     private:
         std::filesystem::path   m_File; // Empty: no progress requested.

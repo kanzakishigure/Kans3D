@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <optional>
 #include <utility>
@@ -46,11 +47,11 @@ namespace Kans::Gizmo
     std::vector<ViewCubeLabel> ViewCubeLabels(const glm::mat4& view, glm::vec2 centre, float half);
     // The front-most cell under `mouse`: its direction.
     std::optional<CubeDirection> PickViewCube(const std::vector<ViewCubeCell>& cells, glm::vec2 mouse);
-    const char* ViewCubeFaceName(int face); // Right, Top, Front, Left, Bottom, Back.
+    KANS_EDITOR_API const char*  ViewCubeFaceName(int face); // Right, Top, Front, Left, Bottom, Back.
 
     // The named view looking from a face direction (+Y: Top, +Z: Front, +X: Right); empty for
     // edges and corners.
-    std::optional<EditorCamera::View> FaceView(CubeDirection direction);
+    KANS_EDITOR_API std::optional<EditorCamera::View> FaceView(CubeDirection direction);
     // The yaw and pitch that look at the focus from `direction` (faces: EditorCamera::ViewAngles).
     std::pair<float, float> ViewAnglesFrom(CubeDirection direction);
     // Whether the camera already looks from that side (within about a degree).
@@ -74,9 +75,9 @@ namespace Kans::Gizmo
 
         // One frame: advances an alignment in progress, then hover, press, drag and release with
         // the cube at `centre`, `half` pixels to a face. `input.Over` false skips the pointer.
-        void Update(EditorCamera& camera, glm::vec2 centre, float half, const ViewCubeInput& input);
+        KANS_EDITOR_API void Update(EditorCamera& camera, glm::vec2 centre, float half, const ViewCubeInput& input);
         // Advances only the alignment (the cube is hidden, as with the scene camera).
-        void Animate(EditorCamera& camera, float deltaTime);
+        KANS_EDITOR_API void Animate(EditorCamera& camera, float deltaTime);
         // Starts turning to look from `direction`; from the side already looked from, the opposite.
         void Align(const EditorCamera& camera, CubeDirection direction);
 
@@ -87,7 +88,7 @@ namespace Kans::Gizmo
         bool IsOrbiting() const { return m_Orbiting; }
         bool IsAnimating() const { return m_Animation.has_value(); }
         // The view an alignment ended in on the last Update ("Top", "Perspective"...), once.
-        const char* TakeFinishedViewName();
+        KANS_EDITOR_API const char* TakeFinishedViewName();
 
     private:
         struct Animation

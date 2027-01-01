@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -54,5 +55,5 @@ namespace Kans
 
     // Caller holds the project lock. Recovery runs before the source scan.
     std::string RecoverSourceTransaction(const std::filesystem::path& directory);
-    void SaveSources(const std::filesystem::path& directory, const std::vector<SourceChange>& changes);
+    KANS_API void SaveSources(const std::filesystem::path& directory, const std::vector<SourceChange>& changes);
 } // namespace Kans

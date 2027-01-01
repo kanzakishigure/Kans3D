@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Animation.h"
 namespace Kans
 {
@@ -44,14 +45,14 @@ namespace Kans
         AssetType        GetAssetType() const override { return GetStaticType(); }
         const auto&      GetData() const { return Data; }
     };
-    std::string                                   SerializeRetargetProfile(const RetargetProfileData&);
-    std::variant<RetargetProfileData, AssetError> ParseRetargetProfile(const std::string&);
-    std::vector<std::string> AutoMap(RetargetProfileData&, const SkeletonData&, const SkeletonData&);
-    void                     MirrorOffset(RetargetProfileData&, const SkeletonData&, const std::string&);
-    AnimationClipData        BakeRetarget(const RetargetProfileData&,
-                                          const SkeletonData&,
-                                          const SkeletonData&,
-                                          const AnimationClipData&,
-                                          const AnimationNameMapping& = {},
-                                          const ClipRetargetSettings* = nullptr);
+    KANS_API std::string SerializeRetargetProfile(const RetargetProfileData&);
+    KANS_API std::variant<RetargetProfileData, AssetError> ParseRetargetProfile(const std::string&);
+    KANS_API std::vector<std::string> AutoMap(RetargetProfileData&, const SkeletonData&, const SkeletonData&);
+    KANS_API void                     MirrorOffset(RetargetProfileData&, const SkeletonData&, const std::string&);
+    KANS_API AnimationClipData        BakeRetarget(const RetargetProfileData&,
+                                                   const SkeletonData&,
+                                                   const SkeletonData&,
+                                                   const AnimationClipData&,
+                                                   const AnimationNameMapping& = {},
+                                                   const ClipRetargetSettings* = nullptr);
 } // namespace Kans

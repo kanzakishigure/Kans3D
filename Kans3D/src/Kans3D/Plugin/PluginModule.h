@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -45,30 +46,31 @@ namespace Kans
         std::string           Version;
     };
     // Generated CMake translation units reference every entry explicitly, retaining static archives.
-    std::vector<PluginModuleRegistration> CompiledRuntimePluginModules();
-    std::vector<PluginModuleRegistration> CompiledEditorPluginModules();
+    KANS_API std::vector<PluginModuleRegistration> CompiledRuntimePluginModules();
+    KANS_EDITOR_API std::vector<PluginModuleRegistration> CompiledEditorPluginModules();
 
-    class PluginHost final : public IPluginContext
+    class KANS_TYPE_API PluginHost final : public IPluginContext
     {
     public:
-        ~PluginHost();
-        std::optional<AssetError> Start(const PluginResolution&                      resolution,
-                                        const std::vector<PluginModuleRegistration>& modules,
-                                        bool                                         editor,
-                                        const std::atomic<bool>*                     cancelled = nullptr);
-        void                                       Shutdown() noexcept;
-        void                                       InstallRenderFeatures(RenderFeatureSet& features) const;
-        std::variant<ImporterRegistry, AssetError> CreateImporters() const;
+        KANS_API ~PluginHost();
+        KANS_API std::optional<AssetError> Start(const PluginResolution&                      resolution,
+                                                 const std::vector<PluginModuleRegistration>& modules,
+                                                 bool                                         editor,
+                                                 const std::atomic<bool>*                     cancelled = nullptr);
+        KANS_API void                      Shutdown() noexcept;
+        KANS_API void                      InstallRenderFeatures(RenderFeatureSet& features) const;
+        KANS_API std::variant<ImporterRegistry, AssetError> CreateImporters() const;
         const std::vector<PluginEditorPanel>&      Panels() const { return m_Panels; }
         const std::vector<PluginMenuItem>&         MenuItems() const { return m_Menus; }
-        void                                       RegisterComponent(ComponentEntry entry) override;
-        void RegisterRenderFeature(std::string name, std::function<std::unique_ptr<RenderFeature>()> factory) override;
-        void RegisterAssetImporter(RegisteredImporter importer) override;
-        void RegisterEditorPanel(PluginEditorPanel panel) override;
-        void RegisterMenuItem(PluginMenuItem item) override;
-        void RegisterTimelineProperty(std::string path, PluginTimelineProperty property) override;
-        void OnStartup(std::function<void()> callback) override;
-        void OnShutdown(std::function<void()> callback) override;
+        KANS_API void                                       RegisterComponent(ComponentEntry entry) override;
+        KANS_API void RegisterRenderFeature(std::string                                     name,
+                                            std::function<std::unique_ptr<RenderFeature>()> factory) override;
+        KANS_API void RegisterAssetImporter(RegisteredImporter importer) override;
+        KANS_API void RegisterEditorPanel(PluginEditorPanel panel) override;
+        KANS_API void RegisterMenuItem(PluginMenuItem item) override;
+        KANS_API void RegisterTimelineProperty(std::string path, PluginTimelineProperty property) override;
+        KANS_API void OnStartup(std::function<void()> callback) override;
+        KANS_API void OnShutdown(std::function<void()> callback) override;
 
     private:
         struct ModuleState
@@ -83,7 +85,7 @@ namespace Kans
         std::vector<RegisteredImporter>                                                      m_Importers;
         std::vector<PluginEditorPanel>                                                       m_Panels;
         std::vector<PluginMenuItem>                                                          m_Menus;
-        ModuleState&                                                                         Current();
+        KANS_API ModuleState&                                                                Current();
     };
     void AppendPluginTimelinePaths(std::vector<std::string>& paths);
     bool PluginTimelineHasComponent(Entity entity, const std::string& component);

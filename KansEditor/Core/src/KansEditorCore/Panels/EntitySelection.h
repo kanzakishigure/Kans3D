@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <vector>
 #include "Kans3D/Core/UUID.h"
 
@@ -11,9 +12,9 @@ namespace Kans
     public:
         // Plain click selects one entity; Ctrl toggles it; Shift selects the range
         // from the anchor to it in `order` (the entities as shown).
-        void Click(UUID id, bool ctrl, bool shift, const std::vector<UUID>& order);
-        void Set(UUID id);
-        void Clear();
+        KANS_EDITOR_API void Click(UUID id, bool ctrl, bool shift, const std::vector<UUID>& order);
+        KANS_EDITOR_API void Set(UUID id);
+        KANS_EDITOR_API void Clear();
         // Keeps only entities that still exist.
         template<typename Exists>
         void Retain(Exists exists)
@@ -27,7 +28,7 @@ namespace Kans
                 m_Primary = m_Items.empty() ? UUID(0) : m_Items.back();
         }
 
-        bool                     Contains(UUID id) const;
+        KANS_EDITOR_API bool     Contains(UUID id) const;
         bool                     Empty() const { return m_Items.empty(); }
         size_t                   Size() const { return m_Items.size(); }
         UUID                     Primary() const { return m_Primary; }

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -30,8 +31,8 @@ namespace Kans
     bool                                     IsPluginVersionRange(const std::string& range);
     bool                                     PluginVersionMatches(const std::string& version, const std::string& range);
     bool                                     IsPluginName(const std::string& name);
-    std::variant<PluginManifest, AssetError> LoadPluginManifest(const std::filesystem::path& file,
-                                                                const std::string& engineVersion = PluginEngineVersion);
+    KANS_API                                 std::variant<PluginManifest, AssetError>
+    LoadPluginManifest(const std::filesystem::path& file, const std::string& engineVersion = PluginEngineVersion);
 
     struct DiscoveredPlugin
     {
@@ -46,11 +47,11 @@ namespace Kans
         std::map<std::string, DiscoveredPlugin> Plugins;
         std::vector<std::string>                Order, Diagnostics;
     };
-    std::filesystem::path EnginePluginDirectory();
-    std::filesystem::path EnginePluginDirectory(const std::filesystem::path& executableDirectory);
-    PluginResolution      DiscoverPlugins(const std::filesystem::path&       engineRoot,
-                                          const std::filesystem::path&       projectRoot,
-                                          const std::map<std::string, bool>& overrides     = {},
-                                          const std::string&                 engineVersion = PluginEngineVersion);
-    void                  ResolvePlugins(PluginResolution& plugins, const std::map<std::string, bool>& overrides = {});
+    KANS_API std::filesystem::path EnginePluginDirectory();
+    KANS_API std::filesystem::path EnginePluginDirectory(const std::filesystem::path& executableDirectory);
+    KANS_API PluginResolution      DiscoverPlugins(const std::filesystem::path&       engineRoot,
+                                                   const std::filesystem::path&       projectRoot,
+                                                   const std::map<std::string, bool>& overrides = {},
+                                                   const std::string&                 engineVersion = PluginEngineVersion);
+    KANS_API void ResolvePlugins(PluginResolution& plugins, const std::map<std::string, bool>& overrides = {});
 } // namespace Kans

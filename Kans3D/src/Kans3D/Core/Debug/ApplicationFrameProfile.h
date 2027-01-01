@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <algorithm>
 #include <array>
@@ -64,8 +65,8 @@ namespace Kans
     }
 
 #ifndef KS_DIST
-    inline thread_local uint32_t ProfileFixedSteps     = 0;
-    inline thread_local uint64_t ProfileShaderCompiles = 0;
+    KANS_API uint32_t& ProfileFixedSteps();
+    KANS_API uint64_t& ProfileShaderCompiles();
 
     struct ProfileCompileNames
     {
@@ -92,15 +93,15 @@ namespace Kans
             entry.Pipeline = pipeline;
         }
     };
-    inline thread_local ProfileCompileNames* ProfileCompileCapture = nullptr;
-    inline thread_local std::vector<std::string>* ProfileWorkerPipelineCompiles = nullptr;
+    KANS_API ProfileCompileNames*& ProfileCompileCapture();
+    KANS_API std::vector<std::string>*& ProfileWorkerPipelineCompiles();
 
     inline void RecordProfileCompile(std::string_view name, bool pipeline)
     {
-        if (ProfileCompileCapture)
-            ProfileCompileCapture->Record(name, pipeline);
-        if (pipeline && ProfileWorkerPipelineCompiles)
-            ProfileWorkerPipelineCompiles->emplace_back(name);
+        if (ProfileCompileCapture())
+            ProfileCompileCapture()->Record(name, pipeline);
+        if (pipeline && ProfileWorkerPipelineCompiles())
+            ProfileWorkerPipelineCompiles()->emplace_back(name);
     }
 #endif
 
@@ -109,7 +110,7 @@ namespace Kans
     {
         KANS_PROFILE_SCOPE("Compile GLSL shader");
         KANS_PROFILE_TEXT(name.data(), name.size());
-        KANS_FRAME_STAT(++ProfileShaderCompiles; RecordProfileCompile(name, false);)
+        KANS_FRAME_STAT(++ProfileShaderCompiles(); RecordProfileCompile(name, false);)
         return compile();
     }
 } // namespace Kans

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <vector>
 
 // Where the Profiler's header items go at a given width: items flow left to right and wrap onto the next row when
@@ -28,7 +29,7 @@ namespace Kans::FrameProfiling
         int                          Rows  = 0;
         int                          Level = 0; // Hiding levels applied.
     };
-    HeaderLayout LayoutHeader(const std::vector<HeaderItem>& items, float available);
+    KANS_EDITOR_API HeaderLayout LayoutHeader(const std::vector<HeaderItem>& items, float available);
 
     // The Profiler's hiding levels, lowest priority first (FrameDetail: "Frame N (…)" shortens to "Frame N").
     inline constexpr int HideTracyAddress = 1, HideLegendText = 2, HideFrameDetail = 3, HideFrameCount = 4;

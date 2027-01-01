@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Asset/Importer/AssetImporterBase.h"
 namespace Kans
 {
@@ -7,9 +8,9 @@ namespace Kans
     {
     public:
         static constexpr size_t                   SourceBytes = 1024 * 1024;
-        static std::string                        SerializeSource(const TimelineData& data);
-        static ImportInputs                       Inputs(const TimelineData& data);
-        static std::optional<AssetError>          CheckTrim(const TimelineData& data, AssetID clip, double duration);
+        static KANS_API std::string  SerializeSource(const TimelineData& data);
+        static KANS_API ImportInputs Inputs(const TimelineData& data);
+        static KANS_API std::optional<AssetError> CheckTrim(const TimelineData& data, AssetID clip, double duration);
         inline static constexpr const char*       RootObjectKey = "timeline:root";
         bool                                      RequiresProductBytes() const override { return true; }
         std::variant<ImportInputs, AssetError>    DiscoverInputs(const ImportContext&) const override;

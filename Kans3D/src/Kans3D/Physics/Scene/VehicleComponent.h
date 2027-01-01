@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include "Kans3D/Asset/Asset.h"
 #include "Kans3D/Core/UUID.h"
@@ -91,8 +92,8 @@ namespace Kans
         int32_t                        CurrentGear = 0;
         std::vector<VehicleWheelState> Wheels;
     };
-    bool        operator==(const VehicleWheel&, const VehicleWheel&);
-    bool        operator==(const VehicleAntiRollBar&, const VehicleAntiRollBar&);
-    bool        operator==(const VehicleComponent&, const VehicleComponent&);
+    KANS_API bool operator==(const VehicleWheel&, const VehicleWheel&);
+    KANS_API bool operator==(const VehicleAntiRollBar&, const VehicleAntiRollBar&);
+    KANS_API bool operator==(const VehicleComponent&, const VehicleComponent&);
     inline bool operator!=(const VehicleComponent& a, const VehicleComponent& b) { return !(a == b); }
 } // namespace Kans

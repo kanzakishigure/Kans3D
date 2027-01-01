@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <map>
 #include <memory>
@@ -14,7 +15,7 @@ namespace Kans
     class Entity;
     class TileSet;
     struct TileVariants;
-    void RegisterTilemap(ComponentRegistry&);
+    KANS_API void RegisterTilemap(ComponentRegistry&);
     enum class TileGrid
     {
         Square,
@@ -43,14 +44,14 @@ namespace Kans
         using Blocks = std::map<TileKey, std::shared_ptr<TileChunk>>;
         const Blocks&                         Chunks() const { return *m_Data; }
         static TileKey                        Key(glm::ivec2 p);
-        TileCell                              Get(glm::ivec2 p) const;
-        bool                                  Set(glm::ivec2 p, TileCell value);
-        void                                  Fill(glm::ivec2 a, glm::ivec2 b, TileCell value);
+        KANS_API TileCell                     Get(glm::ivec2 p) const;
+        KANS_API bool                         Set(glm::ivec2 p, TileCell value);
+        KANS_API void                         Fill(glm::ivec2 a, glm::ivec2 b, TileCell value);
         bool                                  operator==(const TileCells&) const;
-        std::string                           Encode() const;
+        KANS_API std::string                  Encode() const;
         mutable std::shared_ptr<TileVariants> Variants;
         const void*                           Identity() const { return m_Data.get(); }
-        static TileCells                      Decode(const std::string&);
+        static KANS_API TileCells             Decode(const std::string&);
 
     private:
         std::shared_ptr<Blocks> m_Data = std::make_shared<Blocks>();
@@ -84,9 +85,9 @@ namespace Kans
                    SortingLayer == t.SortingLayer && SortingOrder == t.SortingOrder &&
                    MaskInteraction == t.MaskInteraction && Cells == t.Cells && InvalidSource == t.InvalidSource;
         }
-        static TilemapComponent Resolved(Scene&, Entity);
-        glm::vec2               Center(glm::ivec2 p) const;
-        glm::ivec2              Locate(glm::vec2 point) const;
-        std::vector<glm::vec2>  Outline(glm::ivec2 p) const;
+        static KANS_API TilemapComponent Resolved(Scene&, Entity);
+        KANS_API glm::vec2 Center(glm::ivec2 p) const;
+        KANS_API glm::ivec2 Locate(glm::vec2 point) const;
+        KANS_API std::vector<glm::vec2> Outline(glm::ivec2 p) const;
     };
 } // namespace Kans

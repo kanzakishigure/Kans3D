@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <array>
 #include <optional>
@@ -47,11 +48,13 @@ namespace Kans
         MaterialParameterCollection m_Data;
     };
 
-    bool                      IsMaterialParameterName(std::string_view name);
+    KANS_API bool             IsMaterialParameterName(std::string_view name);
     bool                      IsFiniteMaterialParameter(glm::vec4 value);
     std::optional<AssetError> ValidateMaterialParameterCollection(const MaterialParameterCollection& collection);
-    std::variant<MaterialParameterCollection, AssetError> ParseMaterialParameterCollection(const std::string& text);
-    std::variant<std::string, AssetError> SerializeMaterialParameterCollection(const MaterialParameterCollection&);
+    KANS_API                  std::variant<MaterialParameterCollection, AssetError>
+                              ParseMaterialParameterCollection(const std::string& text);
+    KANS_API                  std::variant<std::string, AssetError>
+                              SerializeMaterialParameterCollection(const MaterialParameterCollection&);
     uint64_t    MaterialParameterKey(std::string_view collection, const MaterialParameterDefinition& parameter);
     std::string MakeMaterialParameterInclude(const MaterialParameterCollection&, const std::string& sourceName);
 

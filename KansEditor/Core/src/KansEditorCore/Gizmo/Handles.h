@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <any>
 #include <cstdint>
 #include <optional>
@@ -31,7 +32,7 @@ namespace Kans::Gizmo
         bool Changed   = false; // The value was written this frame.
         bool Committed = false; // Released: the drag is one undo step.
         bool Cancelled = false; // The start value was written back.
-        HandleResult& operator|=(const HandleResult& other);
+        KANS_EDITOR_API HandleResult& operator|=(const HandleResult& other);
     };
 
     enum class KnobShape : uint8_t
@@ -126,17 +127,20 @@ namespace Kans::Gizmo
         // Starts a frame. While `input.Allowed` is false nothing becomes hot or starts, but a
         // drag in progress continues. `settings` gives the pick radius, the gizmo size (for the
         // depth band) and Snap.
-        void Begin(const View& view, const Input& input, const Settings& settings);
-        HandleResult Point(HandleId id, const PointHandle& handle, glm::vec3& position);
-        HandleResult Linear(HandleId id, const LinearHandle& handle, float& value);
-        HandleResult Angle(HandleId id, const AngleHandle& handle, float& degrees);
-        HandleResult Box(HandleId id, const BoxHandle& handle, glm::vec3& center, glm::vec3& halfExtents);
-        HandleResult Sphere(HandleId id, const SphereHandle& handle, float& radius);
+        KANS_EDITOR_API void         Begin(const View& view, const Input& input, const Settings& settings);
+        KANS_EDITOR_API HandleResult Point(HandleId id, const PointHandle& handle, glm::vec3& position);
+        KANS_EDITOR_API HandleResult Linear(HandleId id, const LinearHandle& handle, float& value);
+        KANS_EDITOR_API HandleResult Angle(HandleId id, const AngleHandle& handle, float& degrees);
+        KANS_EDITOR_API HandleResult Box(HandleId         id,
+                                         const BoxHandle& handle,
+                                         glm::vec3&       center,
+                                         glm::vec3&       halfExtents);
+        KANS_EDITOR_API HandleResult Sphere(HandleId id, const SphereHandle& handle, float& radius);
         HandleResult Capsule(HandleId id, const CapsuleHandle& handle, glm::vec3& center, float& radius, float& halfHeight);
         // Another participant under the pointer (the transform gizmo): it is hot when it wins.
-        void Offer(HandleId id, float depth, float distance, int priority);
+        KANS_EDITOR_API void Offer(HandleId id, float depth, float distance, int priority);
         // Resolves this frame's hover; the result holds until the next End.
-        void End();
+        KANS_EDITOR_API void End();
 
         HandleId Hot() const { return m_Hot; }
         HandleId GetActive() const { return m_Active; }
@@ -145,7 +149,7 @@ namespace Kans::Gizmo
         // Whether a press now goes to a handle (or the transform gizmo, when it was offered).
         bool     WantsPointer() const { return m_Hot != 0 || m_Active != 0; }
         // Drops a drag without writing anything (the edited object went away).
-        void     Reset();
+        KANS_EDITOR_API void Reset();
 
         // A copy of what a drag edits, kept from its start (for a bit-exact cancel).
         template<typename T>
@@ -160,7 +164,7 @@ namespace Kans::Gizmo
         }
 
         // This frame's knobs and stems (the hot one brightened).
-        void AppendDraws(std::vector<GizmoDraw>& out) const;
+        KANS_EDITOR_API void AppendDraws(std::vector<GizmoDraw>& out) const;
         // The knob's world radius at a point (constant on the screen).
         float KnobRadius(glm::vec3 at, float pixels) const;
 

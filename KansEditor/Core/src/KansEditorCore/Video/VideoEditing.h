@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -25,41 +26,41 @@ namespace Kans
 namespace Kans::VideoEditing
 {
     // Frames per second of the clip's stream; 0 when it has no rate.
-    double FrameRate(const VideoClipInfo& info);
+    KANS_EDITOR_API double FrameRate(const VideoClipInfo& info);
     // A codec's display name: h264 -> H.264, hevc -> H.265, vp9 -> VP9; others in capitals.
-    std::string CodecName(std::string_view codec);
+    KANS_EDITOR_API std::string CodecName(std::string_view codec);
     // m:ss.d, or h:mm:ss.d from an hour on (3:50.7).
-    std::string FormatClock(double seconds);
+    KANS_EDITOR_API std::string FormatClock(double seconds);
     // "24 fps", "29.97 fps".
-    std::string FormatRate(double fps);
+    KANS_EDITOR_API std::string FormatRate(double fps);
     // "1920×1080 · 24 fps · 3:50.7 · H.264", with " · has audio (not played)" when the file has sound.
-    std::string MetadataLine(const VideoClipInfo& info);
+    KANS_EDITOR_API std::string MetadataLine(const VideoClipInfo& info);
 
     // The rate offsets are shown at: the clip's, or 30 fps while it is unknown.
-    double OffsetRate(const VideoClipInfo* info);
+    KANS_EDITOR_API double OffsetRate(const VideoClipInfo* info);
     // An offset in frames at `fps` (rounded to whole frames with `whole`), and back.
-    double OffsetFrames(double seconds, double fps, bool whole = false);
-    double FramesToSeconds(double frames, double fps);
+    KANS_EDITOR_API double OffsetFrames(double seconds, double fps, bool whole = false);
+    KANS_EDITOR_API double FramesToSeconds(double frames, double fps);
     // The offset `frames` frames later (earlier when negative), keeping its fraction of a frame.
     double StepFrames(double seconds, int frames, double fps);
 
     // ---- Render texture targets ----
     bool IsVideoTarget(const RenderTextureSpecification& specification);
     // A Video render texture the size of the clip: no material, no mips, opaque black until a frame arrives.
-    RenderTextureSpecification VideoTargetSpecification(const VideoClipInfo& info);
+    KANS_EDITOR_API RenderTextureSpecification VideoTargetSpecification(const VideoClipInfo& info);
     // Writes `specification` to a new <stem>.rendertexture in `directory` (numbered when taken); the editor
     // imports it like any saved source.
-    std::variant<std::filesystem::path, AssetError>
-    CreateRenderTextureFile(const std::filesystem::path&      directory,
-                            const std::string&                stem,
-                            const RenderTextureSpecification& specification);
+    KANS_EDITOR_API std::variant<std::filesystem::path, AssetError>
+                    CreateRenderTextureFile(const std::filesystem::path&      directory,
+                                            const std::string&                stem,
+                                            const RenderTextureSpecification& specification);
 
     // Whether .rendertexture sources are Video targets, read once per file version.
     class RenderTextureIndex
     {
     public:
         // The file's update mode; none when it is not a readable .rendertexture.
-        std::optional<RenderTextureUpdate> UpdateOf(const std::filesystem::path& file);
+        KANS_EDITOR_API std::optional<RenderTextureUpdate> UpdateOf(const std::filesystem::path& file);
         bool IsVideoTarget(const std::filesystem::path& file) { return UpdateOf(file) == RenderTextureUpdate::Video; }
 
     private:
@@ -72,7 +73,7 @@ namespace Kans::VideoEditing
     };
 
     // The names of the scene's Video Players whose target is `texture`, in hierarchy order.
-    std::vector<std::string> PlayersTargeting(const Scene& scene, AssetID texture);
+    KANS_EDITOR_API std::vector<std::string> PlayersTargeting(const Scene& scene, AssetID texture);
 
     // Targets written by "Create target", assigned to their players once the build publishes them.
     class PendingTargets
@@ -80,10 +81,12 @@ namespace Kans::VideoEditing
     public:
         // A new request replaces the previous one for this player. The editor supplies the clip
         // whose size was used to create the texture as well as the field it is to replace.
-        void Add(std::filesystem::path file, UUID player, AssetID original = {}, std::optional<AssetID> clip = std::nullopt);
+        KANS_EDITOR_API void
+        Add(std::filesystem::path file, UUID player, AssetID original = {}, std::optional<AssetID> clip = std::nullopt);
         // Assigns each published file (`published` gives its Texture, invalid while it builds) to its player and
         // drops it; files of players that are gone are dropped too. True when a player was assigned.
-        bool Assign(Scene& scene, const std::function<AssetID(const std::filesystem::path&)>& published);
+        KANS_EDITOR_API bool Assign(Scene&                                                      scene,
+                                    const std::function<AssetID(const std::filesystem::path&)>& published);
         bool Empty() const { return m_Pending.empty(); }
         void Clear() { m_Pending.clear(); }
 
@@ -100,12 +103,12 @@ namespace Kans::VideoEditing
 
     // ---- Errors and stats ----
     // Whether decoding works in this build; tests may pretend it does not.
-    bool DecodingAvailable();
+    KANS_EDITOR_API bool DecodingAvailable();
     void OverrideDecodingAvailable(std::optional<bool> available);
     // What the card's Error row shows: the unavailable message, or the player's own error.
-    std::string PlayerError(const Scene* scene, Entity player);
+    KANS_EDITOR_API std::string PlayerError(const Scene* scene, Entity player);
     // The Stats panel's Video rows: players, decoded fps, dropped frames, ring fill, upload time.
-    std::vector<std::pair<std::string, std::string>> StatsRows(const VideoPlayerStats& stats);
+    KANS_EDITOR_API std::vector<std::pair<std::string, std::string>> StatsRows(const VideoPlayerStats& stats);
 
     // ---- Content Browser ----
     struct ClipSummary
@@ -118,9 +121,9 @@ namespace Kans::VideoEditing
     class ClipInfoCache
     {
     public:
-        const ClipSummary* Find(const Ref<const AssetRegistry>& registry,
-                                const std::filesystem::path&    productDirectory,
-                                SourceAssetID                   source);
+        KANS_EDITOR_API const ClipSummary* Find(const Ref<const AssetRegistry>& registry,
+                                                const std::filesystem::path&    productDirectory,
+                                                SourceAssetID                   source);
         void               Clear();
 
     private:
@@ -145,21 +148,21 @@ namespace Kans
         VideoPreviewSession& operator=(const VideoPreviewSession&) = delete;
 
         // Previews `player` (ending another one's preview) from `seconds`, paused.
-        void   Begin(Scene& scene, Entity player, double seconds = 0);
-        void   SetTime(double seconds);
-        void   Play();
-        void   Pause();
-        void   End();
+        KANS_EDITOR_API void Begin(Scene& scene, Entity player, double seconds = 0);
+        KANS_EDITOR_API void SetTime(double seconds);
+        KANS_EDITOR_API void Play();
+        KANS_EDITOR_API void Pause();
+        KANS_EDITOR_API void End();
         bool   IsActive() const { return m_Scene != nullptr; }
         UUID ActivePlayer() const { return m_Scene ? m_Player : UUID(0); }
-        bool   IsPreviewing(Entity player) const;
+        KANS_EDITOR_API bool IsPreviewing(Entity player) const;
         bool   IsPlaying() const { return m_Scene && m_Playing; }
         double Time() const { return m_Time; }
         // Advances a playing preview by `seconds` at the player's speed (wrapping when it loops, pausing at the
         // end otherwise) and requests the frame; true while the scene accepts it (false while the clip loads).
-        bool Update(double seconds);
+        KANS_EDITOR_API bool Update(double seconds);
         // `selected` is the editor's selection; `playing` is true in Play or Simulate.
-        void Sync(const Scene* scene, Entity selected, bool playing);
+        KANS_EDITOR_API void Sync(const Scene* scene, Entity selected, bool playing);
 
     private:
         double Duration() const;

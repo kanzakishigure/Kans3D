@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include "ClothSolver.h"
 #include "Kans3D/Physics/Motion/GeometryCache.h"
@@ -17,7 +18,7 @@ namespace Kans
         ClothSettings                               Settings;
         ForceFieldSet                               Fields;
         std::function<void(ClothPlayback&, double)> SampleInputs;
-        void
+        KANS_API void
         BindInputs(Scene&, UUID, const TimelineData&, const TimelinePlayerComponent&, const TimelinePlayer* = nullptr);
         explicit ClothPlayback(const ClothRuntime& initial, const ClothSettings& settings, double fps = 30) :
             FPS(fps), Current(initial), Settings(settings)

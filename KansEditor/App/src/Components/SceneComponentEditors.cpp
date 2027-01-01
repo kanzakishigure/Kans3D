@@ -1,4 +1,6 @@
 #include "Kans3D/Scene/Serialization/SceneFields.h"
+#include "Kans3D/Renderer/View/RenderLayers.h"
+#include "Kans3D/Renderer/View/Sorting.h"
 #include "../Debug/CaptureControls.h"
 #include "../../../../Kans3D/vendor/json/single_include/nlohmann/json.hpp"
 #include <glm/gtc/quaternion.hpp>

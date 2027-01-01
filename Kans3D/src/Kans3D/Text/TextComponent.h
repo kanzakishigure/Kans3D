@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <optional>
 #include <thread>
 #include "Kans3D/Core/Math/Bounds.h"
@@ -71,7 +72,7 @@ namespace Kans
         bool              Update(const TextComponent&, Ref<const FontAsset> font = {}, FontSystem* fonts = nullptr);
         const TextLayout& Get() const { return m_Layout; }
         uint64_t          Revision() const { return m_Revision; }
-        Bounds            LocalBounds() const;
+        KANS_API Bounds   LocalBounds() const;
 
     private:
         std::optional<TextComponent> m_Style;
@@ -80,7 +81,7 @@ namespace Kans
         std::thread::id              m_LayoutThread;
         uint64_t                     m_Revision = 0;
     };
-    glm::mat4
+    KANS_API glm::mat4
     TextWorldTransform(const TextComponent&, const glm::mat4& world, glm::vec3 camera, const glm::mat4& cameraView);
     Bounds TextWorldBounds(const TextComponent&, const Bounds& local, const glm::mat4& world);
 } // namespace Kans

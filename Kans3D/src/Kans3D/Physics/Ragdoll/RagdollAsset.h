@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Animation/AnimationData.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
@@ -61,12 +62,12 @@ namespace Kans
     };
     uint64_t       RagdollSkeletonSignature(const SkeletonData&);
     float          RagdollVolume(const RagdollPrimitive&);
-    RagdollData    GenerateRagdoll(const SkeletonData&,
-                                   AssetID         skeleton,
-                                   const MeshData* mesh            = nullptr,
-                                   const RagdollGenerationOptions& = {});
-    RagdollBinding BindRagdoll(const RagdollData&, const SkeletonData&, AssetID skeleton);
-    void           ValidateRagdollData(const RagdollData&);
-    YAML::Node     EncodeRagdollNode(const RagdollData&);
-    RagdollData    DecodeRagdollNode(const YAML::Node&);
+    KANS_API RagdollData    GenerateRagdoll(const SkeletonData&,
+                                            AssetID         skeleton,
+                                            const MeshData* mesh            = nullptr,
+                                            const RagdollGenerationOptions& = {});
+    KANS_API RagdollBinding BindRagdoll(const RagdollData&, const SkeletonData&, AssetID skeleton);
+    KANS_API void           ValidateRagdollData(const RagdollData&);
+    KANS_API YAML::Node  EncodeRagdollNode(const RagdollData&);
+    KANS_API RagdollData DecodeRagdollNode(const YAML::Node&);
 } // namespace Kans

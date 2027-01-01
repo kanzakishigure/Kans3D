@@ -1,13 +1,14 @@
 #pragma once
 
-#include "Kans3D/Core/Debug/Profiler.h"
+#include "Kans3D/Core/Base/Api.h"
 
 #include <cstdlib>
 #include <new>
 
 namespace Kans::Profiling
 {
-    inline constexpr char CppPool[] = "C++";
+    KANS_API void ReportAllocation(void* ptr, size_t size);
+    KANS_API void ReportDelete(void* ptr);
 
     template<class Allocate>
     void* ReplaceNew(size_t size, Allocate allocate)
@@ -17,8 +18,7 @@ namespace Kans::Profiling
         {
             if (void* ptr = allocate(bytes))
             {
-                if (!ProfilerMemoryPaused)
-                    KANS_PROFILE_ALLOC(ptr, size, CppPool);
+                ReportAllocation(ptr, size);
                 return ptr;
             }
             const auto handler = std::get_new_handler();
@@ -26,11 +26,5 @@ namespace Kans::Profiling
                 throw std::bad_alloc();
             handler();
         }
-    }
-
-    inline void ReportDelete(void* ptr) noexcept
-    {
-        if (ptr && !ProfilerMemoryPaused)
-            KANS_PROFILE_FREE(ptr, CppPool);
     }
 } // namespace Kans::Profiling

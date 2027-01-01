@@ -1,4 +1,5 @@
 #pragma once
+#include "KansEditorCore/Scene/EntityCreation.h"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <filesystem>
@@ -246,7 +247,4 @@ namespace Kans::ComponentEditors
                                      Scene*                          scene,
                                      const std::string&              type,
                                      const std::vector<std::string>& classes);
-    const char* ShapeName(ShapeType type);
-    // Adds a generated shape resting on the ground plane at the entity's position.
-    void CreateShape(Entity entity, ShapeType type);
 } // namespace Kans::ComponentEditors

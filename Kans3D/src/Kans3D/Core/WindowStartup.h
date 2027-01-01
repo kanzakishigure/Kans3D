@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <chrono>
 #include <future>
 #include "Window.h"
@@ -9,20 +10,20 @@ namespace Kans
     // including nested camera passes, only while the player is preparing its scene.
     class StartupEvents
     {
-        inline static thread_local Window* Active   = nullptr;
-        Window*                            Previous = Active;
+        static KANS_API Window*& Active();
+        Window*                  Previous = Active();
 
     public:
-        explicit StartupEvents(Window* window) { Active = window; }
-        ~StartupEvents() { Active = Previous; }
+        explicit StartupEvents(Window* window) { Active() = window; }
+        ~StartupEvents() { Active() = Previous; }
         StartupEvents(const StartupEvents&)            = delete;
         StartupEvents& operator=(const StartupEvents&) = delete;
 
-        static Window* Current() { return Active; }
+        static Window* Current() { return Active(); }
         static void    Poll()
         {
-            if (Active)
-                Active->ProcessEvents();
+            if (Active())
+                Active()->ProcessEvents();
         }
     };
 

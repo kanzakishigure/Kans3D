@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <cstddef>
 #include <variant>
@@ -20,9 +21,9 @@ namespace Kans
         std::vector<MeshMaterialSlot> MaterialSlots;
     };
 
-    [[nodiscard]] std::variant<std::vector<std::byte>, AssetError>
-    EncodeMeshProduct(const MeshData& mesh, MeshProductMaterialRange* materials = nullptr);
-    [[nodiscard]] std::variant<MeshData, AssetError> DecodeMeshProduct(const std::byte* bytes, size_t size);
+    [[nodiscard]] KANS_API std::variant<std::vector<std::byte>, AssetError>
+                           EncodeMeshProduct(const MeshData& mesh, MeshProductMaterialRange* materials = nullptr);
+    [[nodiscard]] KANS_API std::variant<MeshData, AssetError> DecodeMeshProduct(const std::byte* bytes, size_t size);
     [[nodiscard]] std::vector<std::byte>             EncodeMeshProductAlias(AssetID                              geometry,
                                                                             const std::vector<MeshMaterialSlot>& slots);
     [[nodiscard]] bool                               IsMeshProductAlias(const std::byte* bytes, size_t size);

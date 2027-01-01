@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -32,8 +33,9 @@ namespace Kans
         std::array<float, 4> ClearColor {0, 0, 0, 0};
         bool                 Camera = false, OnlyWhenVisible = true;
     };
-    std::variant<RenderTextureSpecification, AssetError> ParseRenderTexture(const std::string& text);
-    std::variant<std::string, AssetError>    SerializeRenderTexture(const RenderTextureSpecification& specification);
+    KANS_API std::variant<RenderTextureSpecification, AssetError> ParseRenderTexture(const std::string& text);
+    KANS_API                                                      std::variant<std::string, AssetError>
+                                             SerializeRenderTexture(const RenderTextureSpecification& specification);
     std::variant<std::monostate, AssetError> ValidateRenderTexture(const RenderTextureSpecification& specification);
 
     // Scheduling is committed only after a successful render. Requests coalesce and survive an unused frame.

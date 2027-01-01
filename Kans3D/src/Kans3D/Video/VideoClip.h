@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstddef>
 #include <memory>
 #include <variant>
@@ -68,7 +69,7 @@ namespace Kans
         VideoClipData m_Data;
     };
 
-    bool                                    IsVideoDecodingAvailable();
+    KANS_API bool                           IsVideoDecodingAvailable();
     std::variant<VideoClipInfo, AssetError> ProbeVideo(const VideoBytes&, bool* ignoredTransform = nullptr);
     std::variant<VideoBytes, AssetError>    EncodeVideoProduct(const VideoClipData&);
     std::variant<VideoClipData, AssetError> DecodeVideoProduct(const std::byte*, size_t);
@@ -76,5 +77,5 @@ namespace Kans
     inline constexpr size_t VideoProductInfoBytes = 112;
     // The metadata of a product from its first bytes (at most VideoProductInfoBytes are read), so an editor
     // can show it without loading the stream.
-    std::variant<VideoClipInfo, AssetError> DecodeVideoProductInfo(const std::byte*, size_t);
+    KANS_API std::variant<VideoClipInfo, AssetError> DecodeVideoProductInfo(const std::byte*, size_t);
 } // namespace Kans

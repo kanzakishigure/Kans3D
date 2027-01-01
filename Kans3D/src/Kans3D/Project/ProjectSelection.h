@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "ProjectFile.h"
 
 namespace Kans
@@ -12,6 +13,8 @@ namespace Kans
         Selection,
         Full
     };
-    [[nodiscard]] std::variant<ProjectFile, AssetError> ReadProject(const std::filesystem::path& file, ProjectRead mode);
-    [[nodiscard]] std::variant<ProjectFile, AssetError> LoadCompatibleProject(const std::filesystem::path& file);
+    [[nodiscard]] KANS_API std::variant<ProjectFile, AssetError> ReadProject(const std::filesystem::path& file,
+                                                                             ProjectRead                  mode);
+    [[nodiscard]] KANS_API                                       std::variant<ProjectFile, AssetError>
+    LoadCompatibleProject(const std::filesystem::path& file);
 } // namespace Kans

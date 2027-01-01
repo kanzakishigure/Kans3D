@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstddef>
 #include <map>
 #include <string>
@@ -40,6 +41,6 @@ namespace Kans
         }
 
     private:
-        static bool IsPersistableText(const std::string& text) noexcept;
+        static KANS_API bool IsPersistableText(const std::string& text) noexcept;
     };
 } // namespace Kans

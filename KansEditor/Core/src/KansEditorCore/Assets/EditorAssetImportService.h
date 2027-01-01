@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <atomic>
 #include <condition_variable>
 #include <future>
@@ -47,12 +48,14 @@ namespace Kans
     class EditorAssetImportService
     {
     public:
-        [[nodiscard]] static std::variant<Scope<EditorAssetImportService>, AssetError> Create(Scope<Project> project);
-        ~EditorAssetImportService();
+        [[nodiscard]] static KANS_EDITOR_API std::variant<Scope<EditorAssetImportService>, AssetError>
+                                             Create(Scope<Project> project);
+        KANS_EDITOR_API ~EditorAssetImportService();
         EditorAssetImportService(const EditorAssetImportService&)            = delete;
         EditorAssetImportService& operator=(const EditorAssetImportService&) = delete;
 
-        [[nodiscard]] std::variant<std::monostate, AssetError> Start(SourceAssetID source, AssetBuildOptions options);
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::monostate, AssetError> Start(SourceAssetID     source,
+                                                                                     AssetBuildOptions options);
         std::function<bool(SourceAssetID)> HasPictureDraft;
         std::function<void()> PicturesFinished;
         // Called on the worker after the startup build. Its output is read only after Poll completes.
@@ -63,18 +66,18 @@ namespace Kans
             SourceImportConfiguration  Settings;
             std::filesystem::path      Folder;
         };
-        [[nodiscard]] std::variant<std::monostate, AssetError> StartPictures(PictureBatch batch);
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::monostate, AssetError> StartPictures(PictureBatch batch);
         // Check all published sources for a target in one background session.
         // Snapshot names the current source; Result.Root summarizes the session,
         // including its final Registry and per-source failure warnings.
         [[nodiscard]] std::variant<std::monostate, AssetError> StartOutdated(AssetBuildOptions options,
                                                                              bool importNewPictures = false);
         // True once when a started build finishes (successfully or not).
-        [[nodiscard]] std::variant<bool, AssetError>                      Poll();
-        [[nodiscard]] std::variant<std::monostate, AssetError>            Cancel();
-        [[nodiscard]] std::variant<std::monostate, AssetError>            CancelAndWait();
-        [[nodiscard]] std::variant<std::monostate, AssetError>            Shutdown();
-        [[nodiscard]] std::variant<EditorAssetImportSnapshot, AssetError> GetSnapshot() const;
+        [[nodiscard]] KANS_EDITOR_API std::variant<bool, AssetError> Poll();
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::monostate, AssetError> Cancel();
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::monostate, AssetError> CancelAndWait();
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::monostate, AssetError> Shutdown();
+        [[nodiscard]] KANS_EDITOR_API std::variant<EditorAssetImportSnapshot, AssetError> GetSnapshot() const;
 
         // Keep a compact result for hidden tabs even after the next queued import starts.
         struct SourceBuild
@@ -83,13 +86,13 @@ namespace Kans
             std::string                            Status;
             bool                                   Failed = false;
         };
-        const SourceBuild* LastBuild(const std::filesystem::path& file) const;
+        KANS_EDITOR_API const SourceBuild* LastBuild(const std::filesystem::path& file) const;
         // Owner thread, idle only, like GetSources.
         std::optional<ProductBuildRecord> PublishedBuild(SourceAssetID id) const
         {
             return m_Project->GetProductStore().FindBuild(id, EditorAssetTarget);
         }
-        std::variant<std::vector<std::filesystem::path>, AssetError>
+        KANS_EDITOR_API std::variant<std::vector<std::filesystem::path>, AssetError>
         ImportsForChanges(const AssetFolderWatch::Files& modified, const std::set<SourceAssetID>& expected = {}) const;
 
         // Owner thread, idle only. While a worker owns Project these return
@@ -97,74 +100,80 @@ namespace Kans
         // Unavailable from Start until Poll consumes completion, including when
         // the worker has finished but has not been polled. The importer-name
         // schema overload also works while a build runs.
-        [[nodiscard]] std::variant<SourceInventory, AssetError>      InspectSource(SourceAssetID source) const;
-        [[nodiscard]] std::variant<ImportSettingsSchema, AssetError> GetSettingsSchema(SourceAssetID source) const;
-        [[nodiscard]] std::variant<ImportSettingsSchema, AssetError>
-        GetSettingsSchema(const std::string& importerName) const;
-        [[nodiscard]] std::variant<std::vector<SourceAssetMetadata>, AssetError> GetSources() const;
-        nlohmann::json                                                           ReferenceAssets() const;
-        nlohmann::json ListAssets(const nlohmann::json& arguments) const;
-        static void ReportProgress(const AssetSourceProgress& progress);
-        static bool           CanImport(const ImporterRegistry& importers, const SourceAssetMetadata& source);
-        static nlohmann::json Import(Project&                   project,
-                                     const nlohmann::json&      request,
-                                     AssetBuildOptions          options,
-                                     std::vector<SourceAssetID> selected = {},
-                                     AssetBuildGraphResult*     summary  = nullptr);
-        std::variant<std::monostate, AssetError> StartToolImport(const nlohmann::json&           request,
-                                                                 std::shared_ptr<nlohmann::json> reply);
-        static std::vector<SourceAssetMetadata> SortedSources(const Project& project);
-        static nlohmann::json ListAssets(Project& project, const nlohmann::json& arguments,
-                                         const std::map<SourceAssetID, std::string>& failures);
-        static bool                              Stale(const Project&             project,
-                                                       const SourceAssetMetadata& source,
-                                                       const ProductBuildRecord&  build,
-                                                       const ImporterRegistry&    importers);
+        [[nodiscard]] KANS_EDITOR_API std::variant<SourceInventory, AssetError>
+                                      InspectSource(SourceAssetID source) const;
+        [[nodiscard]] KANS_EDITOR_API std::variant<ImportSettingsSchema, AssetError>
+                                      GetSettingsSchema(SourceAssetID source) const;
+        [[nodiscard]] KANS_EDITOR_API std::variant<ImportSettingsSchema, AssetError>
+                                      GetSettingsSchema(const std::string& importerName) const;
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::vector<SourceAssetMetadata>, AssetError> GetSources() const;
+        KANS_EDITOR_API nlohmann::json ReferenceAssets() const;
+        KANS_EDITOR_API nlohmann::json ListAssets(const nlohmann::json& arguments) const;
+        static KANS_EDITOR_API void    ReportProgress(const AssetSourceProgress& progress);
+        static KANS_EDITOR_API bool    CanImport(const ImporterRegistry& importers, const SourceAssetMetadata& source);
+        static KANS_EDITOR_API nlohmann::json Import(Project&                   project,
+                                                     const nlohmann::json&      request,
+                                                     AssetBuildOptions          options,
+                                                     std::vector<SourceAssetID> selected = {},
+                                                     AssetBuildGraphResult*     summary  = nullptr);
+        KANS_EDITOR_API std::variant<std::monostate, AssetError> StartToolImport(const nlohmann::json& request,
+                                                                                 std::shared_ptr<nlohmann::json> reply);
+        static KANS_EDITOR_API std::vector<SourceAssetMetadata> SortedSources(const Project& project);
+        static KANS_EDITOR_API nlohmann::json ListAssets(Project&                                    project,
+                                                         const nlohmann::json&                       arguments,
+                                                         const std::map<SourceAssetID, std::string>& failures);
+        static KANS_EDITOR_API bool           Stale(const Project&             project,
+                                                    const SourceAssetMetadata& source,
+                                                    const ProductBuildRecord&  build,
+                                                    const ImporterRegistry&    importers);
         // Like GetSources, but while a build runs the list from its start instead of an error.
-        std::vector<SourceAssetMetadata>                                         GetKnownSources() const;
+        KANS_EDITOR_API std::vector<SourceAssetMetadata> GetKnownSources() const;
         // Importers with those of the plugins. Works while a build runs.
-        std::variant<ImporterRegistry, AssetError>                               CreateImporters() const;
-        [[nodiscard]] std::variant<std::monostate, AssetError>                   RefreshSources();
-        [[nodiscard]] std::variant<std::monostate, AssetError>          MoveSourceAsset(SourceAssetID    source,
-                                                                                        const AssetPath& destination);
-        [[nodiscard]] std::variant<SourceAssetDeletionPlan, AssetError> PlanSourceAssetDeletion(SourceAssetID source);
-        [[nodiscard]] std::variant<std::monostate, AssetError>          DeleteSourceAsset(SourceAssetID source);
-        [[nodiscard]] std::variant<std::monostate, AssetError>
-                                                               SetSourceImportConfiguration(SourceAssetID                    source,
-                                                                                            const SourceImportConfiguration& configuration,
-                                                                                            const std::string*               records = nullptr);
-        bool CanRestorePicture(SourceAssetID source, bool redo) const;
-        [[nodiscard]] std::variant<std::monostate, AssetError> RestorePicture(SourceAssetID source, bool redo);
+        KANS_EDITOR_API std::variant<ImporterRegistry, AssetError> CreateImporters() const;
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::monostate, AssetError> RefreshSources();
+        [[nodiscard]] KANS_EDITOR_API                                          std::variant<std::monostate, AssetError>
+                                      MoveSourceAsset(SourceAssetID source, const AssetPath& destination);
+        [[nodiscard]] KANS_EDITOR_API std::variant<SourceAssetDeletionPlan, AssetError>
+                                      PlanSourceAssetDeletion(SourceAssetID source);
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::monostate, AssetError> DeleteSourceAsset(SourceAssetID source);
+        [[nodiscard]] KANS_EDITOR_API                                          std::variant<std::monostate, AssetError>
+                                      SetSourceImportConfiguration(SourceAssetID                    source,
+                                                                   const SourceImportConfiguration& configuration,
+                                                                   const std::string*               records = nullptr);
+        KANS_EDITOR_API bool          CanRestorePicture(SourceAssetID source, bool redo) const;
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::monostate, AssetError> RestorePicture(SourceAssetID source,
+                                                                                              bool          redo);
         // Owner thread, idle only; uses EditorAssetTarget. Mutations persist without
         // starting a build: call Start(modelSource, options) afterwards.
-        [[nodiscard]] std::variant<std::vector<ModelMaterialSlot>, AssetError>
-        GetModelMaterialSlots(SourceAssetID source) const;
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::vector<ModelMaterialSlot>, AssetError>
+                                      GetModelMaterialSlots(SourceAssetID source) const;
         [[nodiscard]] std::variant<std::monostate, AssetError>
         SetModelMaterialRemap(SourceAssetID source, const std::string& slot, std::optional<AssetID> material);
-        [[nodiscard]] std::variant<ModelMaterialExtractionResult, AssetError>
-        ExtractModelMaterials(SourceAssetID                   source,
-                              const std::filesystem::path&    directory,
-                              const std::vector<std::string>& slots = {});
-        std::variant<std::monostate, AssetError> ExtractModelTextures(SourceAssetID source);
-        std::variant<std::monostate, AssetError> UndoTextureExtraction(SourceAssetID source);
+        [[nodiscard]] KANS_EDITOR_API std::variant<ModelMaterialExtractionResult, AssetError>
+                                      ExtractModelMaterials(SourceAssetID                   source,
+                                                            const std::filesystem::path&    directory,
+                                                            const std::vector<std::string>& slots = {});
+        KANS_EDITOR_API std::variant<std::monostate, AssetError> ExtractModelTextures(SourceAssetID source);
+        KANS_EDITOR_API std::variant<std::monostate, AssetError> UndoTextureExtraction(SourceAssetID source);
         bool CanUndoTextureExtraction(SourceAssetID source) const { return m_Extractions.count(source) != 0; }
         // The published Registry after a source deletion or refresh, consumed once.
-        [[nodiscard]] std::variant<std::optional<Ref<const AssetRegistry>>, AssetError> ConsumeRuntimeRegistryChange();
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::optional<Ref<const AssetRegistry>>, AssetError>
+                                      ConsumeRuntimeRegistryChange();
         // Loader threads enqueue repairs. Poll starts them on the owner thread between imports.
-        std::function<void(const ProductRecord&, const AssetError&)> RepairOnDamage() const;
+        KANS_EDITOR_API std::function<void(const ProductRecord&, const AssetError&)> RepairOnDamage() const;
         // Safe while a build runs.
         Ref<const AssetRegistry> GetRuntimeAssetRegistry() const { return m_Project->GetRuntimeAssetRegistry(); }
-        [[nodiscard]] std::variant<std::vector<AssetError>, AssetError> GetProjectWarnings() const;
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::vector<AssetError>, AssetError> GetProjectWarnings() const;
 
         bool IsExporting() const { return m_Exporting; }
-        std::optional<AssetError> CheckIdle() const;
-        void StartExportPlan(const std::filesystem::path& file, std::shared_ptr<nlohmann::json> reply);
+        KANS_EDITOR_API std::optional<AssetError> CheckIdle() const;
+        KANS_EDITOR_API void StartExportPlan(const std::filesystem::path& file, std::shared_ptr<nlohmann::json> reply);
         nlohmann::json                                      ExportPlanReport(const std::filesystem::path& projectFile);
         PluginHost&                                         GetPluginHost() { return m_Project->GetPluginHost(); }
         const std::map<std::string, std::filesystem::path>& GetContentMounts() const { return m_ContentMounts; }
-        std::filesystem::path                               ResolveSourcePath(const AssetPath& path) const;
-        AssetPath                                           LogicalSourcePath(const std::filesystem::path& file) const;
-        bool                                                IsReadOnly(const std::filesystem::path& file) const;
+        KANS_EDITOR_API std::filesystem::path ResolveSourcePath(const AssetPath& path) const;
+        KANS_EDITOR_API AssetPath             LogicalSourcePath(const std::filesystem::path& file) const;
+        KANS_EDITOR_API bool                  IsReadOnly(const std::filesystem::path& file) const;
         void SetScriptFolders(const std::vector<std::filesystem::path>& folders) { m_Config.ScriptFolders = folders; }
         const ProjectConfig&         GetConfig() const { return m_Config; }
         const std::filesystem::path& GetProductDirectory() const { return m_ProductDirectory; }

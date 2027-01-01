@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Renderer/Graph/RenderGraph.h"
 #include "VfxWorld.h"
 namespace Kans::Vfx
@@ -53,7 +54,7 @@ namespace Kans::Vfx
         Prewarm(RenderHardware::Device&, const CompiledEmitter&, std::string debugName);
 
         void AddPasses(RenderGraph&, EmitterInstance&, bool readback = true);
-        void Poll(EmitterInstance&);
+        KANS_API void Poll(EmitterInstance&);
         void Reset()
         {
             ResetPending   = true;
@@ -188,5 +189,5 @@ namespace Kans::Vfx
         std::vector<std::shared_ptr<const GpuEmitter::Programs>> Emitters;
     };
     glm::uvec4 Pack(const Value&);
-    Value      Unpack(glm::uvec4, Type);
+    KANS_API Value Unpack(glm::uvec4, Type);
 } // namespace Kans::Vfx

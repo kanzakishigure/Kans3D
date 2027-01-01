@@ -6,6 +6,30 @@
 
 namespace Kans
 {
+    Ref<Texture2D> EditorResources::FbxFileIcon;
+    Ref<Texture2D> EditorResources::FolderIcon;
+    Ref<Texture2D> EditorResources::FolderOpenIcon;
+    Ref<Texture2D> EditorResources::ObjFileIcon;
+    Ref<Texture2D> EditorResources::GltfFileIcon;
+    Ref<Texture2D> EditorResources::GlbFileIcon;
+    Ref<Texture2D> EditorResources::BlendFileIcon;
+    Ref<Texture2D> EditorResources::DaeFileIcon;
+    Ref<Texture2D> EditorResources::MeshFileIcon;
+    Ref<Texture2D> EditorResources::ShaderFileIcon;
+    Ref<Texture2D> EditorResources::TextureFileIcon;
+    Ref<Texture2D> EditorResources::ModelFileIcon;
+    Ref<Texture2D> EditorResources::SceneFileIcon;
+    Ref<Texture2D> EditorResources::MaterialFileIcon;
+    Ref<Texture2D> EditorResources::ScriptFileIcon;
+    Ref<Texture2D> EditorResources::AudioFileIcon;
+    Ref<Texture2D> EditorResources::FontFileIcon;
+    Ref<Texture2D> EditorResources::UIFileIcon;
+    Ref<Texture2D> EditorResources::TimelineFileIcon;
+    Ref<Texture2D> EditorResources::ActionFileIcon;
+    Ref<Texture2D> EditorResources::ExpressionFileIcon;
+    Ref<Texture2D> EditorResources::VfxFileIcon;
+    Ref<Texture2D> EditorResources::FileIcon;
+    Ref<Texture2D> EditorResources::BorderShadow;
 
     void EditorResources::Init()
     {

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <vector>
 #include "Kans3D/Asset/Asset.h"
@@ -45,6 +46,6 @@ namespace Kans
         void            Reset();
         void            RemapEntities(const std::function<uint64_t(uint64_t)>&);
     };
-    bool        operator==(const ClothComponent&, const ClothComponent&);
+    KANS_API bool operator==(const ClothComponent&, const ClothComponent&);
     inline bool operator!=(const ClothComponent& a, const ClothComponent& b) { return !(a == b); }
 } // namespace Kans

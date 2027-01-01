@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <optional>
 #include <unordered_map>
 #include "Kans3D/Core/Base/Base.h"
@@ -40,22 +41,23 @@ namespace Kans
     };
 
     struct ScriptInitOptions;
-    class Application
+    class KANS_TYPE_API Application
     {
     public:
-        Application(const ApplicationSpecification& spec);
+        KANS_API Application(const ApplicationSpecification& spec);
+        KANS_API
         Application(const ApplicationSpecification& spec, const ScriptInitOptions& scripts, Scope<Window> window = {});
-        static Scope<Window> OpenWindow(const ApplicationSpecification& spec);
+        static KANS_API Scope<Window> OpenWindow(const ApplicationSpecification& spec);
 
         // 保证application在派生类调用时，能调用到派生类的虚析构函数
-        virtual ~Application();
+        virtual KANS_API ~Application();
 
-        void run();
-        void OnEvent(Event& e);
-        void PushLayer(Layer* layer);
-        void PushOverlay(Layer* overlay);
+        KANS_API void run();
+        KANS_API void OnEvent(Event& e);
+        KANS_API void PushLayer(Layer* layer);
+        KANS_API void PushOverlay(Layer* overlay);
         // Detaches and deletes the layer. Call from SubmitPostFrame, never while layers are iterated.
-        void PopLayer(Layer* layer);
+        KANS_API void PopLayer(Layer* layer);
         // Runs `task` after the current frame, outside layer iteration (e.g. to swap layers).
         void SubmitPostFrame(std::function<void()> task) { m_PostFrame.push_back(std::move(task)); }
         void Close() { m_Running = false; }
@@ -64,7 +66,7 @@ namespace Kans
         void SetCloseRequestHandler(std::function<bool()> handler) { m_CloseRequestHandler = std::move(handler); }
         // While set, the loop sleeps on window events between frames (see EventWait); clear it
         // to poll every frame again. Call between frames or from layer callbacks.
-        void SetEventWait(std::optional<EventWait> wait);
+        KANS_API void SetEventWait(std::optional<EventWait> wait);
         bool IsWaitingForEvents() const { return m_EventWait.has_value(); }
 
         // 返回的是application的单例，所以不应该将指针返回
@@ -78,7 +80,7 @@ namespace Kans
 #ifndef KS_DIST
         const ApplicationFrameProfile& GetLastFrameProfile() const { return m_LastFrameProfile; }
 #endif
-        float    GetTime() const;
+        KANS_API float GetTime() const;
         TimeStep GetTimestep() const { return m_TimeStep; }
         // Game time follows real time down to 10 fps and slows only below that. The former 33 ms cap
         // made game-clocked timelines fall behind their audio below 30 fps. 0.1 s stays inside the
@@ -97,12 +99,14 @@ namespace Kans
             m_LayerStack.PushLayer(&layer);
             m_LayerStack.PushOverlay(&overlay);
         }
-        void ProcessEvents();
+        void          InitRenderer();
+        void          ShutdownRenderer();
+        KANS_API void ProcessEvents();
         bool OnWindowClose(WindowCloseEvent& e);
         bool OnWindowResize(WindowResizeEvent& e);
 
     private:
-        static Application* s_Instance;
+        static KANS_API Application* s_Instance;
 
         ApplicationSpecification m_Specification;
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <glm/glm.hpp>
 #include <yaml-cpp/yaml.h>
@@ -22,9 +23,9 @@ namespace Kans
         bool                  ProgressBar = true;
         glm::vec3             BarColour   = glm::vec3(172, 199, 232) / 255.f;
 
-        bool                  operator==(const SplashSettings& other) const;
-        void                  Validate() const;
-        YAML::Node            Save() const;
-        static SplashSettings Load(const YAML::Node& node);
+        KANS_API bool operator==(const SplashSettings& other) const;
+        KANS_API void Validate() const;
+        KANS_API YAML::Node            Save() const;
+        static KANS_API SplashSettings Load(const YAML::Node& node);
     };
 } // namespace Kans

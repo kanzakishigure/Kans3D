@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <any>
 #include <filesystem>
 #include <functional>
@@ -171,22 +172,22 @@ namespace Kans
     {
     public:
         // The editor's components, in the order the Properties panel shows them.
-        static const ComponentRegistry& Get();
+        static KANS_API const ComponentRegistry& Get();
         // Shared runtime/editor entries. Editor Get() adds the built-in cards here once.
-        static ComponentRegistry& Runtime();
+        static KANS_API ComponentRegistry& Runtime();
         // Dedicated scene readers decode built-ins only. Plugin calls stay on the Play thread.
-        static void               IsolateReaderThread();
-        void                      RegisterEntry(ComponentEntry entry);
-        void                      Unregister(const std::string& name);
+        static KANS_API void IsolateReaderThread();
+        KANS_API void        RegisterEntry(ComponentEntry entry);
+        KANS_API void        Unregister(const std::string& name);
 
         const std::vector<ComponentEntry>& Entries() const { return m_Entries; }
-        const ComponentEntry*              Find(std::type_index type) const;
+        KANS_API const ComponentEntry*     Find(std::type_index type) const;
         ComponentEntry* Find(std::type_index type)
         {
             return const_cast<ComponentEntry*>(std::as_const(*this).Find(type));
         }
         // The most telling component's icon (see IconRank); a plain entity icon otherwise.
-        const char* IconFor(Entity entity) const;
+        KANS_API const char* IconFor(Entity entity) const;
 
         // Registers T with the default operations (add, remove, reset to T{}, copy and
         // paste through PatchComponent); the caller overrides what differs.

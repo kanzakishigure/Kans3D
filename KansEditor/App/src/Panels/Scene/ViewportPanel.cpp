@@ -1,4 +1,6 @@
 #include "Kans3D/Scene/Components/SortingOrder.h"
+#include "Kans3D/Renderer/View/RenderLayers.h"
+#include "Kans3D/Renderer/View/Sorting.h"
 #include "ViewportPanel.h"
 #include "Panels/Tiles/TilePalette.h"
 #include <imgui_internal.h>

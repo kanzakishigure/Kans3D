@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Renderer/Camera/Picture.h"
 #include <glm/glm.hpp>
 
@@ -19,7 +20,7 @@ namespace Kans
     };
     // `aspect` is width / height; 0 (or less) follows the panel.
     inline float GameImageAspect(PictureMode mode, float aspect) { return mode == PictureMode::Window ? aspect : 0.f; }
-    ViewportImageRect FitViewportImage(glm::vec2 panelPosition, glm::vec2 panelSize, float aspect);
+    KANS_EDITOR_API ViewportImageRect FitViewportImage(glm::vec2 panelPosition, glm::vec2 panelSize, float aspect);
 
     // What the docked viewport looks through.
     struct ViewportCameraState
@@ -32,5 +33,5 @@ namespace Kans
         bool SceneHasCamera     = false;
     };
     // True: the scene's primary camera; false: the editor camera.
-    bool ShowsSceneCamera(const ViewportCameraState& state);
+    KANS_EDITOR_API bool ShowsSceneCamera(const ViewportCameraState& state);
 } // namespace Kans

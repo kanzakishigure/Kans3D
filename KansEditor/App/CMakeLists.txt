@@ -20,16 +20,12 @@ target_include_directories(KansEditor PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-# ---- Link editor core and engine (--start-group handles static archive references) ----
-if(UNIX AND NOT APPLE)
-    target_link_libraries(KansEditor PRIVATE -Wl,--start-group KansEditorCore Kans3D -Wl,--end-group)
-else()
-    target_link_libraries(KansEditor PRIVATE KansEditorCore)
-endif()
+target_link_libraries(KansEditor PRIVATE KansEditorCore)
+kans_stage_libraries(KansEditor Editor Kans3D KansEditorCore)
 
 # ---- Windows: common dialogs (OpenFileDialog) ----
 if(WIN32)
-    target_link_libraries(KansEditor PRIVATE comdlg32)
+    target_link_libraries(KansEditor PRIVATE comdlg32 imm32)
 endif()
 
 # ---- Output & properties ----

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <string>
 #include <vector>
@@ -46,7 +47,7 @@ namespace Kans
         const struct MeshDeformation* Deformation = nullptr;
         const struct TextureData* BlendMap = nullptr;
         bool Bind(SurfaceAnchorComponent&, uint32_t triangle, glm::vec3 bary) const;
-        bool Closest(SurfaceAnchorComponent&, glm::vec3 point, const glm::vec3* rayDirection = nullptr) const;
+        KANS_API bool Closest(SurfaceAnchorComponent&, glm::vec3 point, const glm::vec3* rayDirection = nullptr) const;
         bool Evaluate(const SurfaceAnchorComponent&, SurfaceFrame&) const;
     };
     YAML::Node EncodeSurfaceAnchor(const SurfaceAnchorComponent&);
@@ -60,7 +61,7 @@ namespace Kans
         std::string Joint;
         glm::vec3   Offset {0};
     };
-    bool operator==(const TransformConstraintSource&, const TransformConstraintSource&);
+    KANS_API bool operator==(const TransformConstraintSource&, const TransformConstraintSource&);
     // Source IDs are scoped to the bound component. Duplicating a binding preserves its local IDs.
     // Legacy scenes and timeline assets load independently, so both migrate slot N to the same ID.
     inline UUID LegacyParentSourceID(size_t slot) { return UUID(0xca30000000000000ULL + slot); }
@@ -118,7 +119,7 @@ namespace Kans
         void  RemapEntities(const std::function<uint64_t(uint64_t)>&);
     };
     glm::vec3              ConstraintAxisVector(ConstraintAxis);
-    bool                   operator==(const AimConstraintComponent&, const AimConstraintComponent&);
+    KANS_API bool          operator==(const AimConstraintComponent&, const AimConstraintComponent&);
     bool                   operator!=(const AimConstraintComponent&, const AimConstraintComponent&);
     YAML::Node             EncodeAimConstraint(const AimConstraintComponent&);
     AimConstraintComponent DecodeAimConstraint(const YAML::Node&);

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <chrono>
 #include <filesystem>
 #include <memory>
@@ -35,25 +36,25 @@ namespace Kans::Launcher
         };
 
         BenchmarkSession() = default;
-        ~BenchmarkSession();
+        KANS_EDITOR_API ~BenchmarkSession();
         BenchmarkSession(const BenchmarkSession&)            = delete;
         BenchmarkSession& operator=(const BenchmarkSession&) = delete;
 
         // Starts run 1; returns an error message (and stays Idle) when it cannot.
-        std::optional<std::string> Start(const Request& request);
+        KANS_EDITOR_API std::optional<std::string> Start(const Request& request);
         // Reads the progress, notices a finished run and starts the next or writes the summary.
         // True when something shown changed. Cheap: call it on every wake-up while Running.
-        bool Poll();
-        void Cancel();
+        KANS_EDITOR_API bool Poll();
+        KANS_EDITOR_API void Cancel();
 
         State                                     GetState() const { return m_State; }
         bool                                      IsRunning() const { return m_State == State::Running; }
         uint32_t                                  CurrentRun() const { return m_Run; }
         uint32_t                                  Runs() const { return m_Request.Settings.Repeats; }
         const std::optional<Benchmark::Progress>& GetProgress() const { return m_Progress; }
-        double                                    ElapsedSeconds() const;
-        double                                    CompletedFraction() const;
-        std::optional<double>                     RemainingSeconds() const;
+        KANS_EDITOR_API double                    ElapsedSeconds() const;
+        KANS_EDITOR_API double                    CompletedFraction() const;
+        KANS_EDITOR_API std::optional<double>     RemainingSeconds() const;
         const std::filesystem::path&              ResultFolder() const { return m_Folder; }
         std::filesystem::path                     SummaryFile() const { return m_Folder / "summary.json"; }
         const std::string&                        GetError() const { return m_Error; }

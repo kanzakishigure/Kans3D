@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include "Kans3D/Physics/Motion/MotionColliderComponent.h"
 #include "Kans3D/Timeline/Timeline.h"
@@ -56,8 +57,8 @@ namespace Kans
         void                 Reset();
         void                 RemapEntities(const std::function<uint64_t(uint64_t)>&);
     };
-    bool        operator==(const SpringBoneChain&, const SpringBoneChain&);
-    bool        operator==(const SpringBoneComponent&, const SpringBoneComponent&);
+    KANS_API bool operator==(const SpringBoneChain&, const SpringBoneChain&);
+    KANS_API bool operator==(const SpringBoneComponent&, const SpringBoneComponent&);
     inline bool operator!=(const SpringBoneComponent& a, const SpringBoneComponent& b) { return !(a == b); }
     // Read-only diagnostics use center-space positions. RenderRotation is local, after interpolation.
     struct SpringBoneJointState

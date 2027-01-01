@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <utility>
 #include <glm/glm.hpp>
 #include "Kans3D/Renderer/Camera/Camera.h"
@@ -35,62 +36,63 @@ namespace Kans
             bool      Orthographic = false;
         };
 
-        explicit EditorCamera(float verticalFovDegrees = 45.0f, float nearClip = 0.05f, float farClip = 5000.0f);
+        explicit KANS_EDITOR_API
+        EditorCamera(float verticalFovDegrees = 45.0f, float nearClip = 0.05f, float farClip = 5000.0f);
 
-        void SetViewportSize(uint32_t width, uint32_t height);
+        KANS_EDITOR_API void SetViewportSize(uint32_t width, uint32_t height);
 
         // Rotates around the focus point.
-        void Orbit(glm::vec2 delta);
+        KANS_EDITOR_API void Orbit(glm::vec2 delta);
         // Rotates in place; the focus point moves with the view.
-        void Look(glm::vec2 delta);
+        KANS_EDITOR_API void Look(glm::vec2 delta);
         // Slides the view so the point under the cursor follows it.
-        void Pan(glm::vec2 delta);
+        KANS_EDITOR_API void Pan(glm::vec2 delta);
         // Moves toward (positive) or away from the focus; pushes the focus forward
         // when it gets too close.
-        void Dolly(float steps);
-        void  SetPlane(bool xz);
-        void  ZoomAt(glm::vec2 pixel, float steps, float pixelsPerUnit);
-        float UnitsPerPixel() const;
+        KANS_EDITOR_API void  Dolly(float steps);
+        KANS_EDITOR_API void  SetPlane(bool xz);
+        KANS_EDITOR_API void  ZoomAt(glm::vec2 pixel, float steps, float pixelsPerUnit);
+        KANS_EDITOR_API float UnitsPerPixel() const;
         // Moves by `direction` (x right, y up, z forward) at the fly speed.
-        void Fly(const glm::vec3& direction, float seconds);
+        KANS_EDITOR_API void Fly(const glm::vec3& direction, float seconds);
         // Frames a sphere.
-        void Focus(const glm::vec3& center, float radius);
+        KANS_EDITOR_API void Focus(const glm::vec3& center, float radius);
         // Axis views are orthographic; Perspective returns to a perspective three-quarter view.
-        void SetView(View view);
-        void SetOrthographic(bool orthographic);
+        KANS_EDITOR_API void SetView(View view);
+        KANS_EDITOR_API void SetOrthographic(bool orthographic);
         // Adopts an externally edited view matrix, keeping the focus distance.
-        void SetViewMatrix(const glm::mat4& view);
-        void AlignPose(const glm::mat4& world, const Bounds& bounds, SceneCamera* projection);
+        KANS_EDITOR_API void SetViewMatrix(const glm::mat4& view);
+        KANS_EDITOR_API void AlignPose(const glm::mat4& world, const Bounds& bounds, SceneCamera* projection);
         // Turns around the focus to a yaw and pitch (radians; pitch is clamped short of straight up/down).
-        void SetRotation(float yaw, float pitch);
+        KANS_EDITOR_API void SetRotation(float yaw, float pitch);
         float GetYaw() const { return m_Yaw; }
         float GetPitch() const { return m_Pitch; }
         // The yaw and pitch SetView uses for a view.
-        static std::pair<float, float> ViewAngles(View view);
+        static KANS_EDITOR_API std::pair<float, float> ViewAngles(View view);
 
         bool             IsOrthographic() const { return m_Orthographic; }
         const glm::mat4& GetViewMatrix() const { return m_View; }
         glm::mat4        GetViewProjection() const { return m_ProjectionMatrix * m_View; }
-        glm::vec3        GetPosition() const;
+        KANS_EDITOR_API glm::vec3 GetPosition() const;
         glm::vec3        GetFocus() const { return m_Focus; }
         float            GetDistance() const { return m_Distance; }
-        glm::vec3        Forward() const;
-        glm::vec3        Right() const;
-        glm::vec3        Up() const;
+        KANS_EDITOR_API glm::vec3 Forward() const;
+        KANS_EDITOR_API glm::vec3 Right() const;
+        KANS_EDITOR_API glm::vec3 Up() const;
         float            GetFlySpeed() const { return m_FlySpeed; }
-        void             SetFlySpeed(float speed);
+        KANS_EDITOR_API void      SetFlySpeed(float speed);
         float            GetVerticalFov() const { return m_Fov; }
         State            GetState() const { return {m_Focus, m_Distance, m_Yaw, m_Pitch, m_FlySpeed, m_Orthographic}; }
         // Distance, pitch and fly speed are clamped as navigation clamps them; a state with a
         // non-finite value changes nothing and returns false.
-        bool SetState(const State& state);
+        KANS_EDITOR_API bool SetState(const State& state);
         // World-space origin and unit direction of the ray through a viewport
         // pixel (top-left origin).
-        std::pair<glm::vec3, glm::vec3> ScreenRay(glm::vec2 pixel) const;
+        KANS_EDITOR_API std::pair<glm::vec3, glm::vec3> ScreenRay(glm::vec2 pixel) const;
 
     private:
-        void UpdateView();
-        void UpdateProjection();
+        KANS_EDITOR_API void UpdateView();
+        KANS_EDITOR_API void UpdateProjection();
 
         float     m_Fov, m_Near, m_Far; // Vertical field of view in radians.
         uint32_t  m_Width = 1280, m_Height = 720;

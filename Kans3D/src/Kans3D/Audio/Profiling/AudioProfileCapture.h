@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <algorithm>
 #include <array>
@@ -50,12 +51,12 @@ namespace Kans
     };
 
     // Set only during a sampled mix. Nodes consult mixer-local state without reading the switch.
-    inline thread_local AudioProfileMix* AudioProfileActiveMix = nullptr;
+    KANS_API AudioProfileMix*& AudioProfileActiveMix();
 
     class AudioProfileEffectScope
     {
     public:
-        explicit AudioProfileEffectScope(AudioProfileNodeKey key) : m_Key(key), m_Mix(AudioProfileActiveMix)
+        explicit AudioProfileEffectScope(AudioProfileNodeKey key) : m_Key(key), m_Mix(AudioProfileActiveMix())
         {
             if (m_Mix && m_Mix->Frame && key.Index < AudioProfileNodeLimit)
                 m_Start = AudioProfileClock::now();

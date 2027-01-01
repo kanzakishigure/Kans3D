@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "AnimationData.h"
 
 namespace Kans
@@ -27,9 +28,9 @@ namespace Kans
         std::array<IKAxisLimit,3> Axes {};
         bool operator==(const IKJointLimit&) const;
     };
-    bool ValidateJointLimit(IKJointLimit&);
-    glm::vec3 RestChildDirection(const SkeletonData&, int joint);
-    glm::vec3 SwingBasis(glm::vec3 axis);
+    KANS_API bool ValidateJointLimit(IKJointLimit&);
+    KANS_API glm::vec3 RestChildDirection(const SkeletonData&, int joint);
+    KANS_API glm::vec3 SwingBasis(glm::vec3 axis);
     // Angles in radians. Supply the rest child direction for automatic axes.
     glm::quat LimitRotation(const IKJointLimit&, glm::quat rest, glm::quat input,
                             glm::vec3 child = {0,1,0});

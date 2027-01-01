@@ -9,6 +9,14 @@
 # ============================================================
 # GLFW — uses its own CMakeLists.txt (part of the GLFW submodule)
 # ============================================================
+# Hide implementation archives too. GLFW, ImGui and yaml-cpp provide export
+# annotations for their public APIs when built as part of the engine.
+if(LINUX)
+    set(CMAKE_C_VISIBILITY_PRESET hidden)
+    set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+    set(CMAKE_VISIBILITY_INLINES_HIDDEN YES)
+endif()
+
 set(GLFW_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS    OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_DOCS     OFF CACHE BOOL "" FORCE)
@@ -19,7 +27,7 @@ if(UNIX AND NOT APPLE)
     set(GLFW_BUILD_WAYLAND OFF CACHE BOOL "" FORCE)
 endif()
 add_subdirectory(GLFW)
-target_compile_definitions(glfw INTERFACE GLFW_INCLUDE_NONE)
+target_compile_definitions(glfw PRIVATE _GLFW_BUILD_DLL INTERFACE GLFW_INCLUDE_NONE)
 set_target_properties(glfw PROPERTIES
     FOLDER "Dependencies"
     MSVC_RUNTIME_LIBRARY "MultiThreadedDLL"
@@ -56,6 +64,10 @@ endif()
 # The Vulkan backend stays in VulkanPresentation.cpp: the engine's custom WSI
 # callbacks use its private viewport render buffers in the same translation unit.
 add_library(ImGuiBackends STATIC imgui/backends/imgui_impl_glfw.cpp)
+foreach(target ImGui ImGuiBackends)
+    target_compile_definitions(${target} PRIVATE KANS_BUILD_ENGINE IMGUI_USER_CONFIG="Kans3D/ImGui/ImGuiConfig.h")
+    target_include_directories(${target} PRIVATE "${KANS3D_DIR}/src")
+endforeach()
 target_link_libraries(ImGuiBackends PUBLIC ImGui glfw)
 target_include_directories(ImGuiBackends PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/imgui/backends)
 kans_set_output_dirs(ImGuiBackends)
@@ -82,7 +94,7 @@ file(WRITE "${KANS_YAML_EMITTER_SOURCE}"
     "#include <cstdint>\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/yaml-cpp/src/emitterutils.cpp\"\n")
 add_library(yaml-cpp STATIC ${YAML_SOURCES} "${KANS_YAML_EMITTER_SOURCE}")
 target_include_directories(yaml-cpp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/yaml-cpp/include)
-target_compile_definitions(yaml-cpp PUBLIC YAML_CPP_STATIC_DEFINE)
+target_compile_definitions(yaml-cpp PRIVATE yaml_cpp_EXPORTS)
 kans_set_output_dirs(yaml-cpp)
 set_target_properties(yaml-cpp PROPERTIES
     FOLDER "Dependencies"
@@ -112,7 +124,7 @@ target_include_directories(VulkanMemoryAllocator SYSTEM INTERFACE
 # ============================================================
 add_library(EnTT INTERFACE)
 target_compile_definitions(EnTT INTERFACE ENTT_USE_ATOMIC)
-target_include_directories(EnTT INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/entt/include)
+
 
 # ============================================================
 # stb_image — StaticLib (compiled separately, no PCH dependency)
@@ -281,14 +293,25 @@ file(GLOB_RECURSE KANS_SPDLOG_HEADERS CONFIGURE_DEPENDS
 set(KANS_SPDLOG_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/spdlog/include")
 foreach(header IN LISTS KANS_SPDLOG_HEADERS)
     file(RELATIVE_PATH relative_header "${CMAKE_CURRENT_SOURCE_DIR}" "${header}")
+    if(relative_header MATCHES "spdlog/details/registry(-inl)?[.]h$")
+        continue()
+    endif()
     configure_file("${header}" "${KANS_SPDLOG_INCLUDE_DIR}/${relative_header}" COPYONLY)
 endforeach()
 target_include_directories(spdlog INTERFACE "${KANS_SPDLOG_INCLUDE_DIR}")
+include("${KANS3D_DIR}/cmake/SharedHeaders.cmake")
 
 # CPU text dependencies. No platform font APIs or optional external backends.
 add_library(harfbuzz STATIC harfbuzz/src/harfbuzz.cc)
 target_include_directories(harfbuzz PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/harfbuzz/src)
 target_compile_definitions(harfbuzz PRIVATE HB_NO_CORETEXT HB_NO_DIRECTWRITE HB_NO_GDI)
+if(WIN32)
+    target_compile_definitions(harfbuzz PRIVATE HB_DLL_EXPORT)
+    target_compile_definitions(stb_image PRIVATE "STBIDEF=extern __declspec(dllexport)")
+elseif(LINUX)
+    target_compile_definitions(harfbuzz PRIVATE "HB_EXTERN=extern __attribute__((visibility(\"default\")))")
+    target_compile_definitions(stb_image PRIVATE "STBIDEF=extern __attribute__((visibility(\"default\")))")
+endif()
 file(GLOB MSDFGEN_CORE CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/msdfgen/core/*.cpp)
 add_library(msdfgen-core STATIC ${MSDFGEN_CORE})
 target_include_directories(msdfgen-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/msdfgen)

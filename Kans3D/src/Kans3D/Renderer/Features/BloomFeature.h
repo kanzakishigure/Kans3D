@@ -1,18 +1,19 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include "Kans3D/Renderer/Passes/PostProcessSettings.h"
 #include "Kans3D/Renderer/Features/RenderFeature.h"
 namespace Kans
 {
-    class BloomFeature final : public RenderFeature
+    class KANS_TYPE_API BloomFeature final : public RenderFeature
     {
     public:
-        void Prepare(RenderView& view, RenderFrame& frame) override;
+        KANS_API void Prepare(RenderView& view, RenderFrame& frame) override;
         bool RunsAt(RenderExtensionPoint point) const override
         {
             return point == RenderExtensionPoint::BeforePostProcess;
         }
-        void AddPasses(RenderExtensionPoint point, const RenderFeatureContext& context) override;
+        KANS_API void AddPasses(RenderExtensionPoint point, const RenderFeatureContext& context) override;
         // Half-resolution level zero, capped at ten levels and an approximately eight-pixel short side.
         static std::vector<glm::uvec2> Levels(glm::uvec2 viewport, uint32_t mipLimit = 10);
         // The same graph builder is usable with an already-linear HDR input (including GPU probes).

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <optional>
 #include <string>
@@ -43,7 +44,7 @@ namespace Kans
     {
         std::vector<AudioBusDefinition> Buses;
 
-        static AudioBusLayout Default();
+        static KANS_API AudioBusLayout Default();
     };
 
     class AudioBusLayoutAsset final : public Asset
@@ -59,10 +60,10 @@ namespace Kans
     };
 
     // Negative infinity is a closed fader. Other values must convert to a finite gain.
-    bool                                     IsValidAudioBusLevel(float db);
+    KANS_API bool                            IsValidAudioBusLevel(float db);
     std::optional<AssetError>                ValidateAudioBusEffect(const AudioBusEffectParameters&        parameters,
                                                                     const std::vector<AudioBusDefinition>& buses);
-    std::optional<AssetError>                ValidateAudioBusLayout(const AudioBusLayout& layout);
-    std::variant<AudioBusLayout, AssetError> ParseAudioBusLayout(const std::string& text);
-    std::variant<std::string, AssetError>    SerializeAudioBusLayout(const AudioBusLayout& layout);
+    KANS_API std::optional<AssetError> ValidateAudioBusLayout(const AudioBusLayout& layout);
+    KANS_API std::variant<AudioBusLayout, AssetError> ParseAudioBusLayout(const std::string& text);
+    KANS_API std::variant<std::string, AssetError> SerializeAudioBusLayout(const AudioBusLayout& layout);
 } // namespace Kans

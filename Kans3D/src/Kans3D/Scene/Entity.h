@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <stdexcept>
 #include <type_traits>
 #include <entt.hpp>
@@ -12,7 +13,7 @@ namespace Kans
     {
     public:
         Entity() = default;
-        Entity(entt::entity handle, Scene* scene);
+        KANS_API Entity(entt::entity handle, Scene* scene);
         Entity(const Entity& other) = default;
 
         // 为实现调用组件构造函数而不是直接传入构造好的组件，使用forward将参数转发

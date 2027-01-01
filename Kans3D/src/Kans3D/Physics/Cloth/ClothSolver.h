@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Renderer/Resource/MeshKey.h"
 #include "Kans3D/Renderer/Shading/Deformation/Skinning.h"
 #include "ClothAsset.h"
@@ -35,17 +36,17 @@ namespace Kans
         bool                       SourceOverride = false; // Source stays bound instead of the stored asset.
         uint32_t                   BindingErrors  = 0;
         // Set on the main thread before dispatch. Endpoints are retained even if no substep is due.
-        void Initialize(Ref<const ClothAsset>, Ref<const MeshAsset>);
-        void SetFrame(const SkinningPose*, const glm::mat4& root, const glm::mat4& center);
+        KANS_API void Initialize(Ref<const ClothAsset>, Ref<const MeshAsset>);
+        KANS_API void SetFrame(const SkinningPose*, const glm::mat4& root, const glm::mat4& center);
         // Current-frame world-space animation anchors for painting/preview, including morphs. Call after
         // SetFrame/update.
-        void GetSkinnedAnchors(std::vector<glm::vec3>& output) const;
-        void Advance(const ClothSettings&,
-                     const ForceFieldSet&,
-                     double seconds,
-                     bool   reset,
-                     bool   paused     = false,
-                     bool   singleStep = false);
+        KANS_API void GetSkinnedAnchors(std::vector<glm::vec3>& output) const;
+        KANS_API void Advance(const ClothSettings&,
+                              const ForceFieldSet&,
+                              double seconds,
+                              bool   reset,
+                              bool   paused     = false,
+                              bool   singleStep = false);
 
     private:
         // Exact skin matrices are shared by particles with identical joint/weight tuples. Inverse-transpose

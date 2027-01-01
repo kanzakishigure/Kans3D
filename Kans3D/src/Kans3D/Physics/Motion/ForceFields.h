@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <cstdint>
 #include <vector>
@@ -125,8 +126,8 @@ namespace Kans
             m_Impulses.clear();
         }
         void AddGlobalWind(const WindZoneComponent& w) { AddWind(w); }
-        void AddWind(const WindZoneComponent&, const glm::mat4& world = glm::mat4(1));
-        void AddField(const ForceFieldComponent&, const glm::mat4& world = glm::mat4(1));
+        KANS_API void AddWind(const WindZoneComponent&, const glm::mat4& world = glm::mat4(1));
+        KANS_API void AddField(const ForceFieldComponent&, const glm::mat4& world = glm::mat4(1));
         void AddImpulse(FieldImpulse impulse)
         {
             if (!impulse.Sequence)
@@ -134,7 +135,8 @@ namespace Kans
             m_Impulses.push_back(impulse);
         }
         void        SetImpulses(const std::vector<FieldImpulse>& impulses) { m_Impulses = impulses; }
-        FieldSample Sample(glm::vec3 position, glm::vec3 velocity, double time, uint32_t layer, FieldSystem) const;
+        KANS_API FieldSample
+                    Sample(glm::vec3 position, glm::vec3 velocity, double time, uint32_t layer, FieldSystem) const;
         glm::vec3   SampleWind(glm::vec3 position, double time) const
         {
             return Sample(position, {}, time, 0, FieldSystem::SpringBones).Wind;

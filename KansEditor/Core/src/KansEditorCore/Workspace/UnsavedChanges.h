@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <string>
 
@@ -24,16 +25,16 @@ namespace Kans
 
         // Runs `action` now when nothing is unsaved; otherwise keeps it for Resolve().
         // A newer request replaces one still waiting.
-        void Request(bool modified, std::string what, std::function<void()> action);
+        KANS_EDITOR_API void Request(bool modified, std::string what, std::function<void()> action);
         // A request waits for the user's choice.
         bool Asking() const { return m_Asking; }
         // What the action does ("creating a new scene"), for the prompt.
         const std::string& What() const { return m_What; }
 
-        void Resolve(Choice choice, const std::function<SaveResult()>& save);
+        KANS_EDITOR_API void Resolve(Choice choice, const std::function<SaveResult()>& save);
         // The Save As dialog finished: continue the action, or drop it.
-        void SavedAs();
-        void SaveCancelled();
+        KANS_EDITOR_API void SavedAs();
+        KANS_EDITOR_API void SaveCancelled();
         bool WaitingForSaveAs() const { return bool(m_AfterSave); }
 
     private:

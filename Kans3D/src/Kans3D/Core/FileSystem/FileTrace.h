@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <atomic>
 #include <filesystem>
 #include <mutex>
@@ -32,8 +33,8 @@ namespace Kans
         }
 
     private:
-        static inline std::atomic<bool> Active {false};
-        static inline std::mutex        Mutex;
-        static inline Paths             Files;
+        static KANS_API std::atomic<bool> Active;
+        static KANS_API std::mutex Mutex;
+        static KANS_API Paths      Files;
     };
 } // namespace Kans

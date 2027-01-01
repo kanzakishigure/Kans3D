@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -17,7 +18,7 @@ namespace Kans
     class AssetManager;
     class EditorAssetImportService;
     struct MaterialParameterDefinition;
-    void SetVectorParameter(MaterialParameterDefinition& parameter, bool vector);
+    KANS_EDITOR_API void SetVectorParameter(MaterialParameterDefinition& parameter, bool vector);
     class Scene;
     class SceneHistory;
     struct SourceChange;
@@ -38,25 +39,27 @@ namespace Kans
         bool                     UserEdited = false;
 
         bool                      Dirty() const { return Timeline || Current != Saved; }
-        void                      Materialize();
+        KANS_EDITOR_API void      Materialize();
         void                      Record();
-        void                      Reset(std::string disk, std::string snapshot);
-        void                      Commit(std::string snapshot);
-        void                      Step(bool redo);
-        std::optional<AssetError> WriteSource(const std::filesystem::path& file, const std::string& bytes) const;
-        std::optional<AssetError> Save(const std::filesystem::path& file, std::string snapshot);
+        KANS_EDITOR_API void      Reset(std::string disk, std::string snapshot);
+        KANS_EDITOR_API void      Commit(std::string snapshot);
+        KANS_EDITOR_API void      Step(bool redo);
+        KANS_EDITOR_API std::optional<AssetError> WriteSource(const std::filesystem::path& file,
+                                                              const std::string&           bytes) const;
+        KANS_EDITOR_API std::optional<AssetError> Save(const std::filesystem::path& file, std::string snapshot);
         std::string               Revision() const;
     };
 
     class AssetDocuments;
-    std::variant<bool, AssetError> CheckEditorSource(const std::filesystem::path& file, const std::string& disk);
-    std::optional<AssetError>      SaveEditorSource(AssetDocuments*              sources,
-                                                    const std::filesystem::path& file,
-                                                    const std::string&           text,
-                                                    bool                         replace = true);
+    KANS_EDITOR_API std::variant<bool, AssetError> CheckEditorSource(const std::filesystem::path& file,
+                                                                     const std::string&           disk);
+    KANS_EDITOR_API std::optional<AssetError> SaveEditorSource(AssetDocuments*              sources,
+                                                               const std::filesystem::path& file,
+                                                               const std::string&           text,
+                                                               bool                         replace = true);
 
-    MaterialSource DeclaredValues(MaterialSource source, const MaterialSchema& schema);
-    std::variant<std::filesystem::path, AssetError>
+    KANS_EDITOR_API MaterialSource DeclaredValues(MaterialSource source, const MaterialSchema& schema);
+    KANS_EDITOR_API                std::variant<std::filesystem::path, AssetError>
     CreateMaterialSource(const std::filesystem::path& directory, const std::string& stem, AssetID parent);
 
     class AssetDocuments
@@ -66,10 +69,10 @@ namespace Kans
     public:
         using Json = nlohmann::json;
         using Path = std::filesystem::path;
-        static AssetDocument Recover(const Path& file, const std::string& text);
+        static KANS_EDITOR_API AssetDocument Recover(const Path& file, const std::string& text);
         static void ExtendCatalog(Json& catalog);
-        static void CheckArguments(const std::string& op, const Json& args);
-        static bool Handles(const std::string& op, const Json& args);
+        static KANS_EDITOR_API void          CheckArguments(const std::string& op, const Json& args);
+        static KANS_EDITOR_API bool          Handles(const std::string& op, const Json& args);
 
         EditorAssetImportService*                                                                    Imports = nullptr;
         std::function<void(const Path&, const Path&)>                                                Moved;
@@ -86,8 +89,9 @@ namespace Kans
         std::function<AssetDocument*(const Path&, bool)>                         Panel;
         std::function<void(const Path&)>                                         RefreshPanel;
 
-        Json Call(const Path& root, Scene* scene, const std::string& op, const Json& args, bool playing);
-        Json                 RunCode(const Path&        root,
+        KANS_EDITOR_API Json
+        Call(const Path& root, Scene* scene, const std::string& op, const Json& args, bool playing);
+        KANS_EDITOR_API Json RunCode(const Path&        root,
                                      Scene*             scene,
                                      SceneHistory*      history,
                                      const std::string& name,
@@ -101,7 +105,7 @@ namespace Kans
                     return true;
             return false;
         }
-        const AssetDocument* Find(const Path& file) const;
+        KANS_EDITOR_API const AssetDocument* Find(const Path& file) const;
         AssetDocument*       WorkingCopy(const Path& file, bool editing)
         {
             auto found = Documents.find(file);

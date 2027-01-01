@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdio>
 #include <filesystem>
 #include <map>
@@ -20,19 +21,20 @@ namespace Kans
         std::string                 Warning;
         double                      Elapsed = 0;
 
-        void        RememberScene(Scene&);
-        void        Begin(Scene&, double fps);
-        void                         Advance(Scene&);
-        void                         Sample(Scene&, double elapsed);
-        static std::filesystem::path File(const std::filesystem::path& folder, std::string name, unsigned number);
-        void        Finish();
+        KANS_EDITOR_API void   RememberScene(Scene&);
+        KANS_EDITOR_API void   Begin(Scene&, double fps);
+        KANS_EDITOR_API void   Advance(Scene&);
+        KANS_EDITOR_API void   Sample(Scene&, double elapsed);
+        static KANS_EDITOR_API std::filesystem::path
+                               File(const std::filesystem::path& folder, std::string name, unsigned number);
+        KANS_EDITOR_API void   Finish();
         static void Reduce(TimelineCurve&, float tolerance, bool relative = false);
         using Writer = size_t (*)(const void*, size_t, size_t, std::FILE*);
-        static std::filesystem::path Save(const std::filesystem::path& folder,
-                                          std::string                  name,
-                                          const TimelineData&,
-                                          Writer   write  = std::fwrite,
-                                          unsigned number = 1);
+        static KANS_EDITOR_API std::filesystem::path Save(const std::filesystem::path& folder,
+                                                          std::string                  name,
+                                                          const TimelineData&,
+                                                          Writer   write  = std::fwrite,
+                                                          unsigned number = 1);
 
     private:
         struct Stream

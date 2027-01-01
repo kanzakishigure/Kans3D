@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -71,36 +72,36 @@ namespace Kans::Vfx
     class SystemInstance
     {
     public:
-        SystemInstance(Ref<const VfxSystemAsset>,
-                       const ParticleSystemComponent&,
-                       const glm::mat4&   initialOwner = glm::mat4(1),
-                       MeshSourceResolver meshSources  = {});
-        ~SystemInstance();
+        KANS_API SystemInstance(Ref<const VfxSystemAsset>,
+                                const ParticleSystemComponent&,
+                                const glm::mat4&   initialOwner = glm::mat4(1),
+                                MeshSourceResolver meshSources  = {});
+        KANS_API ~SystemInstance();
         SystemInstance(const SystemInstance&)            = delete;
         SystemInstance& operator=(const SystemInstance&) = delete;
         SystemInstance(SystemInstance&&)                 = delete;
         SystemInstance& operator=(SystemInstance&&)      = delete;
-        void            Activate(bool reset = true);
+        KANS_API void   Activate(bool reset = true);
         void            Deactivate() { m_Spawning = false; }
-        void            DeactivateImmediate();
+        KANS_API void   DeactivateImmediate();
         void            Pause() { m_Paused = true; }
         void            Resume() { m_Paused = false; }
         bool            IsActive() const { return m_Spawning && !m_Paused && !IsComplete(); }
-        bool            IsComplete() const;
+        KANS_API bool   IsComplete() const;
         bool            IsSpawning() const { return m_Spawning; } // Activated and not deactivated.
-        void            Emit(const std::string& emitter, uint32_t count);
-        void            Set(const std::string& name, const Value&);
+        KANS_API void   Emit(const std::string& emitter, uint32_t count);
+        KANS_API void   Set(const std::string& name, const Value&);
         Value           Get(const std::string& name, Type) const;
         uint32_t        ParticleCount() const;
         // Finish a standalone batch without a view (prewarm and offline previews).
-        void                                    FlushSimulation(RenderHardware::Device& device);
-        void            Tick(float delta, const glm::mat4& owner = glm::mat4(1), glm::vec3 camera = {});
-        void            SeekAge(double                             age,
-                                float                              fixedTick,
-                                double                             maxSimulationTime,
-                                const glm::mat4&                   owner      = glm::mat4(1),
-                                bool                               reset      = false,
-                                const std::function<void(double)>& beforeTick = {});
+        KANS_API void FlushSimulation(RenderHardware::Device& device);
+        KANS_API void Tick(float delta, const glm::mat4& owner = glm::mat4(1), glm::vec3 camera = {});
+        KANS_API void SeekAge(double                             age,
+                              float                              fixedTick,
+                              double                             maxSimulationTime,
+                              const glm::mat4&                   owner      = glm::mat4(1),
+                              bool                               reset      = false,
+                              const std::function<void(double)>& beforeTick = {});
         glm::vec4                               MainLightDirection {0};
         std::shared_ptr<CollisionSnapshot>      Colliders;
         std::shared_ptr<CollisionDepthSnapshot> Depth;
@@ -162,9 +163,9 @@ namespace Kans::Vfx
     };
     // The overrides of `parameters` that the system declares with the same type; the names of the
     // others (unknown, renamed or retyped) with the reason go to `dropped`.
-    ParameterMap MatchUserParameters(const CompiledSystem&,
-                                     const ParameterMap&       parameters,
-                                     std::vector<std::string>* dropped = nullptr);
+    KANS_API ParameterMap MatchUserParameters(const CompiledSystem&,
+                                              const ParameterMap&       parameters,
+                                              std::vector<std::string>* dropped = nullptr);
     struct GpuSystemPrograms;
 
     class VfxWorld
@@ -172,11 +173,11 @@ namespace Kans::Vfx
     public:
         explicit VfxWorld(Scene& scene) : m_Scene(scene) {}
         glm::vec4                                              MainLightDirection {0};
-        void                                    Tick(float delta, bool preview = false, glm::vec3 camera = {});
+        KANS_API void                           Tick(float delta, bool preview = false, glm::vec3 camera = {});
         std::shared_ptr<CollisionDepthSnapshot> Depth;
         std::function<void(const std::string&)> RuntimeWarning;
-        bool                                    Bind(Entity, Ref<const VfxSystemAsset>, bool timeline = false);
-        SystemInstance*                         Find(UUID);
+        KANS_API bool                           Bind(Entity, Ref<const VfxSystemAsset>, bool timeline = false);
+        KANS_API SystemInstance*                Find(UUID);
         const std::map<UUID, std::unique_ptr<SystemInstance>>& Instances() const { return m_Instances; }
         void                                                   Remove(UUID);
         void                                                   ReleaseTimelinePreview(UUID id)
@@ -190,7 +191,7 @@ namespace Kans::Vfx
         void                                                   Start();
         bool IsPlaying() const { return m_Playing; } // Started for play mode (not the edit-mode preview).
         void   TransferPrewarmFrom(VfxWorld&);
-        void   SetPrewarmDevice(std::shared_ptr<RenderHardware::Device>);
+        KANS_API void SetPrewarmDevice(std::shared_ptr<RenderHardware::Device>);
         void   QueuePrewarm(const std::vector<AssetID>&);
         void   PumpPrewarm();
         size_t PendingPrewarm() const { return m_PendingPrewarm.size(); }

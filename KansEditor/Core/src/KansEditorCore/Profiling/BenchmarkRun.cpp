@@ -502,8 +502,8 @@ namespace Kans::Benchmark
             struct Capture
             {
                 ProfileCompileNames  Names;
-                ProfileCompileNames* Previous = ProfileCompileCapture;
-                ~Capture() { ProfileCompileCapture = Previous; }
+                ProfileCompileNames* Previous = ProfileCompileCapture();
+                ~Capture() { ProfileCompileCapture() = Previous; }
             } capture;
 #endif
 
@@ -526,10 +526,10 @@ namespace Kans::Benchmark
                 const auto before      = device->GetFrameCounters();
                 const auto submitsBefore = RH::GetVulkanQueueSubmits(*device);
                 uint64_t   shaderStart = 0;
-                KANS_FRAME_STAT(shaderStart = ProfileShaderCompiles;)
+                KANS_FRAME_STAT(shaderStart = ProfileShaderCompiles();)
 #ifndef KS_DIST
                 capture.Names.Count = capture.Names.Omitted = 0;
-                ProfileCompileCapture                       = measured ? &capture.Names : capture.Previous;
+                ProfileCompileCapture()                     = measured ? &capture.Names : capture.Previous;
 #endif
                 const auto   start = RenderClockMilliseconds();
                 const double fenceWait   = RH::PrepareVulkanHeadlessFrame(*device);
@@ -579,7 +579,7 @@ namespace Kans::Benchmark
                         }
                 }
 #ifndef KS_DIST
-                ProfileCompileCapture = capture.Previous;
+                ProfileCompileCapture() = capture.Previous;
 #endif
                 if (measured)
                 {
@@ -601,7 +601,7 @@ namespace Kans::Benchmark
                     if (result.FrameStats.Passes.size() > PassCapacity)
                         throw std::runtime_error(PassCapacityError(result.FrameStats.Passes, PassCapacity));
                     uint64_t shaderCompiles = 0;
-                    KANS_FRAME_STAT(shaderCompiles = ProfileShaderCompiles - shaderStart;)
+                    KANS_FRAME_STAT(shaderCompiles = ProfileShaderCompiles() - shaderStart;)
                     (void)shaderStart;
                     history.Record(frame, &result.FrameStats);
                     for (size_t level = 0; level < lodTriangles.size(); ++level)

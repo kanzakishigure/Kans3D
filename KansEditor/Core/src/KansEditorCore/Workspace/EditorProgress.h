@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -41,22 +42,22 @@ namespace Kans
     public:
         using Clock = std::chrono::steady_clock;
         explicit EditorProgress(Clock::duration retention = std::chrono::seconds(5)) : m_Retention(retention) {}
-        EditorProgressID                                      Begin(EditorProgressCategory category,
+        KANS_EDITOR_API EditorProgressID                      Begin(EditorProgressCategory category,
                                                                     std::string            title,
                                                                     std::function<void()>  cancel = {},
                                                                     Clock::time_point      now    = Clock::now());
-        void                                                  Update(EditorProgressID      id,
+        KANS_EDITOR_API void                                  Update(EditorProgressID      id,
                                                                      std::string           detail,
                                                                      uint64_t              completed    = 0,
                                                                      uint64_t              total        = 0,
                                                                      std::optional<double> itemFraction = {});
-        void                                                  Finish(EditorProgressID    id,
+        KANS_EDITOR_API void                                  Finish(EditorProgressID    id,
                                                                      EditorProgressState state,
                                                                      std::string         error = {},
                                                                      Clock::time_point   now   = Clock::now());
-        bool                                                  Cancel(EditorProgressID id);
-        void                                                  Dismiss(EditorProgressID id);
-        void                                                  Prune(Clock::time_point now = Clock::now());
+        KANS_EDITOR_API bool                                  Cancel(EditorProgressID id);
+        KANS_EDITOR_API void                                  Dismiss(EditorProgressID id);
+        KANS_EDITOR_API void                                  Prune(Clock::time_point now = Clock::now());
         const std::map<EditorProgressID, EditorProgressTask>& Tasks() const { return m_Tasks; }
 
     private:

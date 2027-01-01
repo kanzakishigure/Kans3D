@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -20,7 +21,7 @@ namespace Kans
     {
         UpscalingMode Mode        = UpscalingMode::Native;
         float         CustomRatio = 1.f;
-        float         Ratio() const;
+        KANS_API float Ratio() const;
         bool          operator==(const UpscalingSettings& other) const
         {
             return Mode == other.Mode && CustomRatio == other.CustomRatio;

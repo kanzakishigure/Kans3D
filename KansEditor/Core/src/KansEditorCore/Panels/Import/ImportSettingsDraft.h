@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include <optional>
 #include <string>
@@ -13,26 +14,26 @@ namespace Kans
     class ImportSettingsDraft
     {
     public:
-        static std::string Number(double value);
-        bool Visible(const ImportSettingDesc& setting) const;
-        void Reset(ImportSettingsSchema schema, std::map<std::string, std::string> saved);
+        static KANS_EDITOR_API std::string Number(double value);
+        KANS_EDITOR_API bool               Visible(const ImportSettingDesc& setting) const;
+        KANS_EDITOR_API void               Reset(ImportSettingsSchema schema, std::map<std::string, std::string> saved);
 
         const ImportSettingsSchema&               Schema() const { return m_Schema; }
         const std::map<std::string, std::string>& Settings() const { return m_Settings; }
         const std::map<std::string, std::string>& Saved() const { return m_Saved; }
 
         // The value of `key`, or its schema default (empty when the schema does not know it).
-        std::string Get(const std::string& key) const;
+        KANS_EDITOR_API std::string Get(const std::string& key) const;
         bool        GetBool(const std::string& key) const { return Get(key) == "true"; }
         // Stores `value`; the default (or an empty value) removes the key.
-        void Set(const std::string& key, const std::string& value);
+        KANS_EDITOR_API void Set(const std::string& key, const std::string& value);
         void SetBool(const std::string& key, bool value) { Set(key, value ? "true" : "false"); }
-        bool IsDefault(const std::string& key) const;
+        KANS_EDITOR_API bool IsDefault(const std::string& key) const;
 
         // Sets the preset's keys and leaves the others.
-        void ApplyPreset(const ImportPreset& preset);
+        KANS_EDITOR_API void ApplyPreset(const ImportPreset& preset);
         // The first preset whose keys all hold their preset values, if any.
-        const ImportPreset* MatchingPreset() const;
+        KANS_EDITOR_API const ImportPreset* MatchingPreset() const;
 
         // Keys whose effective value differs from the saved settings.
         std::vector<std::string> Changes() const;
@@ -43,7 +44,7 @@ namespace Kans
         void EraseRaw(const std::string& key) { m_Settings.erase(key); }
 
         // The groups of the schema's fixed (non-pattern) settings, in first-use order.
-        std::vector<std::string> Groups() const;
+        KANS_EDITOR_API std::vector<std::string> Groups() const;
 
     private:
         std::string Default(const std::string& key) const;

@@ -1,17 +1,18 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include "Kans3D/Renderer/Features/RenderFeature.h"
 namespace Kans
 {
-    class DepthOfFieldFeature final : public RenderFeature
+    class KANS_TYPE_API DepthOfFieldFeature final : public RenderFeature
     {
     public:
-        void Prepare(RenderView& view, RenderFrame& frame) override;
+        KANS_API void Prepare(RenderView& view, RenderFrame& frame) override;
         bool RunsAt(RenderExtensionPoint point) const override
         {
             return point == RenderExtensionPoint::BeforePostProcess;
         }
-        void AddPasses(RenderExtensionPoint, const RenderFeatureContext& context) override;
+        KANS_API void AddPasses(RenderExtensionPoint, const RenderFeatureContext& context) override;
         // Depth is device depth. Jitter is in depth-texture pixels; zero for the unjittered display depth.
         GraphTexture AddDepthOfFieldPasses(RenderGraph&               graph,
                                            GraphTexture               hdr,

@@ -168,7 +168,7 @@ namespace Kans
     } // namespace
     std::variant<std::vector<ShaderStageReflection>, AssetError> InspectShaderProgram(const ShaderProgramCode& code)
     {
-        if (const auto* cached = ShaderInspections.Find(code))
+        if (const auto* cached = ShaderInspections().Find(code))
             return *cached;
         if (code.Modules.empty() || code.Modules.size() > 3)
             return AssetError {AssetErrorCode::InvalidData, "Invalid Shader module count"};
@@ -436,7 +436,7 @@ namespace Kans
                         found->Components != input.Components || found->Columns != input.Columns)
                         return AssetError {AssetErrorCode::InvalidData, "Shader stage interfaces disagree"};
                 }
-            ShaderInspections.Store(code, result);
+            ShaderInspections().Store(code, result);
             return result;
         }
         catch (const std::exception& error)

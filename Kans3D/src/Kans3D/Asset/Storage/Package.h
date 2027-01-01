@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <functional>
 #include "Kans3D/Asset/AssetRegistry.h"
@@ -10,7 +11,7 @@ namespace Kans
     struct PackageKey
     {
         std::array<unsigned char, 32> Bytes {};
-        ~PackageKey();
+        KANS_API ~PackageKey();
     };
     struct ProjectKey
     {
@@ -51,16 +52,20 @@ namespace Kans
     {
     public:
         // Returns the key for this player only. Throws before publication on failure.
-        static PackageKey
-        Write(const std::filesystem::path&, PackageContents, const ProjectKey*, const PackageOptions& = {});
+        static KANS_API PackageKey Write(const std::filesystem::path&,
+                                         PackageContents,
+                                         const ProjectKey*,
+                                         const PackageOptions& = {});
     };
     class PackageReader
     {
     public:
-        static PackageReader     Open(const std::filesystem::path&, const PackageKey&, bool development = false);
-        Ref<const AssetRegistry> Registry() const;
-        const std::string&       Manifest() const;
-        PackageBytes Read(const std::string& name, PackageKind kind, const std::function<bool()>& cancel = {}) const;
+        static KANS_API PackageReader Open(const std::filesystem::path&, const PackageKey&, bool development = false);
+        KANS_API Ref<const AssetRegistry> Registry() const;
+        KANS_API const std::string& Manifest() const;
+        KANS_API PackageBytes       Read(const std::string&           name,
+                                         PackageKind                  kind,
+                                         const std::function<bool()>& cancel = {}) const;
         PackageBytes             ReadRange(const std::string& name, uint64_t offset, size_t length) const;
         uint64_t                 BytesRead() const;
         void                     Verify() const;
@@ -69,13 +74,14 @@ namespace Kans
         struct Mount;
         Ref<Mount> m_Data;
     };
-    class PackageAssetProvider final : public IAssetProvider
+    class KANS_TYPE_API PackageAssetProvider final : public IAssetProvider
     {
     public:
         bool                                   SupportsRanges() const override { return true; }
-        std::variant<PackageBytes, AssetError> ReadRange(const ProductRecord&, uint64_t, size_t) const override;
+        KANS_API                               std::variant<PackageBytes, AssetError>
+                                               ReadRange(const ProductRecord&, uint64_t, size_t) const override;
         explicit PackageAssetProvider(PackageReader reader) : m_Reader(std::move(reader)) {}
-        std::variant<PackageBytes, AssetError> Read(const ProductRecord&) const override;
+        KANS_API std::variant<PackageBytes, AssetError> Read(const ProductRecord&) const override;
 
     private:
         PackageReader m_Reader;

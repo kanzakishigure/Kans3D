@@ -330,28 +330,7 @@ namespace Kans
         return fs::is_regular_file(entry.ProjectFile, ec);
     }
 
-    fs::path RecentProjects::DefaultStorageFile()
-    {
-        auto directory = StorageDirectory();
-        if (!EngineInstallation().Source)
-            directory /= EngineVersion;
-        return directory / "recent-projects.yaml";
-    }
+    fs::path RecentProjects::DefaultStorageFile() { return EngineUserDirectory() / "recent-projects.yaml"; }
 
-    fs::path RecentProjects::StorageDirectory()
-    {
-        const fs::path relative = "Kans3D";
-#ifdef _WIN32
-        if (const auto* appdata = _wgetenv(L"APPDATA"); appdata && *appdata)
-            return fs::path(appdata) / relative;
-        if (const auto* home = _wgetenv(L"HOME"); home && *home)
-            return fs::path(home) / ".config" / relative;
-#else
-        if (const auto* config = std::getenv("XDG_CONFIG_HOME"); config && *config)
-            return fs::u8path(config) / relative;
-        if (const auto* homeDirectory = std::getenv("HOME"); homeDirectory && *homeDirectory)
-            return fs::u8path(homeDirectory) / ".config" / relative;
-#endif
-        return fs::path(".config") / relative;
-    }
+    fs::path RecentProjects::StorageDirectory() { return EngineStorageDirectory(); }
 } // namespace Kans

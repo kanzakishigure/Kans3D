@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <future>
 #include <memory>
 #include "ShaderVariant.h"
@@ -28,8 +29,8 @@ namespace Kans
         size_t                   Size() const { return m_Programs.size(); }
         using StoreModule = std::function<void(uint32_t, std::vector<std::byte>)>;
         using ReadModule  = std::function<std::vector<std::byte>(uint32_t)>;
-        std::vector<std::byte> Encode(const StoreModule& store = {}) const;
-        static ShaderLibrary   Decode(const std::vector<std::byte>& bytes, const ReadModule& read = {});
+        KANS_API std::vector<std::byte> Encode(const StoreModule& store = {}) const;
+        static KANS_API ShaderLibrary   Decode(const std::vector<std::byte>& bytes, const ReadModule& read = {});
 
     private:
         struct Traces
@@ -65,15 +66,15 @@ namespace Kans
 
     struct ShaderCookingScope
     {
-        ShaderCookingScope();
-        ~ShaderCookingScope();
+        KANS_API ShaderCookingScope();
+        KANS_API ~ShaderCookingScope();
     };
     // Install before creating renderer resources. Null selects project mode.
-    void                                 SetShaderLibrary(std::shared_ptr<const ShaderLibrary> library);
-    std::shared_ptr<const ShaderLibrary> GetShaderLibrary();
-    std::string                          ShaderSourceKey(ShaderOperation                           operation,
-                                                         const std::string&                        first,
-                                                         const std::string&                        second   = {},
-                                                         const std::map<std::string, std::string>& includes = {},
-                                                         uint32_t                                  argument = 0);
+    KANS_API void SetShaderLibrary(std::shared_ptr<const ShaderLibrary> library);
+    KANS_API std::shared_ptr<const ShaderLibrary> GetShaderLibrary();
+    KANS_API std::string ShaderSourceKey(ShaderOperation                           operation,
+                                         const std::string&                        first,
+                                         const std::string&                        second   = {},
+                                         const std::map<std::string, std::string>& includes = {},
+                                         uint32_t                                  argument = 0);
 } // namespace Kans

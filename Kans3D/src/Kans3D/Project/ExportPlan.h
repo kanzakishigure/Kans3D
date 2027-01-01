@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <set>
 #include "ProjectFile.h"
 #include "Kans3D/Renderer/Passes/AntiAliasing.h"
@@ -37,8 +38,9 @@ namespace Kans
         bool                              CameraCoverage = false;
         bool                              Probes = false, Scripts = false, RayShadows = false, Post = false;
     };
-    SceneRequirements
-    ResolveSceneRequirements(Scene& scene, AssetManager& assets, const std::function<void(Entity)>& visit = {});
+    KANS_API SceneRequirements ResolveSceneRequirements(Scene&                             scene,
+                                                        AssetManager&                      assets,
+                                                        const std::function<void(Entity)>& visit = {});
     struct ExportPlan
     {
         std::map<std::string, ExportTarget> Targets;
@@ -61,14 +63,14 @@ namespace Kans
     // Dispatch runs one scene's script and plugin callbacks on the editor thread and waits for them.
     using ExportDispatch = std::function<void(std::function<void()>)>;
     // Call with exclusive use of the project, after resolving any dirty documents.
-    ExportPlan PlanExport(Project&                                               project,
-                          const std::filesystem::path&                           projectFile,
-                          const std::filesystem::path&                           resources,
-                          const std::filesystem::path&                           fonts,
-                          const std::function<void(const AssetSourceProgress&)>& progress = {},
-                          const std::function<bool()>&                           cancel   = {},
-                          const ExportDispatch&                                  dispatch = {},
-                          const PublishedScripts*                                scripts  = nullptr,
-                          const std::filesystem::path&                           startup = {},
-                          std::function<void()>*                                 recheck = nullptr);
+    KANS_API ExportPlan PlanExport(Project&                                               project,
+                                   const std::filesystem::path&                           projectFile,
+                                   const std::filesystem::path&                           resources,
+                                   const std::filesystem::path&                           fonts,
+                                   const std::function<void(const AssetSourceProgress&)>& progress = {},
+                                   const std::function<bool()>&                           cancel   = {},
+                                   const ExportDispatch&                                  dispatch = {},
+                                   const PublishedScripts*                                scripts  = nullptr,
+                                   const std::filesystem::path&                           startup  = {},
+                                   std::function<void()>*                                 recheck  = nullptr);
 } // namespace Kans

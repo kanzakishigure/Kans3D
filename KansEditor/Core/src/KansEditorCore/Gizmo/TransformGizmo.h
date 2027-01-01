@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <optional>
 #include <string>
@@ -98,14 +99,14 @@ namespace Kans::Gizmo
         // Distance in front of the camera along its forward axis.
         float Depth(glm::vec3 point) const;
         // Screen position; empty behind the camera.
-        std::optional<glm::vec2> ToScreen(glm::vec3 point) const;
-        Ray                      RayAt(glm::vec2 screen) const;
+        KANS_EDITOR_API std::optional<glm::vec2> ToScreen(glm::vec3 point) const;
+        KANS_EDITOR_API Ray                      RayAt(glm::vec2 screen) const;
         // The world length of one pixel at `point`'s depth.
-        float UnitsPerPixel(glm::vec3 point) const;
+        KANS_EDITOR_API float UnitsPerPixel(glm::vec3 point) const;
         // The unit direction from the camera toward `point` (the forward axis when orthographic).
         glm::vec3 DirectionTo(glm::vec3 point) const;
 
-        static View From(const EditorCamera& camera, glm::vec2 min, glm::vec2 size);
+        static KANS_EDITOR_API View From(const EditorCamera& camera, glm::vec2 min, glm::vec2 size);
     };
 
     // Where the gizmo is: the pivot and its orthonormal axes (columns X, Y, Z).
@@ -170,7 +171,7 @@ namespace Kans::Gizmo
         bool      Snapped = false;
         bool      IsIdentity() const;
         // The world-space change as one matrix (rotation and scale about the pivot).
-        glm::mat4 Matrix() const;
+        KANS_EDITOR_API glm::mat4 Matrix() const;
     };
 
     // A handle under the pointer: which, its depth in front of the camera and its screen distance.
@@ -181,7 +182,7 @@ namespace Kans::Gizmo
         float         Distance = 0.0f;
     };
     // The tie-break order at equal depth: centre 4 > planes 3 > axes and cubes 2 > rings 1.
-    int HandlePriority(Handle handle);
+    KANS_EDITOR_API int HandlePriority(Handle handle);
 
     // The part of an axis ring facing the camera: the arc from Middle - HalfAngle to Middle +
     // HalfAngle, turning from Middle toward Side (Middle x Side is the ring's normal). A ring
@@ -200,7 +201,7 @@ namespace Kans::Gizmo
     Operation OperationOf(Handle handle, Mode mode);
     // The pivot axes for an orientation: the active object's world transform (Local), the
     // camera (View) or the world axes. Scale in the result is removed.
-    glm::mat3 ResolveAxes(Orientation orientation, const glm::mat4& activeWorld, const View& view);
+    KANS_EDITOR_API glm::mat3 ResolveAxes(Orientation orientation, const glm::mat4& activeWorld, const View& view);
     // Snapping relative to the drag's own start: the accumulated value rounded to steps.
     float SnapValue(float value, float step);
     // A scale factor snapped to steps from 1, keeping it positive and symmetric (1/x snaps like x).
@@ -218,15 +219,17 @@ namespace Kans::Gizmo
     public:
         // One frame: hover, press, drag, release or cancel. The pivot is read while idle; a
         // drag keeps the pivot it started with.
-        Event Update(const View& view, const Pivot& pivot, Mode mode, const Settings& settings, const Input& input);
+        KANS_EDITOR_API Event
+        Update(const View& view, const Pivot& pivot, Mode mode, const Settings& settings, const Input& input);
         // The handle under `mouse` (no state change).
         Handle HitTest(const View& view, const Pivot& pivot, Mode mode, const Settings& settings, glm::vec2 mouse) const;
         // The same with the depth and distance that decided it (for shared hover resolution).
-        Hit Pick(const View& view, const Pivot& pivot, Mode mode, const Settings& settings, glm::vec2 mouse) const;
+        KANS_EDITOR_API Hit
+        Pick(const View& view, const Pivot& pivot, Mode mode, const Settings& settings, glm::vec2 mouse) const;
         // Starts a drag on `handle` at `mouse` without a hit test (G/R/S-style tools).
         void Begin(const View& view, const Pivot& pivot, Mode mode, const Settings& settings, Handle handle, glm::vec2 mouse);
         // Drops a drag without an event (the selection went away).
-        void Reset();
+        KANS_EDITOR_API void Reset();
 
         State        GetState() const { return m_State; }
         bool         IsDragging() const { return m_State == State::Dragging; }
@@ -239,13 +242,13 @@ namespace Kans::Gizmo
 
         // The handles as of the last Update: all of them, or while dragging only the active
         // one with its guide lines. Empty before the first Update.
-        void AppendDraws(std::vector<GizmoDraw>& out) const;
+        KANS_EDITOR_API void AppendDraws(std::vector<GizmoDraw>& out) const;
         // The drag's value ("1.25", "45.0°", "x1.50"); empty when not dragging.
-        std::string Readout() const;
+        KANS_EDITOR_API std::string Readout() const;
         glm::vec2   ReadoutPosition() const { return m_Mouse + glm::vec2(18.0f, 14.0f); }
 
         // The gizmo's world size (axis length) at a point.
-        static float WorldSize(const View& view, glm::vec3 point, const Settings& settings);
+        static KANS_EDITOR_API float WorldSize(const View& view, glm::vec3 point, const Settings& settings);
 
     private:
         void Drag(glm::vec2 mouse);

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <atomic>
 #include "Kans3D/Asset/Storage/Package.h"
 #include "ExportPlan.h"
@@ -20,10 +21,11 @@ namespace Kans
         std::map<std::string, PackageBytes>          Assemblies;
         ScriptBackend                                Backend = ScriptBackend::Disabled;
         std::string                                  ShaderIdentity;
-        std::shared_ptr<PipelineLibrary>             LoadShaders() const;
-        static Ref<GamePackage>       Open(const std::filesystem::path& file, const PackageKey& key, bool development);
-        static Ref<const GamePackage> Active();
-        static void                   Activate(Ref<const GamePackage> package);
+        KANS_API std::shared_ptr<PipelineLibrary> LoadShaders() const;
+        static KANS_API                           Ref<GamePackage>
+                        Open(const std::filesystem::path& file, const PackageKey& key, bool development);
+        static KANS_API Ref<const GamePackage> Active();
+        static KANS_API void                   Activate(Ref<const GamePackage> package);
     };
     class ExportKeys;
     class ShaderCook;
@@ -34,11 +36,11 @@ namespace Kans
         const ExportKeys*     Keys    = nullptr;
         const ShaderCook*     Shaders = nullptr;
     };
-    PackageKey PackGame(const std::filesystem::path& destination,
-                        const Project&               project,
-                        ProjectFile                  settings,
-                        const ExportPlan&            plan,
-                        const GameInputs&            inputs,
-                        const PackageOptions&        options = {});
+    KANS_API PackageKey PackGame(const std::filesystem::path& destination,
+                                 const Project&               project,
+                                 ProjectFile                  settings,
+                                 const ExportPlan&            plan,
+                                 const GameInputs&            inputs,
+                                 const PackageOptions&        options = {});
 #endif
 } // namespace Kans

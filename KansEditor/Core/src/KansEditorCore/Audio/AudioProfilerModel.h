@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -23,20 +24,20 @@ namespace Kans::AudioProfiler
         OneSecond,
         TenSeconds
     };
-    double                    WindowSeconds(TimeWindow window);
-    const AudioProfileWindow& Pick(const AudioProfileStats& stats, TimeWindow window);
-    const AudioProfileWindow& Pick(const AudioProfileNode& node, TimeWindow window);
+    KANS_EDITOR_API double                    WindowSeconds(TimeWindow window);
+    KANS_EDITOR_API const AudioProfileWindow& Pick(const AudioProfileStats& stats, TimeWindow window);
+    KANS_EDITOR_API const AudioProfileWindow& Pick(const AudioProfileNode& node, TimeWindow window);
 
     // ---- Record: engine profiling on while the panel records, the previous state after ----
     class Recorder
     {
     public:
         // Turns the engine's profiling on, remembering whether it was already on.
-        void Start(AudioEngine& engine);
+        KANS_EDITOR_API void Start(AudioEngine& engine);
         // Puts back the state Start found (another user, such as a script, may have enabled it).
-        void Stop(AudioEngine& engine);
+        KANS_EDITOR_API void Stop(AudioEngine& engine);
         // The engine was replaced (new instance): profiling is switched on again there while recording.
-        void Rebind(AudioEngine& engine);
+        KANS_EDITOR_API void Rebind(AudioEngine& engine);
         bool IsRecording() const { return m_Recording; }
 
     private:
@@ -54,11 +55,11 @@ namespace Kans::AudioProfiler
     public:
         static constexpr size_t Capacity = 4096; // 10 s at up to 400 UI frames per second.
         void                    Clear() { m_Start = m_Count = 0; }
-        void                    Add(double time, float load);
+        KANS_EDITOR_API void    Add(double time, float load);
         size_t                  Size() const { return m_Count; }
         const LoadSample&       At(size_t i) const { return m_Samples[(m_Start + i) % Capacity]; }
         // Index of the first sample at or after `time` (Size() when none).
-        size_t FirstAtOrAfter(double time) const;
+        KANS_EDITOR_API size_t FirstAtOrAfter(double time) const;
 
     private:
         std::array<LoadSample, Capacity> m_Samples {};
@@ -86,13 +87,13 @@ namespace Kans::AudioProfiler
     };
     // Depth first from the roots (Master), siblings sorted by `sort` (descending times, ascending names),
     // each bus followed by its effect slots in chain order (or sorted the same way). `scratch` is reused.
-    void BuildBusRows(const std::vector<AudioBusDefinition>& buses,
-                      const std::vector<AudioProfileNode>&   nodes,
-                      TimeWindow                             window,
-                      BusSort                                sort,
-                      bool                                   ascending,
-                      std::vector<BusRow>&                   out,
-                      std::vector<size_t>&                   scratch);
+    KANS_EDITOR_API void BuildBusRows(const std::vector<AudioBusDefinition>& buses,
+                                      const std::vector<AudioProfileNode>&   nodes,
+                                      TimeWindow                             window,
+                                      BusSort                                sort,
+                                      bool                                   ascending,
+                                      std::vector<BusRow>&                   out,
+                                      std::vector<size_t>&                   scratch);
 
     // ---- Voices ----
     enum class StateClass : uint8_t
@@ -116,7 +117,7 @@ namespace Kans::AudioProfiler
         char           Spatializer[24] {}, Occlusion[24] {}, Transmission[40] {}; // As the table shows them.
     };
     // Copies `in` into `out` (reusing its rows) without the borrowed views.
-    void CopyVoices(const std::vector<AudioVoiceInfo>& in, std::vector<VoiceRow>& out);
+    KANS_EDITOR_API void CopyVoices(const std::vector<AudioVoiceInfo>& in, std::vector<VoiceRow>& out);
 
     enum class VoiceColumn
     {
@@ -140,25 +141,25 @@ namespace Kans::AudioProfiler
     };
     // Rows passing the filter, sorted; ties fall back to the voice slot so the order is stable.
     // `text` matches the owner, asset, bus or group (any case).
-    void FilterAndSort(const std::vector<VoiceRow>& rows,
-                       std::string_view             text,
-                       StateMask                    states,
-                       VoiceColumn                  column,
-                       bool                         ascending,
-                       std::vector<uint32_t>&       order);
+    KANS_EDITOR_API void FilterAndSort(const std::vector<VoiceRow>& rows,
+                                       std::string_view             text,
+                                       StateMask                    states,
+                                       VoiceColumn                  column,
+                                       bool                         ascending,
+                                       std::vector<uint32_t>&       order);
     bool ContainsNoCase(std::string_view text, std::string_view part);
 
-    const char* StateLabel(AudioVoiceState state);
-    const char* ReasonLabel(AudioVoiceReason reason); // "" for None.
+    KANS_EDITOR_API const char* StateLabel(AudioVoiceState state);
+    KANS_EDITOR_API const char* ReasonLabel(AudioVoiceReason reason); // "" for None.
     // Why a HRTF voice is panned, short for the table ("" for None).
-    const char* FallbackLabel(AudioHRTFFallback fallback);
+    KANS_EDITOR_API const char* FallbackLabel(AudioHRTFFallback fallback);
     // "Panning", "HRTF 0.75" (with the spatial blend).
-    void        FormatSpatializer(const AudioVoiceInfo& voice, char* out, size_t size);
-    const char* OwnerKindLabel(AudioVoiceOwnerKind kind);
-    const char* StorageLabel(AudioVoiceStorage storage);
-    const char* EventLabel(AudioProfileEventType type);
+    KANS_EDITOR_API void        FormatSpatializer(const AudioVoiceInfo& voice, char* out, size_t size);
+    KANS_EDITOR_API const char* OwnerKindLabel(AudioVoiceOwnerKind kind);
+    KANS_EDITOR_API const char* StorageLabel(AudioVoiceStorage storage);
+    KANS_EDITOR_API const char* EventLabel(AudioProfileEventType type);
     // Why the engine holds the voice this way, for the row's tooltip ("" when nothing to explain).
-    const char* ReasonDetail(AudioVoiceState state, AudioVoiceReason reason);
+    KANS_EDITOR_API const char* ReasonDetail(AudioVoiceState state, AudioVoiceReason reason);
 
     // ---- Lifecycle log: newest first, with markers where the engine's ring overwrote entries ----
     enum class LogKind : uint8_t
@@ -184,11 +185,11 @@ namespace Kans::AudioProfiler
         static constexpr size_t Capacity = 1024;
         // Reads what the engine logged since the last poll; returns the entries added. A different
         // engine instance (Init again) starts a fresh cursor, after a Restart marker when entries exist.
-        size_t Poll(AudioEngine& engine);
+        KANS_EDITOR_API size_t Poll(AudioEngine& engine);
         // Forgets the shown entries; the cursor stays, so nothing read before comes back.
         void Clear() { m_Start = m_Count = 0; }
         // Forgets the entries and the cursor (the next Poll reads the engine's ring from its start).
-        void   Reset();
+        KANS_EDITOR_API void Reset();
         size_t Size() const { return m_Count; }
         // 0 is the newest entry.
         const LogEntry& Newest(size_t i) const { return m_Entries[(m_Start + m_Count - 1 - i) % Capacity]; }
@@ -209,9 +210,9 @@ namespace Kans::AudioProfiler
 
     // ---- Text into fixed buffers ----
     // "1.5 KiB", "12.0 MiB".
-    void FormatBytes(uint64_t bytes, char* out, size_t size);
+    KANS_EDITOR_API void FormatBytes(uint64_t bytes, char* out, size_t size);
     // "-6.0 dB", "-inf dB".
-    void FormatDb(float db, char* out, size_t size);
+    KANS_EDITOR_API void FormatDb(float db, char* out, size_t size);
     // "120 us", "1.25 ms".
-    void FormatNanoseconds(double nanoseconds, char* out, size_t size);
+    KANS_EDITOR_API void FormatNanoseconds(double nanoseconds, char* out, size_t size);
 } // namespace Kans::AudioProfiler

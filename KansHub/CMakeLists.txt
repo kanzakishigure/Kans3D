@@ -9,9 +9,10 @@ set(project_sources
     Audio/AudioEvent.cpp Audio/AudioBusLayout.cpp Physics/PhysicsMaterial.cpp Physics/PhysicsSettings.cpp)
 list(TRANSFORM project_sources PREPEND "${KANS3D_DIR}/src/Kans3D/")
 set(KANS_PROJECT_SOURCES ${project_sources} PARENT_SCOPE)
-add_library(KansHubProjects STATIC ${project_sources} Projects/SpawnEditor.cpp
+add_library(KansHubProjects OBJECT ${project_sources} Projects/SpawnEditor.cpp
     "${KANSEDITOR_DIR}/Core/src/KansEditorCore/Launcher/LauncherModel.cpp")
 target_include_directories(KansHubProjects PUBLIC "${KANS3D_DIR}/src" "${VENDOR_DIR}/harfbuzz/src" PRIVATE Engines "${KANSEDITOR_DIR}/Core/src")
+target_compile_definitions(KansHubProjects PRIVATE KANS_BUILD_ENGINE PUBLIC YAML_CPP_STATIC_DEFINE)
 target_link_libraries(KansHubProjects PUBLIC yaml-cpp glm spdlog EnTT)
 if(WIN32)
     target_compile_definitions(KansHubProjects PUBLIC NOMINMAX PRIVATE _CRT_SECURE_NO_WARNINGS)
@@ -24,7 +25,7 @@ else()
     pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
     target_link_libraries(KansHubProjects PRIVATE PkgConfig::GIO)
 endif()
-kans_set_output_dirs(KansHubProjects)
+set_target_properties(KansHubProjects PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 set_target_properties(KansHubProjects PROPERTIES FOLDER "Hub")
 
 if(NOT KANS_BUILD_HUB)
@@ -61,7 +62,7 @@ target_include_directories(KansHubUI PRIVATE "${KANSEDITOR_DIR}/Core/src")
 target_link_libraries(KansHubUI PUBLIC KansHub ImGuiBackends OpenGL::GL PRIVATE stb_image)
 kans_set_output_dirs(KansHubUI)
 add_executable(KansHubApp WIN32 App/Desktop.cpp)
-set_target_properties(KansHubApp PROPERTIES OUTPUT_NAME KansHub
+set_target_properties(KansHubApp PROPERTIES OUTPUT_NAME KansHub ARCHIVE_OUTPUT_NAME KansHubApp
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/KansEditor")
 target_link_libraries(KansHubApp PRIVATE KansHubUI)
 if(WIN32)

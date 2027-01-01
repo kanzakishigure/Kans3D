@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <string.h>
 #include <functional>
 #include <map>
@@ -206,14 +207,14 @@ namespace Kans
         uint32_t                 SortingLayer      = 0;
         int                      SortingOrder      = 0;
     };
-    bool operator==(const EditableMeshComponent& a, const EditableMeshComponent& b);
+    KANS_API bool operator==(const EditableMeshComponent& a, const EditableMeshComponent& b);
     // Explicit regeneration only. PatchComponent never interprets Shape changes.
-    void RegenerateShape(EditableMeshComponent& component);
+    KANS_API void RegenerateShape(EditableMeshComponent& component);
     // Material slots: one per material index the faces use, at least one, more when Materials lists more.
-    size_t MaterialSlotCount(const EditableMeshComponent& component);
+    KANS_API size_t MaterialSlotCount(const EditableMeshComponent& component);
     // Removes a slot unless it is the last one. Its faces move to the slot before it (the first slot's
     // to the next), and later slots move down one.
-    void RemoveMaterialSlot(EditableMeshComponent& component, uint32_t slot);
+    KANS_API void RemoveMaterialSlot(EditableMeshComponent& component, uint32_t slot);
 
     struct BoundsComponent
     {

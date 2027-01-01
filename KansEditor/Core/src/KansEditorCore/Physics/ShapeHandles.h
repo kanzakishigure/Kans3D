@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <glm/glm.hpp>
 #include "KansEditorCore/Gizmo/Handles.h"
 #include "Kans3D/Physics/Shapes.h"
@@ -10,12 +11,21 @@
 // them.
 namespace Kans::ShapeHandles
 {
-    Gizmo::HandleResult Edit(Gizmo::HandleContext& context, Gizmo::HandleId id, const glm::mat4& world, Physics::Box& shape,
-                             glm::vec4 color);
-    Gizmo::HandleResult Edit(Gizmo::HandleContext& context, Gizmo::HandleId id, const glm::mat4& world,
-                             Physics::Sphere& shape, glm::vec4 color);
-    Gizmo::HandleResult Edit(Gizmo::HandleContext& context, Gizmo::HandleId id, const glm::mat4& world,
-                             Physics::Capsule& shape, glm::vec4 color);
+    KANS_EDITOR_API Gizmo::HandleResult Edit(Gizmo::HandleContext& context,
+                                             Gizmo::HandleId       id,
+                                             const glm::mat4&      world,
+                                             Physics::Box&         shape,
+                                             glm::vec4             color);
+    KANS_EDITOR_API Gizmo::HandleResult Edit(Gizmo::HandleContext& context,
+                                             Gizmo::HandleId       id,
+                                             const glm::mat4&      world,
+                                             Physics::Sphere&      shape,
+                                             glm::vec4             color);
+    KANS_EDITOR_API Gizmo::HandleResult Edit(Gizmo::HandleContext& context,
+                                             Gizmo::HandleId       id,
+                                             const glm::mat4&      world,
+                                             Physics::Capsule&     shape,
+                                             glm::vec4             color);
     // The shape's frame without its offset's position: the offset's position is then a point in
     // it, so the box and capsule centres move inside one fixed frame.
     glm::mat4 RotationScaleFrame(const glm::mat4& world, const Physics::ShapeOffset& offset);

@@ -1,4 +1,7 @@
 #include "ProjectSettingsPanel.h"
+#include "Kans3D/Renderer/Camera/Picture.h"
+#include "Kans3D/Renderer/View/RenderLayers.h"
+#include "Kans3D/Renderer/View/Sorting.h"
 #include "KansEditorCore/Assets/AssetDocuments.h"
 #include "UI/Fields/AssetChoiceRow.h"
 #include "Kans3D/UI/UIAsset.h"

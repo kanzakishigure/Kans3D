@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <string>
 #include <vector>
 #include "Kans3D/Asset/Asset.h"
@@ -13,7 +14,7 @@ namespace Kans
     // Puts `material` in `entity`'s material slot, as a per-instance override: a prefab
     // part records a prefab override, a mesh or editable mesh its own slot. An invalid
     // material restores the imported one. A viewport hit targets only the picked renderer.
-    bool
+    KANS_EDITOR_API bool
     AssignMaterial(Scene& scene, Entity entity, uint32_t slot, AssetID material, SortPart renderer = SortPart::Entity);
 
     struct PrefabMaterialRow
@@ -27,7 +28,7 @@ namespace Kans
         std::vector<Use> Uses;
         size_t           PartCount = 0;
     };
-    std::vector<PrefabMaterialRow> PrefabMaterialRows(const Scene& scene, Entity root);
+    KANS_EDITOR_API std::vector<PrefabMaterialRow> PrefabMaterialRows(const Scene& scene, Entity root);
 
     // A mesh slot drawn with a given material.
     struct MaterialUse
@@ -40,5 +41,6 @@ namespace Kans
     // Every mesh slot in `scene` drawn with `material`, in hierarchy order. A prefab
     // part counts only the slot of the section it draws (its mesh from `assets` or
     // the prefab instance).
-    std::vector<MaterialUse> FindMaterialUses(const Scene& scene, AssetID material, AssetManager* assets = nullptr);
+    KANS_EDITOR_API std::vector<MaterialUse>
+                    FindMaterialUses(const Scene& scene, AssetID material, AssetManager* assets = nullptr);
 } // namespace Kans

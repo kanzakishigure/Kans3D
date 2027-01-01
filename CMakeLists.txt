@@ -223,14 +223,18 @@ set(CMAKE_SHARED_LINKER_FLAGS_DIST "${CMAKE_SHARED_LINKER_FLAGS_RELEASE}" CACHE 
 # ============================================================
 option(KANS_BUILD_TESTS "Build the Kans3D-tests submodule when it is present" ON)
 option(KANS_BUILD_CLI "Build KansCLI, the headless command-line tool and MCP server" ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(${VENDOR_DIR})
 set(MESHOPT_BUILD_SHARED_LIBS OFF)
 set(MESHOPT_INSTALL OFF)
 add_subdirectory(${VENDOR_DIR}/meshoptimizer EXCLUDE_FROM_ALL)
 set_target_properties(meshoptimizer PROPERTIES POSITION_INDEPENDENT_CODE ON FOLDER "Dependencies")
+if(LINUX)
+    set_target_properties(meshoptimizer PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+endif()
 
 # ============================================================
-# Core - Kans3D engine static library
+# Core - Kans3D engine shared library
 # ============================================================
 include("${KANS3D_DIR}/cmake/VideoFFmpeg.cmake")
 include("${KANS3D_DIR}/cmake/SteamAudio.cmake")
@@ -247,6 +251,23 @@ endif()
 # ============================================================
 # Editor - KansEditor console application
 # ============================================================
+# Refresh even when the DLL changes without a change to its import library.
+function(kans_stage_libraries consumer folder)
+    if(WIN32)
+        set(files "")
+        foreach(library IN LISTS ARGN)
+            list(APPEND files "$<TARGET_FILE:${library}>")
+        endforeach()
+        add_custom_target(${consumer}Libraries
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${consumer}>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${files} "$<TARGET_FILE_DIR:${consumer}>"
+            DEPENDS ${ARGN} VERBATIM)
+        set_target_properties(${consumer}Libraries PROPERTIES FOLDER "${folder}")
+        add_dependencies(${consumer} ${consumer}Libraries)
+    endif()
+endfunction()
+
+
 add_subdirectory(KansPlayer)
 add_subdirectory(${KANSEDITOR_DIR})
 if(KANS_BUILD_HUB)

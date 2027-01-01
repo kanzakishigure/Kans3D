@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <map>
 #include <optional>
@@ -25,14 +26,14 @@ namespace Kans
         // Files whose contents only their import tells: models with their meshes, skeletons and clips.
         std::vector<EditorAssetChoice> Files;
 
-        static AssetChoiceImport& Get();
+        static KANS_EDITOR_API AssetChoiceImport& Get();
         // Whether such a file can hold assets of the type.
-        static bool FileHolds(AssetType type);
+        static KANS_EDITOR_API bool FileHolds(AssetType type);
         // The name; for a file without products also how far its import is.
         std::string Label(const EditorAssetChoice& choice) const { return Label(choice, choice.Name); }
-        std::string Label(const EditorAssetChoice& choice, const std::string& name) const;
+        KANS_EDITOR_API std::string Label(const EditorAssetChoice& choice, const std::string& name) const;
         // Call for a chosen asset: imports it when nothing was made of it yet.
-        void Use(const EditorAssetChoice& choice) const;
-        void Use(AssetID asset) const;
+        KANS_EDITOR_API void Use(const EditorAssetChoice& choice) const;
+        KANS_EDITOR_API void Use(AssetID asset) const;
     };
 } // namespace Kans

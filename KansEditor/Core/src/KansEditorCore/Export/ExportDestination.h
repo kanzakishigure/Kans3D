@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #ifdef _WIN32
 #include <filesystem>
 #include <functional>
@@ -26,7 +27,7 @@ namespace Kans
         using Path       = std::filesystem::path;
         using Checkpoint = std::function<void()>;
         static Path VerifyGame(const Path& folder);
-        static Path ValidateFolder(const Path& project, const Path& folder, const Path& player);
+        static KANS_EDITOR_API Path ValidateFolder(const Path& project, const Path& folder, const Path& player);
         ExportDestination(const Path& project, const Path& folder, const Path& player, Checkpoint poll);
         void                            Publish(const Path& stage, std::vector<std::string>& warnings);
         const Path&                     Folder() const { return m_Output; }

@@ -1,6 +1,8 @@
 #include "kspch.h"
 #include "Kans3D/Core/WorkCancellation.h"
 #include "ShaderLibrary.h"
+#include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
+#include "Kans3D/RHI/RayTracing.h"
 #include <filesystem>
 #include <set>
 #include <sstream>
@@ -518,5 +520,42 @@ namespace Kans
         }
         reader.Finish();
         return library;
+    }
+} // namespace Kans
+
+namespace Kans::RenderHardware
+{
+#ifndef KANS_COOKED_PLAYER
+    ShaderData CompileRayTracingShader(ShaderProductStage stage, const std::string& source, const std::string& name)
+    {
+        if (auto library = GetShaderLibrary())
+            return LookupShader(
+                *library, ShaderSourceKey(ShaderOperation::Ray, source, {}, {}, uint32_t(stage)), name, "ray tracing");
+        constexpr shaderc_shader_kind kinds[] = {shaderc_raygen_shader,
+                                                 shaderc_intersection_shader,
+                                                 shaderc_anyhit_shader,
+                                                 shaderc_closesthit_shader,
+                                                 shaderc_miss_shader,
+                                                 shaderc_callable_shader};
+        if (stage < ShaderProductStage::RayGeneration || stage > ShaderProductStage::Callable)
+            throw std::invalid_argument("Expected a ray shader stage");
+        auto result = CompileRuntimeShader(
+            source, kinds[uint32_t(stage) - uint32_t(ShaderProductStage::RayGeneration)], name.c_str());
+        if (!result.Error.empty())
+            throw std::invalid_argument(result.Error);
+        ShaderData data;
+        data.DebugName           = name;
+        data.DebugSources[stage] = source;
+        data.Code.Modules.push_back({stage, "main", std::move(result.Words)});
+        return data;
+    }
+#endif
+} // namespace Kans::RenderHardware
+
+namespace Kans
+{
+    std::string ShaderProgramKey(const ShaderProgramCode& program)
+    {
+        return ShaderVariantKey(program, {ShaderOperation::Original});
     }
 } // namespace Kans

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -28,39 +29,39 @@ namespace Kans
 namespace Kans::AudioSpatialEditing
 {
     // ---- Spatializer ----
-    const char* SpatializerName(AudioSpatializer spatializer); // "Panning", "HRTF".
+    KANS_EDITOR_API const char* SpatializerName(AudioSpatializer spatializer); // "Panning", "HRTF".
     // What a voice plays with: its own choice, else the event's, else the project default.
-    AudioSpatializer ResolveSpatializer(std::optional<AudioSpatializer> own,
-                                        std::optional<AudioSpatializer> event,
-                                        AudioSpatializer                project);
+    KANS_EDITOR_API AudioSpatializer ResolveSpatializer(std::optional<AudioSpatializer> own,
+                                                        std::optional<AudioSpatializer> event,
+                                                        AudioSpatializer                project);
     // Why an HRTF voice is panned instead ("" for None).
-    const char* FallbackText(AudioHRTFFallback fallback);
+    KANS_EDITOR_API const char* FallbackText(AudioHRTFFallback fallback);
     // The card's note when HRTF is chosen but the output is not stereo (the engine needs a stereo mix
     // and a stereo device); null otherwise.
-    const char* StereoHint(AudioSpatializer resolved, uint32_t mixChannels, uint32_t outputChannels);
+    KANS_EDITOR_API const char* StereoHint(AudioSpatializer resolved, uint32_t mixChannels, uint32_t outputChannels);
     // The same for an engine (null engine: no note).
-    const char* StereoHint(AudioSpatializer resolved, const AudioEngine* engine);
+    KANS_EDITOR_API const char* StereoHint(AudioSpatializer resolved, const AudioEngine* engine);
 
     // ---- Occlusion ----
     inline constexpr const char* OcclusionModeNames[]    = {"Off", "Raycast", "Volumetric"};
     inline constexpr const char* TransmissionModeNames[] = {"Off", "Frequency independent", "Frequency dependent"};
     // The settings a source inherits: the event's overrides (when it has an event) over the project's.
-    AudioOcclusionSettings InheritedOcclusion(const AudioOcclusionOverrides* event,
-                                              const AudioOcclusionSettings&  project);
+    KANS_EDITOR_API AudioOcclusionSettings InheritedOcclusion(const AudioOcclusionOverrides* event,
+                                                              const AudioOcclusionSettings&  project);
     // Keeps edited overrides inside the ranges the engine and the serializers accept: strengths 0..1,
     // radius 0..1000 m, 1..32 samples (non-finite values fall back to the defaults).
-    void Clamp(AudioOcclusionOverrides& overrides);
+    KANS_EDITOR_API void Clamp(AudioOcclusionOverrides& overrides);
     // "0.10 / 0.05 / 0.03" (low, mid, high).
-    void FormatBands(const std::array<float, 3>& bands, char* out, size_t size);
+    KANS_EDITOR_API void FormatBands(const std::array<float, 3>& bands, char* out, size_t size);
 
     // ---- Acoustic materials ----
     inline constexpr int AcousticPresetCount = int(AcousticMaterialPreset::Rock) + 1;
     // The preset whose values these are exactly, or nothing (Custom).
-    std::optional<AcousticMaterialPreset> MatchAcousticPreset(const AcousticMaterial& material);
+    KANS_EDITOR_API std::optional<AcousticMaterialPreset> MatchAcousticPreset(const AcousticMaterial& material);
     // The preset dropdown's label: the preset's name, or "Custom".
-    const char* AcousticPresetLabel(const AcousticMaterial& material);
+    KANS_EDITOR_API const char* AcousticPresetLabel(const AcousticMaterial& material);
     // Coefficients clamped to 0..1 (non-finite values keep `previous`'s).
-    void ClampAcoustics(AcousticMaterial& material, const AcousticMaterial& previous);
+    KANS_EDITOR_API void ClampAcoustics(AcousticMaterial& material, const AcousticMaterial& previous);
 
     // ---- The viewport's occlusion rays ----
     // Records what the engine's occlusion debug hook reports, so a viewport can draw it: the clear part
@@ -90,15 +91,15 @@ namespace Kans::AudioSpatialEditing
 
         // Makes this recorder `engine`'s occlusion debug hook (again when the engine was initialized anew),
         // removing it from another engine first. The engine must outlive the installation.
-        void Install(AudioEngine& engine);
+        KANS_EDITOR_API void Install(AudioEngine& engine);
         // Clears the hook of the engine it is installed on, and the recorded rays.
-        void         Remove();
+        KANS_EDITOR_API void Remove();
         bool         IsInstalledOn(const AudioEngine& engine) const;
         AudioEngine* GetEngine() const { return m_Engine; }
 
         void Record(const AudioOcclusionRay& ray, const AudioOcclusionHit* hits, size_t count);
         // A drawn frame passed: rays older than HoldFrames are dropped.
-        void       EndFrame();
+        KANS_EDITOR_API void EndFrame();
         void       Clear() { m_Start = m_Count = 0; }
         size_t     Size() const { return m_Count; }
         const Ray& At(size_t i) const { return m_Rays[(m_Start + i) % Capacity]; }
@@ -120,8 +121,8 @@ namespace Kans::AudioSpatialEditing
     class ImportFailures
     {
     public:
-        void               Observe(const EditorAssetImportSnapshot& snapshot);
-        const std::string* Find(SourceAssetID source) const;
+        KANS_EDITOR_API void  Observe(const EditorAssetImportSnapshot& snapshot);
+        KANS_EDITOR_API const std::string* Find(SourceAssetID source) const;
 
     private:
         std::unordered_map<SourceAssetID, std::string> m_Reasons;
@@ -129,8 +130,8 @@ namespace Kans::AudioSpatialEditing
         bool                                           m_Seen    = false;
     };
     // "On" or "Off": the HRTF importer's volume normalisation from a source's import settings.
-    const char* NormalizeVolumeText(const std::map<std::string, std::string>& settings);
-    bool        IsHRTFFile(const std::filesystem::path& file);
+    KANS_EDITOR_API const char* NormalizeVolumeText(const std::map<std::string, std::string>& settings);
+    KANS_EDITOR_API bool        IsHRTFFile(const std::filesystem::path& file);
 
     // ---- Project Settings > Audio ----
     struct ProjectAudioValues
@@ -140,8 +141,8 @@ namespace Kans::AudioSpatialEditing
         AudioOcclusionOverrides DefaultOcclusion;
         uint32_t                MaxOcclusionRaysPerFrame = DefaultMaxOcclusionRaysPerFrame;
         uint32_t                OcclusionStaleFrames     = DefaultOcclusionStaleFrames;
-        static ProjectAudioValues From(const ProjectFile& project);
-        bool                    operator==(const ProjectAudioValues& other) const;
+        static KANS_EDITOR_API ProjectAudioValues From(const ProjectFile& project);
+        KANS_EDITOR_API bool                      operator==(const ProjectAudioValues& other) const;
         bool                    operator!=(const ProjectAudioValues& other) const { return !(*this == other); }
     };
     inline constexpr uint32_t MaxRaysPerFrameLimit = 4096, MaxStaleFramesLimit = 600;
@@ -151,14 +152,15 @@ namespace Kans::AudioSpatialEditing
     {
     public:
         std::optional<AssetError>    Load(const std::filesystem::path& projectFile);
-        void                         Bind(const std::filesystem::path& projectFile, const ProjectFile& project);
+        KANS_EDITOR_API void         Bind(const std::filesystem::path& projectFile, const ProjectFile& project);
         const ProjectAudioValues&    Get() const { return m_Values; }
         const std::filesystem::path& GetFile() const { return m_File; }
         // Validates `values` and makes them current; the engine (when given) takes the defaults at once
         // and loads a changed HRTF through `assets`. An invalid value changes nothing and returns the
         // reason. A HRTF the engine cannot load is kept (the engine plays the built-in one) and its
         // reason is kept in GetHRTFError().
-        std::optional<std::string> Apply(const ProjectAudioValues& values, AudioEngine* engine, AssetManager* assets);
+        KANS_EDITOR_API            std::optional<std::string>
+                                   Apply(const ProjectAudioValues& values, AudioEngine* engine, AssetManager* assets);
         bool                       IsDirty() const { return m_Dirty; }
         const std::string&         GetHRTFError() const { return m_HRTFError; }
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -29,26 +30,28 @@ namespace Kans::Benchmark
     };
 
     // <project>/<cache>/Editor/Benchmark.yaml: the last choices of the project's Benchmark window.
-    std::filesystem::path HubSettingsFile(const std::filesystem::path& projectRoot,
-                                          const std::filesystem::path& cacheDirectory);
+    KANS_EDITOR_API std::filesystem::path HubSettingsFile(const std::filesystem::path& projectRoot,
+                                                          const std::filesystem::path& cacheDirectory);
     // Missing or out-of-range fields (or an unreadable file) keep their defaults.
-    HubSettings                LoadHubSettings(const std::filesystem::path& file);
-    std::optional<std::string> SaveHubSettings(const std::filesystem::path& file, const HubSettings& settings);
+    KANS_EDITOR_API HubSettings LoadHubSettings(const std::filesystem::path& file);
+    KANS_EDITOR_API std::optional<std::string> SaveHubSettings(const std::filesystem::path& file,
+                                                               const HubSettings&           settings);
     // Why a run cannot start with these settings, or nothing.
-    std::optional<std::string> SettingsProblem(const HubSettings& settings, const std::filesystem::path& projectRoot);
+    KANS_EDITOR_API std::optional<std::string> SettingsProblem(const HubSettings&           settings,
+                                                               const std::filesystem::path& projectRoot);
 
     // The project's .kans scenes under its asset folder, as project-relative generic paths, sorted.
-    std::vector<std::string> ListScenes(const std::filesystem::path& projectRoot,
-                                        const std::filesystem::path& assetDirectory);
+    KANS_EDITOR_API std::vector<std::string> ListScenes(const std::filesystem::path& projectRoot,
+                                                        const std::filesystem::path& assetDirectory);
     // One run's command line after the program: the project, then the --benchmark flags.
     std::vector<std::string> RunArguments(const std::filesystem::path& projectFile,
                                           const HubSettings&           settings,
                                           const std::filesystem::path& output,
                                           const std::filesystem::path& progress);
 
-    std::filesystem::path BenchmarksDirectory(const std::filesystem::path& projectRoot);
-    std::optional<std::string> RemoveHistoryResult(const std::filesystem::path& projectRoot,
-                                                   const std::filesystem::path& folder);
+    KANS_EDITOR_API std::filesystem::path BenchmarksDirectory(const std::filesystem::path& projectRoot);
+    KANS_EDITOR_API std::optional<std::string> RemoveHistoryResult(const std::filesystem::path& projectRoot,
+                                                                   const std::filesystem::path& folder);
     // "<yyyymmdd-hhmmss>-<scene>" in local time; the scene's file stem, with characters that
     // cannot be in a folder name replaced by '-'.
     std::string ResultFolderName(int64_t unixTime, std::string_view scene);
@@ -81,7 +84,7 @@ namespace Kans::Benchmark
     inline constexpr const char* HistoryLockFile = ".history.lock";
     inline constexpr const char* LiveRunLockFile = ".run.lock";
     // Lists readable summaries newest first and removes abandoned runs.
-    std::vector<HistoryEntry> ListHistory(const std::filesystem::path& benchmarksDirectory);
+    KANS_EDITOR_API std::vector<HistoryEntry> ListHistory(const std::filesystem::path& benchmarksDirectory);
 
     // Share of the whole session done: run `run` (1-based) of `runs` at `progress`.
     double CompletedFraction(uint32_t run, uint32_t runs, const Progress& progress, uint32_t warmup, uint32_t frames);
@@ -129,5 +132,5 @@ namespace Kans::Benchmark
         double                      ThresholdPercent = 0;
         std::string                 BaselineFile, ComparisonError;
     };
-    ResultView MakeResultView(const YAML::Node& summary);
+    KANS_EDITOR_API ResultView MakeResultView(const YAML::Node& summary);
 } // namespace Kans::Benchmark

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <atomic>
 #include <map>
 #include <unordered_set>
@@ -64,14 +65,14 @@ namespace Kans
             ReflectionProbeComponent Settings;
             glm::mat4 Transform;
         };
-        std::vector<Probe> CollectProbes() const;
+        KANS_API std::vector<Probe> CollectProbes() const;
         struct Volume
         {
             UUID Id;
             IrradianceVolumeComponent Settings;
             glm::mat4 Transform;
         };
-        std::vector<Volume> CollectVolumes() const;
+        KANS_API std::vector<Volume>              CollectVolumes() const;
         std::shared_ptr<struct DynamicGIStorage> DynamicGI;
         std::shared_ptr<struct IrradianceStorage> Irradiance;
         std::unordered_set<UUID> ProbeRefreshRequests;
@@ -83,7 +84,7 @@ namespace Kans
     private:
         static void                         RefreshSpotTransform(SpotLight&, const glm::mat4&);
         static void                         RefreshAreaTransform(AreaLight&, const glm::mat4&);
-        inline static std::atomic<uint64_t> s_Identity {1};
+        static KANS_API std::atomic<uint64_t> s_Identity;
         uint64_t                            m_Identity = s_Identity.fetch_add(1);
 
     public:
@@ -99,69 +100,71 @@ namespace Kans
             m_ProceduralSpotLights  = std::move(spots);
             m_ProceduralAreaLights  = std::move(areas);
         }
-        Vfx::VfxWorld*                   GetVfxWorld() const;
-        AssetManager*                 GetAssetManager() const;
-        void                          SetAssetManager(AssetManager* assets);
-        void                          Synchronize(bool updatePrefabs = true);
-        void                             PrepareVideoTextures(RenderAssetCache&);
+        KANS_API Vfx::VfxWorld* GetVfxWorld() const;
+        KANS_API AssetManager*  GetAssetManager() const;
+        KANS_API void           SetAssetManager(AssetManager* assets);
+        KANS_API void           Synchronize(bool updatePrefabs = true);
+        KANS_API void           PrepareVideoTextures(RenderAssetCache&);
         // Includes the ECS generation, so UUID reuse cannot inherit a destroyed entity's motion.
-        uint64_t                         TemporalIdentity(UUID entity, UUID instanceRoot) const;
+        KANS_API uint64_t TemporalIdentity(UUID entity, UUID instanceRoot) const;
         // The frame retained by extraction while a new sprite or its texture is loading.
-        Ref<const class SpriteAsset> DisplayedSprite(entt::entity entity) const;
-        std::shared_ptr<TextLayoutCache> GetTextLayout(Entity entity) const;
-        void                             CollectSprites(std::vector<ViewSprite>&        output,
-                                                        const std::unordered_set<UUID>& hidden,
-                                                        RenderAssetCache*               cache        = nullptr,
-                                                        bool                            materialDrop = false,
-                                                        const std::unordered_set<UUID>* shadowOnly   = nullptr,
-                                                        std::vector<ViewSpriteMask>*    masks        = nullptr,
-                                                        const RenderView*               view         = nullptr) const;
-        std::vector<ViewTextDraw>        CollectTexts(const std::unordered_set<UUID>& hidden = {},
-                                                      const RenderView*               view   = nullptr) const;
-        std::shared_ptr<UIInstance>      GetUIInstance(Entity entity, bool world = false) const;
-        std::vector<ViewUI> CollectUIs(const RenderCamera&, const std::unordered_set<UUID>& hidden = {}) const;
-        void                          Extract(RenderView& output, const RenderResource& settings) const;
+        KANS_API Ref<const class SpriteAsset> DisplayedSprite(entt::entity entity) const;
+        KANS_API std::shared_ptr<TextLayoutCache> GetTextLayout(Entity entity) const;
+        KANS_API void                             CollectSprites(std::vector<ViewSprite>&        output,
+                                                                 const std::unordered_set<UUID>& hidden,
+                                                                 RenderAssetCache*               cache        = nullptr,
+                                                                 bool                            materialDrop = false,
+                                                                 const std::unordered_set<UUID>* shadowOnly   = nullptr,
+                                                                 std::vector<ViewSpriteMask>*    masks        = nullptr,
+                                                                 const RenderView*               view = nullptr) const;
+        KANS_API std::vector<ViewTextDraw> CollectTexts(const std::unordered_set<UUID>& hidden = {},
+                                                        const RenderView*               view   = nullptr) const;
+        KANS_API std::shared_ptr<UIInstance> GetUIInstance(Entity entity, bool world = false) const;
+        KANS_API std::vector<ViewUI> CollectUIs(const RenderCamera&, const std::unordered_set<UUID>& hidden = {}) const;
+        KANS_API void                Extract(RenderView& output, const RenderResource& settings) const;
         // Reuses a flattened snapshot from this frame's resource preparation.
-        void Extract(RenderView& output, const RenderResource& settings, const std::unordered_set<UUID>& hidden) const;
-        void ResolveVolumes(RenderView& view) const;
+        KANS_API void
+        Extract(RenderView& output, const RenderResource& settings, const std::unordered_set<UUID>& hidden) const;
+        KANS_API void                       ResolveVolumes(RenderView& view) const;
         mutable std::unordered_set<AssetID> MissingProfiles;
-        bool HasAuthoredSpotBeams() const;
-        void CollectLights(SceneInfo& output, const std::unordered_set<UUID>& hidden = {}) const;
-        void                             CacheVfxLight(const SceneInfo& info) const;
+        KANS_API bool                       HasAuthoredSpotBeams() const;
+        KANS_API void CollectLights(SceneInfo& output, const std::unordered_set<UUID>& hidden = {}) const;
+        KANS_API void CacheVfxLight(const SceneInfo& info) const;
         std::shared_ptr<OcclusionMap> Cover;
-        void UpdateCover();
-        std::vector<DrawProxy> CollectDraws(UUID subtree = 0, const std::unordered_set<UUID>& hidden = {}) const;
+        KANS_API void                 UpdateCover();
+        KANS_API std::vector<DrawProxy> CollectDraws(UUID                            subtree = 0,
+                                                     const std::unordered_set<UUID>& hidden  = {}) const;
         // Expands explicitly hidden roots to descendants in one traversal.
-        std::unordered_set<UUID>      ResolveHiddenEntities(const std::unordered_set<UUID>& hidden) const;
-        std::vector<CameraPass>                Cameras() const;
-        ViewSorting                            CollectSorting(const RenderView& view) const;
+        KANS_API std::unordered_set<UUID> ResolveHiddenEntities(const std::unordered_set<UUID>& hidden) const;
+        KANS_API std::vector<CameraPass>       Cameras() const;
+        KANS_API ViewSorting                   CollectSorting(const RenderView& view) const;
         mutable std::unordered_set<uint32_t>   ReportedSortingLayers;
-        uint32_t                               LayersOf(UUID id) const;
+        KANS_API uint32_t                      LayersOf(UUID id) const;
         std::shared_ptr<struct ScriptPictures> Pictures;
-        void                                   ReleaseScenePictures();
-        void                                   RetirePicture(AssetID id);
-        void                                   CollectScriptAssets(uint64_t* words, int count);
-        void CollectRibbons(RenderView& output, const std::unordered_set<UUID>& hidden) const;
+        KANS_API void                          ReleaseScenePictures();
+        KANS_API void                          RetirePicture(AssetID id);
+        KANS_API void                          CollectScriptAssets(uint64_t* words, int count);
+        KANS_API void CollectRibbons(RenderView& output, const std::unordered_set<UUID>& hidden) const;
         struct ScriptAssetInfo
         {
             std::string Kind, Name, Creator;
             size_t      Bytes;
         };
-        std::vector<ScriptAssetInfo>           ScriptAssets() const;
-        std::unordered_set<UUID>               ResolveVisibility(RenderView& view) const;
+        KANS_API std::vector<ScriptAssetInfo> ScriptAssets() const;
+        KANS_API std::unordered_set<UUID>      ResolveVisibility(RenderView& view) const;
         mutable uint32_t                       ReportedLayers = 0;
-        bool                          MatchesSubtree(UUID entity, UUID instanceRoot, UUID subtree) const;
+        KANS_API bool                          MatchesSubtree(UUID entity, UUID instanceRoot, UUID subtree) const;
         // Whether a part using `slot` survives the view's isolate list.
-        bool IsStaticShadowCaster(const DrawProxy& proxy) const;
-        std::unordered_set<UUID> CollectDynamicShadowEntities() const;
-        bool IsIsolated(const ViewHighlights& highlights, UUID entity, UUID instanceRoot, uint32_t slot) const;
+        KANS_API bool IsStaticShadowCaster(const DrawProxy& proxy) const;
+        KANS_API std::unordered_set<UUID> CollectDynamicShadowEntities() const;
+        KANS_API bool IsIsolated(const ViewHighlights& highlights, UUID entity, UUID instanceRoot, uint32_t slot) const;
         const Stats&                  GetStats() const { return m_Stats; }
         // Counts the scene's render-relevant changes (component patches, transforms, removals).
         uint64_t                      GetChangeCount() const { return m_ChangeCount; }
-        const std::vector<DrawProxy>& GetEntityDraws(entt::entity entity) const;
+        KANS_API const std::vector<DrawProxy>& GetEntityDraws(entt::entity entity) const;
         void                          SetValidationEnabled(bool enabled) { m_Validate = enabled; }
         // Opt-in full reference extraction, including the mesh order index.
-        void                  Validate() const;
+        KANS_API void                      Validate() const;
         DebugDraw                          Debug;
         RenderResource        Settings;
         std::filesystem::path              EnvironmentPath; // View/editor default for legacy scenes.

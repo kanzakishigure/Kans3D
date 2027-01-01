@@ -14,7 +14,8 @@
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Core/WindowStartup.h"
 #include "Kans3D/ImGui/ImGuiRecovery.h"
-#include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Core/Debug/RenderClock.h"
+#include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Script/Bindings/ScriptInput.h"
 #include "Kans3D/Script/ScriptEngine.h"
 
@@ -23,7 +24,6 @@
 #include <GLFW/glfw3.h>
 namespace Kans
 {
-#define BIND_EVENT_FN(x) std::bind(&x, this, std::placeholders::_1)
     Application* Application::s_Instance = nullptr;
     // 使用在bind中使用this指针会永久的将函数this指针绑定为第一个参数
 
@@ -57,10 +57,7 @@ namespace Kans
         m_Window->SetEventCallback([this](Event& e) { OnEvent(e); });
 
         //-------------Init the Renderer----------------------------//
-        if (OffscreenSession::Current)
-            Renderer::Init();
-        else
-            Renderer::Init(m_Window);
+        InitRenderer();
         StartupEvents::Poll();
         if (!m_Running)
             return;
@@ -128,7 +125,7 @@ namespace Kans
         KansFileSystem::ShutDown();
         AudioSystem::Shutdown();
         PhysicsWorld::Shutdown();
-        Renderer::Shutdown();
+        ShutdownRenderer();
         ScriptEngine::ShutDown();
         s_Instance = nullptr;
     }
@@ -172,8 +169,8 @@ namespace Kans
             const auto cpuStart    = RenderClockMilliseconds();
             // Sample without holding the device: a device rebuild must be able to release the old one.
             const auto deviceStart = RenderHardware::GetSharedDevice()->GetFrameCounters();
-            const auto shaderStart = ProfileShaderCompiles;
-            ProfileFixedSteps      = 0;
+            const auto shaderStart = ProfileShaderCompiles();
+            ProfileFixedSteps()    = 0;
 #endif
             ++m_FrameNumber;
             float time      = GetTime();
@@ -255,8 +252,8 @@ namespace Kans
 #ifndef KS_DIST
             m_LastFrameProfile = {m_FrameNumber,
                                   RenderClockMilliseconds() - cpuStart,
-                                  ProfileFixedSteps,
-                                  ProfileShaderCompiles - shaderStart,
+                                  ProfileFixedSteps(),
+                                  ProfileShaderCompiles() - shaderStart,
                                   RenderHardware::GetSharedDevice()->GetFrameCounters().Since(deviceStart)};
 #ifdef TRACY_ENABLE
             if (KANS_PROFILE_CONNECTED())

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdint>
 #include <map>
 #include <string>
@@ -14,5 +15,5 @@ namespace Kans
     // Pure function: no C++ source files, build identities, paths or other environment inputs.
     [[nodiscard]] std::string        ComputeEngineShaderDigest(const std::map<std::string, std::string>& texts,
                                                                uint32_t contractVersion = EngineShaderContractVersion);
-    [[nodiscard]] const std::string& GetEngineShaderDigest();
+    [[nodiscard]] KANS_API const std::string& GetEngineShaderDigest();
 } // namespace Kans

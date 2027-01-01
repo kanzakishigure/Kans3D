@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -26,24 +27,25 @@ namespace Kans::Launcher
     using Selection = std::variant<std::filesystem::path /* .kproj */, MissingProjectFile, AssetError>;
 
     // Resolves a path picked by the user: a valid .kproj, or a folder holding exactly one.
-    Selection ResolveSelection(const std::filesystem::path& path, ProjectRead mode = ProjectRead::Selection);
+    KANS_API Selection ResolveSelection(const std::filesystem::path& path, ProjectRead mode = ProjectRead::Selection);
     // Creates <Folder>.kproj in a folder without one (and its asset folder) and returns it.
-    std::variant<std::filesystem::path, AssetError>
+    KANS_API std::variant<std::filesystem::path, AssetError>
     CreateProjectFile(const std::filesystem::path& folder, TemplateVersion version = TemplateVersion::CurrentEngine);
 
     // Subfolders of `templatesDir` holding a .kproj, sorted with Blank first.
-    std::vector<ProjectTemplate> ListTemplates(const std::filesystem::path& templatesDir);
+    KANS_API std::vector<ProjectTemplate> ListTemplates(const std::filesystem::path& templatesDir);
     // Why `location / name` cannot become a new project, or nothing when it can.
-    std::optional<std::string> NewProjectProblem(const std::filesystem::path& location, const std::string& name);
+    KANS_API std::optional<std::string> NewProjectProblem(const std::filesystem::path& location,
+                                                          const std::string&           name);
     // A free "<base>", "<base>2", ... name inside `location`.
-    std::string UniqueProjectName(const std::filesystem::path& location, const std::string& base);
+    KANS_API std::string UniqueProjectName(const std::filesystem::path& location, const std::string& base);
     // Where new projects go: next to the most recent one, else a folder in the user's home.
-    std::filesystem::path DefaultLocation(const std::vector<std::filesystem::path>& recentProjectFiles,
-                                          const std::filesystem::path&              home);
-    std::filesystem::path HomeDirectory();
+    KANS_API std::filesystem::path DefaultLocation(const std::vector<std::filesystem::path>& recentProjectFiles,
+                                                   const std::filesystem::path&              home);
+    KANS_API std::filesystem::path HomeDirectory();
 
     // "just now", "5 minutes ago", "yesterday", "3 days ago", or the date.
-    std::string FormatLastOpened(int64_t now, int64_t then);
+    KANS_API std::string FormatLastOpened(int64_t now, int64_t then);
 
     struct LaunchArguments
     {
@@ -51,7 +53,8 @@ namespace Kans::Launcher
         std::string           Error;
         std::optional<Benchmark::Options> Benchmark;
     };
-    LaunchArguments ParseLaunchArguments(int argc, const char* const* argv);
+    KANS_API LaunchArguments ParseLaunchArguments(int argc, const char* const* argv);
     // Panel layout and per-project editor state: kept with the project's derived data.
-    std::filesystem::path LayoutFile(const std::filesystem::path& projectRoot, const std::filesystem::path& cacheDirectory);
+    KANS_API std::filesystem::path LayoutFile(const std::filesystem::path& projectRoot,
+                                              const std::filesystem::path& cacheDirectory);
 } // namespace Kans::Launcher

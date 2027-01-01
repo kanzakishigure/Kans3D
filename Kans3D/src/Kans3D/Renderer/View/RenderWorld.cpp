@@ -1,4 +1,6 @@
 #include "kspch.h"
+#include "Kans3D/Renderer/View/RenderLayers.h"
+#include "Kans3D/Renderer/View/Sorting.h"
 #include "RenderWorld.h"
 #include "Kans3D/Tiles/TileSet.h"
 #include <stdexcept>
@@ -21,6 +23,8 @@
 
 namespace Kans
 {
+    std::atomic<uint64_t> RenderWorld::s_Identity {1};
+
     namespace
     {
         template<class... Components>

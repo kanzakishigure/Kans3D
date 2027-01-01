@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "AnimationData.h"
 
 namespace Kans
@@ -17,9 +18,10 @@ namespace Kans
         void                        Resize(size_t joints);
     };
     double AnimationSampleTime(double time, double duration, bool loop);
-    void   RestPose(const SkeletonData&, AnimationPose&);
-    void   SampleAnimation(const SkeletonData&, const BoundAnimationClip&, double time, bool loop, AnimationPose&);
-    void   BuildModelPose(const SkeletonData&, AnimationPose&);
+    KANS_API void RestPose(const SkeletonData&, AnimationPose&);
+    KANS_API void
+    SampleAnimation(const SkeletonData&, const BoundAnimationClip&, double time, bool loop, AnimationPose&);
+    KANS_API void  BuildModelPose(const SkeletonData&, AnimationPose&);
     JointTransform BlendJoint(const JointTransform&, const JointTransform&, float weight);
     void           BlendAnimationPoses(const AnimationPose&,
                                        const AnimationPose&,
@@ -34,7 +36,7 @@ namespace Kans
                                     const std::vector<float>& mask      = {},
                                     const std::vector<float>& morphMask = {});
     // Caller-owned output has child count entries. Cartesian gradient-band interpolation, normalized to unity.
-    void AnimationBlendWeights(const AnimationMotion&, glm::vec2 parameter, std::vector<float>& output);
+    KANS_API void AnimationBlendWeights(const AnimationMotion&, glm::vec2 parameter, std::vector<float>& output);
     enum class AnimationEventKind : uint8_t
     {
         Clip,
@@ -77,7 +79,7 @@ namespace Kans
         double                Time = 0, TargetTime = 0, FadeElapsed = 0, FadeDuration = 0;
         bool                  Transitioning = false;
         AnimationInterruption Interruption  = AnimationInterruption::None;
-        float                 CrossfadeWeight() const;
+        KANS_API float        CrossfadeWeight() const;
     };
 
     struct AnimatorActionStatus
@@ -118,7 +120,7 @@ namespace Kans
                                     const AnimationControllerData&,
                                     const ClipResolver&   = {},
                                     const ActionResolver& = {});
-        bool                PlayAction(AssetID, std::optional<std::string> slot = {}, float speedScale = 1);
+        KANS_API bool       PlayAction(AssetID, std::optional<std::string> slot = {}, float speedScale = 1);
         bool PlayClip(const std::string& slot, AssetID clip, double blendIn, double blendOut, double speed = 1);
         bool StopAction(const std::string& slot, double blendOut);
         // Silent absolute-time overlay, sharing AN4 slot masks, layer mode and morph coverage.
@@ -131,14 +133,14 @@ namespace Kans
         const std::vector<AnimatorActionStatus>& GetActions() const { return m_ActionStatus; }
         const std::optional<AssetError>&         GetActionError() const { return m_ActionError; }
         bool                                     IsPrepared() const { return m_Skeleton != nullptr; }
-        bool                                     SetFloat(const std::string&, float);
-        bool                                     SetInt(const std::string&, int);
-        bool                                     SetBool(const std::string&, bool);
-        bool                                     SetTrigger(const std::string&);
-        bool                                     ResetTrigger(const std::string&);
-        std::optional<double>                    GetParameter(const std::string&) const;
+        KANS_API bool                            SetFloat(const std::string&, float);
+        KANS_API bool                            SetInt(const std::string&, int);
+        KANS_API bool                            SetBool(const std::string&, bool);
+        KANS_API bool                            SetTrigger(const std::string&);
+        KANS_API bool                            ResetTrigger(const std::string&);
+        KANS_API std::optional<double>           GetParameter(const std::string&) const;
         bool                                     SetLayerWeight(size_t, float);
-        bool                                     Play(size_t layer, uint32_t state, double time = 0);
+        KANS_API bool                            Play(size_t layer, uint32_t state, double time = 0);
         bool                         CrossFade(size_t layer, uint32_t state, double seconds, double time = 0);
         const std::vector<ShapeKey>& GetShapeKeys() const
         {
@@ -159,7 +161,8 @@ namespace Kans
         bool SetExpression(const std::string&, double seconds);
         // Applies entity root motion before modifiers/IK, so world-space targets need only one solve.
         using RootMotionSink = std::function<void(const RootMotionDelta&)>;
-        void Advance(double seconds, const AnimationEventSink& sink = {}, const RootMotionSink& applyMotion = {});
+        KANS_API void
+        Advance(double seconds, const AnimationEventSink& sink = {}, const RootMotionSink& applyMotion = {});
         // Silent absolute sampling of the current layers, with no root-motion delta or event replay.
         void SampleExternalTime(double seconds);
         // Independent preview: samples one state without changing parameters, playback times, triggers or events.
@@ -188,7 +191,7 @@ namespace Kans
         void SetIKWorldTransform(const glm::mat4& world) { m_IKWorld = world; }
         const std::vector<std::string>& GetIKWarnings() const { return m_IKWarnings; }
         bool                            HasIK() const { return !m_TwoBone.empty() || !m_LookAt.empty(); }
-        void                            RebuildPose();
+        KANS_API void                   RebuildPose();
         uint64_t                        DiscontinuityVersion = 0;
         bool EvaluateControllerIK = true; // Legacy standalone CPU API only; scene uses IKComponent.
         std::map<std::string, float> BaseShapeKeyWeights;

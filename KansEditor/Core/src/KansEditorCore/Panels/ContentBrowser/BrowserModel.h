@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <optional>
 #include <chrono>
 #include <cstdint>
@@ -48,9 +49,9 @@ namespace Kans::Browser
     };
     constexpr int AssetKindCount = int(AssetKind::Other) + 1;
 
-    [[nodiscard]] AssetKind   KindOf(const fs::path& path, bool directory);
-    [[nodiscard]] const char* KindName(AssetKind kind);
-    [[nodiscard]] std::string Lowercase(std::string text);
+    [[nodiscard]] KANS_EDITOR_API AssetKind   KindOf(const fs::path& path, bool directory);
+    [[nodiscard]] KANS_EDITOR_API const char* KindName(AssetKind kind);
+    [[nodiscard]] KANS_EDITOR_API std::string Lowercase(std::string text);
 
     struct Entry
     {
@@ -79,9 +80,9 @@ namespace Kans::Browser
         }
 
         // Folders first, then files, each by name.
-        const std::vector<Entry>& List(const fs::path& directory);
-        bool                      HasSubdirectories(const fs::path& directory);
-        void                      Invalidate();
+        KANS_EDITOR_API const std::vector<Entry>& List(const fs::path& directory);
+        KANS_EDITOR_API bool                      HasSubdirectories(const fs::path& directory);
+        KANS_EDITOR_API void                      Invalidate();
         // Changes when any listing is re-read; lets callers refresh derived data.
         uint64_t Generation() const { return m_Generation; }
 
@@ -106,7 +107,7 @@ namespace Kans::Browser
     };
 
     // Folders always come first.
-    void SortEntries(std::vector<Entry>& entries, SortKey key, bool ascending);
+    KANS_EDITOR_API void SortEntries(std::vector<Entry>& entries, SortKey key, bool ascending);
 
     struct Filter
     {
@@ -119,22 +120,22 @@ namespace Kans::Browser
         // checked types are shown (Select all checks every type, so unchecking one excludes it).
         bool        Narrowed = false;
 
-        bool Matches(const Entry& entry) const;
-        bool IsActive() const;
+        KANS_EDITOR_API bool Matches(const Entry& entry) const;
+        KANS_EDITOR_API bool IsActive() const;
         // Type pills. Without a type filter, clicking one shows only that type; otherwise a
         // click toggles it, and turning the last one off removes the type filter. Folders are
         // always shown.
-        void TogglePill(AssetKind kind);
-        bool ShowsAllTypes() const;
+        KANS_EDITOR_API void TogglePill(AssetKind kind);
+        KANS_EDITOR_API bool ShowsAllTypes() const;
         // The Filters dropdown checks the types the browser is narrowed to; none while every
         // type is shown. Its checkboxes and the chips' x toggle through TogglePill.
-        bool                   IsTypeSelected(AssetKind kind) const;
+        KANS_EDITOR_API bool IsTypeSelected(AssetKind kind) const;
         // The chips beside the Filters button, in kind order; empty while every type is shown.
-        std::vector<AssetKind> SelectedTypes() const;
+        KANS_EDITOR_API std::vector<AssetKind> SelectedTypes() const;
         // The dropdown's "Clear" and the reset button: no type filter, so every type is shown.
-        void ShowAllTypes();
+        KANS_EDITOR_API void ShowAllTypes();
         // The dropdown's "Select all": every type checked, so unchecking one excludes just it.
-        void SelectAllTypes();
+        KANS_EDITOR_API void SelectAllTypes();
     };
 
     // The chips after the Filters button, in one row of `available` width: every chip when
@@ -147,17 +148,20 @@ namespace Kans::Browser
         bool  OverflowChip = false; // Whether "+N" is drawn (false only when not even it fits).
         float Width    = 0.0f; // Width used, spacing included; never more than `available`.
     };
-    [[nodiscard]] ChipRow LayoutChipRow(const std::vector<float>& widths, float available, float spacing,
-                                        const std::function<float(int)>& overflowWidth);
+    [[nodiscard]] KANS_EDITOR_API ChipRow LayoutChipRow(const std::vector<float>&        widths,
+                                                        float                            available,
+                                                        float                            spacing,
+                                                        const std::function<float(int)>& overflowWidth);
 
     // A path in `directory` that does not exist yet: "name.ext", "name (1).ext", ...
     [[nodiscard]] fs::path UniqueChildPath(const fs::path& directory, const std::string& stem, const std::string& extension);
     // A file or folder name without separators, reserved names or control characters.
-    [[nodiscard]] bool ValidName(const std::string& name);
+    [[nodiscard]] KANS_EDITOR_API bool ValidName(const std::string& name);
     // True when `path` is `ancestor` or inside it.
-    [[nodiscard]] bool IsWithin(const fs::path& path, const fs::path& ancestor);
+    [[nodiscard]] KANS_EDITOR_API bool IsWithin(const fs::path& path, const fs::path& ancestor);
     // Where a file is after `from`, itself or a folder above it, was renamed or moved to `to`; none when it stays.
-    [[nodiscard]] std::optional<fs::path> FollowMove(const fs::path& file, const fs::path& from, const fs::path& to);
+    [[nodiscard]] KANS_EDITOR_API std::optional<fs::path>
+                                  FollowMove(const fs::path& file, const fs::path& from, const fs::path& to);
 
     // Multi-selection with a range anchor, in the order items are displayed.
     class Selection
@@ -165,19 +169,19 @@ namespace Kans::Browser
     public:
         // Plain click selects one item, Ctrl toggles, Shift selects the range from
         // the anchor in `order`.
-        void Click(const fs::path& item, bool ctrl, bool shift, const std::vector<fs::path>& order);
-        void Set(const fs::path& item);
-        void SetAll(const std::vector<fs::path>& items);
-        void Clear();
+        KANS_EDITOR_API void Click(const fs::path& item, bool ctrl, bool shift, const std::vector<fs::path>& order);
+        KANS_EDITOR_API void Set(const fs::path& item);
+        KANS_EDITOR_API void SetAll(const std::vector<fs::path>& items);
+        KANS_EDITOR_API void Clear();
         // Drops items that are no longer present.
-        void Retain(const std::vector<fs::path>& present);
+        KANS_EDITOR_API void Retain(const std::vector<fs::path>& present);
 
         bool                      Contains(const fs::path& item) const { return m_Items.count(item) != 0; }
         bool                      Empty() const { return m_Items.empty(); }
         size_t                    Size() const { return m_Items.size(); }
         const fs::path&           Anchor() const { return m_Anchor; }
         // Selected items in `order` order.
-        std::vector<fs::path> Ordered(const std::vector<fs::path>& order) const;
+        KANS_EDITOR_API std::vector<fs::path> Ordered(const std::vector<fs::path>& order) const;
         const std::set<fs::path>& Items() const { return m_Items; }
 
     private:

@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ImportedModelData.h"
+#include "Kans3D/Core/Base/RuntimeState.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "FbxSkinWeights.h"
 #include "EmbeddedImage.h"
@@ -905,11 +906,10 @@ namespace Kans
         aiFileIO io {OpenModelFile, [](aiFileIO*, aiFile* f) { delete &File(f); }, reinterpret_cast<char*>(&context)};
         // C callbacks keep STL state on our side of the DLL boundary. Serialize
         // import/error retrieval because the C error string is process-global.
-        static KANS_PROFILE_LOCKABLE(std::mutex, importMutex, "Model importer");
         const aiScene*    rawScene;
         std::string       parseError;
         {
-            std::lock_guard             lock(importMutex);
+            std::lock_guard lock(SharedWorkers().ModelImport);
             // Keep accessor vertex order for the explicit glTF skin-weight reader below.
             const unsigned flags = aiProcess_Triangulate | aiProcess_GenSmoothNormals | aiProcess_CalcTangentSpace |
                                    (extraWeights ? 0u : unsigned(aiProcess_JoinIdenticalVertices));

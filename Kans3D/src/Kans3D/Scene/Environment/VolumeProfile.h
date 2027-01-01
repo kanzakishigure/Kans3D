@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Asset/AssetError.h"
 #include "Kans3D/Renderer/Passes/PostProcessSettings.h"
 #include "EnvironmentSettings.h"
@@ -19,16 +20,17 @@ namespace Kans
         float Step = .01f, Lower = 0, Upper = 0;
         const char* Format = "%.3f";
     };
-    const std::vector<VolumeParameter>& VolumeParameters();
+    KANS_API const std::vector<VolumeParameter>& VolumeParameters();
     struct VolumeProfileData
     {
         std::map<size_t, VolumeValue> Overrides;
         std::map<std::string, std::string> Unknown;
-        void Validate();
+        KANS_API void                      Validate();
         void Blend(PostProcessSettings&, EnvironmentSettings&, float weight) const;
     };
-    std::variant<VolumeProfileData, AssetError> ParseVolumeProfile(const std::string&, bool warnUnknown = true);
-    std::string SerializeVolumeProfile(const VolumeProfileData&);
+    KANS_API std::variant<VolumeProfileData, AssetError> ParseVolumeProfile(const std::string&,
+                                                                            bool warnUnknown = true);
+    KANS_API std::string SerializeVolumeProfile(const VolumeProfileData&);
 
     class VolumeProfileAsset final : public Asset
     {

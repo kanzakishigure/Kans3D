@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include <memory>
 #include <optional>
@@ -78,9 +79,9 @@ namespace Kans
     class UIPreviewRenderer
     {
     public:
-        explicit UIPreviewRenderer(std::shared_ptr<Renderer>, std::shared_ptr<RenderAssetCache> = {});
-        ~UIPreviewRenderer();
-        UIPreviewResult Render(const std::shared_ptr<UIInstance>&, const UIPreviewOptions& = {});
+        explicit KANS_API UIPreviewRenderer(std::shared_ptr<Renderer>, std::shared_ptr<RenderAssetCache> = {});
+        KANS_API ~UIPreviewRenderer();
+        KANS_API UIPreviewResult Render(const std::shared_ptr<UIInstance>&, const UIPreviewOptions& = {});
         UIPreviewResult RenderMaterial(const GpuShader&, const GpuMaterialBindings&, glm::uvec2 size, float time = 0);
         const UIInstance* Snapshot() const { return m_Snapshot.get(); }
         uint64_t        GetRenderCount() const { return m_RenderCount; }

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "View/RenderView.h"
 #include "View/RenderWorld.h"
 #include "Renderer.h"
@@ -43,7 +44,7 @@ namespace Kans
             commands.Retain(UniformStorage);
             return range;
         }
-        void SelectRayShadows();
+        KANS_API void                    SelectRayShadows();
         FrameStatistics::ReflectionStats ReflectionStats;
         bool TraceReflections = false;
         bool HasReflections() const
@@ -52,15 +53,15 @@ namespace Kans
                    (TraceReflections || View.Environment.ScreenSpaceReflections.Enabled);
         }
         FrameStatistics::GIStats DynamicGI;
-        void BuildDynamicGI(RenderGraph&);
-        void BuildRayShadows(RenderGraph&);
-        void DisplayRayShadows(RenderGraph&);
+        KANS_API void                                   BuildDynamicGI(RenderGraph&);
+        KANS_API void                                   BuildRayShadows(RenderGraph&);
+        KANS_API void                                   DisplayRayShadows(RenderGraph&);
         RenderHardware::Handle<RenderHardware::Texture> ShadowMask;
         RenderHardware::Handle<RenderHardware::Buffer> ShadowSlices;
         bool TraceShadows = false;
         std::vector<uint32_t> RayShadowSlots;
         uint32_t AdditionalRayShadows = 0;
-        void         BuildDisplayDepth(RenderGraph& graph, RenderFrame& display);
+        KANS_API void                                   BuildDisplayDepth(RenderGraph& graph, RenderFrame& display);
 
         std::optional<double>         FinalPostRecordMilliseconds;
         bool                          DeferToneMapping = false, PostProcessHDR = false;
@@ -125,25 +126,28 @@ namespace Kans
         std::map<AssetID, std::shared_ptr<const GpuMaterialBindings>> PendingDepthMaterials;
         std::vector<DrawAssets> PreparedDrawAssets;
         uint64_t                DrawAssetRevision = 0;
-        DrawAssets              GetDrawAssets(const RenderView&, size_t index, size_t& hits) const;
-        UniformRange CachedObjectUniforms(size_t index, bool gpu, size_t stride, const glm::vec4& materialRender);
+        KANS_API DrawAssets                    GetDrawAssets(const RenderView&, size_t index, size_t& hits) const;
+        KANS_API UniformRange                  CachedObjectUniforms(size_t           index,
+                                                                    bool             gpu,
+                                                                    size_t           stride,
+                                                                    const glm::vec4& materialRender);
         std::shared_ptr<const MaterialOverlap> DrawOverlaps;
         struct MaterialBatchList
         {
             MeshInstanceBatches Ordered;
             std::vector<size_t> Depth, Seed;
         };
-        std::shared_ptr<const MaterialBatchList>        MaterialBatches(const RenderView&       view,
-                                                                        const MaterialSurfaces* surfaces = nullptr,
-                                                                        bool                    requireSurface = false,
-                                                                        bool                    uncoveredOnly  = false,
-                                                                        bool                    bindless       = false);
+        KANS_API std::shared_ptr<const MaterialBatchList> MaterialBatches(const RenderView&       view,
+                                                                          const MaterialSurfaces* surfaces = nullptr,
+                                                                          bool requireSurface              = false,
+                                                                          bool uncoveredOnly               = false,
+                                                                          bool bindless                    = false);
         GpuMeshCulling*                                 GpuCulling = nullptr;
-        bool                                            IsStaticShadowCaster(const RenderWorld::DrawProxy&);
+        KANS_API bool                                     IsStaticShadowCaster(const RenderWorld::DrawProxy&);
         std::optional<std::unordered_set<UUID>>         DynamicShadowEntities;
         GraphBuffer                                     CameraCullSource;
         GpuMeshCullPass::BatchTable                     CameraCullTable;
-        const MaterialBatchList&                        GetCameraBatches();
+        KANS_API const MaterialBatchList&                 GetCameraBatches();
         std::shared_ptr<const MaterialBatchList>        CameraBatches;
         struct CameraDrawGeometry
         {
@@ -151,7 +155,7 @@ namespace Kans
             std::shared_ptr<StaticGeometry> Geometry;
         };
         std::vector<CameraDrawGeometry>        CameraGeometry;
-        const std::shared_ptr<StaticGeometry>& GetCameraGeometry(size_t index, const GpuMesh& mesh) const;
+        KANS_API const std::shared_ptr<StaticGeometry>& GetCameraGeometry(size_t index, const GpuMesh& mesh) const;
         using CameraMaterialSlots = std::vector<std::shared_ptr<BindlessMaterial>>;
         std::shared_ptr<CameraMaterialSlots> CameraMaterials;
         const BindlessMaterial*              CameraMaterial(size_t index) const
@@ -170,21 +174,21 @@ namespace Kans
         std::vector<GpuMeshInstance> ClusterSource;
         bool ClusterEarly = false;
         uint64_t ClusterKey = 0;
-        void PrepareClusters(RenderGraph&);
-        void CullClusters(RenderGraph&, bool early);
-        void UseClusters(std::vector<GraphUse>&);
-        void BindClusters(size_t, struct MaterialPassData&, bool velocity = false);
+        KANS_API void                        PrepareClusters(RenderGraph&);
+        KANS_API void                        CullClusters(RenderGraph&, bool early);
+        KANS_API void                        UseClusters(std::vector<GraphUse>&);
+        KANS_API void                        BindClusters(size_t, struct MaterialPassData&, bool velocity = false);
         GraphTexture                                    CameraCullDepth = GraphTexture(-1);
-        void                                            PrepareCameraCulling(RenderGraph&);
-        void      BuildDepthPrepass(RenderGraph& graph, bool occlusionSeed = false, bool proxies = false);
-        glm::mat4 CameraCullProjection(bool jitter) const;
+        KANS_API void                                   PrepareCameraCulling(RenderGraph&);
+        KANS_API void BuildDepthPrepass(RenderGraph& graph, bool occlusionSeed = false, bool proxies = false);
+        KANS_API glm::mat4                              CameraCullProjection(bool jitter) const;
         RenderHardware::Handle<RenderHardware::Texture> AmbientOcclusion;
-        void                                            BuildGtao(RenderGraph& graph);
+        KANS_API void                                   BuildGtao(RenderGraph& graph);
         GraphTexture                                    HiZ = uint32_t(-1), ReflectionTrace = uint32_t(-1);
         RenderHardware::Handle<RenderHardware::Texture> ReflectionSurface, Reflections;
-        void TraceReflectionRays(RenderGraph&, GraphTexture normal, GraphTexture surface, glm::uvec2 size);
-        void                                            BuildReflections(RenderGraph& graph);
-        void                                            CaptureReflectionHistory(RenderGraph& graph);
+        KANS_API void TraceReflectionRays(RenderGraph&, GraphTexture normal, GraphTexture surface, glm::uvec2 size);
+        KANS_API void BuildReflections(RenderGraph& graph);
+        KANS_API void CaptureReflectionHistory(RenderGraph& graph);
         RenderHardware::Handle<RenderHardware::Texture> ContactDepth, RayDepth, RayNormals;
         std::shared_ptr<FogState>                       Fog;
         FogFrameResources                               FogGrid;
@@ -197,13 +201,13 @@ namespace Kans
             Prepass,
             Uncovered
         };
-        void                                            PrepareTemporal();
-        void                                            ApplyTemporalUniforms(EngineFrameUniforms& frame) const;
-        glm::mat4                                       SceneProjection() const;
-        Camera                                          SceneCamera() const;
-        void BuildVelocity(RenderGraph& graph, VelocityPass pass = VelocityPass::Full);
-        void CommitVelocityHistory();
-        void                                            BuildDebugBuffer(RenderGraph& graph);
+        KANS_API void PrepareTemporal();
+        KANS_API void ApplyTemporalUniforms(EngineFrameUniforms& frame) const;
+        KANS_API glm::mat4 SceneProjection() const;
+        KANS_API Camera    SceneCamera() const;
+        KANS_API void      BuildVelocity(RenderGraph& graph, VelocityPass pass = VelocityPass::Full);
+        KANS_API void      CommitVelocityHistory();
+        KANS_API void      BuildDebugBuffer(RenderGraph& graph);
         bool                                            ReconstructsHDR() const
         {
             return View.GetPostProcessSettings().Lens.Active() || View.GetPostProcessSettings().DepthOfField.Active() ||
@@ -256,9 +260,9 @@ namespace Kans
                 colors.push_back(SceneGraph->Texture(id));
             return colors;
         }
-        const GpuMesh*                GetMesh(const MeshKey& id, bool requireBuffers = true) const;
-        const GpuMaterialBindings*    GetBindings(AssetID id, bool debug) const;
-        const GpuShader*              GetShader(AssetID material, AssetID shader) const;
+        KANS_API const GpuMesh*             GetMesh(const MeshKey& id, bool requireBuffers = true) const;
+        KANS_API const GpuMaterialBindings* GetBindings(AssetID id, bool debug) const;
+        KANS_API const GpuShader*           GetShader(AssetID material, AssetID shader) const;
         RenderAssetCache*             Assets() const { return View.Assets.get(); }
         RenderHardware::RenderingDesc SceneTarget(RenderHardware::LoadOp load, bool hdr = false) const
         {
@@ -287,39 +291,39 @@ namespace Kans
                 target.Colors.push_back({SceneGraph->Texture(TemporalMasks), {}, load});
             return target;
         }
-        std::array<RenderHardware::Handle<RenderHardware::Texture>, 3> GetMaterialEnvironment();
+        KANS_API std::array<RenderHardware::Handle<RenderHardware::Texture>, 3> GetMaterialEnvironment();
         std::shared_ptr<RenderHardware::Device> GetDevice() const { return Services.GetDevice(); }
-        bool IncludesSection(UUID entity, UUID instanceRoot, const GpuMesh* mesh, uint32_t section) const;
-        StaticBatchStatistics PrepareStaticBatches(size_t worldDrawCount);
-        void                  RegroupStaticBatches(StaticBatchCache& cache, StaticBatchStatistics& stats);
+        KANS_API bool IncludesSection(UUID entity, UUID instanceRoot, const GpuMesh* mesh, uint32_t section) const;
+        KANS_API StaticBatchStatistics PrepareStaticBatches(size_t worldDrawCount);
+        KANS_API void                  RegroupStaticBatches(StaticBatchCache& cache, StaticBatchStatistics& stats);
         std::optional<std::vector<RenderWorld::DrawProxy>> BatchedShadowDraws;
-        void                                    PrepareDrawLists();
-        void                                               PrepareMeshLods();
-        bool DetailCulled(float threshold, const Bounds& worldBounds) const;
-        uint8_t
+        KANS_API void                                      PrepareDrawLists();
+        KANS_API void                                      PrepareMeshLods();
+        KANS_API bool DetailCulled(float threshold, const Bounds& worldBounds) const;
+        KANS_API uint8_t
         MeshLodFor(const GpuMesh&, const MeshKey&, UUID, UUID, const glm::mat4&, const Bounds&, uint32_t section);
-        uint8_t ShadowLodFor(const GpuMesh&, const RenderWorld::DrawProxy&);
-        std::shared_ptr<const MaterialBatchList>
-                  SelectMaterialBatchLods(const RenderView&, std::shared_ptr<const MaterialBatchList>) const;
+        KANS_API uint8_t ShadowLodFor(const GpuMesh&, const RenderWorld::DrawProxy&);
+        KANS_API         std::shared_ptr<const MaterialBatchList>
+                         SelectMaterialBatchLods(const RenderView&, std::shared_ptr<const MaterialBatchList>) const;
         bool      MeshLodsEnabled = true;
         bool      HasSelectedLods = false;
         glm::mat4 LodViewProjection {1};
         float     LodProjectionScale = 0, LodScreenBias = 1;
-        bool                                    HasMaterialPass(const RenderView& view, const std::string& tag);
-        void                                    DrawShaderMaterials(
-                                               RenderHardware::CommandList&                                                       commands,
-                                               const std::function<void(const RenderHardware::Handle<RenderHardware::Texture>&)>& sampled = {},
-                                               const std::string&                                                                 tag = {},
-                                               const RenderView*                                                                  view = nullptr,
-                                               RenderHardware::Handle<RenderHardware::CommandList>*                               finalPost = nullptr,
-                                               std::optional<bool>                                                                transparentOnly = {},
-                                               GpuMeshCullPass*                                                                   cull = nullptr,
-                                               size_t                                                                             firstOrder = 0,
-                                               size_t                                                                             endOrder = SIZE_MAX);
-        void SubmitPrefabPreview(const PrefabPreview& preview);
-        void AppendPrefabPreviewDraws(const PrefabPreview& preview, std::vector<MeshDraw>& draws);
-        void AppendEntityDraws(UUID entity, uint32_t id, std::vector<MeshDraw>& draws);
-        void DrawModelGeometry(const ViewGeometryDraw& draw, RenderHardware::CommandList& commands);
-        void DrawSkybox(const ViewSkybox& sky, RenderHardware::CommandList& commands);
+        KANS_API bool    HasMaterialPass(const RenderView& view, const std::string& tag);
+        KANS_API void    DrawShaderMaterials(
+            RenderHardware::CommandList&                                                       commands,
+            const std::function<void(const RenderHardware::Handle<RenderHardware::Texture>&)>& sampled   = {},
+            const std::string&                                                                 tag       = {},
+            const RenderView*                                                                  view      = nullptr,
+            RenderHardware::Handle<RenderHardware::CommandList>*                               finalPost = nullptr,
+            std::optional<bool>                                                                transparentOnly = {},
+            GpuMeshCullPass*                                                                   cull       = nullptr,
+            size_t                                                                             firstOrder = 0,
+            size_t                                                                             endOrder   = SIZE_MAX);
+        KANS_API void SubmitPrefabPreview(const PrefabPreview& preview);
+        KANS_API void AppendPrefabPreviewDraws(const PrefabPreview& preview, std::vector<MeshDraw>& draws);
+        KANS_API void AppendEntityDraws(UUID entity, uint32_t id, std::vector<MeshDraw>& draws);
+        KANS_API void DrawModelGeometry(const ViewGeometryDraw& draw, RenderHardware::CommandList& commands);
+        KANS_API void DrawSkybox(const ViewSkybox& sky, RenderHardware::CommandList& commands);
     };
 } // namespace Kans

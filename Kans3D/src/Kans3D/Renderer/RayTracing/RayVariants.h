@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include "RayTracingScene.h"
 
@@ -30,7 +31,7 @@ namespace Kans
     using RayVisitor = std::function<void(const RaySources&)>;
     uint32_t    RayPayloadSize(RayTracingScene::TraceKind kind);
     void        VisitRayHits(const std::shared_ptr<const ShaderData>& material, const RayVisitor& visit);
-    void        VisitRayPrograms(const RayVisitor& visit);
+    KANS_API void VisitRayPrograms(const RayVisitor& visit);
     std::string ShadowMaskSource();
     std::string ReflectionShader(bool cubeArrays);
     std::string PathShader(bool medium, bool subsurface, bool materials);

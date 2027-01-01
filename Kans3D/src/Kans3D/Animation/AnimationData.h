@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -22,8 +23,8 @@ namespace Kans
         glm::vec3             Translation {0};
         glm::quat             Rotation {1, 0, 0, 0};
         glm::vec3             Scale {1};
-        glm::mat4             Matrix() const;
-        static JointTransform FromMatrix(const glm::mat4& matrix);
+        KANS_API glm::mat4             Matrix() const;
+        static KANS_API JointTransform FromMatrix(const glm::mat4& matrix);
     };
     struct SkeletonJoint
     {
@@ -47,7 +48,7 @@ namespace Kans
         std::vector<SkeletonJoint> Joints;
         std::vector<ShapeKey>      ShapeKeys; // Model-wide logical names, shared by every mesh.
         int32_t                    FindShapeKey(const std::string&) const;
-        int32_t                    FindJoint(const std::string& nameOrPath) const;
+        KANS_API int32_t           FindJoint(const std::string& nameOrPath) const;
     };
     enum class TrackInterpolation : uint8_t
     {
@@ -253,7 +254,8 @@ namespace Kans
         AssetID                     RetargetProfile;
     };
     // With a clip, also checks section/event bounds. Asset import resolves the clip before encoding.
-    std::variant<std::monostate, AssetError> ValidateAction(const ActionData&, const AnimationClipData* = nullptr);
+    KANS_API std::variant<std::monostate, AssetError> ValidateAction(const ActionData&,
+                                                                     const AnimationClipData* = nullptr);
     struct AnimationNameMapping
     {
         std::string                        StripPrefix;
@@ -266,8 +268,9 @@ namespace Kans
         std::vector<int32_t>     JointTracks, MorphTracks;
         std::vector<std::string> MissingJoints;
     };
-    BoundAnimationClip
-    BindAnimationClip(const SkeletonData&, const AnimationClipData&, const AnimationNameMapping& = {});
+    KANS_API BoundAnimationClip BindAnimationClip(const SkeletonData&,
+                                                  const AnimationClipData&,
+                                                  const AnimationNameMapping& = {});
 
     enum class AnimationParameterType : uint8_t
     {
@@ -484,7 +487,7 @@ namespace Kans
     using AnimationValidation = std::variant<std::monostate, AssetError>;
     AnimationValidation ValidateSkeleton(const SkeletonData&);
     AnimationValidation ValidateAnimationClip(const AnimationClipData&);
-    AnimationValidation ValidateAnimationController(const AnimationControllerData&);
+    KANS_API AnimationValidation ValidateAnimationController(const AnimationControllerData&);
 
     template<class T, AssetType Type>
     class AnimationDataAsset final : public Asset

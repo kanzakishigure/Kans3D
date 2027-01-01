@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -18,7 +19,7 @@ namespace Kans::Launcher
         [[nodiscard]] bool             Save() const;
         std::optional<WindowPlacement> Get(const std::string& name) const;
         void                           Set(const std::string& name, const WindowPlacement& placement);
-        static std::filesystem::path   DefaultStorageFile();
+        static KANS_EDITOR_API std::filesystem::path DefaultStorageFile();
 
     private:
         std::filesystem::path                  m_File;

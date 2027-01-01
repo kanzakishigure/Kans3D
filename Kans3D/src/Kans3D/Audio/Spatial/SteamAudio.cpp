@@ -398,11 +398,11 @@ namespace Kans
         IPLAudioBuffer          destination {2, source.numSamples, outputs};
         IPLBinauralEffectParams params {
             {direction.x, direction.y, direction.z}, IPL_HRTFINTERPOLATION_BILINEAR, 1.f, dataset.Handle, nullptr};
-        const bool profile = AudioProfileActiveMix && AudioProfileActiveMix->Frame;
+        const bool profile = AudioProfileActiveMix() && AudioProfileActiveMix()->Frame;
         const auto start   = profile ? AudioProfileClock::now() : AudioProfileClock::time_point {};
         dataset.Owner->Api.ApplyEffect(m_State->Effect, &params, &source, &destination);
         if (profile)
-            AudioProfileActiveMix->Frame->Callback.SteamAudioNanoseconds +=
+            AudioProfileActiveMix()->Frame->Callback.SteamAudioNanoseconds +=
                 ProfileNanoseconds(AudioProfileClock::now() - start);
 #else
         (void)input;

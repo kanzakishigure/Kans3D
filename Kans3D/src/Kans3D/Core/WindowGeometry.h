@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <vector>
 
 namespace Kans
@@ -24,7 +25,8 @@ namespace Kans
     // Keeps a draggable 32 x 32 strip at the top reachable, shrinks oversized rectangles,
     // preserves negative desktop coordinates and the requested maximized state.
     // Invalid work areas are ignored; with none, only positive dimensions are enforced.
-    WindowPlacement ClampWindowPlacement(WindowPlacement placement, const std::vector<MonitorWorkArea>& workAreas);
+    KANS_API WindowPlacement ClampWindowPlacement(WindowPlacement                     placement,
+                                                  const std::vector<MonitorWorkArea>& workAreas);
 
     enum class TitlebarMode
     {

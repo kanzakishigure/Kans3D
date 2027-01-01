@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <array>
 #include <cstddef>
@@ -114,7 +115,7 @@ namespace Kans
         }
     };
 
-    bool                    IsValidAudioOcclusion(const AudioOcclusionSettings&);
+    KANS_API bool           IsValidAudioOcclusion(const AudioOcclusionSettings&);
     YAML::Node              EncodeAudioOcclusion(const AudioOcclusionOverrides&);
     AudioOcclusionOverrides DecodeAudioOcclusion(const YAML::Node&);
 

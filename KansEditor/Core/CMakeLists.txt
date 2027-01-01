@@ -4,20 +4,27 @@ file(GLOB_RECURSE KANSEDITORCORE_HEADERS CONFIGURE_DEPENDS ${KANSEDITORCORE_SRC}
 file(GLOB_RECURSE KANSEDITORCORE_SOURCES CONFIGURE_DEPENDS ${KANSEDITORCORE_SRC}/*.cpp)
 
 list(REMOVE_ITEM KANSEDITORCORE_SOURCES "${KANSEDITORCORE_SRC}/KansEditorCore/Launcher/LauncherModel.cpp")
-add_library(KansEditorCore STATIC
+add_library(KansEditorCoreObjects OBJECT
     ${KANSEDITORCORE_HEADERS}
     ${KANSEDITORCORE_SOURCES}
 )
 
-target_include_directories(KansEditorCore PUBLIC ${KANSEDITORCORE_SRC} "${VENDOR_DIR}/json/include")
+add_library(KansEditorHeaders INTERFACE)
+target_include_directories(KansEditorHeaders INTERFACE ${KANSEDITORCORE_SRC} "${VENDOR_DIR}/json/include")
+target_link_libraries(KansEditorHeaders INTERFACE "$<COMPILE_ONLY:Kans3D>")
+target_link_libraries(KansEditorCoreObjects PRIVATE KansEditorHeaders)
+target_compile_definitions(KansEditorCoreObjects PRIVATE KANS_BUILD_EDITOR)
+target_precompile_headers(KansEditorCoreObjects PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:${KANS3D_DIR}/src/kspch.h>)
 
-# Inherit engine include paths, platform defines and compile options (including MSVC).
-target_link_libraries(KansEditorCore PUBLIC Kans3D)
+add_library(KansEditorCore SHARED)
+set_target_properties(KansEditorCore PROPERTIES DEBUG_POSTFIX "")
+target_link_libraries(KansEditorCore PRIVATE KansEditorCoreObjects KansEditorPlugins PUBLIC Kans3D KansEditorHeaders)
+target_compile_definitions(KansEditorCore INTERFACE KANS_USE_EDITOR)
+set_target_properties(KansEditorCoreObjects KansEditorCore KansEditorHeaders PROPERTIES FOLDER "Editor"
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES
+    INTERPROCEDURAL_OPTIMIZATION_RELEASE YES INTERPROCEDURAL_OPTIMIZATION_DIST YES)
 
-# Build the same PCH with this target's compile settings.
-target_precompile_headers(KansEditorCore PRIVATE
-    $<$<COMPILE_LANGUAGE:CXX>:${KANS3D_DIR}/src/kspch.h>
-)
 
 kans_set_output_dirs(KansEditorCore)
 set_target_properties(KansEditorCore PROPERTIES

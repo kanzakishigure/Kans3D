@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <map>
 #include <variant>
@@ -43,9 +44,9 @@ namespace Kans
         std::map<UIWidgetType, AssetID> Widgets;
         AssetID                         Item, Tooltip;
     };
-    const char* UITypeName(UIWidgetType);
-    std::shared_ptr<const UIStyleDefaults> ProjectUIStyles();
-    void SetProjectUIStyles(const std::map<std::string, AssetID>&);
+    KANS_API const char* UITypeName(UIWidgetType);
+    KANS_API std::shared_ptr<const UIStyleDefaults> ProjectUIStyles();
+    KANS_API void                                   SetProjectUIStyles(const std::map<std::string, AssetID>&);
     enum class UIScaleMode
     {
         ConstantPixelSize,
@@ -76,8 +77,8 @@ namespace Kans
         YAML::Node            Properties {YAML::NodeType::Map};
         std::vector<UIWidget> Children;
         UIWidget() = default;
-        UIWidget(const UIWidget&);
-        UIWidget& operator=(const UIWidget&);
+        KANS_API           UIWidget(const UIWidget&);
+        KANS_API UIWidget& operator=(const UIWidget&);
         UIWidget(UIWidget&&) noexcept            = default;
         UIWidget& operator=(UIWidget&&) noexcept = default;
     };
@@ -123,14 +124,18 @@ namespace Kans
         YAML::Node Value;
         UIOrigin Origin;
     };
-    const std::vector<std::string>& UIStyleKeys();
-    bool UITextKey(const std::string&);
-    UIResolvedValue ResolveUIValue(const YAML::Node& properties, const std::string& state,
-                                   const std::string& key, const UIStyle* style, const UIStyle* project,
-                                   const YAML::Node& fallback, bool inherited = false);
-    std::variant<YAML::Node, AssetError> ParseUIStyle(const std::byte*, size_t);
-    std::variant<std::string, AssetError> SerializeUIStyle(const YAML::Node&);
-    std::map<AssetID, AssetType> UIStyleDependencies(const YAML::Node&);
+    KANS_API const std::vector<std::string>& UIStyleKeys();
+    KANS_API bool                            UITextKey(const std::string&);
+    KANS_API UIResolvedValue                 ResolveUIValue(const YAML::Node&  properties,
+                                                            const std::string& state,
+                                                            const std::string& key,
+                                                            const UIStyle*     style,
+                                                            const UIStyle*     project,
+                                                            const YAML::Node&  fallback,
+                                                            bool               inherited = false);
+    KANS_API std::variant<YAML::Node, AssetError> ParseUIStyle(const std::byte*, size_t);
+    KANS_API std::variant<std::string, AssetError> SerializeUIStyle(const YAML::Node&);
+    KANS_API std::map<AssetID, AssetType> UIStyleDependencies(const YAML::Node&);
     class UIAsset final : public Asset
     {
     public:
@@ -148,25 +153,26 @@ namespace Kans
         auto n = w.Properties[name];
         return n ? n.as<T>() : fallback;
     }
-    glm::vec2                                UIVec2(const YAML::Node&, glm::vec2 fallback = {});
-    glm::vec4                                UIVec4(const YAML::Node&, glm::vec4 fallback = {});
-    YAML::Node                               UIEncode(glm::vec2);
-    YAML::Node                               UIEncode(glm::vec4);
-    YAML::Node                               UIEncode(const UIRect&);
-    UIRect                                   UIDecodeRect(const YAML::Node&);
-    std::variant<UIData, AssetError>         ParseUISource(const std::byte*, size_t);
-    std::variant<std::string, AssetError>    SerializeUISource(const UIData&);
+    KANS_API glm::vec2 UIVec2(const YAML::Node&, glm::vec2 fallback = {});
+    KANS_API glm::vec4 UIVec4(const YAML::Node&, glm::vec4 fallback = {});
+    KANS_API YAML::Node UIEncode(glm::vec2);
+    KANS_API YAML::Node UIEncode(glm::vec4);
+    KANS_API YAML::Node UIEncode(const UIRect&);
+    KANS_API UIRect     UIDecodeRect(const YAML::Node&);
+    KANS_API std::variant<UIData, AssetError> ParseUISource(const std::byte*, size_t);
+    KANS_API std::variant<std::string, AssetError> SerializeUISource(const UIData&);
     // The source text as SerializeUISource writes it, without checking the data first (an editor's snapshot of
     // data that may not save yet).
-    std::string                              DumpUISource(const UIData&);
-    std::variant<std::monostate, AssetError> ValidateUI(const UIData&);
-    std::map<AssetID, AssetType>             UIDependencies(const UIData&);
+    KANS_API std::string DumpUISource(const UIData&);
+    KANS_API std::variant<std::monostate, AssetError> ValidateUI(const UIData&);
+    KANS_API std::map<AssetID, AssetType> UIDependencies(const UIData&);
     // Without a source resolver (standalone inventory), a scalar override may be an asset of unknown type.
-    std::map<AssetID, AssetType> UIDependencies(const UIData&, const std::function<const UIData*(AssetID)>& resolve);
+    KANS_API std::map<AssetID, AssetType> UIDependencies(const UIData&,
+                                                         const std::function<const UIData*(AssetID)>& resolve);
     // Every property that the widgets know (the UI Designer has a row for each).
     std::vector<std::string>                 UIPropertyNames();
     // Applies a typed property (or common Visible/Enabled/Rect); reports invalid names/values.
-    std::variant<std::monostate, AssetError> UISetProperty(UIWidget&, const std::string&, const YAML::Node&);
+    KANS_API std::variant<std::monostate, AssetError> UISetProperty(UIWidget&, const std::string&, const YAML::Node&);
     TextLayoutRequest                        UITextRequest(const UIWidget&, glm::vec2 size, float pixelScale);
     TextComponent                            UITextStyle(const UIWidget&, float pixelScale);
 } // namespace Kans

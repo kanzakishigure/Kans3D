@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
@@ -18,12 +19,12 @@ namespace Kans::Browser
     class ThumbnailCache
     {
     public:
-        ThumbnailCache();
-        ~ThumbnailCache();
+        KANS_EDITOR_API ThumbnailCache();
+        KANS_EDITOR_API ~ThumbnailCache();
         ThumbnailCache(const ThumbnailCache&)            = delete;
         ThumbnailCache& operator=(const ThumbnailCache&) = delete;
 
-        static bool Supports(const fs::path& file);
+        static KANS_EDITOR_API bool Supports(const fs::path& file);
 
         // The thumbnail (longest side at most `size` pixels) when ready; queues
         // it otherwise. A changed `modified` time re-decodes the file. Textures
@@ -35,9 +36,10 @@ namespace Kans::Browser
                     return true;
             return false;
         }
-        Ref<Texture2D> Get(const fs::path& file, fs::file_time_type modified, uint32_t size, uint64_t sprite = 0);
+        KANS_EDITOR_API Ref<Texture2D>
+                        Get(const fs::path& file, fs::file_time_type modified, uint32_t size, uint64_t sprite = 0);
         // Uploads finished thumbnails; call once per frame on the render thread.
-        void Update();
+        KANS_EDITOR_API void Update();
 
     private:
         struct Request

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <nlohmann/json.hpp>
 #include "Kans3D/Timeline/Timeline.h"
@@ -11,16 +12,17 @@ namespace Kans
     TimelineDraftTree(AssetManager* assets, std::vector<AssetID> pending, const TimelineResolver& lookup);
     class Entity;
     struct TransformComponent;
-    std::array<glm::vec3, 3> TimelineTransformValues(const TransformComponent& now, const TransformComponent* base);
-    void                     CheckBindingNames(const TimelineData& data, const std::string& source);
-    Entity                   ResolveToolEntity(Scene& scene, const std::string& ref);
+    KANS_EDITOR_API std::array<glm::vec3, 3> TimelineTransformValues(const TransformComponent& now,
+                                                                     const TransformComponent* base);
+    KANS_EDITOR_API void                     CheckBindingNames(const TimelineData& data, const std::string& source);
+    KANS_EDITOR_API Entity                   ResolveToolEntity(Scene& scene, const std::string& ref);
     void                     CheckTimelineBinding(Scene&                                 scene,
                                                   AssetID                                timeline,
                                                   const std::string&                     id,
                                                   Entity                                 target,
                                                   const std::function<nlohmann::json()>& rows,
                                                   const AssetDocuments*                  documents);
-    std::string              TimelineSnapshot(const std::string& disk);
+    KANS_EDITOR_API std::string TimelineSnapshot(const std::string& disk);
     nlohmann::json           DescribeTimeline();
     struct TimelineAccess
     {

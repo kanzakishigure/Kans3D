@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -17,9 +18,9 @@ namespace Kans
         static constexpr size_t Limit = 100;
 
         // Starts over from the scene's current state, which counts as saved.
-        void Reset(const Scene& scene);
+        KANS_EDITOR_API void Reset(const Scene& scene);
         // Adds a step when the scene differs from the last recorded state.
-        bool Record(const Scene& scene);
+        KANS_EDITOR_API bool Record(const Scene& scene);
         // These changes validate the affected field themselves before swapping it.
         struct FieldChange
         {
@@ -37,8 +38,8 @@ namespace Kans
                                             std::function<void(Scene&, bool)> restoreFiles = {});
         const std::string&       Refusal() const { return m_Refusal; }
         std::vector<std::string> Fields(bool redo) const;
-        bool                     Undo(Scene& scene);
-        bool                     Redo(Scene& scene);
+        KANS_EDITOR_API bool     Undo(Scene& scene);
+        KANS_EDITOR_API bool     Redo(Scene& scene);
 
         int StepsThrough(uint64_t stamp) const
         {
@@ -52,16 +53,16 @@ namespace Kans
             return 0;
         }
         // Retain the edit state even when the live scene enters Play or receives another edit.
-        std::function<void(Scene&)> EditedScene() const;
+        KANS_EDITOR_API std::function<void(Scene&)> EditedScene() const;
         bool CanUndo() const { return !m_Undo.empty(); }
         bool CanRedo() const { return !m_Redo.empty(); }
         // Names of the steps, most recent first.
-        std::vector<std::string> UndoLabels() const;
-        std::vector<std::string> RedoLabels() const;
+        KANS_EDITOR_API std::vector<std::string> UndoLabels() const;
+        KANS_EDITOR_API std::vector<std::string> RedoLabels() const;
 
         // When the step Undo (Redo) would apply was recorded (NextEditStamp); nothing without one.
-        std::optional<uint64_t> UndoStamp() const;
-        std::optional<uint64_t> RedoStamp() const;
+        KANS_EDITOR_API std::optional<uint64_t> UndoStamp() const;
+        KANS_EDITOR_API std::optional<uint64_t> RedoStamp() const;
 
         void     MarkSaved() { m_SavedVersion = m_Version; }
         void     MarkRecovered() { m_SavedVersion = 0; }

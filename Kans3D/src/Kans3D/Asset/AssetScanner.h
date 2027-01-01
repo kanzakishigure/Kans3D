@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include "AssetError.h"
 #include "SourceAssetDatabase.h"
@@ -31,7 +32,7 @@ namespace Kans
     {
     public:
         // Same logical visibility rules as Scan; no filesystem access.
-        static std::variant<std::monostate, AssetError>
+        static KANS_API std::variant<std::monostate, AssetError>
         SavePictureDefaults(const std::filesystem::path& folder, const SourceImportConfiguration& configuration);
         static bool IsDiscoverablePath(const AssetPath& path);
         // Synchronous full scan. Concurrent creators load the winning sidecar.
@@ -40,11 +41,11 @@ namespace Kans
         // Skips dotfiles, symlinks, .kmeta sidecars and .kmeta.tmp-* files, and
         // directories named Cache, Intermediate or Products (case-insensitive).
         // Created sidecars persist even if a later part of the scan fails.
-        [[nodiscard]] static std::variant<AssetScanResult, AssetError>
-        Scan(const std::filesystem::path&              assetRoot,
-             bool                                      readOnly = false,
-             const std::vector<std::filesystem::path>& excluded = {},
-             AssetScanProgress*                        progress = nullptr);
+        [[nodiscard]] static KANS_API std::variant<AssetScanResult, AssetError>
+                                      Scan(const std::filesystem::path&              assetRoot,
+                                           bool                                      readOnly = false,
+                                           const std::vector<std::filesystem::path>& excluded = {},
+                                           AssetScanProgress*                        progress = nullptr);
 
     private:
         static std::variant<AssetScanResult, AssetError> ScanNode(const std::filesystem::path&              assetRoot,

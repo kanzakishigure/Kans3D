@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <optional>
 #include <vector>
 #include "Kans3D/Audio/Playback/AudioClipRegistry.h"
@@ -16,37 +17,37 @@ namespace Kans
     class AudioEventPreview
     {
     public:
-        AudioEventPreview();
+        KANS_EDITOR_API AudioEventPreview();
         ~AudioEventPreview() { Bind(nullptr, nullptr); }
         AudioEventPreview(const AudioEventPreview&)            = delete;
         AudioEventPreview& operator=(const AudioEventPreview&) = delete;
 
-        void         Bind(AudioEngine* engine, AssetManager* assets);
+        KANS_EDITOR_API void Bind(AudioEngine* engine, AssetManager* assets);
         bool         IsAvailable() const { return m_Engine && m_Assets && m_Engine->IsInitialized(); }
         AudioEngine* GetEngine() const { return m_Engine; }
 
         // Plays `data` once; the result says what was picked, or why nothing started.
-        AudioEventTriggerResult Trigger(const AudioEventData& data);
+        KANS_EDITOR_API AudioEventTriggerResult Trigger(const AudioEventData& data);
         // Plays one entry's clip with the event's base and entry offsets (no random variation).
-        bool PlayEntry(const AudioEventData& data, size_t entry);
+        KANS_EDITOR_API bool PlayEntry(const AudioEventData& data, size_t entry);
         // Stops every voice the preview started and turns auto-trigger off.
-        void Stop();
+        KANS_EDITOR_API void Stop();
         // Stop, and forget the selection, cooldown, statistics and last pick (another asset).
-        void Reset();
+        KANS_EDITOR_API void Reset();
 
         // Auto-trigger: plays `data` every `interval` seconds of Update time while on.
         static constexpr float MinInterval = 0.05f, MaxInterval = 10.0f;
         void                   SetAutoTrigger(bool on) { m_Auto = on && IsAvailable(), m_Elapsed = 0; }
         bool                   IsAutoTriggering() const { return m_Auto; }
-        void                   SetInterval(float seconds);
+        KANS_EDITOR_API void   SetInterval(float seconds);
         float                  GetInterval() const { return m_Interval; }
         // Once per frame: drops ended voices and runs the auto-trigger with the current data.
-        void Update(float deltaSeconds, const AudioEventData& data);
+        KANS_EDITOR_API void Update(float deltaSeconds, const AudioEventData& data);
 
         const std::optional<AudioEventTriggerResult>& GetLast() const { return m_Last; }
-        AudioEventStats                               GetStats() const;
+        KANS_EDITOR_API AudioEventStats               GetStats() const;
         // Voices started by the preview that still play.
-        size_t  GetActiveVoices() const;
+        KANS_EDITOR_API size_t GetActiveVoices() const;
         AssetID GetEventID() const { return m_ID; }
 
     private:

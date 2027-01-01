@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include "AudioEngine.h"
 
@@ -112,7 +113,7 @@ namespace Kans
         uint64_t TotalTriggers = 0, CooldownRejections = 0, LimitRejections = 0;
     };
 
-    std::optional<AssetError>                ValidateAudioEvent(const AudioEventData& data);
-    std::variant<AudioEventData, AssetError> ParseAudioEvent(const std::string& text);
-    std::variant<std::string, AssetError>    SerializeAudioEvent(const AudioEventData& data);
+    KANS_API std::optional<AssetError> ValidateAudioEvent(const AudioEventData& data);
+    KANS_API std::variant<AudioEventData, AssetError> ParseAudioEvent(const std::string& text);
+    KANS_API std::variant<std::string, AssetError> SerializeAudioEvent(const AudioEventData& data);
 } // namespace Kans

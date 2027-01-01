@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <algorithm>
 #include <array>
 #include <string>
@@ -55,10 +56,10 @@ namespace Kans
         // Enables PhysX kinematic-static and kinematic-kinematic detection (static-static remains suppressed).
         bool     EnableKinematicPairs = false;
         uint32_t MaxContactsPerPair   = 16;
-        PhysicsSettings();
-        void SetLayerCollision(uint32_t a, uint32_t b, bool enabled);
-        bool LayersCollide(uint32_t a, uint32_t b) const;
+        KANS_API      PhysicsSettings();
+        KANS_API void SetLayerCollision(uint32_t a, uint32_t b, bool enabled);
+        KANS_API bool LayersCollide(uint32_t a, uint32_t b) const;
         // Reject invalid simulation parameters; enforce symmetry by requiring both bits.
-        void Validate();
+        KANS_API void Validate();
     };
 } // namespace Kans

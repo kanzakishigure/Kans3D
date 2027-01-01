@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <condition_variable>
 
@@ -82,14 +83,14 @@ namespace Kans
 #ifdef TRACY_ENABLE
     using ProfilerConditionVariable = std::condition_variable_any;
 #ifdef KANS_TRACY_MEMORY
-    inline thread_local bool ProfilerMemoryPaused = false;
+    KANS_API bool& ProfilerMemoryPaused();
 
     // Real-time threads cannot enter Tracy's allocation event queue.
     class ProfilerMemoryPause
     {
     public:
-        ProfilerMemoryPause() : m_Previous(ProfilerMemoryPaused) { ProfilerMemoryPaused = true; }
-        ~ProfilerMemoryPause() { ProfilerMemoryPaused = m_Previous; }
+        ProfilerMemoryPause() : m_Previous(ProfilerMemoryPaused()) { ProfilerMemoryPaused() = true; }
+        ~ProfilerMemoryPause() { ProfilerMemoryPaused() = m_Previous; }
         ProfilerMemoryPause(const ProfilerMemoryPause&)            = delete;
         ProfilerMemoryPause& operator=(const ProfilerMemoryPause&) = delete;
 

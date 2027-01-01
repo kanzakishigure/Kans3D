@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <optional>
 #include <vector>
@@ -41,9 +42,9 @@ namespace Kans
         AssetType                   GetAssetType() const override { return GetStaticType(); }
         std::vector<SpriteMovement> Animations;
         std::string                 Folder;
-        const SpriteMovement*       Find(const std::string&) const;
-        std::string                 Encode() const;
-        static Ref<SpriteAnimation> Decode(const std::string&);
+        KANS_API const SpriteMovement* Find(const std::string&) const;
+        KANS_API std::string Encode() const;
+        static KANS_API Ref<SpriteAnimation> Decode(const std::string&);
     };
     struct SpriteClock
     {
@@ -56,10 +57,10 @@ namespace Kans
         AssetID                    Display;
         size_t                     WarnedFrame = size_t(-1);
         using Notify                           = std::function<bool(const SpriteCue*)>;
-        bool   Play(const std::string&, bool restart = true, bool backwards = false);
-        void   Seek(size_t index);
-        void   Step(double seconds, const Notify& notify = {}, std::optional<SpriteLoop> mode = {});
-        double Time() const;
+        KANS_API bool   Play(const std::string&, bool restart = true, bool backwards = false);
+        KANS_API void   Seek(size_t index);
+        KANS_API void   Step(double seconds, const Notify& notify = {}, std::optional<SpriteLoop> mode = {});
+        KANS_API double Time() const;
     };
     struct SpriteAnimatorComponent
     {

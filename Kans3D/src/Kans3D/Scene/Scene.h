@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <algorithm>
 #include <chrono>
 #include <map>
@@ -79,53 +80,55 @@ namespace Kans
         bool                                  PreparingRayMaterials = false;
         std::optional<AssetError>             VfxError;
 
-        size_t                                PendingCount() const;
-        bool                                  HasFailures() const;
+        KANS_API size_t PendingCount() const;
+        KANS_API bool   HasFailures() const;
         bool IsReady() const { return Prefabs.empty() && Assets.Items.empty() && !PendingVfx && !PreparingRayMaterials && !PendingRayMaterials && !VfxError; }
-        std::string                           Describe() const;
+        KANS_API std::string Describe() const;
     };
 
     // the scene to the GamePlayer system
-    class Scene : public Asset
+    class KANS_TYPE_API Scene : public Asset
     {
 
     public:
-        bool                        SetMaterialParameterCollections(std::vector<AssetID> ids);
+        KANS_API bool               SetMaterialParameterCollections(std::vector<AssetID> ids);
         const std::vector<AssetID>& GetMaterialParameterCollections() const { return m_MaterialCollectionIDs; }
-        Ref<const MaterialParameterCollectionAsset> GetMaterialParameterCollection(AssetID id) const;
-        const MaterialParameterDefinition*          FindMaterialParameter(std::string_view collection,
-                                                                          std::string_view name) const;
-        std::optional<glm::vec4> GetMaterialParameter(std::string_view collection, std::string_view name) const;
-        bool SetMaterialParameter(std::string_view collection, std::string_view name, glm::vec4 value);
-        bool SetMaterialParameter(std::string_view collection, std::string_view name, float value);
-        std::shared_ptr<const MaterialParameterUniforms> CaptureMaterialParameters() const;
+        KANS_API Ref<const MaterialParameterCollectionAsset> GetMaterialParameterCollection(AssetID id) const;
+        KANS_API const MaterialParameterDefinition*          FindMaterialParameter(std::string_view collection,
+                                                                                   std::string_view name) const;
+        KANS_API std::optional<glm::vec4> GetMaterialParameter(std::string_view collection,
+                                                               std::string_view name) const;
+        KANS_API bool SetMaterialParameter(std::string_view collection, std::string_view name, glm::vec4 value);
+        KANS_API bool SetMaterialParameter(std::string_view collection, std::string_view name, float value);
+        KANS_API std::shared_ptr<const MaterialParameterUniforms> CaptureMaterialParameters() const;
 
         std::optional<PictureSettings> PictureOverride;
-        PictureSettings                GetPicture() const;
+        KANS_API PictureSettings       GetPicture() const;
         const PostProcessSettings& GetPostProcessSettings() const { return m_PostProcessSettings; }
         void SetPostProcessSettings(PostProcessSettings settings) { m_PostProcessSettings = settings.Validated(); }
-        Scene(const std::string& name = "UntitledScene");
-        ~Scene();
+        KANS_API Scene();
+        KANS_API Scene(const std::string& name);
+        KANS_API ~Scene();
 
-        void              OnUpdate(TimeStep ts);
+        KANS_API void     OnUpdate(TimeStep ts);
         TimeStep          GetFrameTimeDelta() const { return m_FrameTimeDelta; }
         Vfx::VfxWorld&    GetVfxWorld() const { return *m_VfxWorld; }
-        void              UpdateVfxPreview(float delta, glm::vec3 camera = {});
+        KANS_API void     UpdateVfxPreview(float delta, glm::vec3 camera = {});
         UIContext&        UI() { return m_UI; }
         const UIContext&  UI() const { return m_UI; }
         const UIViewport& GetUIViewport() const { return m_UIViewport; }
-        void              SyncScreens();
-        bool              PushScreen(UUID);
-        bool              PopScreen();
-        void              FlushScreens();
-        void              UpdateUI(const UIInputState&, const UIViewport&, float seconds);
+        KANS_API void     SyncScreens();
+        KANS_API bool     PushScreen(UUID);
+        KANS_API bool     PopScreen();
+        KANS_API void     FlushScreens();
+        KANS_API void     UpdateUI(const UIInputState&, const UIViewport&, float seconds);
 
-        void       OnViewportResize(uint32_t width, uint32_t height);
+        KANS_API void OnViewportResize(uint32_t width, uint32_t height);
         glm::uvec2 GetViewportSize() const { return {m_ViewportWidth, m_ViewportHeight}; }
 
-        Entity CreateEntity(const std::string name = std::string());
-        Entity CreateEntityWithID(UUID uuid, const std::string& name, bool runtimeMap);
-        void   DestroyEntity(Entity entity);
+        KANS_API Entity CreateEntity(const std::string name = std::string());
+        KANS_API Entity CreateEntityWithID(UUID uuid, const std::string& name, bool runtimeMap);
+        KANS_API void   DestroyEntity(Entity entity);
         void QueueDestroy(UUID id) { m_PendingDestroy.push_back(id); }
         bool PendingDestroy(UUID id) const
         {
@@ -146,135 +149,140 @@ namespace Kans
         ScriptClock Clock;
         std::vector<ScriptLine> ScriptLines;
         const std::vector<UUID>& RootOrder() const { return m_RootOrder; }
-        Entity GetEntityByUUID(UUID uuid) const;
+        KANS_API Entity          GetEntityByUUID(UUID uuid) const;
 
         // ---- hierarchy ----
         // Top-level entities in order.
-        std::vector<Entity> GetRootEntities() const;
-        std::vector<Entity> GetChildren(Entity entity) const;
-        Entity              GetParent(Entity entity) const;
+        KANS_API std::vector<Entity> GetRootEntities() const;
+        KANS_API std::vector<Entity> GetChildren(Entity entity) const;
+        KANS_API Entity              GetParent(Entity entity) const;
         // True when `ancestor` is a (transitive) parent of `entity`.
-        bool IsDescendantOf(Entity entity, Entity ancestor) const;
+        KANS_API bool IsDescendantOf(Entity entity, Entity ancestor) const;
         // Moves `entity` under `parent` (a null Entity: top level), before the
         // sibling `before` (null or not a sibling: last). With `keepWorld` the
         // local transform changes so the entity stays where it is. Returns false
         // when `parent` is the entity itself or one of its descendants.
-        bool SetParent(Entity entity, Entity parent, Entity before, bool keepWorld);
+        KANS_API bool SetParent(Entity entity, Entity parent, Entity before, bool keepWorld);
         // Appends `entity` to `parent`'s children, keeping its world transform.
-        bool      SetParent(Entity entity, Entity parent);
-        glm::mat4 GetWorldTransform(Entity entity) const;
+        KANS_API bool SetParent(Entity entity, Entity parent);
+        KANS_API glm::mat4 GetWorldTransform(Entity entity) const;
         // Sets the local transform so the entity ends up at `world`.
-        void SetWorldTransform(Entity entity, const glm::mat4& world);
+        KANS_API void SetWorldTransform(Entity entity, const glm::mat4& world);
         // Copies the entity with its children (new IDs), placed right after it.
-        Entity DuplicateEntity(Entity entity);
-        std::vector<Entity> DuplicateEntities(const std::vector<Entity>& entities);
-        PrefabAttachmentComponent PrefabAttachment(Entity parent) const;
-        Entity PendingPrefabParent(const PrefabAttachmentComponent& attachment) const;
+        KANS_API Entity DuplicateEntity(Entity entity);
+        KANS_API std::vector<Entity>       DuplicateEntities(const std::vector<Entity>& entities);
+        KANS_API PrefabAttachmentComponent PrefabAttachment(Entity parent) const;
+        KANS_API Entity                    PendingPrefabParent(const PrefabAttachmentComponent& attachment) const;
 
         // Nonblocking; also called by rendering and runtime updates.
         // Scene-thread snapshot of outstanding Product loads, prefab expansion and VFX pipeline preparation.
-        SceneLoadState GetLoadState() const;
+        KANS_API SceneLoadState GetLoadState() const;
         // Prime authored Product references and pump scene dependencies without advancing simulation.
-        void BeginLoad(std::shared_ptr<RenderHardware::Device> device     = {},
-                       bool                                    prewarmVfx = true,
-                       const std::vector<AssetID>*             prepared   = nullptr);
-        void PumpLoad(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
-        std::optional<AssetError> LoadAll(std::chrono::steady_clock::duration timeout = std::chrono::seconds(120));
+        KANS_API void BeginLoad(std::shared_ptr<RenderHardware::Device> device     = {},
+                                bool                                    prewarmVfx = true,
+                                const std::vector<AssetID>*             prepared   = nullptr);
+        KANS_API void
+        PumpLoad(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
+        KANS_API                  std::optional<AssetError>
+                                  LoadAll(std::chrono::steady_clock::duration timeout = std::chrono::seconds(120));
         AssetRequestScope         TrackLoadRequests() const { return {m_PrefabAssets, m_LoadRequests}; }
 
-        void                 SetPrefabAssetManager(AssetManager* assets);
+        KANS_API void        SetPrefabAssetManager(AssetManager* assets);
         RenderWorld&         GetRenderWorld() const { return *m_RenderWorld; }
-        std::vector<AssetID> GetReferencedAssets() const;
+        KANS_API std::vector<AssetID> GetReferencedAssets() const;
         // Resolve CPU metadata, retaining prefab data while replacement assets load.
-        Ref<const MeshAsset>   ResolveMesh(Entity entity) const;
-        Ref<const RuntimeMesh> ResolveEditableMesh(Entity entity) const;
+        KANS_API Ref<const MeshAsset> ResolveMesh(Entity entity) const;
+        KANS_API Ref<const RuntimeMesh> ResolveEditableMesh(Entity entity) const;
         uint64_t               GetShapeComparisonCount() const { return m_ShapeComparisonCount; }
         uint64_t               GetEditableMeshBuildCount() const { return m_EditableMeshBuildCount; }
-        void UpdatePrefabs(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max(),
-                           bool queueDependencies = true);
+        KANS_API void
+        UpdatePrefabs(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max(),
+                      bool                                  queueDependencies = true);
         // Nonblocking asset preparation. Pose drives prefab skeleton entities.
-        bool                           IsEntityActive(Entity entity) const;
-        void                           SetEntityActive(Entity entity, bool active);
-        bool                           PrepareTimeline(Entity owner);
-        void                           UpdateTimelines(double seconds);
-        glm::vec4                      TimelineFade() const;
-        TimelineAudioStats             GetTimelineAudioStats() const;
+        KANS_API bool IsEntityActive(Entity entity) const;
+        KANS_API void SetEntityActive(Entity entity, bool active);
+        KANS_API bool PrepareTimeline(Entity owner);
+        KANS_API void UpdateTimelines(double seconds);
+        KANS_API glm::vec4             TimelineFade() const;
+        KANS_API TimelineAudioStats    GetTimelineAudioStats() const;
         AssetManager*                  GetAssetManager() const { return m_PrefabAssets; }
-        bool                           PrepareSpriteAnimator(Entity entity);
-        void                           StepSpriteAnimator(Entity entity, double seconds);
-        bool                           SpriteAnimationReady(Entity entity);
-        bool                           PrepareAnimator(Entity root);
-        void                           UpdateAnimations(double seconds);
-        void                           UpdateModelPoses();
-        Ref<const struct SkinningPose> GetSkinningPose(Entity entity) const;
-        Entity                         GetDeformationRoot(Entity entity) const;
-        void                           UpdateMaterialParameterDrivers();
-        void                           UpdateMaterialParameterDrivers(Entity entity);
-        bool                           PreviewAnimation(Entity root, size_t layer, uint32_t state, double time);
-        void ApplyAnimatorPose(Entity root, const struct AnimationPose& pose, double seconds = 0);
-        void EvaluatePoseIK(Entity, const struct SkeletonData&, struct AnimationPose&, double seconds = 0);
-        void ApplyDeferredIK(double seconds);
-        bool EvaluateAnchor(const struct SurfaceAnchorComponent&, struct SurfaceFrame&) const;
-        bool BindAnchor(struct SurfaceAnchorComponent&, glm::vec3 point, const glm::vec3* direction = nullptr) const;
-        void UpdateTransformConstraints(double seconds = 0);
+        KANS_API bool                  PrepareSpriteAnimator(Entity entity);
+        KANS_API void                  StepSpriteAnimator(Entity entity, double seconds);
+        KANS_API bool                  SpriteAnimationReady(Entity entity);
+        KANS_API bool                  PrepareAnimator(Entity root);
+        KANS_API void                  UpdateAnimations(double seconds);
+        KANS_API void                  UpdateModelPoses();
+        KANS_API Ref<const struct SkinningPose> GetSkinningPose(Entity entity) const;
+        KANS_API Entity                         GetDeformationRoot(Entity entity) const;
+        KANS_API void                           UpdateMaterialParameterDrivers();
+        KANS_API void                           UpdateMaterialParameterDrivers(Entity entity);
+        KANS_API bool PreviewAnimation(Entity root, size_t layer, uint32_t state, double time);
+        KANS_API void ApplyAnimatorPose(Entity root, const struct AnimationPose& pose, double seconds = 0);
+        KANS_API void EvaluatePoseIK(Entity, const struct SkeletonData&, struct AnimationPose&, double seconds = 0);
+        KANS_API void ApplyDeferredIK(double seconds);
+        KANS_API bool EvaluateAnchor(const struct SurfaceAnchorComponent&, struct SurfaceFrame&) const;
+        KANS_API bool
+        BindAnchor(struct SurfaceAnchorComponent&, glm::vec3 point, const glm::vec3* direction = nullptr) const;
+        KANS_API void UpdateTransformConstraints(double seconds = 0);
         void BeginTransformConstraintFrame() { m_ConstraintsVisible = false; }
-        void ResetTransformConstraints();
-        bool ResolveConstraintSource(const struct TransformConstraintSource&, glm::mat4&) const;
-        bool SetParentOffset(Entity, size_t);
-        bool AddParentSource(Entity, struct ParentSource);
-        bool SwitchSpace(Entity, size_t);
-        bool SwitchSpace(Entity, UUID sourceID);
-        bool HandleSpaceEvent(Entity, const struct AnimationEvent&);
-        bool GetAimConstraintTarget(Entity, glm::vec3&) const;
+        KANS_API void ResetTransformConstraints();
+        KANS_API bool ResolveConstraintSource(const struct TransformConstraintSource&, glm::mat4&) const;
+        KANS_API bool SetParentOffset(Entity, size_t);
+        KANS_API bool AddParentSource(Entity, struct ParentSource);
+        KANS_API bool SwitchSpace(Entity, size_t);
+        KANS_API bool SwitchSpace(Entity, UUID sourceID);
+        KANS_API bool HandleSpaceEvent(Entity, const struct AnimationEvent&);
+        KANS_API bool GetAimConstraintTarget(Entity, glm::vec3&) const;
         const std::vector<std::string>& GetConstraintWarnings() const { return m_ConstraintWarnings; }
-        void                           ApplyModelPose(Entity root,
-                                                      const struct SkeletonData&,
-                                                      const struct AnimationPose&,
-                                                      const std::vector<UUID>& joints,
-                                                      Ref<struct SkinningPose>&,
-                                                      uint64_t& version,
-                                                      bool      writeTransforms = true);
-        void                           ResetAnimator(Entity root);
-        void                           UpdateSpringBones(double seconds);
-        void                           UpdateCloth(double seconds);
-        bool                           BindCloth(Entity, Ref<const class ClothAsset>, Ref<const MeshAsset> mesh = {});
+        KANS_API void                   ApplyModelPose(Entity root,
+                                                       const struct SkeletonData&,
+                                                       const struct AnimationPose&,
+                                                       const std::vector<UUID>& joints,
+                                                       Ref<struct SkinningPose>&,
+                                                       uint64_t& version,
+                                                       bool      writeTransforms = true);
+        KANS_API void                   ResetAnimator(Entity root);
+        KANS_API void                   UpdateSpringBones(double seconds);
+        KANS_API void                   UpdateCloth(double seconds);
+        KANS_API bool                   BindCloth(Entity, Ref<const class ClothAsset>, Ref<const MeshAsset> mesh = {});
         // Binds `asset` in place of the component's stored asset until cleared (null), e.g. unsaved
         // painted maps; the asset must carry the component's AssetID. False when it does not bind.
-        bool                        SetClothSourceOverride(Entity, Ref<const class ClothAsset>);
+        KANS_API bool       SetClothSourceOverride(Entity, Ref<const class ClothAsset>);
         void                SetSecondaryMotionPreviewEnabled(bool enabled) { SetSpringBonePreviewEnabled(enabled); }
         bool                IsSecondaryMotionPreviewEnabled() const { return IsSpringBonePreviewEnabled(); }
-        const ClothRuntime* GetClothState(Entity) const;
-        void                        ResetSecondaryMotion(Entity scope);
-        void                        ResetSecondaryMotion(); // Shared discontinuity hook for secondary-motion solvers.
-        void                        SetSpringBonePreviewEnabled(bool);
+        KANS_API const ClothRuntime* GetClothState(Entity) const;
+        KANS_API void                ResetSecondaryMotion(Entity scope);
+        KANS_API void                ResetSecondaryMotion(); // Shared discontinuity hook for secondary-motion solvers.
+        KANS_API void                SetSpringBonePreviewEnabled(bool);
         bool                        IsSpringBonePreviewEnabled() const { return m_SpringBonePreview; }
-        const SpringBoneJointState* GetSpringBoneJointState(Entity, size_t chain, size_t joint) const;
-        double                      GetSpringBoneInterpolationAlpha(Entity) const;
-        uint64_t                    GetSpringBoneSubstepCount(Entity) const;
-        glm::mat4                   GetSpringBoneRenderTransform(Entity) const;
+        KANS_API const SpringBoneJointState* GetSpringBoneJointState(Entity, size_t chain, size_t joint) const;
+        KANS_API double                      GetSpringBoneInterpolationAlpha(Entity) const;
+        KANS_API uint64_t                    GetSpringBoneSubstepCount(Entity) const;
+        KANS_API glm::mat4          GetSpringBoneRenderTransform(Entity) const;
         void                        UpdatePrefabs(AssetManager& assets)
         {
             SetPrefabAssetManager(&assets);
             UpdatePrefabs();
         }
-        Entity              InstantiatePrefab(AssetID prefab, const glm::vec3& position = {}, UUID parent = 0);
-        Entity              GetPrefabInstanceRoot(Entity entity) const;
-        static UUID         PrefabEntityUUID(UUID instance, const std::string& nodeKey);
-        std::vector<Entity> GetMeshEntities(Entity subtree) const;
-        std::vector<Entity> GetMeshEntities() const;
-        void                CapturePrefabOverrides();
-        void   SetPrefabTransformOverride(Entity root, const std::string& key, const TransformComponent& transform);
-        void   SetPrefabMaterialOverride(Entity root, const std::string& key, uint32_t slot, AssetID material);
-        void   SetPrefabNodeRemoved(Entity root, const std::string& key, bool removed);
-        void   ClearPrefabOverride(Entity root, const std::string& key);
-        void   RestorePrefabNodes(Entity root);
-        void   ClearPrefabOverrides(Entity root);
+        KANS_API Entity      InstantiatePrefab(AssetID prefab, const glm::vec3& position = {}, UUID parent = 0);
+        KANS_API Entity      GetPrefabInstanceRoot(Entity entity) const;
+        static KANS_API UUID PrefabEntityUUID(UUID instance, const std::string& nodeKey);
+        KANS_API std::vector<Entity> GetMeshEntities(Entity subtree) const;
+        KANS_API std::vector<Entity> GetMeshEntities() const;
+        KANS_API void                CapturePrefabOverrides();
+        KANS_API void
+        SetPrefabTransformOverride(Entity root, const std::string& key, const TransformComponent& transform);
+        KANS_API void   SetPrefabMaterialOverride(Entity root, const std::string& key, uint32_t slot, AssetID material);
+        KANS_API void   SetPrefabNodeRemoved(Entity root, const std::string& key, bool removed);
+        KANS_API void   ClearPrefabOverride(Entity root, const std::string& key);
+        KANS_API void   RestorePrefabNodes(Entity root);
+        KANS_API void   ClearPrefabOverrides(Entity root);
         uint64_t GetPrefabExpansionCount() const { return m_PrefabExpansion; }
-        Bounds GetWorldBounds(Entity entity) const;
+        KANS_API Bounds GetWorldBounds(Entity entity) const;
         // CPU-only pre-placement bounds; empty until the prefab/meshes are ready.
-        Bounds                        GetPrefabBounds(AssetID prefab, const glm::mat4& transform = glm::mat4(1));
-        std::vector<MeshMaterialSlot> GetMeshSlots(Entity entity) const;
-        void                          UpdateBounds();
+        KANS_API Bounds GetPrefabBounds(AssetID prefab, const glm::mat4& transform = glm::mat4(1));
+        KANS_API std::vector<MeshMaterialSlot> GetMeshSlots(Entity entity) const;
+        KANS_API void                          UpdateBounds();
 
         std::optional<RaycastHit>
         Raycast(glm::vec3 origin, glm::vec3 direction, float distance, const QueryFilter& f = {})
@@ -327,7 +335,7 @@ namespace Kans
         const EnvironmentSettings& GetEnvironmentSettings() const { return m_EnvironmentSettings; }
         bool                       HasEnvironmentSettings() const { return m_HasEnvironmentSettings; }
         // Validates and immediately notifies the render world, including map removal.
-        void SetEnvironmentSettings(EnvironmentSettings settings);
+        KANS_API void SetEnvironmentSettings(EnvironmentSettings settings);
         template<typename Fn>
         void PatchEnvironmentSettings(Fn&& patch)
         {
@@ -337,106 +345,106 @@ namespace Kans
                 SetEnvironmentSettings(std::move(settings));
         }
         // Restore legacy inheritance from the view/editor, including default scales.
-        void ClearEnvironmentSettings();
+        KANS_API void ClearEnvironmentSettings();
 
         // ---- undo/redo (SceneSnapshot.h) ----
-        SceneSnapshot Capture() const;
+        KANS_API SceneSnapshot Capture() const;
         // Replaces every entity with the snapshot's; UUIDs are preserved.
-        void Restore(const SceneSnapshot& snapshot);
-        void        AppendSnapshot(const SceneSnapshot& snapshot);
-        bool        IsPersistent(Entity entity) const;
-        void        SetPersistent(Entity entity, bool value);
-        bool        AllowScriptCreation();
+        KANS_API void Restore(const SceneSnapshot& snapshot);
+        KANS_API void AppendSnapshot(const SceneSnapshot& snapshot);
+        KANS_API bool IsPersistent(Entity entity) const;
+        KANS_API void SetPersistent(Entity entity, bool value);
+        KANS_API bool AllowScriptCreation();
         std::string RuntimePath;
 
-        void OnRuntimeStart(const SceneRuntimeOptions& options = {});
+        KANS_API void OnRuntimeStart(const SceneRuntimeOptions& options = {});
         // The options of the running session (defaults outside one).
         const SceneRuntimeOptions& GetRuntimeOptions() const { return m_RuntimeOptions; }
-        void                       OnRuntimeSingleStep();
-        void                       GatherForceFields(ForceFieldSet&) const;
+        KANS_API void                     OnRuntimeSingleStep();
+        KANS_API void                     GatherForceFields(ForceFieldSet&) const;
         PhysicsWorld2D*            GetPhysicsWorld2D() const { return m_PhysicsWorld2D.get(); }
         PhysicsWorld*              GetPhysicsWorld() const { return m_PhysicsWorld.get(); }
-        const PhysicsStatistics&   GetPhysicsStatistics() const;
-        const PhysicsSettings&     GetPhysicsSettings() const;
-        double                     GetPhysicsInterpolationAlpha() const;
-        DebugDraw&                 GetDebugDraw() const;
+        KANS_API const PhysicsStatistics& GetPhysicsStatistics() const;
+        KANS_API const PhysicsSettings&   GetPhysicsSettings() const;
+        KANS_API double                   GetPhysicsInterpolationAlpha() const;
+        KANS_API DebugDraw&               GetDebugDraw() const;
         // Debug drawing a viewer adds to the project's PhysicsSettings::DebugDraw while the scene
         // runs (e.g. an editor viewport's toggles); it is not saved with the scene or the project.
         void              SetPhysicsDebugView(PhysicsDebugFlags flags) { m_PhysicsDebugView = flags; }
         PhysicsDebugFlags GetPhysicsDebugView() const { return m_PhysicsDebugView; }
-        void              OnRuntimeStop();
-        void              OnRuntimePause();
-        void              OnRuntimeResume();
+        KANS_API void     OnRuntimeStop();
+        KANS_API void     OnRuntimePause();
+        KANS_API void     OnRuntimeResume();
         // The engine must outlive its attachment to this scene.
-        void  SetTimeScale(float scale);
+        KANS_API void            SetTimeScale(float scale);
         float GetTimeScale() const { return m_TimeScale; }
-        void SetAudioEngine(AudioEngine* engine);
-        void PlayAudioSource(Entity entity);
-        bool            PlayMusicSet(Entity entity, double fadeSeconds = 0);
-        void            StopMusicSet(Entity entity, double fadeSeconds = 0);
-        MusicSetPlayer* GetMusicSetPlayer(Entity entity) const;
-        void            ListenToMusicSet(Entity entity, bool listen);
-        bool            ReadMusicSetEvent(Entity entity, MusicSetEvent& event);
-        void StopAudioSource(Entity entity);
+        KANS_API void            SetAudioEngine(AudioEngine* engine);
+        KANS_API void            PlayAudioSource(Entity entity);
+        KANS_API bool            PlayMusicSet(Entity entity, double fadeSeconds = 0);
+        KANS_API void            StopMusicSet(Entity entity, double fadeSeconds = 0);
+        KANS_API MusicSetPlayer* GetMusicSetPlayer(Entity entity) const;
+        KANS_API void            ListenToMusicSet(Entity entity, bool listen);
+        KANS_API bool            ReadMusicSetEvent(Entity entity, MusicSetEvent& event);
+        KANS_API void            StopAudioSource(Entity entity);
         // The clip must be ready in this scene's AssetManager. An invalid handle means no start.
-        AudioEventTriggerResult PlayEvent(AssetID event, const AudioEventParams& params = {});
-        AudioEventTriggerResult PlayEvent(Entity emitter, AssetID event, AudioEventParams params = {});
-        AudioEventTriggerResult PlayEvent(glm::vec3 position, AssetID event, AudioEventParams params = {});
-        AudioVoiceHandle PlayOneShot(AssetID clip, const AudioOneShotParams& params = {});
-        AudioVoiceHandle PlayOneShot(Entity entity, AssetID clip, AudioOneShotParams params = {});
-        AudioVoiceHandle PlayOneShot(glm::vec3 position, AssetID clip, AudioOneShotParams params = {});
+        KANS_API AudioEventTriggerResult PlayEvent(AssetID event, const AudioEventParams& params = {});
+        KANS_API AudioEventTriggerResult PlayEvent(Entity emitter, AssetID event, AudioEventParams params = {});
+        KANS_API AudioEventTriggerResult PlayEvent(glm::vec3 position, AssetID event, AudioEventParams params = {});
+        KANS_API AudioVoiceHandle        PlayOneShot(AssetID clip, const AudioOneShotParams& params = {});
+        KANS_API AudioVoiceHandle        PlayOneShot(Entity entity, AssetID clip, AudioOneShotParams params = {});
+        KANS_API AudioVoiceHandle        PlayOneShot(glm::vec3 position, AssetID clip, AudioOneShotParams params = {});
         struct VideoState
         {
             bool Playing = false;
             double Time = 0, Duration = 0;
         };
-        VideoState GetVideoState(Entity) const;
-        bool PlayVideo(Entity);
-        void PauseVideo(Entity);
-        void StopVideo(Entity);
-        void SeekVideo(Entity, double seconds);
+        KANS_API VideoState GetVideoState(Entity) const;
+        KANS_API bool       PlayVideo(Entity);
+        KANS_API void       PauseVideo(Entity);
+        KANS_API void       StopVideo(Entity);
+        KANS_API void       SeekVideo(Entity, double seconds);
         // Request through AssetManager first. False means the clip is still loading or invalid.
         // Subsequent renders poll an accepted preview, even with the edit clock stopped.
-        bool                  PreviewVideo(Entity, double seconds = 0);
-        void PreviewVideoPlayers(UUID timeline = 0, double seconds = 0, UUID manual = 0, bool offline = false);
+        KANS_API bool PreviewVideo(Entity, double seconds = 0);
+        KANS_API void PreviewVideoPlayers(UUID timeline = 0, double seconds = 0, UUID manual = 0, bool offline = false);
         void SampleVideoPlayers(double seconds) { PreviewVideoPlayers(0, seconds, 0, true); }
         // Offline capture waits for the decoded frame spanning the current playback time.
-        std::optional<AssetError> WaitForVideoFrames(std::chrono::steady_clock::time_point deadline);
-        void                  EndVideoPreview(Entity);
-        VideoPlayerStats      GetVideoPlayerStats() const;
+        KANS_API std::optional<AssetError> WaitForVideoFrames(std::chrono::steady_clock::time_point deadline);
+        KANS_API void                      EndVideoPreview(Entity);
+        KANS_API VideoPlayerStats          GetVideoPlayerStats() const;
         // One player's stats (all zero when it has no decoder).
-        VideoPlayerStats      GetVideoPlayerStats(Entity) const;
-        std::optional<double> GetVideoFrameTime(Entity) const;
-        std::string           GetVideoPlayerError(Entity) const;
-        void PauseAudioSource(Entity entity);
-        bool                    UnPauseAudioSource(Entity entity);
-        void                    SetAudioSourceTime(Entity entity, double seconds);
-        double                  GetAudioSourceTime(Entity entity) const;
-        void                    SyncAudioSource(Entity entity);
-        AssetType               GetAudioAssetType(AssetID asset) const;
-        void                    WarnAudioOnce(const std::string& message);
-        void                    WarnInvalidAudioAsset(const std::string& asset);
-        AudioEventTriggerResult PlayAudioAsset(AssetID asset, const AudioEventParams& params, Entity emitter);
-        bool IsAudioSourcePlaying(Entity entity) const;
+        KANS_API VideoPlayerStats GetVideoPlayerStats(Entity) const;
+        KANS_API std::optional<double> GetVideoFrameTime(Entity) const;
+        KANS_API std::string             GetVideoPlayerError(Entity) const;
+        KANS_API void                    PauseAudioSource(Entity entity);
+        KANS_API bool                    UnPauseAudioSource(Entity entity);
+        KANS_API void                    SetAudioSourceTime(Entity entity, double seconds);
+        KANS_API double                  GetAudioSourceTime(Entity entity) const;
+        KANS_API void                    SyncAudioSource(Entity entity);
+        KANS_API AssetType               GetAudioAssetType(AssetID asset) const;
+        KANS_API void                    WarnAudioOnce(const std::string& message);
+        KANS_API void                    WarnInvalidAudioAsset(const std::string& asset);
+        KANS_API AudioEventTriggerResult PlayAudioAsset(AssetID asset, const AudioEventParams& params, Entity emitter);
+        KANS_API bool                    IsAudioSourcePlaying(Entity entity) const;
         AudioEngine* GetAudioEngine() const { return m_AudioEngine; }
         // Between OnRuntimeStart and OnRuntimeStop (also while paused): sources play only then.
         bool IsAudioRunning() const { return m_AudioRunning; }
         // How many listeners the scene hears at once: the engine's limit (at most MaxAudioListeners,
         // which applies without an engine).
-        uint32_t GetAudioListenerCapacity() const;
+        KANS_API uint32_t GetAudioListenerCapacity() const;
         // The engine listener slot an Audio Listener gets: active listeners in entity UUID order fill
         // the slots up to the capacity. None for an inactive listener, one past the capacity or an
         // entity without the component.
-        std::optional<uint32_t> GetAudioListenerSlot(Entity entity) const;
+        KANS_API std::optional<uint32_t> GetAudioListenerSlot(Entity entity) const;
 
-        Entity GetCameraEntity();
-        uint32_t EffectiveRenderLayers(Entity entity) const;
+        KANS_API Entity   GetCameraEntity();
+        KANS_API uint32_t EffectiveRenderLayers(Entity entity) const;
 
         const std::string GetName() const { return m_Name; }
         void              SetName(const std::string& name) { m_Name = name; }
 
     private:
-        void UpdateAnimations(double seconds, std::optional<bool> externalClock);
+        KANS_API void UpdateAnimations(double seconds, std::optional<bool> externalClock);
         void UpdateVideoPlayers(double seconds);
         void RenderVideoTextures(RenderAssetCache&);
         struct VideoPlayback
@@ -454,7 +462,7 @@ namespace Kans
         bool                                    PrepareVideo(Entity, VideoPlayback&);
         void                                    OnVideoPlayerRemoved(entt::registry&, entt::entity);
         template<typename T>
-        void OnComponentAdd(Entity entity, T& component);
+        KANS_API void OnComponentAdd(Entity entity, T& component);
         // Removes the entity from its parent's children or the root order.
         void              Detach(Entity entity);
         Entity            CopyEntity(Entity source, Entity parent, Entity before);
@@ -468,8 +476,10 @@ namespace Kans
         std::shared_ptr<AssetChangeObserver> m_MusicSetChanges;
         void               UpdateAudioListeners(double seconds);
         void               UpdateAudioZones(AudioListenerState* listeners, size_t listenerCount);
-        AudioEventTriggerResult
-                           PlayEventAtEntity(Entity emitter, AssetID event, AudioEventParams params, bool followPoint);
+        KANS_API AudioEventTriggerResult     PlayEventAtEntity(Entity           emitter,
+                                                               AssetID          event,
+                                                               AudioEventParams params,
+                                                               bool             followPoint);
         void              PrepareAudioSource(Entity entity);
         void              PushAudioSource(Entity entity, double seconds);
         AudioSpatialParams GetAudioSpatialParams(Entity entity) const;
@@ -508,7 +518,7 @@ namespace Kans
         void OnPhysicsHierarchyChanged(entt::registry&, entt::entity);
         void OnPhysicsMeshChanged(entt::registry&, entt::entity);
         void OnPhysicsTransformChanged(entt::registry&, entt::entity);
-        void OnPhysicsPrefabChanged(entt::registry&, entt::entity);
+        KANS_API void OnPhysicsPrefabChanged(entt::registry&, entt::entity);
         // P2: dispatch script OnFixedUpdate here, before PhysicsWorld::Step.
         void                                    DispatchFixedUpdate(double seconds);
         void                                    UpdatePhysics(double seconds);

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <atomic>
 #include <functional>
 namespace Kans::RenderHardware
@@ -18,6 +19,6 @@ namespace Kans
         std::atomic<unsigned>           Compiling {0};
         float                           Time    = 0;
         float                           Delta   = 1.f / 60;
-        static inline OffscreenSession* Current = nullptr;
+        static KANS_API OffscreenSession* Current;
     };
 } // namespace Kans

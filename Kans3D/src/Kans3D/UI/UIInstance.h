@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <set>
 #include <unordered_map>
@@ -90,7 +91,7 @@ namespace Kans
         glm::vec2                              ListPosition() const;
         std::string                            ItemText(int index) const;
         std::shared_ptr<const UILabel> Label;
-        TextLayoutRequest TextRequest(glm::vec2 size, float scale) const;
+        KANS_API TextLayoutRequest             TextRequest(glm::vec2 size, float scale) const;
         Ref<UIAnimationPose> Pose;
         void ResolveAnimatedRect();
         const UIRect& EffectiveRect() const { return Pose ? Pose->Rect : Data.Rect; }
@@ -152,24 +153,25 @@ namespace Kans
     class UIInstance
     {
     public:
-        explicit UIInstance(Ref<const UIAsset> asset = {}, UIAssetResolver resolver = {});
-        UIInstance(AssetID asset, UIAssetResolver resolver);
+        explicit UIInstance() : UIInstance(Ref<const UIAsset> {}) {}
+        explicit KANS_API UIInstance(Ref<const UIAsset> asset, UIAssetResolver resolver = {});
+        KANS_API          UIInstance(AssetID asset, UIAssetResolver resolver);
         // Transactional rebuild on root/nested pointer changes. Last good tree remains usable on failure/loading.
-        std::variant<bool, AssetError> Refresh();
-        void SetTableAssets(AssetManager* assets);
-        void SetPreviewLocale(std::string locale);
-        void SetStyles(UIStyleResolver resolver, std::map<UIWidgetType, AssetID> defaults = {});
+        KANS_API std::variant<bool, AssetError> Refresh();
+        KANS_API void                           SetTableAssets(AssetManager* assets);
+        KANS_API void                           SetPreviewLocale(std::string locale);
+        KANS_API void SetStyles(UIStyleResolver resolver, std::map<UIWidgetType, AssetID> defaults = {});
         using FontResolver = std::function<Ref<const FontAsset>(AssetID)>;
-        void                   Update(glm::vec2 canvasSize, FontSystem* fonts = nullptr, FontResolver fontsByID = {});
+        KANS_API void          Update(glm::vec2 canvasSize, FontSystem* fonts = nullptr, FontResolver fontsByID = {});
         void                   Tick(float              seconds,
                                     const std::string& hovered = {},
                                     const std::string& pressed = {},
                                     const std::string& focused = {});
         bool                   PlaySprite(const std::string& path, const std::string& name);
-        bool PlayAnimation(const std::string& name, const std::string& placement = {});
+        KANS_API bool          PlayAnimation(const std::string& name, const std::string& placement = {});
         bool StopAnimation(const std::string& name, const std::string& placement = {});
         bool IsAnimationPlaying(const std::string& name, const std::string& placement = {}) const;
-        void AdvanceAnimations(double seconds);
+        KANS_API void          AdvanceAnimations(double seconds);
         std::shared_ptr<bool> WatchAnimation(const std::string& name, const std::string& placement);
         bool SetSurfaceVisible(bool visible);
         void SetSafeInsets(glm::vec4 insets)
@@ -195,14 +197,14 @@ namespace Kans
         void SuspendSurface();
         std::shared_ptr<bool> WatchOpen();
         bool Closing() const { return m_Closing; }
-        std::shared_ptr<UIInstance> CreatePreviewSnapshot() const;
+        KANS_API std::shared_ptr<UIInstance> CreatePreviewSnapshot() const;
         void                        ApplyStaticVisualState(const UIStateOverride*);
         bool                   SetValue(const std::string& path, const YAML::Node& value);
         YAML::Node             Value(const std::string& path) const;
         std::string Translate(const UIRuntimeWidget&, const std::string& key, std::string fallback) const;
         const std::vector<UIRuntimeWidget>& Overlay() const { return m_Overlay; }
-        void                                PreviewPopup(std::string path, int highlight = 0);
-        void                                PreviewTooltip(std::string path, glm::vec2 point);
+        KANS_API void                       PreviewPopup(std::string path, int highlight = 0);
+        KANS_API void                       PreviewTooltip(std::string path, glm::vec2 point);
         bool                                ScrollTo(const std::string& path, int index);
         void                                UpdateRows(UIRuntimeWidget&, float scale);
         bool                   AddChild(const std::string& parent, UIWidget);
@@ -217,9 +219,9 @@ namespace Kans
                                                          const std::array<float, 4>* value,
                                                          bool                        pending = false);
         bool                   SetTexture(const std::string& path, AssetID);
-        bool                   SetRect(const std::string& path, const UIRect&);
+        KANS_API bool                       SetRect(const std::string& path, const UIRect&);
         bool                   SetProperty(const std::string& path, const std::string&, const YAML::Node&);
-        const UIRuntimeWidget* Find(const std::string& path) const;
+        KANS_API const UIRuntimeWidget*     Find(const std::string& path) const;
         YAML::Node*            State(const std::string& path);
         const std::vector<UIRuntimeWidget>& Widgets() const { return m_Widgets; }
         AssetID                             SourceID() const { return m_ID; }

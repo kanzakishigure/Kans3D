@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <map>
 #include <glm/glm.hpp>
@@ -12,18 +13,18 @@ namespace Kans
     class ToneMappingPass
     {
     public:
-        void Record(RenderHardware::Device&                                             device,
-                    RenderHardware::CommandList&                                        commands,
-                    const RenderHardware::Handle<RenderHardware::Texture>&              source,
-                    const std::vector<RenderHardware::Handle<RenderHardware::Texture>>& targets,
-                    float                                                               exposure,
-                    bool                                                                inverse = false,
-                    ToneMappingMode                                                     mode    = ToneMappingMode::ACES,
-                    const ColorGradingSettings&                                         grading = {},
-                    const RenderHardware::Handle<RenderHardware::Texture>&              userLut = {},
-                    const RenderHardware::Handle<RenderHardware::Texture>&              autoExposure = {},
-                    const LensSettings&                                                 lens         = {},
-                    uint32_t                                                            frameIndex   = 0);
+        KANS_API void Record(RenderHardware::Device&                                             device,
+                             RenderHardware::CommandList&                                        commands,
+                             const RenderHardware::Handle<RenderHardware::Texture>&              source,
+                             const std::vector<RenderHardware::Handle<RenderHardware::Texture>>& targets,
+                             float                                                               exposure,
+                             bool                                                                inverse = false,
+                             ToneMappingMode                                        mode    = ToneMappingMode::ACES,
+                             const ColorGradingSettings&                            grading = {},
+                             const RenderHardware::Handle<RenderHardware::Texture>& userLut = {},
+                             const RenderHardware::Handle<RenderHardware::Texture>& autoExposure = {},
+                             const LensSettings&                                    lens         = {},
+                             uint32_t                                               frameIndex   = 0);
         // Same bytes as Record(..., inverse = true, ...) when every source pixel holds the same
         // value (e.g. the TAA clear): the inverse is solved once into a 1x1 texel of the target
         // format and copied. Multisampled, non-float or differently sized targets fall back to

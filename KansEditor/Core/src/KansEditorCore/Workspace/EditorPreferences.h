@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -37,7 +38,7 @@ namespace Kans
         const char* Name;
         uint32_t    Width = 0, Height = 0;
     };
-    const std::vector<PlayResolutionPreset>& PlayResolutionPresets();
+    KANS_EDITOR_API const std::vector<PlayResolutionPreset>& PlayResolutionPresets();
 
     // Per-user editor settings (Edit > Editor Preferences), never written into a project.
     struct EditorPreferences
@@ -67,11 +68,12 @@ namespace Kans
     // The heights a drawer accepts from the file (pixels at scale 1).
     inline constexpr float DrawerHeightLowest  = 80.0f;
     inline constexpr float DrawerHeightHighest = 8192.0f;
-    bool        operator==(const EditorPreferences& a, const EditorPreferences& b);
+    KANS_EDITOR_API bool   operator==(const EditorPreferences& a, const EditorPreferences& b);
     inline bool operator!=(const EditorPreferences& a, const EditorPreferences& b) { return !(a == b); }
 
     // Where a document of the editor kind `kind` opens under these preferences.
-    AssetEditorHost ChooseAssetEditorHost(const EditorPreferences& preferences, const std::string& kind);
+    KANS_EDITOR_API AssetEditorHost ChooseAssetEditorHost(const EditorPreferences& preferences,
+                                                          const std::string&       kind);
 
     // The new Play window's client area on a desktop (its work area's position and size): the chosen
     // size (the whole desktop for 0 x 0), centred or at the chosen left and top.
@@ -80,25 +82,26 @@ namespace Kans
         glm::ivec2 Position {0, 0};
         glm::uvec2 Size {0, 0};
     };
-    PlayWindowPlacement PlacePlayWindow(const EditorPreferences& preferences, glm::ivec2 desktopPosition,
-                                        glm::uvec2 desktopSize);
+    KANS_EDITOR_API PlayWindowPlacement PlacePlayWindow(const EditorPreferences& preferences,
+                                                        glm::ivec2               desktopPosition,
+                                                        glm::uvec2               desktopSize);
 
     // The preferences file (YAML) next to the recent projects list. A missing or partly broken file
     // gives defaults for what cannot be read; unknown keys are ignored.
     class EditorPreferencesStore
     {
     public:
-        explicit EditorPreferencesStore(std::filesystem::path file = DefaultStorageFile());
-        static std::filesystem::path DefaultStorageFile();
+        explicit KANS_EDITOR_API EditorPreferencesStore(std::filesystem::path file = DefaultStorageFile());
+        static KANS_EDITOR_API std::filesystem::path DefaultStorageFile();
         const std::filesystem::path& File() const { return m_File; }
 
-        void                     Load();
+        KANS_EDITOR_API void     Load();
         const EditorPreferences& Get() const { return m_Preferences; }
         // Changes the preferences; written by the next Flush.
-        void Set(const EditorPreferences& preferences);
+        KANS_EDITOR_API void Set(const EditorPreferences& preferences);
         bool IsDirty() const { return m_Dirty; }
         // Writes pending changes; false when the file could not be written.
-        bool Flush();
+        KANS_EDITOR_API bool Flush();
 
     private:
         std::filesystem::path m_File;

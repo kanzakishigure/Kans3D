@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -14,7 +15,7 @@ namespace YAML
 
 namespace Kans
 {
-    bool AsyncSceneOpenEnabled();
+    KANS_EDITOR_API bool AsyncSceneOpenEnabled();
 
     class SceneOpenQueue
     {
@@ -27,12 +28,12 @@ namespace Kans
             Document              SceneDocument;
         };
 
-        SceneOpenQueue();
-        explicit SceneOpenQueue(Reader read);
-        void                  Open(std::filesystem::path path);
-        void                  Cancel();
+        KANS_EDITOR_API          SceneOpenQueue();
+        explicit KANS_EDITOR_API SceneOpenQueue(Reader read);
+        KANS_EDITOR_API void     Open(std::filesystem::path path);
+        KANS_EDITOR_API void     Cancel();
         bool                  IsOpening() const { return m_KeepResult || m_Next.has_value(); }
-        std::optional<Result> Poll();
+        KANS_EDITOR_API std::optional<Result> Poll();
 
     private:
         void                                 StartNext();

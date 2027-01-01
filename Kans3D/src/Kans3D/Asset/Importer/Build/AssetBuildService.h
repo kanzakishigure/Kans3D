@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <mutex>
 #include <optional>
 #include <set>
@@ -65,14 +66,14 @@ namespace Kans
     class FileDigestCache
     {
     public:
-        [[nodiscard]] std::variant<std::string, AssetError> Digest(const std::filesystem::path& file);
+        [[nodiscard]] KANS_API std::variant<std::string, AssetError> Digest(const std::filesystem::path& file);
 
         [[nodiscard]] std::variant<std::monostate, AssetError> VerifyProduct(const std::filesystem::path& root,
                                                                              const ProductRecord&         product);
         uint64_t                                               BytesRead();
 
-        PublishedDigest Describe(const std::filesystem::path& file);
-        void            Seed(const std::filesystem::path& file, const PublishedDigest& value);
+        KANS_API PublishedDigest Describe(const std::filesystem::path& file);
+        KANS_API void            Seed(const std::filesystem::path& file, const PublishedDigest& value);
 
     private:
         KANS_PROFILE_LOCKABLE(std::mutex, m_Mutex, "Asset file digest cache");
@@ -94,7 +95,8 @@ namespace Kans
         std::map<std::filesystem::path, SourceAssetID> SourceInputs;
         // Path-referenced sources -> their published primary Product.
         std::map<std::filesystem::path, AssetID> ProductsBySource;
-        void AddAtlasPicture(const SourceAssetMetadata& picture, const std::filesystem::path& path, AssetID primary);
+        KANS_API void
+        AddAtlasPicture(const SourceAssetMetadata& picture, const std::filesystem::path& path, AssetID primary);
         // Every Product of another source the import uses (published for the target).
         std::vector<AssetID> ProductInputs;
         // Preserve discovery hints so an incremental build can still configure texture sources.
@@ -102,16 +104,17 @@ namespace Kans
     };
 
     // Validate against the scanned sidecars. Never open a path supplied by the catalog.
-    bool CurrentModelBuild(AssetBuildInputs&                                          inputs,
-                           const ProductBuildRecord&                                  build,
-                           const std::function<std::filesystem::path(SourceAssetID)>& sourcePath,
-                           const AssetBuildOptions&                                   options,
-                           const AssetRegistry&                                       registry,
-                           FileDigestCache&                                           digests);
+    KANS_API bool CurrentModelBuild(AssetBuildInputs&                                          inputs,
+                                    const ProductBuildRecord&                                  build,
+                                    const std::function<std::filesystem::path(SourceAssetID)>& sourcePath,
+                                    const AssetBuildOptions&                                   options,
+                                    const AssetRegistry&                                       registry,
+                                    FileDigestCache&                                           digests);
 
-    std::variant<ImportFingerprintInput, AssetError> PrepareImportKey(
-        const AssetBuildInputs& inputs, const AssetBuildOptions& options,
-        const AssetRegistry& registry, FileDigestCache& digests);
+    KANS_API std::variant<ImportFingerprintInput, AssetError> PrepareImportKey(const AssetBuildInputs&  inputs,
+                                                                               const AssetBuildOptions& options,
+                                                                               const AssetRegistry&     registry,
+                                                                               FileDigestCache&         digests);
 
     class AssetBuildService
     {

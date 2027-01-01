@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -50,52 +51,57 @@ namespace Kans
     class ScriptEngine
     {
     public:
-        static bool                     Init(const ScriptInitOptions& options = {});
-        static void                     ShutDown();
-        static bool                     IsInitialized();
-        static bool                     LoadAppAssembly(const std::filesystem::path& path);
-        static bool LoadAppAssemblyBytes(const std::map<std::string, std::vector<std::byte>>& assemblies);
-        static bool                     ReloadAppAssembly();
-        static std::string ProjectCommand(const std::string& key);
+        static KANS_API bool Init(const ScriptInitOptions& options = {});
+        static KANS_API void ShutDown();
+        static KANS_API bool IsInitialized();
+        static KANS_API bool LoadAppAssembly(const std::filesystem::path& path);
+        static KANS_API bool LoadAppAssemblyBytes(const std::map<std::string, std::vector<std::byte>>& assemblies);
+        static KANS_API bool ReloadAppAssembly();
+        static KANS_API std::string ProjectCommand(const std::string& key);
         using AgentOperation = std::function<std::string(const std::string&)>;
-        static std::string              AgentCommand(const std::string& request, const AgentOperation& operation = {});
-        static int32_t KANS_SCRIPT_CALL AgentCall(uint64_t handle, const char* input, char* output, int32_t capacity);
-        static uint64_t                 CinematicField(uint64_t                handle,
-                                                       uint64_t                owner,
-                                                       uint64_t                slot,
-                                                       const char*             path,
-                                                       const char*             type,
-                                                       const Scripting::Value* value);
-        static std::string Fields(uint64_t owner, uint64_t slot, const std::string& name, const char* values = nullptr);
-        static bool                     EntityClassExists(const std::string& name);
-        static std::vector<std::string> GetEntityClasses(bool includeComponents = false);
-        static void                     OnRuntimeStart(Scene* scene);
-        static void                     OnRuntimeEnd();
-        static void SceneEvent(int kind, uint64_t ticket, float progress, const char* path, const char* detail);
-        static void BindScene(Scene* scene);
-        static void                     HierarchyChanged(Scene& scene, uint64_t moved = 0);
-        static void                     SetPhysicsMask(uint64_t id, uint32_t mask);
-        static const std::vector<uint64_t>& ScriptOrder();
-        static void                     RecordRebuild();
-        static uint64_t                 GetRebuildCount();
-        static uint64_t                 GetPhysicsTransitionCount();
-        static uint64_t                 GetFixedTransitionCount();
-        static void                     OnCreateEntity(Entity entity);
-        static void                     OnDestroyEntity(Entity entity);
-        static void                     SpriteEvent(uint64_t id, const struct SpriteClock&, const struct SpriteCue*);
-        static void                     OnUpdate(TimeStep ts);
-        static void                     OnFixedUpdate(Scene&, float);
-        static void                     OnControllerHit(Scene&, UUID, const ControllerColliderHit&);
-        static void                     OnJointBreak(Scene&, const JointBreakEvent&);
-        static float                    GetPhysicsDeltaTime();
-        static void                     OnPhysicsEvent2D(Scene&, Event2D, const Contact2D&);
-        static void                     OnPhysicsEvent(Scene&, const PhysicsPairEvent&, bool trigger);
-        static Scene*                   GetSceneContext();
-        static uint64_t                 GetUpdateTransitionCount();
-        static int64_t                  GetManagedAllocatedBytes();
-        static int                      LastUnloadCollected();
-        static const std::string&       GetLastError();
+        static KANS_API std::string AgentCommand(const std::string& request, const AgentOperation& operation = {});
+        static KANS_API int32_t KANS_SCRIPT_CALL AgentCall(uint64_t    handle,
+                                                           const char* input,
+                                                           char*       output,
+                                                           int32_t     capacity);
+        static KANS_API uint64_t                 CinematicField(uint64_t                handle,
+                                                                uint64_t                owner,
+                                                                uint64_t                slot,
+                                                                const char*             path,
+                                                                const char*             type,
+                                                                const Scripting::Value* value);
+        static KANS_API                          std::string
+        Fields(uint64_t owner, uint64_t slot, const std::string& name, const char* values = nullptr);
+        static KANS_API bool EntityClassExists(const std::string& name);
+        static KANS_API std::vector<std::string> GetEntityClasses(bool includeComponents = false);
+        static KANS_API void                     OnRuntimeStart(Scene* scene);
+        static KANS_API void                     OnRuntimeEnd();
+        static KANS_API void
+        SceneEvent(int kind, uint64_t ticket, float progress, const char* path, const char* detail);
+        static KANS_API void  BindScene(Scene* scene);
+        static KANS_API void  HierarchyChanged(Scene& scene, uint64_t moved = 0);
+        static KANS_API void  SetPhysicsMask(uint64_t id, uint32_t mask);
+        static KANS_API const std::vector<uint64_t>& ScriptOrder();
+        static KANS_API void                         RecordRebuild();
+        static KANS_API uint64_t                     GetRebuildCount();
+        static KANS_API uint64_t                     GetPhysicsTransitionCount();
+        static KANS_API uint64_t                     GetFixedTransitionCount();
+        static KANS_API void                         OnCreateEntity(Entity entity);
+        static KANS_API void                         OnDestroyEntity(Entity entity);
+        static KANS_API void     SpriteEvent(uint64_t id, const struct SpriteClock&, const struct SpriteCue*);
+        static KANS_API void     OnUpdate(TimeStep ts);
+        static KANS_API void     OnFixedUpdate(Scene&, float);
+        static KANS_API void     OnControllerHit(Scene&, UUID, const ControllerColliderHit&);
+        static KANS_API void     OnJointBreak(Scene&, const JointBreakEvent&);
+        static KANS_API float    GetPhysicsDeltaTime();
+        static KANS_API void     OnPhysicsEvent2D(Scene&, Event2D, const Contact2D&);
+        static KANS_API void     OnPhysicsEvent(Scene&, const PhysicsPairEvent&, bool trigger);
+        static KANS_API Scene*   GetSceneContext();
+        static KANS_API uint64_t GetUpdateTransitionCount();
+        static KANS_API int64_t  GetManagedAllocatedBytes();
+        static KANS_API int      LastUnloadCollected();
+        static KANS_API const std::string& GetLastError();
         // Exercises the actual bootstrap validator without replacing the active API table.
-        static bool CheckApiCompatibility(uint32_t version, int nativeSize, int managedSize);
+        static KANS_API bool CheckApiCompatibility(uint32_t version, int nativeSize, int managedSize);
     };
 } // namespace Kans

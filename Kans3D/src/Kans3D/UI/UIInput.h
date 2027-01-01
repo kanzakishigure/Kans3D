@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <cmath>
 #include <memory>
@@ -80,8 +81,8 @@ namespace Kans
         std::array<UIPad, 4> Pads {};
         bool                 Sampled = false, Baseline = false;
         void                 Modifiers();
-        void Feed(Event&);
+        KANS_API void        Feed(Event&);
         // Keep held state and modifiers while clearing per-frame edges/deltas/intents.
-        void NextFrame();
+        KANS_API void NextFrame();
     };
 } // namespace Kans

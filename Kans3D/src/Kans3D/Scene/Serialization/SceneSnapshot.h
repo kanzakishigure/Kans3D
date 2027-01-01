@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include <optional>
 #include <string>
@@ -114,8 +115,8 @@ namespace Kans
 
     class Scene;
     // Compare card values without copying the hierarchy or expanded prefab caches.
-    EntitySnapshot CaptureComponentValues(Entity entity);
-    EntitySnapshot CaptureEntity(const Scene& scene, UUID id);
+    KANS_API EntitySnapshot CaptureComponentValues(Entity entity);
+    KANS_API EntitySnapshot CaptureEntity(const Scene& scene, UUID id);
 
     struct SceneSnapshot
     {
@@ -127,10 +128,10 @@ namespace Kans
         std::vector<UUID>                  RootOrder;
         std::vector<EntitySnapshot>        Entities; // Ordered by UUID.
 
-        const EntitySnapshot* Find(UUID id) const;
+        KANS_API const EntitySnapshot* Find(UUID id) const;
     };
 
-    bool        operator==(const EntitySnapshot& a, const EntitySnapshot& b);
-    bool        operator==(const SceneSnapshot& a, const SceneSnapshot& b);
+    KANS_API bool operator==(const EntitySnapshot& a, const EntitySnapshot& b);
+    KANS_API bool operator==(const SceneSnapshot& a, const SceneSnapshot& b);
     inline bool operator!=(const SceneSnapshot& a, const SceneSnapshot& b) { return !(a == b); }
 } // namespace Kans

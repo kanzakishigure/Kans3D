@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <optional>
 #include <string>
 #include <vector>
@@ -21,5 +22,5 @@ namespace Kans
         std::vector<RichSpan> Spans;
         std::vector<uint32_t> SourceOffsets;
     };
-    std::optional<RichText> ParseRichText(const std::string& source);
+    KANS_API std::optional<RichText> ParseRichText(const std::string& source);
 } // namespace Kans

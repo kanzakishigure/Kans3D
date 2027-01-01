@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <exception>
 #include <functional>
 #include <string>
@@ -109,8 +110,8 @@ namespace Kans
         RenderHardware::Device&                         Device;
         RenderHardware::CommandList&                    Commands;
         const RenderGraph&                              Graph;
-        RenderHardware::Handle<RenderHardware::Texture> Texture(GraphTexture texture) const;
-        RenderHardware::Handle<RenderHardware::Buffer>  Buffer(GraphBuffer buffer) const;
+        KANS_API RenderHardware::Handle<RenderHardware::Texture> Texture(GraphTexture texture) const;
+        KANS_API RenderHardware::Handle<RenderHardware::Buffer> Buffer(GraphBuffer buffer) const;
     };
     class RenderGraph
     {
@@ -140,17 +141,17 @@ namespace Kans
             Owner,
             Parallel
         };
-        GraphBuffer  ImportBuffer(std::string name, RenderHardware::Handle<RenderHardware::Buffer> buffer);
-        GraphBuffer  CreateBuffer(std::string name, RenderHardware::BufferDesc description);
-        void         ExportBuffer(GraphBuffer buffer);
-        GraphTexture ImportTexture(std::string name, RenderHardware::Handle<RenderHardware::Texture> texture);
-        GraphTexture CreateTexture(std::string name, RenderHardware::TextureDesc description);
-        GraphPass    AddPass(std::string           name,
-                             std::vector<GraphUse> uses,
-                             Record                record,
-                             bool                  sideEffect = false,
-                             GraphPassKind         kind       = GraphPassKind::Graphics,
-                             Recording             recording  = Recording::Owner);
+        KANS_API GraphBuffer  ImportBuffer(std::string name, RenderHardware::Handle<RenderHardware::Buffer> buffer);
+        KANS_API GraphBuffer  CreateBuffer(std::string name, RenderHardware::BufferDesc description);
+        KANS_API void         ExportBuffer(GraphBuffer buffer);
+        KANS_API GraphTexture ImportTexture(std::string name, RenderHardware::Handle<RenderHardware::Texture> texture);
+        KANS_API GraphTexture CreateTexture(std::string name, RenderHardware::TextureDesc description);
+        KANS_API GraphPass    AddPass(std::string           name,
+                                      std::vector<GraphUse> uses,
+                                      Record                record,
+                                      bool                  sideEffect = false,
+                                      GraphPassKind         kind       = GraphPassKind::Graphics,
+                                      Recording             recording  = Recording::Owner);
         GraphPass    AddPass(std::string           name,
                              GraphPassKind         kind,
                              std::vector<GraphUse> uses,
@@ -160,28 +161,28 @@ namespace Kans
         {
             return AddPass(std::move(name), std::move(uses), std::move(record), sideEffect, kind, recording);
         }
-        GraphPass    AddRecordedPass(std::string                                         name,
-                                     std::vector<GraphUse>                               uses,
-                                     RenderHardware::Handle<RenderHardware::CommandList> commands,
-                                     std::optional<double>                               cpuRecordMilliseconds = {},
-                                     GraphPassKind                                       kind = GraphPassKind::Graphics);
-        void         DependsOn(GraphPass pass, GraphPass prerequisite);
-        void         AddUse(GraphPass pass, GraphUse use);
+        KANS_API GraphPass AddRecordedPass(std::string                                         name,
+                                           std::vector<GraphUse>                               uses,
+                                           RenderHardware::Handle<RenderHardware::CommandList> commands,
+                                           std::optional<double> cpuRecordMilliseconds = {},
+                                           GraphPassKind         kind                  = GraphPassKind::Graphics);
+        KANS_API void      DependsOn(GraphPass pass, GraphPass prerequisite);
+        KANS_API void      AddUse(GraphPass pass, GraphUse use);
         // A single scheduling predecessor, without keeping its output alive. Replaces the previous one.
-        void         OrderAfter(GraphPass pass, GraphPass predecessor);
-        void         ExportTexture(GraphTexture texture);
+        KANS_API void OrderAfter(GraphPass pass, GraphPass predecessor);
+        KANS_API void ExportTexture(GraphTexture texture);
         // Throws invalid_argument for invalid use or a cycle, including in culled passes.
         // No device calls: scheduling, culling, access sequences and alias plan are CPU only.
-        void ReserveDeclarations(const CompileCache& cache);
-        void Compile(CompileCache* cache = nullptr);
-        void Allocate(TransientTexturePool& pool, const TransientTexturePool::Factory& create);
-        void AllocateBuffers(TransientBufferPool& pool, const TransientBufferPool::Factory& create);
-        void Execute(RenderHardware::Device& device,
-                     TransientTexturePool&   textures,
-                     TransientBufferPool&    buffers,
-                     FrameProfiler*          profiler = nullptr,
-                     uint64_t                frame    = 0,
-                     GraphCapture*           capture  = nullptr);
+        KANS_API void ReserveDeclarations(const CompileCache& cache);
+        KANS_API void Compile(CompileCache* cache = nullptr);
+        KANS_API void Allocate(TransientTexturePool& pool, const TransientTexturePool::Factory& create);
+        KANS_API void AllocateBuffers(TransientBufferPool& pool, const TransientBufferPool::Factory& create);
+        KANS_API void Execute(RenderHardware::Device& device,
+                              TransientTexturePool&   textures,
+                              TransientBufferPool&    buffers,
+                              FrameProfiler*          profiler = nullptr,
+                              uint64_t                frame    = 0,
+                              GraphCapture*           capture  = nullptr);
         // Install before pipeline construction to cover ExecuteImportedPrefix as well. Borrowed until ReleaseRecorders.
         void SetExecutionDebug(FrameProfiler* profiler, uint64_t frame, GraphCapture* capture = nullptr)
         {
@@ -189,14 +190,14 @@ namespace Kans
             m_Frame    = frame;
             m_Capture  = capture;
         }
-        void Execute(RenderHardware::Device& device,
-                     TransientTexturePool&   pool,
-                     FrameProfiler*          profiler = nullptr,
-                     uint64_t                frame    = 0,
-                     GraphCapture*           capture  = nullptr);
+        KANS_API void Execute(RenderHardware::Device& device,
+                              TransientTexturePool&   pool,
+                              FrameProfiler*          profiler = nullptr,
+                              uint64_t                frame    = 0,
+                              GraphCapture*           capture  = nullptr);
         // Run an imported-resource prefix without touching transient allocations.
         // Its access history survives subsequent pass additions and compilation.
-        void                                      ExecuteImportedPrefix(RenderHardware::Device& device);
+        KANS_API void ExecuteImportedPrefix(RenderHardware::Device& device);
         // Zero uses KANS_RENDER_RECORD_WORKERS or defaults to one. More workers are capped by hardware.
         void SetRecordingWorkers(unsigned workers) { m_RecordingWorkers = workers; }
         // Estimate the number of draw commands before recording. Each indirect call counts once.
@@ -215,9 +216,9 @@ namespace Kans
             m_Capture  = nullptr;
         }
         std::weak_ptr<const void>                       Lifetime() const { return m_Lifetime; }
-        void                                      GuardPipelineFailures(size_t                                  first,
-                                                                        std::function<void(const std::string&)> failure,
-                                                                        std::function<bool()>                   skip = {});
+        KANS_API void GuardPipelineFailures(size_t                                  first,
+                                            std::function<void(const std::string&)> failure,
+                                            std::function<bool()>                   skip = {});
         // Prepare immutable inputs on the owner before running a recorder. Preparation may
         // allocate resources, but must be independent of the other passes' recording callbacks.
         void SetPassPreparation(GraphPass pass, Prepare prepare)
@@ -254,10 +255,10 @@ namespace Kans
         const std::vector<CompiledGraphResource>&       Resources() const { return Plan().Resources; }
         const std::vector<CompiledGraphPass>&           Passes() const { return Plan().Passes; }
         const std::vector<PassStatistics>&              Statistics() const { return m_Statistics; }
-        double                                          PassRecordMilliseconds() const;
+        KANS_API double                                 PassRecordMilliseconds() const;
         const std::string&                        PassName(GraphPass pass) const { return m_Passes.at(pass).Name; }
-        RenderHardware::Handle<RenderHardware::Texture> Texture(GraphTexture texture) const;
-        RenderHardware::Handle<RenderHardware::Buffer>  Buffer(GraphBuffer buffer) const;
+        KANS_API RenderHardware::Handle<RenderHardware::Texture> Texture(GraphTexture texture) const;
+        KANS_API RenderHardware::Handle<RenderHardware::Buffer> Buffer(GraphBuffer buffer) const;
 
     private:
         struct Resource
@@ -313,8 +314,8 @@ namespace Kans
             std::vector<RenderHardware::TextureDesc> TextureSlots;
             std::vector<RenderHardware::BufferDesc>  BufferSlots;
         };
-        const CompiledPlan&                      Plan() const;
-        bool                                     Matches(const CompiledPlan& plan) const;
+        KANS_API const CompiledPlan&             Plan() const;
+        KANS_API bool                            Matches(const CompiledPlan& plan) const;
         void                                     CompilePlan(CompiledPlan& plan) const;
         void                                     BindPlan(std::shared_ptr<const CompiledPlan> plan);
         std::vector<Resource>                    m_Resources;
@@ -326,9 +327,9 @@ namespace Kans
         std::vector<GraphPass>                   m_Submitted;
         std::vector<PassStatistics>                                m_Statistics;
         RenderHardware::Handle<RenderHardware::TimestampQueryPool> m_Queries;
-        RenderHardware::Handle<RenderHardware::CommandList>
-        RecordPass(RenderHardware::Device& device, GraphPass pass, const Record* prepared = nullptr);
-        RenderHardware::Handle<RenderHardware::CommandList>
+        KANS_API RenderHardware::Handle<RenderHardware::CommandList>
+                 RecordPass(RenderHardware::Device& device, GraphPass pass, const Record* prepared = nullptr);
+        KANS_API RenderHardware::Handle<RenderHardware::CommandList>
                  PrepareSubmission(RenderHardware::Device&                             device,
                                    GraphPass                                           pass,
                                    RenderHardware::Handle<RenderHardware::CommandList> commands,

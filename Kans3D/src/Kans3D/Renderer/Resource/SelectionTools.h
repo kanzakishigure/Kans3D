@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <optional>
 #include <vector>
@@ -88,19 +89,19 @@ namespace Kans
                   const glm::vec4&                     color,
                   float                                width = 2.0f);
 
-        void RecordMask(RenderHardware::CommandList&                           commands,
-                        const RenderHardware::Handle<RenderHardware::Texture>& mask,
-                        const std::vector<MeshDraw>&                           draws,
-                        const glm::mat4&                                       projection,
-                        glm::uvec2                                             viewport,
-                        RenderHardware::Handle<RenderHardware::Texture>        depth = {});
-        void RecordComposite(RenderHardware::CommandList&                           commands,
-                             const RenderHardware::RenderingDesc&                   target,
-                             const RenderHardware::Handle<RenderHardware::Texture>& mask,
-                             glm::uvec2                                             viewport,
-                             const glm::vec4&                                       color,
-                             float                                                  width            = 2.0f,
-                             bool                                                   surfaceHighlight = false);
+        KANS_API void RecordMask(RenderHardware::CommandList&                           commands,
+                                 const RenderHardware::Handle<RenderHardware::Texture>& mask,
+                                 const std::vector<MeshDraw>&                           draws,
+                                 const glm::mat4&                                       projection,
+                                 glm::uvec2                                             viewport,
+                                 RenderHardware::Handle<RenderHardware::Texture>        depth = {});
+        KANS_API void RecordComposite(RenderHardware::CommandList&                           commands,
+                                      const RenderHardware::RenderingDesc&                   target,
+                                      const RenderHardware::Handle<RenderHardware::Texture>& mask,
+                                      glm::uvec2                                             viewport,
+                                      const glm::vec4&                                       color,
+                                      float                                                  width            = 2.0f,
+                                      bool                                                   surfaceHighlight = false);
 
     private:
         void       Resize(glm::uvec2 size);

@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Core/UUID.h"
 #include "Animation.h"
 namespace Kans
@@ -41,10 +42,10 @@ namespace Kans
         // Local Z offsets in degrees, owned by the evaluating timeline.
         std::map<std::string, float> SpriteTurns;
         AnimatorComponent() = default;
-        AnimatorComponent(const AnimatorComponent&);
-        AnimatorComponent& operator=(const AnimatorComponent&);
+        KANS_API                    AnimatorComponent(const AnimatorComponent&);
+        KANS_API AnimatorComponent& operator=(const AnimatorComponent&);
         AnimatorComponent(AnimatorComponent&&) noexcept            = default;
         AnimatorComponent& operator=(AnimatorComponent&&) noexcept = default;
     };
-    bool operator==(const AnimatorComponent&, const AnimatorComponent&);
+    KANS_API bool operator==(const AnimatorComponent&, const AnimatorComponent&);
 } // namespace Kans

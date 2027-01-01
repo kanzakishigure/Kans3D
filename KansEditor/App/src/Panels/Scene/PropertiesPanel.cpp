@@ -1,4 +1,6 @@
 #include "PropertiesPanel.h"
+#include "Kans3D/Renderer/View/RenderLayers.h"
+#include "Kans3D/Renderer/View/Sorting.h"
 #include "Kans3D/Tiles/Tilemap.h"
 #include <imgui.h>
 #include <imgui_internal.h>

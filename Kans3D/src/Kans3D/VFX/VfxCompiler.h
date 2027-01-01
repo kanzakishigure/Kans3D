@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Animation/AnimationData.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ShaderData.h"
@@ -106,7 +107,7 @@ namespace Kans::Vfx
         explicit                operator bool() const { return Errors.empty(); }
     };
     // Implicit link conversion the compiler applies: identical types, or a float widened to a vector.
-    bool CanConvert(Type from, Type to);
+    KANS_API bool CanConvert(Type from, Type to);
     // Editor catalog of graph operations: category, a one-line description and the pins a new node
     // gets. A pin follows the node type unless it is fixed; the compiler stays the authority.
     enum class PinRule
@@ -131,19 +132,20 @@ namespace Kans::Vfx
         bool                 Code      = false; // Uses Code: GLSL, a grid attribute, a bone or attribute name.
         bool                 Hidden    = false; // Not offered by the node search (reroutes).
     };
-    const std::vector<OperationInfo>& Operations();
-    const OperationInfo*              FindOperation(const std::string& name);
+    KANS_API const std::vector<OperationInfo>& Operations();
+    KANS_API const OperationInfo*              FindOperation(const std::string& name);
     // The pins a new node of `op` gets for node type `kind` (Make has one per component).
-    void OperationPins(const OperationInfo& op, Type kind, std::vector<Pin>& inputs, std::vector<Pin>& outputs);
+    KANS_API void
+    OperationPins(const OperationInfo& op, Type kind, std::vector<Pin>& inputs, std::vector<Pin>& outputs);
     using SkeletonResolver = std::function<SkeletonData(AssetID)>;
     using MeshResolver     = std::function<MeshData(AssetID)>;
-    CompileResult Compile(const System&,
-                          const EmitterResolver&,
-                          const ModuleResolver&,
-                          AssetID                 asset     = {},
-                          const MeshResolver&     meshes    = {},
-                          const SkeletonResolver& skeletons = {});
-    std::string   FormatDiagnostics(const std::vector<Diagnostic>&);
+    KANS_API CompileResult Compile(const System&,
+                                   const EmitterResolver&,
+                                   const ModuleResolver&,
+                                   AssetID                 asset     = {},
+                                   const MeshResolver&     meshes    = {},
+                                   const SkeletonResolver& skeletons = {});
+    KANS_API std::string FormatDiagnostics(const std::vector<Diagnostic>&);
     struct MeshSamplingSnapshot
     {
         std::shared_ptr<const MeshSamplingGeometry> Geometry;
@@ -217,7 +219,7 @@ namespace Kans::Vfx
     };
     // Mesh sampling tables share the CPU/GPU vec4 layout. CDFs use bind-pose area,
     // Niagara's default approximation; morph targets are intentionally excluded.
-    bool IsMeshOperation(const std::string&);
+    KANS_API bool IsMeshOperation(const std::string&);
     InterfaceBinding
          CachedMeshSampling(const InterfaceBinding&, const Ref<const MeshAsset>&, const Ref<const SkeletonAsset>&);
     void BakeMeshSampling(InterfaceBinding&, const MeshData&, const SkeletonData& = {});

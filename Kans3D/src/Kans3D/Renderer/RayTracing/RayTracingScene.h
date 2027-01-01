@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <optional>
 #include <atomic>
 #include "Kans3D/Renderer/Resource/MeshKey.h"
@@ -82,9 +83,9 @@ namespace Kans
         static void Prewarm(RenderHardware::Device&, const std::vector<MaterialHit>&,
                             const std::shared_ptr<RayMaterialPrewarm>&);
         struct TraceCache;
-        static std::string HitStatus(const ShaderData&);
-        static std::string HitSummary();
-        bool Compiling() const;
+        static KANS_API std::string HitStatus(const ShaderData&);
+        static KANS_API std::string     HitSummary();
+        KANS_API bool                   Compiling() const;
         const std::vector<MaterialHit>& MaterialHits() const { return m_Hits; }
         uint64_t MaterialHash() const { return m_MaterialHash; }
         using Pending = std::shared_ptr<PendingRayMaterials>;

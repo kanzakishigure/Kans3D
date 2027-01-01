@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <functional>
 #include <memory>
 #include <optional>
@@ -183,8 +184,8 @@ namespace Kans
     public:
         // A private simulation may handle each distinct entity error in place of the engine logger.
         using ErrorHandler = std::function<void(UUID, const std::string&)>;
-        PhysicsWorld(Scene&, const PhysicsSettings&, ErrorHandler onError = {});
-        ~PhysicsWorld();
+        KANS_API PhysicsWorld(Scene&, const PhysicsSettings&, ErrorHandler onError = {});
+        KANS_API ~PhysicsWorld();
         PhysicsWorld(const PhysicsWorld&)                          = delete;
         PhysicsWorld&               operator=(const PhysicsWorld&) = delete;
         void                        NotifyTopologyChanged(Entity, bool includeSubtree = false);
@@ -196,24 +197,24 @@ namespace Kans
         void                        SynchronizeChanges();
         void                        RetireSceneEntities();
         void                        CaptureRagdollTargets(double frameSeconds);
-        void                        Step(double seconds);
-        std::optional<VehicleState> GetVehicleState(UUID) const;
+        KANS_API void               Step(double seconds);
+        KANS_API std::optional<VehicleState> GetVehicleState(UUID) const;
         void                        ResetRagdoll(UUID);
         void SetRagdollBlendWeight(UUID, const std::string& bone, float weight, bool includeChildren = false);
         void SimulateRagdoll(UUID, const std::string& fromBone = {});
         void BlendRagdollToAnimation(UUID, float duration);
-        std::optional<PhysicsBodyState> GetRagdollBodyState(UUID, const std::string& bone) const;
+        KANS_API std::optional<PhysicsBodyState> GetRagdollBodyState(UUID, const std::string& bone) const;
         void AddRagdollForce(UUID, const std::string& bone, glm::vec3, ForceMode = ForceMode::Force);
         void AddRagdollImpulse(UUID, const std::string& bone, glm::vec3 impulse, glm::vec3 worldPoint);
-        void WriteTransforms(float alpha);
+        KANS_API void WriteTransforms(float alpha);
         // Draws what the settings' DebugDraw flags select, or exactly `flags`.
         void                            Draw(DebugDraw&) const;
         void                            Draw(DebugDraw&, PhysicsDebugFlags flags) const;
-        std::optional<PhysicsBodyState> GetBodyState(UUID) const;
+        KANS_API std::optional<PhysicsBodyState> GetBodyState(UUID) const;
         const PhysicsStatistics&        GetStatistics() const;
-        const PhysicsSettings&          GetSettings() const;
+        KANS_API const PhysicsSettings&          GetSettings() const;
         const ForceFieldSet&            GetForceFields() const;
-        const std::vector<std::string>& GetErrors() const;
+        KANS_API const std::vector<std::string>& GetErrors() const;
         void                            CountDroppedTime(double seconds);
         void                            CountSecondaryDroppedTime(double seconds);
         // Singles return the nearest All distance; exact-distance ties may be resolved differently by PhysX.
@@ -221,12 +222,12 @@ namespace Kans
         Raycast(glm::vec3 origin, glm::vec3 direction, float distance, const QueryFilter& = {});
         // Returns the nearest hits in increasing distance order, up to the caller's capacity.
         // The caller must synchronize the world once before a batch of these queries.
-        size_t RaycastBounded(glm::vec3 origin,
-                              glm::vec3 direction,
-                              float     distance,
-                              const QueryFilter&,
-                              BoundedRaycastHit* hits,
-                              size_t             capacity) const;
+        KANS_API size_t RaycastBounded(glm::vec3 origin,
+                                       glm::vec3 direction,
+                                       float     distance,
+                                       const QueryFilter&,
+                                       BoundedRaycastHit* hits,
+                                       size_t             capacity) const;
         std::vector<RaycastHit>
         RaycastAll(glm::vec3 origin, glm::vec3 direction, float distance, const QueryFilter& = {});
         std::optional<RaycastHit> Cast(const PhysicsQueryShape&,
@@ -278,7 +279,7 @@ namespace Kans
         void                                    NotifyJointRemoved(UUID);
         PhysicsSubscription OnControllerHit(std::function<void(UUID, const ControllerColliderHit&)>);
         PhysicsSubscription OnJointBreak(std::function<void(const JointBreakEvent&)>);
-        PhysicsSubscription OnCollision(std::function<void(const PhysicsPairEvent&)>);
+        KANS_API PhysicsSubscription            OnCollision(std::function<void(const PhysicsPairEvent&)>);
         PhysicsSubscription OnTrigger(std::function<void(const PhysicsPairEvent&)>);
         void                                    Explode(glm::vec3    position,
                                                         float        radius,

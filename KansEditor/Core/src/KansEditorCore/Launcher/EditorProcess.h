@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -11,25 +12,25 @@
 namespace Kans::EditorProcess
 {
     // Command-line arguments as UTF-8 (on Windows from the wide command line, not the ANSI argv).
-    std::vector<std::string> Arguments(int argc, char** argv);
+    KANS_EDITOR_API std::vector<std::string> Arguments(int argc, char** argv);
 #if defined(_WIN32)
-    std::wstring QuoteArgument(const std::wstring& argument);
+    KANS_API std::wstring QuoteArgument(const std::wstring& argument);
 #endif
     // Poll once per update until the editor exits. Dropping the poller leaves the editor running.
     using ExitPoll = std::function<std::optional<int>()>;
-    std::optional<std::string> SpawnEditor(const std::filesystem::path&                executable,
-                                           const std::optional<std::filesystem::path>& project,
-                                           ExitPoll*                                   poll = nullptr);
+    KANS_API std::optional<std::string> SpawnEditor(const std::filesystem::path&                executable,
+                                                    const std::optional<std::filesystem::path>& project,
+                                                    ExitPoll*                                   poll = nullptr);
     // Starts another editor process for `project`; returns an error message on failure.
-    std::optional<std::string> LaunchWithProject(const std::filesystem::path& project);
+    KANS_EDITOR_API std::optional<std::string> LaunchWithProject(const std::filesystem::path& project);
     // A portable editor with no adjacent Hub can open its own project chooser.
-    std::filesystem::path      HubExecutable(const std::filesystem::path& editorDirectory);
-    std::optional<std::string> LaunchHub();
+    KANS_EDITOR_API std::filesystem::path HubExecutable(const std::filesystem::path& editorDirectory);
+    KANS_EDITOR_API std::optional<std::string> LaunchHub();
     // True when a project chosen in the Hub should open in this process instead of a new one:
     // a debugger is attached (it would not follow a child process), or KANS_EDITOR_IN_PROCESS=1.
-    bool OpensInProcess();
+    KANS_EDITOR_API bool OpensInProcess();
     // Opens `folder` in the system file manager. Returns an error if the opener could not be started.
-    std::optional<std::string> OpenInFileManager(const std::filesystem::path& folder);
+    KANS_API std::optional<std::string> OpenInFileManager(const std::filesystem::path& folder);
 
     // A process this one starts and owns (a benchmark run): stdout and stderr go to `log`, it has
     // no console window and no other handle of ours, and it is killed when the owner goes away
@@ -37,7 +38,7 @@ namespace Kans::EditorProcess
     class ChildProcess
     {
     public:
-        ~ChildProcess();
+        KANS_EDITOR_API ~ChildProcess();
         ChildProcess(const ChildProcess&)            = delete;
         ChildProcess& operator=(const ChildProcess&) = delete;
         // `arguments` exclude the program; UTF-8. Returns an error message on failure.

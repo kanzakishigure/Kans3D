@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 
 #include <random>
 #include "Kans3D/Audio/AudioEvent.h"
@@ -12,20 +13,22 @@ namespace Kans
     class AudioEventPlayer
     {
     public:
-        AudioEventTriggerResult
-        Trigger(AssetManager& assets, AudioClipRegistry& clips, AssetID event, const AudioEventParams& params = {});
+        KANS_API AudioEventTriggerResult Trigger(AssetManager&           assets,
+                                                 AudioClipRegistry&      clips,
+                                                 AssetID                 event,
+                                                 const AudioEventParams& params = {});
         // Plays `asset` under the selection, cooldown, limit and statistics kept for `event`, without
         // loading `event` (an editor preview of unsaved edits); its clips still load from `assets`.
-        AudioEventTriggerResult Trigger(AssetManager&                     assets,
-                                        AudioClipRegistry&                clips,
-                                        AssetID                           event,
-                                        const Ref<const AudioEventAsset>& asset,
-                                        const AudioEventParams&           params = {});
-        AudioEventStats GetStats(AssetID event) const;
+        KANS_API AudioEventTriggerResult Trigger(AssetManager&                     assets,
+                                                 AudioClipRegistry&                clips,
+                                                 AssetID                           event,
+                                                 const Ref<const AudioEventAsset>& asset,
+                                                 const AudioEventParams&           params = {});
+        KANS_API AudioEventStats         GetStats(AssetID event) const;
         // The events triggered since the engine started (and not forgotten), in ID order.
-        std::vector<AssetID> GetTriggeredEvents() const;
+        KANS_API std::vector<AssetID> GetTriggeredEvents() const;
         // Drops the selection, cooldown and statistics kept for `event` (playing instances continue).
-        void Forget(AssetID event);
+        KANS_API void Forget(AssetID event);
         // End a play session. Keep engine statistics and the editor's independent preview IDs.
         void ResetGameplayHistory();
         // Reseed per-event RNGs for their next draw. Existing selection and cooldown state are preserved.

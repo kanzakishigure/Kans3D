@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <unordered_map>
 #include <unordered_set>
 #include <glm/glm.hpp>
@@ -214,8 +215,9 @@ namespace Kans
                 assets.SpriteTextures = m_SpriteDemand;
             }
         }
-        std::shared_ptr<RenderHardware::Device>         GetDevice();
-        RenderHardware::Handle<RenderHardware::Texture> GetTextureResource(AssetID id, bool projectedDemand = false);
+        KANS_API std::shared_ptr<RenderHardware::Device> GetDevice();
+        KANS_API RenderHardware::Handle<RenderHardware::Texture> GetTextureResource(AssetID id,
+                                                                                    bool    projectedDemand = false);
         // Observe the published stream image without queuing demand or submitting work.
         RenderHardware::Handle<RenderHardware::Texture> GetStreamedTextureResource(AssetID id) const
         {
@@ -225,10 +227,10 @@ namespace Kans
         // Drain only textures reached by consumers in this view. The token is shared across views of a frame.
         RenderHardware::Handle<RenderHardware::Buffer>
                  GetMaterialParameterBuffer(const std::shared_ptr<const MaterialParameterUniforms>& parameters = {});
-        bool     UpdateRenderTextures(Renderer&,
-                                      uint64_t                                                frame,
-                                      double                                                  time,
-                                      const std::shared_ptr<const MaterialParameterUniforms>& parameters = {});
+        KANS_API bool UpdateRenderTextures(Renderer&,
+                                           uint64_t                                                frame,
+                                           double                                                  time,
+                                           const std::shared_ptr<const MaterialParameterUniforms>& parameters = {});
         void     SetCameraDemand(AssetID id, bool visible)
         {
             if (visible)
@@ -253,13 +255,13 @@ namespace Kans
         std::shared_ptr<DeformationCache> Deformations;
         // Sampling belongs to an independent RHI sampler, never mutable native image state.
         void SetTextureSampler(AssetID id, const RenderHardware::SamplerDesc& desc);
-        RenderHardware::Handle<RenderHardware::BindGroup>
-        GetMaterialGroup(const GpuShader&               shader,
-                         const GpuMaterialBindings&     bindings,
-                         bool*                          complete         = nullptr,
-                         float                          mipBias          = 0,
-                         RenderHardware::BindGroupDesc* resolved         = nullptr,
-                         bool                           reusePreparation = false);
+        KANS_API RenderHardware::Handle<RenderHardware::BindGroup>
+                 GetMaterialGroup(const GpuShader&               shader,
+                                  const GpuMaterialBindings&     bindings,
+                                  bool*                          complete         = nullptr,
+                                  float                          mipBias          = 0,
+                                  RenderHardware::BindGroupDesc* resolved         = nullptr,
+                                  bool                           reusePreparation = false);
         std::shared_ptr<BindlessMaterial>
         GetBindlessMaterial(const GpuShader&, const GpuMaterialBindings&, float mipBias);
         RenderHardware::Handle<RenderHardware::BindGroup>       GetBindlessMaterialGroup() const;
@@ -294,7 +296,7 @@ namespace Kans
         void                  SetHeadlessTextureWarmup(bool value) { m_HeadlessTextureWarmup = value; }
         void WantMaterialTextures(const GpuMaterialBindings& bindings, float projectedPixels, float uvSpan);
         void WantTexture(AssetID id, float projectedPixels, float uvSpan);
-        TextureStreamingStats GetTextureStreamingStats() const;
+        KANS_API TextureStreamingStats GetTextureStreamingStats() const;
         void KeepShadersResident(const std::shared_ptr<const std::set<AssetID>>& shaders);
 
         void Clear();
@@ -305,22 +307,22 @@ namespace Kans
         std::shared_ptr<AreaLightResources> GetAreaLightFallback();
 
         const ModelInstances* GetModel(AssetID id);
-        const GpuMesh*                  GetMesh(const MeshKey& id, bool requireBuffers = true);
+        KANS_API const GpuMesh*         GetMesh(const MeshKey& id, bool requireBuffers = true);
         std::shared_ptr<StaticGeometry> GetStaticGeometry(const MeshKey&, const GpuMesh&);
         // Exact CPU image of Main's palette, or the rest-pose cancellation palette when Main is unskinned.
         const std::vector<glm::mat4>& GetSkinningPaletteData(const Ref<const SkinningPose>&, const GpuMesh*);
         RenderHardware::Handle<RenderHardware::Buffer> GetSkinningPalette(const Ref<const SkinningPose>&,
                                                                           const GpuMesh* mesh = nullptr);
         const GpuMaterial*    GetMaterial(AssetID id);
-        Ref<Texture2D>                                 GetTexture(AssetID id, bool projectedDemand = false);
-        bool                                           PrepareStandardShader();
-        const GpuShader*      GetShader(AssetID id);
+        KANS_API Ref<Texture2D>   GetTexture(AssetID id, bool projectedDemand = false);
+        KANS_API bool             PrepareStandardShader();
+        KANS_API const GpuShader* GetShader(AssetID id);
         // Model-space bounds of a model's meshes; empty until the model and its
         // meshes are uploaded.
-        Bounds GetModelBounds(AssetID model);
+        KANS_API Bounds GetModelBounds(AssetID model);
         // Packed material parameters, using Standard for missing/pending/failed
         // custom Shaders. `standard` forces Standard for viewport debug views.
-        const GpuMaterialBindings* GetMaterialBindings(AssetID material, bool standard = false);
+        KANS_API const GpuMaterialBindings* GetMaterialBindings(AssetID material, bool standard = false);
 
         struct EditableMeshStatistics
         {
@@ -495,15 +497,15 @@ namespace Kans
     };
 
     // Uploads CPU mesh data to RHI buffers.
-    [[nodiscard]] std::variant<GpuMesh, AssetError> UploadMesh(const MeshData&                         data,
-                                                               std::shared_ptr<RenderHardware::Device> device = {});
+    [[nodiscard]] KANS_API std::variant<GpuMesh, AssetError>
+                           UploadMesh(const MeshData& data, std::shared_ptr<RenderHardware::Device> device = {});
     // Converts a Model hierarchy to per-mesh model-space transforms.
     [[nodiscard]] std::variant<ModelInstances, AssetError> FlattenModel(const ModelData& data);
     // Maps imported material parameters and texture semantics to the engine PBR material.
     GpuMaterial MakeGpuMaterial(const MaterialData& data);
     // Packs a material into RHI uniform buffers; group 1 is resolved lazily with its textures.
-    [[nodiscard]] std::variant<GpuMaterialBindings, AssetError>
-    MakeGpuMaterialBindings(const MaterialData&                     material,
-                            const ShaderData&                       shader,
-                            std::shared_ptr<RenderHardware::Device> device = {});
+    [[nodiscard]] KANS_API std::variant<GpuMaterialBindings, AssetError>
+                           MakeGpuMaterialBindings(const MaterialData&                     material,
+                                                   const ShaderData&                       shader,
+                                                   std::shared_ptr<RenderHardware::Device> device = {});
 } // namespace Kans

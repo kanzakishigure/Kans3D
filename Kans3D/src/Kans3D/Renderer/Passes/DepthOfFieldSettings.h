@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -48,7 +49,7 @@ namespace Kans
                                        float aperture,
                                        float sensorHeightMm,
                                        float displayHeight);
-        float        ResolveFocusDistance(Scene& scene, const glm::mat4& view) const;
+        KANS_API float ResolveFocusDistance(Scene& scene, const glm::mat4& view) const;
         bool         operator==(const DepthOfFieldSettings& o) const
         {
             return Mode == o.Mode && FocusDistance == o.FocusDistance && FocusTarget == o.FocusTarget &&
