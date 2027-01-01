@@ -4,12 +4,12 @@
 #include <GLFW/glfw3.h>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
-#include "Kans3D/Core/Engine.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include "Debug/CaptureControls.h"
 #include "KansEditorCore/Components/MaterialAssignment.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "Panels/ContentBrowser/FileDropTargets.h"
+#include "UI/Windows/EditorTitle.h"
 #include "UI/Windows/MainWindowCommands.h"
 
 // TestInclude
@@ -111,7 +111,7 @@ namespace Kans
         m_Controllers.Window().InstallSettingsHandler();
         // The splash keeps the window's own titlebar, so it can be moved and closed while loading.
         m_Titlebar.Attach(Application::Get().GetWindow());
-        Application::Get().GetWindow().SetTitle(m_ProjectFile.stem().u8string() + " - Kans3D Editor " + EngineLabel());
+        Application::Get().GetWindow().SetTitle(EditorWindowTitle(m_ProjectFile.stem().u8string()));
         // Closing the window asks about unsaved changes like File > Exit; nothing is unsaved
         // before the editor has started.
         Application::Get().SetCloseRequestHandler([this] {

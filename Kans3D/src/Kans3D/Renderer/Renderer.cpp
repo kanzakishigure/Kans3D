@@ -2651,7 +2651,7 @@ namespace Kans
 
 #ifndef KANS_COOKED_PLAYER
     const Shaders::Family Shaders::CameraPicture {
-        8,
+        9,
         [](unsigned variant) -> Shaders::Source {
             // Camera layers are premultiplied. Published texture samples use straight alpha.
             std::string fragment = R"(#version 450
@@ -2689,14 +2689,16 @@ void main() {
 layout(set=0,binding=0) uniform sampler2D priorDepth;
 void main() { gl_FragDepth = texelFetch(priorDepth, ivec2(gl_FragCoord.xy), 0).r; }
 )";
-            return {"Camera composition",
-                    R"(#version 450
+            std::string vertex = R"(#version 450
 layout(location=0) out vec2 uv;
 void main() {
     uv = vec2((gl_VertexIndex<<1)&2, gl_VertexIndex&2);
     gl_Position = vec4(uv*2-1,0,1);
-})",
-                    fragment};
+)";
+            if ((variant >= 1 && variant <= 3) || variant == 8)
+                vertex += "    uv.y = 1.0 - uv.y;\n";
+            vertex += "}";
+            return {"Camera composition", vertex, fragment};
         }};
     const Shaders::Family Shaders::Environment {
         4,

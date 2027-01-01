@@ -856,6 +856,10 @@ namespace Kans
 
     bool SceneOperations::EntityReference(const std::string& path)
     {
+        return FieldKind(path) == "entity";
+    }
+    std::string SceneOperations::FieldKind(const std::string& path)
+    {
         auto field = path;
         for (auto pos = field.find('['); pos != std::string::npos; pos = field.find('['))
         {
@@ -864,7 +868,11 @@ namespace Kans
                 break;
             field.replace(pos, end - pos + 1, ".*");
         }
-        return Kind(Pattern(field)) == "entity";
+        const auto pattern = Pattern(field);
+        if (IsSortingLayer(pattern) || pattern == "Light2DComponent.Layers.*" ||
+            pattern == "Light2DComponent.ShadowLayers.*" || pattern == "Light2DComponent.GlowLayer")
+            return "sorting layer";
+        return Kind(pattern);
     }
     SceneOperations::Json SceneOperations::ToJson(const YAML::Node& node, const std::string& path)
     {

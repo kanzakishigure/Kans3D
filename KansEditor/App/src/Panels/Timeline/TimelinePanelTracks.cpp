@@ -175,16 +175,17 @@ namespace Kans
         for (size_t r = 0; r < rows.size(); ++r)
         {
             const auto&  row = rows[r];
-            const ImVec2 min {origin.x, origin.y + ruler + r * rowHeight - m_RowScroll};
-            m_Layout.ListRows.push_back(min.y);
-            if (min.y + rowHeight < origin.y + ruler || min.y > origin.y + height)
+            const ImVec2 rowStart {origin.x, origin.y + ruler + r * rowHeight - m_RowScroll};
+            m_Layout.ListRows.push_back(rowStart.y);
+            if (rowStart.y + rowHeight < origin.y + ruler || rowStart.y > origin.y + height)
                 continue;
             ImGui::PushID(int(r));
             const bool header = row.Kind == RowKind::Subsequence || row.Kind == RowKind::Warp ||
                                 row.Kind == RowKind::Binding || row.Kind == RowKind::Events ||
                                 row.Kind == RowKind::Cuts;
             if (header)
-                draw->AddRectFilled(min, {min.x + w, min.y + rowHeight - 1}, Color(p.Hover), EditorTheme::Px(3.0f));
+                draw->AddRectFilled(
+                    rowStart, {rowStart.x + w, rowStart.y + rowHeight - 1}, Color(p.Hover), EditorTheme::Px(3.0f));
             std::string label;
             switch (row.Kind)
             {
@@ -263,7 +264,7 @@ namespace Kans
                     break;
             }
             ImGui::SetCursorScreenPos(
-                {min.x + EditorTheme::Px(6.0f), min.y + (rowHeight - ImGui::GetFrameHeight()) * 0.5f});
+                {rowStart.x + EditorTheme::Px(6.0f), rowStart.y + (rowHeight - ImGui::GetFrameHeight()) * 0.5f});
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(label.c_str());
             if (row.Kind == RowKind::Property && !m_Data.Properties[row.Track].FieldType.empty() &&
@@ -322,12 +323,12 @@ namespace Kans
                 else if (overButton)
                     ImGui::SetTooltip(muted ? "Unmute the track" : "Mute the track");
             }
-            ImGui::SetCursorScreenPos(min);
+            ImGui::SetCursorScreenPos(rowStart);
             ImGui::InvisibleButton("##row", {w, rowHeight}, ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonLeft);
             const bool editable =
                 row.Kind != RowKind::Binding && row.Kind != RowKind::Warp && row.Kind != RowKind::Subsequence;
             if (m_Tracks.count({row.Kind, row.Track}))
-                draw->AddRectFilled(min, {min.x + w, min.y + rowHeight}, Color(p.Accent, .25f));
+                draw->AddRectFilled(rowStart, {rowStart.x + w, rowStart.y + rowHeight}, Color(p.Accent, .25f));
             if ((editable || row.Kind == RowKind::Binding) && !locked && !overButton && ImGui::IsItemClicked(ImGuiMouseButton_Left))
                 SelectTrack(row.Kind, row.Track, ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift);
             if (!locked && ImGui::BeginPopupContextItem("##rowmenu"))

@@ -69,6 +69,7 @@ namespace Kans
         KANS_EDITOR_API void      Resize(glm::uvec2 size);
         glm::uvec2 GetSize() const { return m_Size; }
         KANS_EDITOR_API uintptr_t GetOutput() const;
+        bool ShowingCameraPicture() const { return bool(m_CameraPicture); }
         // The image GetOutput shows, for sampling in another render.
         RenderHardware::Handle<RenderHardware::Texture> GetOutputTexture() const
         {

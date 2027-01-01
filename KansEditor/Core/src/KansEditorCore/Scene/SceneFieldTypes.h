@@ -514,6 +514,7 @@ namespace Kans::SceneFields
         {"MeshColliderComponent.Shape.Points", "list"},
         {"MeshColliderComponent.Shape.Section", "integer"},
         {"MeshComponent.CastShadows", "boolean"},
+        {"MeshComponent.Deformation.Stack.*.Entity", "entity"},
         {"MeshComponent.Materials", "list"},
         {"MeshComponent.ReceiveShadows", "boolean"},
         {"MotionColliderComponent.Inside", "boolean"},

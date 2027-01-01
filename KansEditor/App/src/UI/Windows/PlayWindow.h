@@ -13,10 +13,12 @@
 
 namespace Kans
 {
-    // The game image as the viewport and the Play window show it: black bars over the panel outside
-    // the image rectangle, the image (bottom-left origin) inside it. True when the pointer is over
-    // the image itself.
-    bool DrawGameImage(ImTextureID texture, const ViewportImageRect& image, ImVec2 panelMin, ImVec2 panelMax);
+    // Letterbox the image and return whether the pointer is over the image itself.
+    bool DrawGameImage(ImTextureID               texture,
+                       const ViewportImageRect& image,
+                       ImVec2                    panelMin,
+                       ImVec2                    panelMax,
+                       bool                      cameraPicture = false);
     bool FocusGameImage(bool overImage);
     // The game's pointer input: presses and the wheel only over the image; releases anywhere, so a
     // drag can end outside it.

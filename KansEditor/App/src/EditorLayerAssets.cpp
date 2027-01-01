@@ -9,7 +9,7 @@
 #include "Kans3D/Asset/Storage/AssetProvider.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Audio/AudioSystem.h"
-#include "Kans3D/Core/Engine.h"
+#include "UI/Windows/EditorTitle.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -238,7 +238,7 @@ namespace Kans
         KansFileSystem::SetProject(config);
         m_ProjectName = file.Name;
         m_LayoutFile  = Launcher::LayoutFile(config.RootDirectory, config.CacheDirectory);
-        Application::Get().GetWindow().SetTitle(file.Name + " - Kans3D Editor " + EngineLabel());
+        Application::Get().GetWindow().SetTitle(EditorWindowTitle(file.Name));
         if (!OffscreenSession::Current)
         {
             RecentProjects recent(RecentProjects::DefaultStorageFile());

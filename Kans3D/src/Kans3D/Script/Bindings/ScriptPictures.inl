@@ -498,8 +498,13 @@ static uint64_t PictureOperation(Scene& scene, Entity entity, uint64_t op, const
             return 1;
         if (count != 3 || !words[2])
             return 0;
-        auto bytes = read.Buffer->Read(0, read.Bytes);
-        std::memcpy(reinterpret_cast<void*>(words[2]), bytes.data(), read.Bytes);
+        // ReadPixelsAsync exposes top-first rows for both RGBA8 and half-float pictures.
+        const auto   bytes    = read.Buffer->Read(0, read.Bytes);
+        const size_t height   = read.Source->Resident().RenderTexture->Height;
+        const size_t rowBytes = read.Bytes / height;
+        auto*        output   = reinterpret_cast<unsigned char*>(words[2]);
+        for (size_t y = 0; y < height; ++y)
+            std::memcpy(output + y * rowBytes, bytes.data() + (height - 1 - y) * rowBytes, rowBytes);
         state.Reads.erase(found);
         return 2;
     }

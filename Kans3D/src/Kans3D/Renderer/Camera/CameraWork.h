@@ -3,10 +3,23 @@
 
 namespace Kans
 {
-    inline unsigned CameraVariant(CameraClear clear, bool depth, bool srgb, bool erase)
+    // ViewTarget layers compose into display UNORM. Only the two published texture
+    // formats cross from top-left view coordinates to bottom-left asset UVs.
+    inline bool CameraTextureOutput(RenderHardware::Format format)
+    {
+        return format == RenderHardware::Format::RGBA8Srgb || format == RenderHardware::Format::RGBA16Float;
+    }
+
+    inline unsigned CameraVariant(CameraClear clear, RenderHardware::Format format, bool erase)
     {
         const bool overlay = clear == CameraClear::Depth || clear == CameraClear::Nothing;
-        return erase ? (overlay ? 4u : 5u) : depth ? 0u : unsigned(!overlay) + 2u * unsigned(srgb);
+        if (erase)
+            return overlay ? 4u : 5u;
+        if (!CameraTextureOutput(format))
+            return 0;
+        if (format == RenderHardware::Format::RGBA8Srgb)
+            return overlay ? 2u : 3u;
+        return overlay ? 8u : 1u;
     }
 
     inline void ConfigureCameraDepth(RenderHardware::PipelineDesc& desc, uint32_t samples)

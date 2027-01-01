@@ -7,12 +7,20 @@
 
 namespace Kans
 {
-    bool DrawGameImage(ImTextureID texture, const ViewportImageRect& image, ImVec2 panelMin, ImVec2 panelMax)
+    bool DrawGameImage(ImTextureID               texture,
+                       const ViewportImageRect& image,
+                       ImVec2                    panelMin,
+                       ImVec2                    panelMax,
+                       bool                      cameraPicture)
     {
         if (image.Letterboxed)
             ImGui::GetWindowDrawList()->AddRectFilled(panelMin, panelMax, IM_COL32(0, 0, 0, 255));
         ImGui::SetCursorScreenPos({image.Position.x, image.Position.y});
-        ImGui::Image(texture, {image.Size.x, image.Size.y}, ImVec2(0, 1), ImVec2(1, 0));
+        // A solo camera can return a published texture instead of the screen target.
+        if (cameraPicture)
+            ImGui::Image(texture, {image.Size.x, image.Size.y});
+        else
+            ImGui::Image(texture, {image.Size.x, image.Size.y}, ImVec2(0, 1), ImVec2(1, 0));
         return ImGui::IsItemHovered();
     }
 

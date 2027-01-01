@@ -23,6 +23,8 @@ void Renderer::ComposeCamera(ViewTarget&                                        
             {0, {{0, BindingType::CombinedTextureSampler}, {1, BindingType::CombinedTextureSampler}}});
     }
     const auto format   = colour->GetDesc().PixelFormat;
+    if (CameraTextureOutput(format))
+        rect.y = colour->GetDesc().Height - rect.y - rect.w;
     const bool fine     = picture && picture->Filter == PictureFilter::SharpSmooth;
     const bool padded   = fine || shift != glm::vec2(0);
     const bool smooth   = fine || (picture && picture->Filter == PictureFilter::Smooth);
@@ -36,8 +38,7 @@ void Renderer::ComposeCamera(ViewTarget&                                        
     auto& pipeline = m_CameraPipelines[{format, bool(depth), clear, linear, erase, padded}];
     if (!pipeline)
     {
-        const auto variant =
-            padded ? 7u : CameraVariant(clear, bool(depth), !linear && format == Format::RGBA8Srgb, erase);
+        const auto variant = padded ? 7u : CameraVariant(clear, format, erase);
         auto shader = Shaders::CameraPicture(variant).Create(*m_Device);
         if (auto* error = std::get_if<AssetError>(&shader))
             throw std::runtime_error(error->Message);

@@ -293,7 +293,11 @@ namespace Kans
             editing  = false;
         }
 
-        m_ImageHovered = DrawGameImage(static_cast<ImTextureID>(m_Client->GetOutput()), m_Image, m_Min, m_Max);
+        m_ImageHovered = DrawGameImage(static_cast<ImTextureID>(m_Client->GetOutput()),
+                                       m_Image,
+                                       m_Min,
+                                       m_Max,
+                                       m_Client->ShowingCameraPicture());
         if (const auto& error = m_Client->GetRenderError(); !error.Message().empty())
         {
             const auto&  theme   = EditorTheme::Colors();

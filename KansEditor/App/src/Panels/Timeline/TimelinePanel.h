@@ -381,7 +381,7 @@ namespace Kans
         void DrawNames(const std::vector<Row>& rows, float rowHeight);
         void DrawCanvas(const std::vector<Row>& rows, float rowHeight);
         void DrawRuler(ImVec2 origin, float width);
-        void DrawRow(const Row& row, ImVec2 min, ImVec2 max);
+        void DrawRow(const Row& row, ImVec2 rowStart, ImVec2 rowEnd);
         void DrawInspector();
         void DrawAddTrackMenu(const std::string& binding);
         void                  DrawScriptMenu(const std::string& binding, TimelinePropertyTrack* repair);

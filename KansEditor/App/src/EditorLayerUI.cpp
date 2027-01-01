@@ -7,6 +7,7 @@
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/Engine.h"
+#include "UI/Windows/EditorTitle.h"
 #include "Kans3D/Core/Input/Input.h"
 #include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -974,7 +975,7 @@ namespace Kans
         if (m_Titlebar.IsCustom())
         {
             auto&             window = Application::Get().GetWindow();
-            const std::string title  = name + " \xE2\x80\x94 Kans3D Editor " + EngineLabel();
+            const std::string title  = EditorWindowTitle(name);
             RunTitlebarButton(
                 DrawWindowTitlebar(m_Titlebar, title.c_str(), window.IsMaximized(), window.GetTitlebarButtonState()));
         }

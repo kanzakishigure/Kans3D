@@ -291,11 +291,12 @@ namespace Kans
                     for (bool depth : {false, true})
                         for (auto clear : {CameraClear::Colour, CameraClear::Depth, CameraClear::Nothing})
                         {
-                            if ((depth && format != Format::RGBA8Unorm) || (!depth && index >= 4) ||
-                                CameraVariant(clear, depth, format == Format::RGBA8Srgb, index >= 4) != index)
+                            const bool erase = index == 4 || index == 5;
+                            if ((depth && CameraTextureOutput(format)) || (!depth && erase) ||
+                                CameraVariant(clear, format, erase) != index)
                                 continue;
                             recipe.Graphics = {};
-                            ConfigureCameraPicture(recipe.Graphics, format, depth, clear, index >= 4);
+                            ConfigureCameraPicture(recipe.Graphics, format, depth, clear, erase);
                             cook.Pipelines.Add(recipe, cook.Library);
                         }
                 return;

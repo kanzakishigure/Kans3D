@@ -246,15 +246,15 @@ namespace Kans
         ImGui::PushClipRect({origin.x, origin.y + rulerHeight}, {origin.x + width, origin.y + height}, true);
         for (size_t r = 0; r < rows.size(); ++r)
         {
-            const ImVec2 min {origin.x, origin.y + rulerHeight + r * rowHeight - m_RowScroll},
-                max {origin.x + width, min.y + rowHeight};
-            m_Layout.TimeRows.push_back(min.y);
-            if (max.y < origin.y + rulerHeight || min.y > origin.y + height)
+            const ImVec2 rowStart {origin.x, origin.y + rulerHeight + r * rowHeight - m_RowScroll},
+                rowEnd {origin.x + width, rowStart.y + rowHeight};
+            m_Layout.TimeRows.push_back(rowStart.y);
+            if (rowEnd.y < origin.y + rulerHeight || rowStart.y > origin.y + height)
                 continue;
             if (r % 2)
-                draw->AddRectFilled(min, max, Color(p.Raised, 0.35f));
+                draw->AddRectFilled(rowStart, rowEnd, Color(p.Raised, 0.35f));
             ImGui::PushID(int(r));
-            DrawRow(rows[r], min, max);
+            DrawRow(rows[r], rowStart, rowEnd);
             ImGui::PopID();
         }
         ImGui::PopClipRect();
@@ -612,21 +612,21 @@ namespace Kans
         ImGui::EndDragDropTarget();
     }
 
-    void TimelinePanel::DrawRow(const Row& row, ImVec2 min, ImVec2 max)
+    void TimelinePanel::DrawRow(const Row& row, ImVec2 rowStart, ImVec2 rowEnd)
     {
         const auto& p    = EditorTheme::Colors();
         auto*       draw = ImGui::GetWindowDrawList();
-        const float mid = (min.y + max.y) * 0.5f, half = (max.y - min.y) * 0.3f;
+        const float mid = (rowStart.y + rowEnd.y) * 0.5f, half = (rowEnd.y - rowStart.y) * 0.3f;
         const bool  locked    = IsReadOnly();
         const bool  following = m_Follow.GetMode() == TimelineFollow::Mode::Following;
-        const bool  hovered   = !locked && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(min, max);
+        const bool  hovered   = !locked && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(rowStart, rowEnd);
         const auto& io        = ImGui::GetIO();
         // Whether section `item` of a track list is active at the followed time.
         const auto active = [&](const std::vector<std::vector<size_t>>& tracks, size_t track, size_t item) {
             return track < tracks.size() &&
                    std::find(tracks[track].begin(), tracks[track].end(), item) != tracks[track].end();
         };
-        draw->PushClipRect(min, max, true);
+        draw->PushClipRect(rowStart, rowEnd, true);
         bool       pressed = false;
         const auto press   = [&](Selection target, DragKind kind, double anchor) {
             if (pressed)
@@ -1006,7 +1006,7 @@ namespace Kans
                     const float x        = ToX(e.Time + shift(selected));
                     if (!following)
                     {
-                        draw->AddLine({x, min.y + 2}, {x, max.y - 2}, Color(p.Warning), 2.0f);
+                        draw->AddLine({x, rowStart.y + 2}, {x, rowEnd.y - 2}, Color(p.Warning), 2.0f);
                         draw->AddText({x + 4, mid - ImGui::GetFontSize() * 0.5f},
                                       Color(selected ? p.Text : p.Warning),
                                       e.Name.c_str());
@@ -1017,7 +1017,8 @@ namespace Kans
                         const auto  state = m_Follow.EventState(i);
                         const float r     = half * 0.75f;
                         const bool  fired = state != TimelineFollow::Marker::Pending;
-                        draw->AddLine({x, min.y + 2}, {x, max.y - 2}, Color(p.Warning, fired ? 0.9f : 0.35f), 1.0f);
+                        draw->AddLine(
+                            {x, rowStart.y + 2}, {x, rowEnd.y - 2}, Color(p.Warning, fired ? 0.9f : 0.35f), 1.0f);
                         if (state == TimelineFollow::Marker::Flash)
                             draw->AddCircleFilled({x, mid}, r * 2.4f, Color(p.Warning, 0.35f));
                         if (fired)
@@ -1072,7 +1073,7 @@ namespace Kans
                     box.Clip  = i;
                     box.Bar   = {{a, top}, {b, bottom}};
                     // The waveform of the visible part, from the clip's cached peak envelope.
-                    const float left = std::max(a, min.x), right = std::min(b, max.x);
+                    const float left = std::max(a, rowStart.x), right = std::min(b, rowEnd.x);
                     if (right - left >= 1.0f)
                     {
                         const size_t columns = size_t(right - left);
@@ -1182,8 +1183,9 @@ namespace Kans
         if (locked)
             return; // Nothing to click or add while the scene plays.
         // A click on empty space moves the playhead; a right-click adds at the playhead.
-        ImGui::SetCursorScreenPos(min);
-        ImGui::InvisibleButton("##rowcanvas", {max.x - min.x, max.y - min.y}, ImGuiButtonFlags_MouseButtonRight);
+        ImGui::SetCursorScreenPos(rowStart);
+        ImGui::InvisibleButton(
+            "##rowcanvas", {rowEnd.x - rowStart.x, rowEnd.y - rowStart.y}, ImGuiButtonFlags_MouseButtonRight);
         if (clicked && !pressed && m_Drag == DragKind::None)
         {
             if (!io.KeyCtrl && !io.KeyShift)

@@ -817,21 +817,24 @@ namespace Kans
                 {
                     for (const auto& field : edit.Fields)
                     {
-                        bool lost    = state == nodes.end();
-                        auto base    = lost ? std::string() : PrefabFieldBase(state->second, field, lost);
-                        auto display = [&](const std::string& value) {
-                            const auto asset = AssetID::FromString(value);
-                            if (asset.IsValid())
-                                for (const auto& choice : m_AssetChoices)
-                                    if (choice.ID == asset)
-                                        return std::string(AssetChoiceImport::Get().Label(choice));
-                            return value;
-                        };
-                        std::string value = (base.empty() ? "Added" : display(base)) + " " ICON_FA_ARROW_RIGHT " " +
-                                            (field.Value.empty() ? "Removed" : display(field.Value));
-                        std::replace(value.begin(), value.end(), '\n', ' ');
-                        rows.push_back(
-                            {owner, part, key, FieldPath(field), std::move(value), lost, &field, std::move(base)});
+                        bool lost   = state == nodes.end();
+                        auto base   = lost ? std::string() : PrefabFieldBase(state->second, field, lost);
+                        auto path   = FieldPath(field);
+                        auto before = base.empty() ? PrefabChangeValue {"Added"} :
+                                                     DescribePrefabValue(scene, m_AssetChoices, path, base);
+                        auto after  = field.Value.empty() ?
+                                          PrefabChangeValue {"Removed"} :
+                                          DescribePrefabValue(scene, m_AssetChoices, path, field.Value);
+                        rows.push_back({owner,
+                                        part,
+                                        key,
+                                        std::move(path),
+                                        before.Text + " " ICON_FA_ARROW_RIGHT " " + after.Text,
+                                        lost,
+                                        &field,
+                                        std::move(base),
+                                        before.Color,
+                                        after.Color});
                     }
                 }
                 else if (!edit.Removed && (edit.LocalTransform || !edit.Materials.empty()))
@@ -881,6 +884,7 @@ namespace Kans
                 applyAllReason = ApplyReason(scene, root, *row.Field);
             auto group = row.Lost ? "Lost targets" : row.Part ? EntityLabel(row.Part) : row.Key;
             auto label = PrefabFieldLabel(row.Path) + "  " + row.Value;
+            std::replace(label.begin(), label.end(), '\n', ' ');
             if (m_ChangeSearch[0] && !ImStristr((group + " " + label).c_str(), nullptr, m_ChangeSearch.data(), nullptr))
                 continue;
             if (row.Key.empty())
@@ -910,26 +914,32 @@ namespace Kans
                         ImGui::TextColored(EditorTheme::Colors().Accent, "%s", text.c_str());
                     else
                     {
-                        const float    width = ImGui::GetContentRegionAvail().x - EditorTheme::Px(125);
-                        ChangeSwatches colors;
-                        if (row->Field && row->Path.find("Color") != std::string::npos &&
-                            ChangeColor(row->Base, colors.Before) && ChangeColor(row->Field->Value, colors.After))
+                        const float width = ImGui::GetContentRegionAvail().x - EditorTheme::Px(125);
+                        if (row->Before && row->After)
                         {
                             ImGui::BeginGroup();
                             ImGui::TextUnformatted(PrefabFieldLabel(row->Path).c_str());
                             ImGui::SameLine();
-                            ImGui::ColorButton("##Before", colors.Before, ImGuiColorEditFlags_NoDragDrop);
+                            constexpr auto flags = ImGuiColorEditFlags_NoDragDrop | ImGuiColorEditFlags_NoTooltip;
+                            ImGui::ColorButton("##Before", *row->Before, flags);
                             ImGui::SameLine();
                             ImGui::TextUnformatted(ICON_FA_ARROW_RIGHT);
                             ImGui::SameLine();
-                            ImGui::ColorButton("##After", colors.After, ImGuiColorEditFlags_NoDragDrop);
+                            ImGui::ColorButton("##After", *row->After, flags);
                             ImGui::EndGroup();
                         }
                         else if (!DrawCurveChange(*row))
                             ImGui::TextUnformatted(FileCard::Ellipsis(text, width).c_str());
                         if (ImGui::IsItemHovered())
                         {
-                            ImGui::SetTooltip("%s  %s", row->Path.c_str(), row->Value.c_str());
+                            if (ImGui::BeginTooltip())
+                            {
+                                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 36);
+                                ImGui::TextUnformatted(row->Path.c_str());
+                                ImGui::TextUnformatted(row->Value.c_str());
+                                ImGui::PopTextWrapPos();
+                                ImGui::EndTooltip();
+                            }
                             if (row->Part)
                                 m_HoveredChange = row->Part.GetUUID();
                         }

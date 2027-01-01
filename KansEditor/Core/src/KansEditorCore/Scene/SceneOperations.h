@@ -89,6 +89,7 @@ namespace Kans
         std::filesystem::path AssetDirectory;
         AssetDocuments AssetEdits;
         static KANS_EDITOR_API bool    EntityReference(const std::string& path);
+        static KANS_EDITOR_API std::string FieldKind(const std::string& path);
         static KANS_EDITOR_API Json    ToJson(const YAML::Node& node, const std::string& path);
         static KANS_EDITOR_API std::string ComponentKey(std::type_index type);
         static KANS_EDITOR_API std::string UnpackReason(Scene& scene, Entity root, bool complete);
