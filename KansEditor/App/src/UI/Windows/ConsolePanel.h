@@ -37,7 +37,7 @@ namespace Kans
             visit(m_Messages, m_Counts);
         }
         void Clear();
-        void ReplaceDiagnostics(const ScriptBuild::Result& result);
+        void ReplaceDiagnostics(const ScriptBuild::Result& result, const std::string& group = "Scripts");
 
     protected:
         void sink_it_(const spdlog::details::log_msg& message) override;
@@ -57,10 +57,11 @@ namespace Kans
         void                                                Detach();
         void                                                Draw();
         std::function<void(const ScriptBuild::Diagnostic&)> OpenSource;
-        void                                                ReplaceDiagnostics(const ScriptBuild::Result& result)
+        std::function<void(const ScriptBuild::Diagnostic&)> OpenPluginSource;
+        void ReplaceDiagnostics(const ScriptBuild::Result& result, const std::string& group = "Scripts")
         {
             if (m_Sink)
-                m_Sink->ReplaceDiagnostics(result);
+                m_Sink->ReplaceDiagnostics(result, group);
         }
         // Errors logged since the console was last cleared.
         size_t ErrorCount();

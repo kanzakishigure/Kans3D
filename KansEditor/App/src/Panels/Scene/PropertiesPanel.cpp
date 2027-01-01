@@ -1,4 +1,5 @@
 #include "PropertiesPanel.h"
+#include "KansEditorCore/Plugin/PluginStatus.h"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <algorithm>
@@ -675,7 +676,7 @@ namespace Kans
     {
         if (entity.HasComponent<MissingPluginComponents>())
             for (const auto& [name, payload] : entity.GetComponent<MissingPluginComponents>().Values)
-                ImGui::TextWrapped("%s  Missing plugin %s", name.c_str(), payload.first.c_str());
+                ImGui::TextWrapped("%s", MissingPluginLabel(name, payload.first).c_str());
         const auto& components = ComponentRegistry::Get().Entries();
         const auto  addable    = [&](const ComponentEntry& c) {
             return c.Add && !c.Has(entity) && (!c.CanAdd || c.CanAdd(entity));

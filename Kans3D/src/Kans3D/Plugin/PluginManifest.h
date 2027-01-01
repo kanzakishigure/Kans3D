@@ -25,6 +25,7 @@ namespace Kans
         bool                               EnabledByDefault = false;
         std::vector<std::string>           Modules;
         std::filesystem::path              Shaders = "Shaders", Content = "Content";
+        std::string                        Author;
     };
     // Ranges: *, exact semver, whitespace-separated comparisons, ^, ~ and ||.
     bool                                     IsPluginVersion(const std::string& version);

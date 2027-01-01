@@ -212,6 +212,7 @@ namespace Kans
                                                    "FriendlyName",
                                                    "Version",
                                                    "Description",
+                                                   "Author",
                                                    "EngineVersion",
                                                    "Type",
                                                    "EnabledByDefault",
@@ -228,6 +229,8 @@ namespace Kans
                 throw std::runtime_error("Invalid plugin Name " + m.Name);
             m.FriendlyName = node["FriendlyName"].as<std::string>();
             m.Description  = node["Description"].as<std::string>();
+            if (node["Author"])
+                m.Author = node["Author"].as<std::string>();
             m.Version      = node["Version"].as<std::string>();
             if (!IsPluginVersion(m.Version))
                 throw std::runtime_error("Invalid semver Version " + m.Version);
@@ -417,8 +420,6 @@ namespace Kans
                 }
             stack.pop_back();
             marks[name] = 2;
-            if (plugin.Enabled)
-                result.Order.push_back(name);
         };
         // Visit engine roots first. An overridden dependency still precedes its consumer.
         for (bool projectOwned : {false, true})
@@ -439,9 +440,19 @@ namespace Kans
                         changed = true;
                     }
         } while (changed);
-        result.Order.erase(std::remove_if(result.Order.begin(),
-                                          result.Order.end(),
-                                          [&](const auto& name) { return !result.Plugins.at(name).Enabled; }),
-                           result.Order.end());
+        // Validation visits disabled roots too. Only enabled roots may affect load order.
+        std::set<std::string> ordered;
+        std::function<void(const std::string&)> append = [&](const std::string& name) {
+            const auto& plugin = result.Plugins.at(name);
+            if (!plugin.Enabled || !ordered.insert(name).second)
+                return;
+            for (const auto& dep : plugin.Manifest.Dependencies)
+                append(dep.first);
+            result.Order.push_back(name);
+        };
+        for (bool projectOwned : {false, true})
+            for (const auto& [name, plugin] : result.Plugins)
+                if (plugin.ProjectOwned == projectOwned)
+                    append(name);
     }
 } // namespace Kans

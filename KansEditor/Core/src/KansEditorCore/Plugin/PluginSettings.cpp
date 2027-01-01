@@ -5,6 +5,7 @@ namespace Kans
     std::optional<AssetError> PluginSettings::Load(std::filesystem::path file)
     {
         m_File.clear();
+        m_Overrides.clear();
         m_Resolution = {};
         if (file.empty())
             return {};

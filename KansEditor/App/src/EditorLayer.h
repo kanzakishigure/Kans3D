@@ -221,7 +221,7 @@ namespace Kans
         void DrawRecentProjects(const EditorMenus::Entry& entry);
         void DrawProjectBrowser();
         // Starts an editor for `project` and closes this one.
-        void SwitchProject(const std::filesystem::path& project);
+        void SwitchProject(const std::filesystem::path& project, bool restart = false);
         ProjectBrowserWindow  m_ProjectBrowser;
         std::vector<std::pair<RecentProjectEntry, bool>> m_RecentMenu;
         std::string                                      m_RecentError;

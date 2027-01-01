@@ -213,6 +213,15 @@ namespace Kans::Hub
             if (Starting)
             {
                 Starting = false;
+                if (!ComponentsVersion.empty())
+                {
+                    const auto* version = Find(ComponentsVersion);
+                    if (version && version->Managed)
+                        Configure(version->Id, true);
+                    else
+                        Navigate(Page::Engines);
+                    return;
+                }
                 if (Current == Page::New && !CompletedId.empty() && Id == CompletedId && Templates.empty())
                     LoadTemplates();
                 if (Versions.empty() && Projects.empty() && Jobs.empty() && Message.empty() &&

@@ -61,6 +61,8 @@ int main()
             client.Add(file);
             options.ProjectChoice = file;
         }
+        if (args.size() == 2 && args[0] == "--components")
+            options.ComponentsVersion = args[1];
         if (args.size() == 2 && args[0] == "/ready")
             options.ReadyVersion = args[1];
 #endif

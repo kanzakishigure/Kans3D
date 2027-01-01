@@ -21,6 +21,7 @@ namespace Kans::Hub
         std::string           ReadyVersion;
         std::filesystem::path ProjectChoice;
         bool                  OneFrame = false;
+        std::string           ComponentsVersion;
     };
     int  RunWindow(const std::filesystem::path& resources,
                    const FrameObserver&         observe      = {},

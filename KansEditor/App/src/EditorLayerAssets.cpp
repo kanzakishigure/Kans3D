@@ -369,7 +369,7 @@ namespace Kans
             m_ProjectConfig.MaxOcclusionRaysPerFrame = audio.MaxOcclusionRaysPerFrame;
             m_ProjectConfig.OcclusionStaleFrames     = audio.OcclusionStaleFrames;
         });
-        m_PluginsPanel.Bind(m_ProjectFile);
+        m_PluginsPanel.Bind(m_ProjectFile, &m_AssetImports->GetPluginHost());
         m_UIDesigner.Bind(m_AssetImports.get());
         ComponentEditors::SetMotionPresetDirectories(SecondaryMotionEditing::BuiltInPresetDirectory(),
                                                      SecondaryMotionEditing::ProjectPresetDirectory(config.RootDirectory));

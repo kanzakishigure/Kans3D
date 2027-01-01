@@ -597,8 +597,9 @@ namespace Kans
             }
             else if (type == "theme")
             {
-                if (s.at("name") != "dark")
-                    throw std::runtime_error("only dark theme supported");
+                if (s.at("name") != "dark" && s.at("name") != "light")
+                    throw std::runtime_error("unknown editor theme");
+                EditorTheme::PreviewLight(s.at("name") == "light");
             }
             else if (type == "scale")
                 EditorTheme::Apply(s.at("value"));
@@ -737,7 +738,23 @@ namespace Kans
                     panel.Manager->Close(p.Spec.ID);
                 }
                 else
+                {
                     panel.Manager->Open(p.Spec.ID);
+                    if (s.contains("width") || s.contains("height"))
+                    {
+                        Frame(2);
+                        auto*      window = Panel(s.at("name"), true).Window;
+                        const auto width  = s.value("width", int(window->Size.x));
+                        const auto height = s.value("height", int(window->Size.y));
+                        if (width <= 0 || height <= 0 || width > session.Width || height > session.Height)
+                            throw std::runtime_error("panel size outside canvas");
+                        ImGui::SetWindowDock(window, 0, ImGuiCond_Always);
+                        Frame();
+                        ImGui::SetWindowPos(window,
+                                            {float((session.Width - width) / 2), float((session.Height - height) / 2)});
+                        ImGui::SetWindowSize(window, {float(width), float(height)});
+                    }
+                }
             }
             else if (type == "expandGroup" || type == "collapseGroup")
             {

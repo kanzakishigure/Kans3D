@@ -44,6 +44,15 @@ namespace Kans
 
     std::string PluginPermission::Names(const PluginResolution& plugins)
     {
+        auto modules = CompiledRuntimePluginModules();
+        const auto editor = CompiledEditorPluginModules();
+        modules.insert(modules.end(), editor.begin(), editor.end());
+        return Names(plugins, modules);
+    }
+
+    std::string PluginPermission::Names(const PluginResolution& plugins,
+                                        const std::vector<PluginModuleRegistration>& compiled)
+    {
         std::string names;
         for (const auto& name : plugins.Order)
         {
@@ -53,7 +62,8 @@ namespace Kans
             for (const auto& module : plugin.Manifest.Modules)
             {
                 std::error_code error;
-                if (fs::is_regular_file(PluginBinaryPath(plugin.Directory, module), error))
+                if (!FindCompiledModule(plugin, module, compiled) &&
+                    fs::is_regular_file(PluginBinaryPath(plugin.Directory, module), error))
                 {
                     if (!names.empty())
                         names += "\n";

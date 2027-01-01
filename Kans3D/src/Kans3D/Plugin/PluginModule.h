@@ -50,6 +50,13 @@ namespace Kans
     KANS_API std::vector<PluginModuleRegistration> CompiledRuntimePluginModules();
     KANS_EDITOR_API std::vector<PluginModuleRegistration> CompiledEditorPluginModules();
 
+    KANS_API PluginModuleEntry FindCompiledModule(const DiscoveredPlugin& plugin, const std::string& module,
+                                                   const std::vector<PluginModuleRegistration>& modules);
+    struct PluginReport
+    {
+        std::string Error;
+        std::vector<std::string> Components, Features, Importers, Panels, Compiled;
+    };
     class KANS_TYPE_API PluginHost final : public IPluginContext
     {
     public:
@@ -60,6 +67,7 @@ namespace Kans
                                                  const std::atomic<bool>*                     cancelled = nullptr,
                                                  bool allowProjectBinaries                              = false);
         KANS_API void                      Shutdown() noexcept;
+        const auto& Reports() const { return m_Reports; }
         bool HasRenderFeatures() const { return !m_Features.empty(); }
         KANS_API void                      InstallRenderFeatures(RenderFeatureSet& features) const;
         KANS_API std::variant<ImporterRegistry, AssetError> CreateImporters() const;
@@ -84,6 +92,7 @@ namespace Kans
             std::vector<std::function<void()>> Startup, Shutdown;
             size_t                             Components, Paths, Features, Importers, Panels, Menus;
         };
+        std::map<std::string, PluginReport> m_Reports;
         void                     Rollback(size_t count) noexcept;
         std::vector<ModuleState> m_Modules;
         std::vector<std::string> m_Components, m_TimelinePaths;

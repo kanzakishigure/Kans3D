@@ -37,6 +37,17 @@ namespace Kans
         };
         m_AudioMixerPanel.SaveProject         = saveProject;
         m_PluginsPanel.Settings().SaveProject = saveProject;
+        m_PluginsPanel.CloseForDebug = [this] {
+            if (RequestClose())
+                Application::Get().Close();
+        };
+        m_PluginsPanel.Restart = [this] { SwitchProject(m_ProjectFile, true); };
+        m_PluginsPanel.Report = [this](const auto& result) {
+            m_Console.ReplaceDiagnostics(result, "Plugins");
+            if (!result.Success || !result.Diagnostics.empty())
+                m_Panels.ShowDrawer(PanelID::Console);
+        };
+        m_Console.OpenPluginSource = [this](const auto& diagnostic) { m_PluginsPanel.OpenSource(diagnostic); };
         m_PropertiesPanel.TileDocuments = &m_AssetTools;
         m_PropertiesPanel.ReloadTiles = [this](const std::filesystem::path& path) {
             auto reload = [this, path] {
@@ -712,6 +723,7 @@ namespace Kans
         }
         auto reloadStart = EditorLink::Clock::now();
         PollScriptBuild();
+        m_PluginsPanel.Poll();
         m_ReloadMs = std::chrono::duration<double, std::milli>(EditorLink::Clock::now() - reloadStart).count();
         // End the video preview on deselection or Play even when its tab is hidden.
         m_VideoPreview.Sync(m_ActiveScene.get(), m_HierarchyPanel.GetSelected(), PlayingHere());

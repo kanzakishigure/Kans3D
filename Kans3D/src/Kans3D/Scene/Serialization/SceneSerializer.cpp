@@ -1773,9 +1773,23 @@ namespace Kans
         void
         WritePluginComponent(YAML::Node row, const std::string& name, const std::string& owner, const std::string& text)
         {
-            row["PluginComponents"][name] = text;
+            YAML::Node value(text);
             if (!owner.empty())
-                row["PluginComponents"][name].SetTag("kans:" + owner);
+                value.SetTag("kans:" + owner);
+            // Keep the scalar format unless two different owners use the same component name.
+            auto slot = row["PluginComponents"][name];
+            if (!slot)
+                slot = value;
+            else
+            {
+                if (slot.IsScalar())
+                {
+                    auto previous = YAML::Clone(slot);
+                    slot = YAML::Node(YAML::NodeType::Sequence);
+                    slot.push_back(previous);
+                }
+                slot.push_back(value);
+            }
         }
 
         // Use the ordinary entity codec so component fields and validation stay identical.
@@ -3221,7 +3235,7 @@ namespace Kans
                 }
             if (entity.HasComponent<MissingPluginComponents>())
                 for (const auto& [name, payload] : entity.GetComponent<MissingPluginComponents>().Values)
-                    WritePluginComponent(node, name, payload.first, payload.second);
+                    WritePluginComponent(node, name.substr(0, name.find('\0')), payload.first, payload.second);
             return node;
         }
     } // namespace
@@ -3238,25 +3252,38 @@ namespace Kans
         {
             const auto name = pair.first.as<std::string>();
             Require(names.insert(name).second, ("Duplicate plugin component " + name).c_str());
-            const auto  tag     = pair.second.Tag();
-            const auto  owner   = tag.rfind("kans:", 0) == 0 ? tag.substr(5) : std::string {};
-            const auto  text    = pair.second.as<std::string>();
-            const auto& entries = ComponentRegistry::Runtime().Entries();
-            const auto  found   = std::find_if(entries.begin(), entries.end(), [&](const ComponentEntry& entry) {
-                return entry.SceneKey.empty() && entry.Name == name && entry.Deserialize &&
-                       (owner.empty() || owner == entry.PluginModule);
-            });
-            if (found != entries.end())
-                found->Deserialize(entity, text);
+            std::set<std::string> owners;
+            const auto            read = [&](const YAML::Node& value) {
+                const auto tag   = value.Tag();
+                const auto owner = tag.rfind("kans:", 0) == 0 ? tag.substr(5) : std::string {};
+                Require(owners.insert(owner).second, "Duplicate plugin component owner");
+                const auto  text    = value.as<std::string>();
+                const auto& entries = ComponentRegistry::Runtime().Entries();
+                const auto  found   = std::find_if(entries.begin(), entries.end(), [&](const ComponentEntry& entry) {
+                    return entry.SceneKey.empty() && entry.Name == name && entry.Deserialize &&
+                           (owner.empty() || owner == entry.PluginModule);
+                });
+                if (found != entries.end())
+                    found->Deserialize(entity, text);
+                else
+                {
+                    if (!entity.HasComponent<MissingPluginComponents>())
+                        entity.AddComponent<MissingPluginComponents>();
+                    auto& values = entity.GetComponent<MissingPluginComponents>().Values;
+                    // Multiple missing owners must also survive snapshots and clipboard copies.
+                    const auto key = values.count(name) ? name + '\0' + owner : name;
+                    values[key]    = {owner, text};
+                    if (Log::GetCoreLogger())
+                        CORE_WARN("Missing plugin {} for component {}. Its data was kept.",
+                                  owner.empty() ? name : owner,
+                                  name);
+                }
+            };
+            if (pair.second.IsSequence())
+                for (const auto& value : pair.second)
+                    read(value);
             else
-            {
-                if (!entity.HasComponent<MissingPluginComponents>())
-                    entity.AddComponent<MissingPluginComponents>();
-                entity.GetComponent<MissingPluginComponents>().Values[name] = {owner, text};
-                if (Log::GetCoreLogger())
-                    CORE_WARN(
-                        "Missing plugin {} for component {}. Its data was kept.", owner.empty() ? name : owner, name);
-            }
+                read(pair.second);
         }
     }
 

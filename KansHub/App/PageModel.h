@@ -47,6 +47,7 @@ namespace Kans::Hub
         explicit PageModel(fs::path home = {}, std::string publicKey = {});
         ~PageModel();
         const BundleInstall*            Package = nullptr;
+        std::string                     ComponentsVersion;
         void                            ReadyForProject(const std::string& version);
         void                            Start(const fs::path& adjacent = {});
         void                            Refresh(bool verify = false);

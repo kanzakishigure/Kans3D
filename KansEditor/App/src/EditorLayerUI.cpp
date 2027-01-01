@@ -2051,10 +2051,10 @@ namespace Kans
         m_ProjectBrowser.Draw([this](const std::filesystem::path& project) { SwitchProject(project); });
     }
 
-    void EditorLayer::SwitchProject(const std::filesystem::path& project)
+    void EditorLayer::SwitchProject(const std::filesystem::path& project, bool restart)
     {
         std::error_code ec;
-        if (std::filesystem::equivalent(project, m_ProjectFile, ec))
+        if (!restart && std::filesystem::equivalent(project, m_ProjectFile, ec))
             return;
         const auto selection = Launcher::ResolveSelection(project);
         if (const auto* error = std::get_if<AssetError>(&selection))
@@ -2066,6 +2066,28 @@ namespace Kans
         if (!file)
         {
             Record(AssetError {AssetErrorCode::NotFound, "Missing project file in " + project.u8string()});
+            return;
+        }
+        if (restart)
+        {
+            const auto reopen = [this, project = *file] {
+                if (m_Placements)
+                    m_Placements->Remember(Application::Get().GetWindow().GetPlacement());
+                // Detach finishes imports and destroying the layer releases the project lock.
+                Application::Get().SubmitPostFrame([this, project] {
+                    auto& app = Application::Get();
+                    app.PopLayer(this);
+                    if (auto error = EditorProcess::LaunchWithProject(project))
+                    {
+                        CORE_ERROR("Cannot restart the editor: {}", *error);
+                        app.SetExitCode(1);
+                    }
+                    app.Close();
+                });
+            };
+            m_AudioEvents.StopAuditions();
+            if (RequestClose("restarting the editor", reopen))
+                reopen();
             return;
         }
         const auto launch = [this, project = *file] {

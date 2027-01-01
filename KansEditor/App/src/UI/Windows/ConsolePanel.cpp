@@ -93,12 +93,12 @@ namespace Kans
         }
     }
 
-    void ConsoleSink::ReplaceDiagnostics(const ScriptBuild::Result& result)
+    void ConsoleSink::ReplaceDiagnostics(const ScriptBuild::Result& result, const std::string& group)
     {
         std::lock_guard<std::mutex> lock(mutex_);
         for (auto it = m_Messages.begin(); it != m_Messages.end();)
         {
-            if (it->Source)
+            if (it->Source && it->Logger == group)
             {
                 --m_Counts[size_t(it->Level)];
                 it = m_Messages.erase(it);
@@ -112,7 +112,7 @@ namespace Kans
             errors |= level == Severity::Error;
             ++m_Counts[size_t(level)];
             m_Messages.push_back(
-                {level, "Scripts", "Scripts", std::move(text), std::make_shared<ScriptBuild::Diagnostic>(d)});
+                {level, group, group, std::move(text), std::make_shared<ScriptBuild::Diagnostic>(d)});
         };
         for (auto& d : result.Diagnostics)
             append(d,
@@ -122,7 +122,7 @@ namespace Kans
         {
             ScriptBuild::Diagnostic d;
             d.Severity = "error";
-            auto text  = result.Output.empty() ? "Script build failed" : result.Output;
+            auto text = result.Output.empty() ? group + " build failed" : result.Output;
             std::replace(text.begin(), text.end(), '\n', ' ');
             append(d, text);
         }
@@ -208,6 +208,7 @@ namespace Kans
         // Follow new messages only while the view is already at the bottom.
         const bool                                     atBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f;
         std::shared_ptr<const ScriptBuild::Diagnostic> open;
+        bool pluginSource = false;
         size_t                                         total = 0;
         m_Sink->Read([&](const std::deque<ConsoleSink::Message>& messages, const size_t* received) {
             std::vector<const ConsoleSink::Message*> visible;
@@ -241,13 +242,17 @@ namespace Kans
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s - right-click to copy", message.Logger.c_str());
                     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                    {
                         open = message.Source;
+                        pluginSource = message.Logger == "Plugins";
+                    }
                     if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
                         ImGui::SetClipboardText(message.Text.c_str());
                 }
         });
-        if (open && !open->File.empty() && OpenSource)
-            OpenSource(*open);
+        const auto& launch = pluginSource ? OpenPluginSource : OpenSource;
+        if (open && !open->File.empty() && launch)
+            launch(*open);
         if (m_AutoScroll && atBottom && total != m_LastCount)
             ImGui::SetScrollHereY(1.0f);
         m_LastCount = total;

@@ -252,11 +252,20 @@ namespace Kans
                         }
                         continue;
                     }
-                    const YAML::Node payload =
-                        entry.second.IsScalar() ? YAML::Load(entry.second.Scalar()) : entry.second;
-                    ValidateSceneGraph(payload);
-                    for (const auto& path : component->AssetFields)
-                        field(field, payload, path, "PluginComponents." + component->Name);
+                    const auto scan = [&](const YAML::Node& value) {
+                        const auto tag = value.Tag();
+                        if (tag.rfind("kans:", 0) == 0 && tag.substr(5) != component->PluginModule)
+                            return;
+                        const auto payload = value.IsScalar() ? YAML::Load(value.Scalar()) : value;
+                        ValidateSceneGraph(payload);
+                        for (const auto& path : component->AssetFields)
+                            field(field, payload, path, "PluginComponents." + component->Name);
+                    };
+                    if (entry.second.IsSequence())
+                        for (const auto& value : entry.second)
+                            scan(value);
+                    else
+                        scan(entry.second);
                 }
             if (const YAML::Node scripts = node["ScriptComponent"]; scripts && scripts.IsMap())
             {

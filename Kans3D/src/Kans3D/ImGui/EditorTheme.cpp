@@ -42,15 +42,40 @@ namespace Kans::EditorTheme
             Rgb(232, 140, 60),  // TypePhysics
         };
 
+        constexpr Palette Light = [] {
+            auto p = Dark;
+            p.App = Rgb(213, 216, 221);
+            p.Panel = Rgb(237, 239, 242);
+            p.Raised = Rgb(255, 255, 255);
+            p.Hover = Rgb(223, 228, 235);
+            p.Pressed = Rgb(205, 214, 225);
+            p.Inset = Rgb(242, 244, 247);
+            p.Line = Rgb(215, 220, 227);
+            p.Text = Rgb(31, 36, 44);
+            p.TextDim = Rgb(79, 87, 98);
+            p.TextOff = Rgb(100, 108, 119);
+            p.Selection = Rgb(207, 227, 251);
+            p.Accent = Rgb(26, 99, 197);
+            p.Danger = Rgb(177, 44, 41);
+            p.Warning = Rgb(139, 84, 10);
+            p.Success = Rgb(21, 111, 56);
+            return p;
+        }();
+        bool g_Light = false;
         float g_Scale = 1.0f;
     } // namespace
 
-    const Palette& Colors() { return Dark; }
+    const Palette& Colors() { return g_Light ? Light : Dark; }
+    void PreviewLight(bool light)
+    {
+        g_Light = light;
+        Apply(g_Scale);
+    }
     float          Scale() { return g_Scale; }
 
     void Apply(float scale)
     {
-        const Palette& p     = Dark;
+        const Palette& p     = Colors();
         ImGuiStyle&    style = ImGui::GetStyle();
         style                = ImGuiStyle(); // Sizes below are at scale 1; ScaleAllSizes multiplies them once.
         auto& c              = style.Colors;
@@ -123,6 +148,17 @@ namespace Kans::EditorTheme
         c[ImGuiCol_NavWindowingHighlight]     = WithAlpha(p.Text, 0.7f);
         c[ImGuiCol_NavWindowingDimBg]         = {0, 0, 0, 0.45f};
         c[ImGuiCol_ModalWindowDimBg]          = {0, 0, 0, 0.55f};
+
+        if (g_Light)
+        {
+            c[ImGuiCol_FrameBgHovered] = p.Hover;
+            c[ImGuiCol_FrameBgActive] = p.Pressed;
+            c[ImGuiCol_ButtonActive] = p.Selection;
+            c[ImGuiCol_HeaderActive] = p.Selection;
+            c[ImGuiCol_Separator] = p.Line;
+            c[ImGuiCol_TableBorderLight] = p.Line;
+            c[ImGuiCol_ScrollbarGrab] = p.App;
+        }
 
         // Sizes on the 4/8 px grid.
         style.WindowPadding        = {Space2, Space2};

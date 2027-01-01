@@ -76,11 +76,16 @@ namespace Kans
             std::filesystem::path NativeProject;
         };
         static KANS_API bool   LaunchEditor(std::vector<std::string> args);
+        static KANS_API Result RunProcess(std::vector<std::string> args, const std::filesystem::path& working,
+                                          LineCallback onLine, Cancellation* cancel);
         static KANS_API Result Build(const std::filesystem::path& csproj,
                                      Config                       config,
                                      const std::filesystem::path& scriptCoreDir = {},
                                      LineCallback                 onLine        = {},
                                      Cancellation*                cancel        = nullptr,
                                      const Publication*           publication   = nullptr);
+
+    private:
+        static void ParseDiagnostics(const std::filesystem::path& csproj, Result& result);
     };
 } // namespace Kans

@@ -39,6 +39,17 @@ namespace Kans
             return paths;
         }
     } // namespace
+    PluginModuleEntry FindCompiledModule(const DiscoveredPlugin& plugin, const std::string& module,
+                                         const std::vector<PluginModuleRegistration>& modules)
+    {
+        for (const auto& m : modules)
+            if (m.Plugin == plugin.Manifest.Name && m.Name == module && m.Type == plugin.Manifest.Type && m.Register &&
+                (m.Directory.empty() || !plugin.ProjectOwned || m.Directory == plugin.Directory) &&
+                (m.Version.empty() || m.Version == plugin.Manifest.Version))
+                return m.Register;
+        return nullptr;
+    }
+
     PluginHost::~PluginHost() { Shutdown(); }
     PluginHost::ModuleState& PluginHost::Current()
     {
@@ -58,6 +69,7 @@ namespace Kans
             Shutdown();
             return AssetError {AssetErrorCode::Cancelled, "Plugin startup cancelled"};
         };
+        m_Reports.clear();
         std::set<std::string> failed, seen;
         std::string           errors;
         for (const auto& name : resolution.Order)
@@ -65,6 +77,7 @@ namespace Kans
             const auto& plugin = resolution.Plugins.at(name);
             if (!plugin.Enabled || (!editor && plugin.Manifest.Type == PluginType::Editor))
                 continue;
+            auto& report = m_Reports[name];
             const auto  checkpoint = m_Modules.size();
             std::string subject    = "Plugin " + name;
             std::string problem;
@@ -80,11 +93,6 @@ namespace Kans
                     subject = "Plugin " + name + "/" + module;
                     if (seen.count(module))
                         throw std::runtime_error("has a duplicate module name");
-                    const auto found = std::find_if(modules.begin(), modules.end(), [&](const auto& m) {
-                        return m.Plugin == name && m.Name == module && m.Type == plugin.Manifest.Type && m.Register &&
-                               (m.Directory.empty() || !plugin.ProjectOwned || m.Directory == plugin.Directory) &&
-                               (m.Version.empty() || m.Version == plugin.Manifest.Version);
-                    });
                     m_Modules.push_back({name + "/" + module,
                                          plugin.Manifest.Type,
                                          {},
@@ -96,8 +104,10 @@ namespace Kans
                                          m_Importers.size(),
                                          m_Panels.size(),
                                          m_Menus.size()});
-                    auto entry = found == modules.end() ? nullptr : found->Register;
-                    if (!entry)
+                    auto entry = FindCompiledModule(plugin, module, modules);
+                    if (entry)
+                        report.Compiled.push_back(module);
+                    else
                     {
                         const auto file = PluginBinaryPath(plugin.Directory, module);
                         if (plugin.Directory.empty() || !std::filesystem::is_regular_file(file))
@@ -125,9 +135,24 @@ namespace Kans
             }
             // The exception itself may have a destructor in the DLL.
             if (problem.empty())
+            {
                 seen.insert(plugin.Manifest.Modules.begin(), plugin.Manifest.Modules.end());
+                if (checkpoint < m_Modules.size())
+                {
+                    const auto& first = m_Modules[checkpoint];
+                    for (size_t i = first.Components; i < m_Components.size(); ++i)
+                        report.Components.push_back(m_Components[i]);
+                    for (size_t i = first.Features; i < m_Features.size(); ++i)
+                        report.Features.push_back(m_Features[i].first);
+                    for (size_t i = first.Importers; i < m_Importers.size(); ++i)
+                        report.Importers.push_back(m_Importers[i].Name);
+                    for (size_t i = first.Panels; i < m_Panels.size(); ++i)
+                        report.Panels.push_back(m_Panels[i].Name);
+                }
+            }
             else
             {
+                report.Error = problem;
                 Rollback(checkpoint);
                 failed.insert(name);
                 if (!errors.empty())
@@ -142,7 +167,11 @@ namespace Kans
         return std::nullopt;
     }
 
-    void PluginHost::Shutdown() noexcept { Rollback(0); }
+    void PluginHost::Shutdown() noexcept
+    {
+        Rollback(0);
+        m_Reports.clear();
+    }
 
     void PluginHost::Rollback(size_t count) noexcept
     {

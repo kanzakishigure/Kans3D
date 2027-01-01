@@ -50,6 +50,7 @@ namespace Kans::EditorTheme
     // multiplied by `scale`, fonts included.
     KANS_API void  Apply(float scale = 1.0f);
     KANS_API float Scale();
+    KANS_API void  PreviewLight(bool light);
     // A size in pixels at scale 1, converted to the current scale.
     inline float Px(float pixels) { return pixels * Scale(); }
 

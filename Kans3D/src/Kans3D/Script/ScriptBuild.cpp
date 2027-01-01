@@ -522,6 +522,17 @@ namespace Kans
         }
         if (cancel && !publication)
             args.push_back("--no-incremental");
+        result = RunProcess(std::move(args), working, std::move(onLine), cancel);
+        ParseDiagnostics(csproj, result);
+        return result;
+    }
+
+    ScriptBuild::Result ScriptBuild::RunProcess(std::vector<std::string> args, const std::filesystem::path& working,
+                                                 LineCallback onLine, Cancellation* cancel)
+    {
+        Result result;
+        if (args.empty())
+            return result;
         auto arm = [&](std::function<void()> kill) {
             if (!cancel)
                 return;
@@ -675,6 +686,11 @@ namespace Kans
             onLine(pending);
         }
         result.Success = result.ExitCode == 0;
+        return result;
+    }
+
+    void ScriptBuild::ParseDiagnostics(const std::filesystem::path& csproj, Result& result)
+    {
         const std::regex   general(R"(^\s*(.+?)\s*:\s*(error|warning) ([A-Z]+\d+): (.*)$)");
         const std::regex   pattern(R"(^(.+)\((\d+),(\d+)(?:,\d+,\d+)?\): (error|warning) ([A-Z]+\d+): (.*)$)");
         std::istringstream lines(result.Output);
@@ -722,6 +738,5 @@ namespace Kans
         std::stable_partition(result.Diagnostics.begin(), result.Diagnostics.end(),
                               [](const Diagnostic& diagnostic) { return diagnostic.Severity == "error"; });
         result.ErrorCount = std::max(result.ErrorCount, unsigned(errors.size()));
-        return result;
     }
 } // namespace Kans

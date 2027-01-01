@@ -241,6 +241,7 @@ namespace Kans::Hub
                     if (!options.Installer)
                     {
                         pages.ProjectChoice = options.ProjectChoice;
+                        pages.ComponentsVersion = options.ComponentsVersion;
                         pages.Start(resources.parent_path());
                         if (!options.ReadyVersion.empty())
                         {
