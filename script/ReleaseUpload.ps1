@@ -7,7 +7,7 @@ $catalog = [IO.File]::ReadAllText($path) | ConvertFrom-Json
 if ($catalog.release -cne 'RELEASE' -or $catalog.testPublicKey) { throw 'Cannot upload a TEST or DIRTY release' }
 $version = $catalog.versions[0].id
 if ($version -notmatch '^\d+\.\d+\.\d+$' -or $catalog.build -notmatch '^[a-f0-9]{40}$') { throw 'Invalid release identity' }
-& "$PSScriptRoot\..\build\kansdev\KansHub\Release\KansHubKey.exe" verify-release $path
+& "$PSScriptRoot\..\build\kansrel\KansHub\Release\KansHubKey.exe" verify-release $path
 if ($LASTEXITCODE) { throw 'Invalid production signature' }
 foreach ($required in "Kans3D-$version-Setup.exe","KansHubSetup-$version.exe",'ReleaseTrial.ps1','ReleaseNotes.txt') {
     if (!$catalog.files.$required) { throw "Missing release asset $required" }

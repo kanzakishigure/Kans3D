@@ -3,6 +3,7 @@
 #include <hb-ot.h>
 #include <msdfgen.h>
 #include <cmath>
+#include <stdexcept>
 #include "GlyphAtlas.h"
 
 namespace Kans
@@ -76,6 +77,8 @@ namespace Kans
     }
     FontAsset::FontAsset(FontData data, GlyphAtlasOptions options) : m_Data(std::move(data))
     {
+        if (!m_Data.Bytes || m_Data.Bytes->empty())
+            throw std::invalid_argument("FontAsset requires non-empty font bytes");
         auto* blob = hb_blob_create(reinterpret_cast<const char*>(m_Data.Bytes->data()),
                                     unsigned(m_Data.Bytes->size()),
                                     HB_MEMORY_MODE_READONLY,

@@ -4,6 +4,7 @@
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Asset/Importer/Sprite/SpriteAtlas.h"
 #include <charconv>
+#include <chrono>
 #include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
@@ -15,13 +16,39 @@
 
 namespace Kans
 {
+    struct SpriteAtlasIdentity
+    {
+        using Clock = std::chrono::steady_clock;
+        SourceAssetID     ID;
+        Clock::time_point RetryAt {};
+
+        template<class Load>
+        bool Refresh(Load load, std::string& status, Clock::time_point now = Clock::now())
+        {
+            if (ID.IsValid())
+                return true;
+            if (now < RetryAt)
+                return false;
+            auto source = load();
+            if (auto* error = std::get_if<AssetError>(&source))
+            {
+                status  = error->Message;
+                RetryAt = now + std::chrono::seconds(1);
+                return false;
+            }
+            ID = std::get<SourceAssetMetadata>(source).sourceAssetID;
+            status.clear();
+            return true;
+        }
+    };
+
     class SpriteAtlasDocument final : public AssetEditorDocument
     {
         using Path = std::filesystem::path;
         EditorAssetImportService&   m_Service;
         SceneAssetImportQueue&      m_Queue;
         Path                        m_File;
-        SourceAssetID               m_ID;
+        SpriteAtlasIdentity         m_Identity;
         AssetDocument               m_History;
         std::string                 m_Status, m_Source, m_Generation;
         std::vector<std::string>    m_Warnings;
@@ -44,27 +71,20 @@ namespace Kans
             auto* job      = std::get_if<EditorAssetImportSnapshot>(&snapshot);
             if (!job || job->State == EditorAssetImportState::Building)
                 return;
-            if (!m_ID.IsValid())
-            {
-                auto source =
-                    SourceAssetMetaSerializer::Load(Path(m_File) += ".kmeta", m_Service.LogicalSourcePath(m_File));
-                if (auto* e = std::get_if<AssetError>(&source))
-                {
-                    m_Status = e->Message;
-                    return;
-                }
-                m_ID = std::get<SourceAssetMetadata>(source).sourceAssetID;
-                m_Status.clear();
-            }
+            auto load = [&] {
+                return SourceAssetMetaSerializer::Load(Path(m_File) += ".kmeta", m_Service.LogicalSourcePath(m_File));
+            };
+            if (!m_Identity.Refresh(load, m_Status))
+                return;
             if (job->Session != m_Session)
             {
                 m_Session = job->Session;
-                if (job->Source == m_ID && job->Error)
+                if (job->Source == m_Identity.ID && job->Error)
                     m_Status = job->Error->Message;
                 if (job->Result)
                 {
                     auto inspect = [&](const AssetBuildResult& result) {
-                        if (result.Source == m_ID)
+                        if (result.Source == m_Identity.ID)
                         {
                             m_Warnings = result.Warnings;
                             m_Status.clear();
@@ -81,7 +101,7 @@ namespace Kans
             if (registry == m_Registry)
                 return;
             m_Registry = registry;
-            auto build = m_Service.PublishedBuild(m_ID);
+            auto build = m_Service.PublishedBuild(m_Identity.ID);
             if (build && build->Generation == m_Generation)
                 return;
             m_Generation = build ? build->Generation : std::string {};
@@ -203,7 +223,7 @@ namespace Kans
         void Recover(const std::string& text) { m_History.Commit(text); }
         void Revert() override
         {
-            m_ID = {};
+            m_Identity = {};
             m_Registry.reset();
             auto settings = ReadSpriteAtlas(m_File);
             if (auto* e = std::get_if<AssetError>(&settings))

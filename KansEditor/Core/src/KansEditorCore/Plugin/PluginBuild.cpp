@@ -294,6 +294,20 @@ file(RENAME "${started}" "${CMAKE_CURRENT_LIST_DIR}/../published")
                 return result;
             }
             auto build = [&](const DiscoveredPlugin& plugin) {
+#ifdef _WIN32
+                // VS 2026's FileTracker adds 104 UTF-16 units under CMakeScratch
+                // for the compiler probe's link-cvtres.write.1.tlog (MAX_PATH includes NUL).
+                if (fs::absolute(BinaryDir(plugin)).lexically_normal().native().size() > 155)
+                {
+                    const std::string message =
+                        "The project path is too long to build plugins, so move the project to a shorter path.";
+                    print(message);
+                    result.Diagnostics.push_back(
+                        {plugin.Directory / "kansplugin.yaml", 1, 1, "error", "Plugin", message});
+                    ++result.ErrorCount;
+                    return false;
+                }
+#endif
                 if (!HasSource(plugin))
                     throw std::runtime_error("Cannot find the CMake project for " + plugin.Manifest.Name);
                 print("Configuring " + plugin.Manifest.Name);

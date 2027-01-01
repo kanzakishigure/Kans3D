@@ -8,10 +8,12 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <map>
 #include <mutex>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <unordered_map>
 
 namespace Kans
@@ -102,7 +104,7 @@ namespace Kans
 
             fs::path metaPath = file;
             metaPath += ".kmeta";
-            // Load checks symlink_status before reading, including dangling links.
+            // Load rejects links, including dangling ones.
             auto                loaded = SourceAssetMetaSerializer::Load(metaPath, logicalPath);
             SourceAssetMetadata metadata;
             if (const auto* error = std::get_if<AssetError>(&loaded))
@@ -144,9 +146,18 @@ namespace Kans
                 }
                 if (!std::get<bool>(created))
                 {
-                    loaded = SourceAssetMetaSerializer::Load(metaPath, logicalPath);
-                    if (auto* failure = std::get_if<AssetError>(&loaded))
-                        return *failure;
+                    // A competing publisher won. Only its identity may be used, even
+                    // if the name briefly disappears during another replacement.
+                    for (unsigned attempt = 0;; ++attempt)
+                    {
+                        loaded = SourceAssetMetaSerializer::Load(metaPath, logicalPath);
+                        auto* failure = std::get_if<AssetError>(&loaded);
+                        if (!failure)
+                            break;
+                        if (failure->Code != AssetErrorCode::NotFound || attempt == 4)
+                            return *failure;
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1u << attempt));
+                    }
                     metadata = std::get<SourceAssetMetadata>(std::move(loaded));
                 }
             }

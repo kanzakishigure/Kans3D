@@ -11,6 +11,11 @@
 #include <string>
 #include <system_error>
 
+#ifdef _WIN32
+#include "Kans3D/Core/FileSystem/FileTrace.h"
+#include <windows.h>
+#endif
+
 namespace Kans
 {
     namespace
@@ -52,6 +57,82 @@ namespace Kans
             return std::monostate {};
         }
 
+#ifdef _WIN32
+        std::variant<std::vector<std::byte>, AssetError> ReadMetaFile(const std::filesystem::path& path)
+        {
+            // MoveFileEx can expose the name before it closes its DELETE handle. Share
+            // deletion and validate the opened file itself, even if the name changes again.
+            constexpr DWORD sharing = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+            HANDLE          file;
+            for (unsigned attempt = 0;; ++attempt)
+            {
+                file = CreateFileW(path.c_str(),
+                                   GENERIC_READ,
+                                   sharing,
+                                   nullptr,
+                                   OPEN_EXISTING,
+                                   FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                   nullptr);
+                if (file != INVALID_HANDLE_VALUE)
+                    break;
+                const auto code    = GetLastError();
+                const bool missing = code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND;
+                if (missing && !attempt)
+                    return MakeMetaError(AssetErrorCode::NotFound, path, "Missing .kmeta");
+                if (attempt == 4 || (!missing && code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION &&
+                                     code != ERROR_DELETE_PENDING && code != ERROR_ACCESS_DENIED))
+                    return MakeMetaError(AssetErrorCode::IoError,
+                                         path,
+                                         "Cannot open .kmeta: " +
+                                             std::error_code(code, std::system_category()).message());
+                Sleep(1u << attempt);
+            }
+            std::unique_ptr<void, decltype(&CloseHandle)> handle(file, CloseHandle);
+            FileTrace::Opened(path);
+            BY_HANDLE_FILE_INFORMATION info {};
+            if (!GetFileInformationByHandle(file, &info))
+                return MakeMetaError(AssetErrorCode::IoError, path, "Cannot inspect .kmeta");
+            if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                return MakeMetaError(AssetErrorCode::InvalidData, path, ".kmeta must be a regular file without a link");
+            if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            {
+                FILE_ATTRIBUTE_TAG_INFO tag {};
+                if (!GetFileInformationByHandleEx(file, FileAttributeTagInfo, &tag, sizeof(tag)))
+                    return MakeMetaError(AssetErrorCode::IoError, path, "Cannot inspect .kmeta reparse tag");
+                if (IsReparseTagNameSurrogate(tag.ReparseTag))
+                    return MakeMetaError(AssetErrorCode::InvalidData, path, ".kmeta must not be a link");
+
+                // Let the provider hydrate or decompress the same file, without another path lookup.
+                const auto content = ReOpenFile(file, GENERIC_READ, sharing, 0);
+                if (content != INVALID_HANDLE_VALUE)
+                {
+                    handle.reset(content);
+                    if (!GetFileInformationByHandle(content, &info))
+                        return MakeMetaError(AssetErrorCode::IoError, path, "Cannot inspect .kmeta content");
+                }
+                else
+                {
+                    // A local private tag without a registered filter still has ordinary file data.
+                    const auto code = GetLastError();
+                    if (code != ERROR_CANT_ACCESS_FILE || IsReparseTagMicrosoft(tag.ReparseTag) ||
+                        (info.dwFileAttributes & FILE_ATTRIBUTE_OFFLINE))
+                        return MakeMetaError(AssetErrorCode::IoError,
+                                             path,
+                                             "Cannot open .kmeta content: " +
+                                                 std::error_code(code, std::system_category()).message());
+                }
+            }
+            if (info.nFileSizeHigh || info.nFileSizeLow > kMaximumMetaBytes)
+                return MakeMetaError(AssetErrorCode::InvalidData, path, ".kmeta exceeds byte limit");
+            std::vector<std::byte> bytes(info.nFileSizeLow + 1);
+            DWORD                  count = 0;
+            if (!ReadFile(handle.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr) ||
+                count != info.nFileSizeLow)
+                return MakeMetaError(AssetErrorCode::IoError, path, "Changed or incomplete .kmeta");
+            bytes.resize(count);
+            return bytes;
+        }
+#endif
     } // namespace
 
     std::variant<SourceAssetMetadata, AssetError> SourceAssetMetaSerializer::Load(const std::filesystem::path& metaPath,
@@ -64,12 +145,15 @@ namespace Kans
             return MakeMetaError(AssetErrorCode::InvalidArgument, metaPath, "Empty .kmeta path");
         if (!sourcePath.IsValid())
             return MakeMetaError(AssetErrorCode::InvalidArgument, metaPath, "Invalid source asset path");
-        if (const auto checked = CheckMetaFile(metaPath, true); std::holds_alternative<AssetError>(checked))
-            return std::get<AssetError>(checked);
-
         try
         {
+#ifdef _WIN32
+            auto bytes = ReadMetaFile(metaPath);
+#else
+            if (const auto checked = CheckMetaFile(metaPath, true); std::holds_alternative<AssetError>(checked))
+                return std::get<AssetError>(checked);
             auto bytes = ReadProductFile(metaPath, kMaximumMetaBytes);
+#endif
             if (const auto* error = std::get_if<AssetError>(&bytes))
                 return *error;
             const auto& data = std::get<std::vector<std::byte>>(bytes);

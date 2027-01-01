@@ -14,7 +14,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = (Get-Item -LiteralPath "$PSScriptRoot\..").FullName
-$build = "$root\build\kansdev"
+# All stages use the same isolated tree. A clean build must never remove daily binaries.
+$build = "$root\build\kansrel"
 function Full-Path($path) {
     $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($path)
 }
@@ -210,23 +211,30 @@ try {
     foreach ($name in 'VK_DRIVER_FILES','VK_ICD_FILENAMES','KANS_RELEASE_KEY') { Set-LocalVariable $name $null }
     Set-LocalVariable KANS_AUDIO_NULL '1'
     Invoke-Stage Build {
-        [IO.File]::Delete("$build\release-build.json")
-        $cmake = 'cmake'
-        $previousIPO = 'OFF'
-        if (Test-Path "$build\CMakeCache.txt") {
-            $cmake = (Select-String '^CMAKE_COMMAND:INTERNAL=' "$build\CMakeCache.txt").Line.Split('=')[1]
-            $cached = Select-String '^KANS_RELEASE_IPO:BOOL=' "$build\CMakeCache.txt"
-            if ($cached) { $previousIPO = $cached.Line.Split('=')[1] }
+        if ([IO.Directory]::Exists($build)) {
+            if ([IO.File]::GetAttributes($build) -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Linked release build folder $build"
+            }
+            [IO.File]::Delete("$build\release-build.json")
         }
-        try {
-            Invoke-BuildTool configure @('-S',$root,'-B',$build,'-DKANS_RELEASE_IPO=ON','-DKANS_BUILD_TESTS=ON','-DKANS_BUILD_HUB=ON','-DKANS_BUILD_CLI=ON')
-            Clear-ReleaseInputs
-            Invoke-BuildTool build @('--build',$build,'--config','Release','--clean-first','--target','KansHubTests','KansHubKey','KansCliTests','KansPlayer','--','/m:1','/nr:false')
-        } finally {
-            if ($previousIPO -ne 'ON') {
-                Invoke-BuildTool restore @('-S',$root,'-B',$build,"-DKANS_RELEASE_IPO:BOOL=$previousIPO")
+        $cmake = 'cmake'
+        $configure = @('-S',$root,'-B',$build)
+        # Reuse the daily toolchain and project options, never its generated paths or outputs.
+        $daily = "$root\build\kansdev\CMakeCache.txt"
+        if ([IO.File]::Exists($daily)) {
+            switch -Regex ([IO.File]::ReadAllLines($daily)) {
+                '^CMAKE_COMMAND:INTERNAL=(.+)$' { $cmake = $Matches[1] }
+                '^CMAKE_GENERATOR:INTERNAL=(.+)$' { $configure += '-G',$Matches[1] }
+                '^CMAKE_GENERATOR_PLATFORM:INTERNAL=(.+)$' { $configure += '-A',$Matches[1] }
+                '^CMAKE_GENERATOR_TOOLSET:INTERNAL=(.+)$' { $configure += '-T',$Matches[1] }
+                '^CMAKE_GENERATOR_INSTANCE:INTERNAL=(.+)$' { $configure += "-DCMAKE_GENERATOR_INSTANCE=$($Matches[1])" }
+                '^(KANS_\w+|DOTNET|CMAKE_TOOLCHAIN_FILE):(BOOL|STRING|FILEPATH|PATH)=' { $configure += "-D$_" }
             }
         }
+        $configure += '-DKANS_RELEASE_IPO:BOOL=ON','-DKANS_BUILD_TESTS:BOOL=ON','-DKANS_BUILD_HUB:BOOL=ON','-DKANS_BUILD_CLI:BOOL=ON'
+        Invoke-BuildTool configure $configure
+        Clear-ReleaseInputs
+        Invoke-BuildTool build @('--build',$build,'--config','Release','--clean-first','--target','KansHubTests','KansHubKey','KansCliTests','KansPlayer','--','/m:1','/nr:false')
         Save-BuildIdentity
         Assert-Build
     }
