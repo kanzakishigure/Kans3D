@@ -349,15 +349,24 @@ namespace Kans
                                                                       bool                         refresh,
                                                                       Window*                      startup)
     {
+        return PrepareEnvironment(path, sizes, refresh, startup, nullptr);
+    }
+
+    std::shared_ptr<EnvironmentLighting> Renderer::PrepareEnvironment(const std::filesystem::path&    path,
+                                                                      EnvironmentPrecomputeSizes      sizes,
+                                                                      bool                            refresh,
+                                                                      Window*                         startup,
+                                                                      StartupTask<EnvironmentPixels>* pending)
+    {
         KANS_PROFILE_SCOPE("Prepare image-based lighting");
         using namespace RenderHardware;
         if (!sizes.Cubemap || !sizes.Irradiance || sizes.Prefilter < 16 || !sizes.BrdfLUT)
             throw std::invalid_argument("IBL sizes must be positive; prefilter needs five mips (at least 16 texels)");
         const auto key    = std::make_tuple(std::filesystem::absolute(path).lexically_normal().generic_u8string(),
-                                         sizes.Cubemap,
-                                         sizes.Irradiance,
-                                         sizes.Prefilter,
-                                         sizes.BrdfLUT);
+                                            sizes.Cubemap,
+                                            sizes.Irradiance,
+                                            sizes.Prefilter,
+                                            sizes.BrdfLUT);
         auto&      cached = m_Environments[key];
         if (cached && !refresh)
             return cached;
@@ -366,7 +375,7 @@ namespace Kans
         TextureImportSettings settings;
         settings.FlipY        = true;
         settings.GenerateMips = false;
-        auto decode           = [&]() -> std::variant<TextureData, AssetError> {
+        auto decode           = [path, settings]() -> std::variant<TextureData, AssetError> {
 #ifdef _WIN32
             if (auto game = GamePackage::Active())
             {
@@ -387,27 +396,24 @@ namespace Kans
 #endif
             return ParseTextureSource(std::filesystem::absolute(path), settings);
         };
-        std::optional<std::variant<TextureData, AssetError>> result;
-        RunStartupWork(startup, [&] { result.emplace(decode()); });
-        auto& decoded = *result;
-        if (auto* error = std::get_if<AssetError>(&decoded))
-        {
-            if (Log::GetCoreLogger())
-                CORE_ERROR("{}", error->Message);
-            else
-                std::cerr << error->Message << std::endl;
-            return cached;
-        }
-        const auto& source = std::get<TextureData>(decoded);
-        if (source.Format != TexturePixelFormat::RGBA32Float)
-        {
-            if (Log::GetCoreLogger())
-                CORE_ERROR("Environment must be a floating-point HDR image");
-            return cached;
-        }
-        const uint32_t        width = source.Width, height = source.Height;
-        std::vector<uint16_t> half(size_t(width) * height * 4);
-        RunStartupWork(startup, [&] {
+        auto prepare = [decode] {
+            EnvironmentPixels pixels;
+            auto              decoded = decode();
+            if (auto* error = std::get_if<AssetError>(&decoded))
+            {
+                pixels.Error = error->Message;
+                return pixels;
+            }
+            const auto& source = std::get<TextureData>(decoded);
+            if (source.Format != TexturePixelFormat::RGBA32Float)
+            {
+                pixels.Error = "Environment must be a floating-point HDR image";
+                return pixels;
+            }
+            pixels.Width  = source.Width;
+            pixels.Height = source.Height;
+            auto& half    = pixels.Half;
+            half.resize(size_t(pixels.Width) * pixels.Height * 4);
             for (size_t i = 0; i < half.size(); ++i)
             {
                 const auto* bytes = source.Mips[0].Pixels.data() + i * 4;
@@ -419,8 +425,27 @@ namespace Kans
                 // samples contaminate the whole irradiance convolution and tone map.
                 half[i] = glm::packHalf1x16(std::isfinite(value) ? std::clamp(value, 0.f, 65504.f) : 0.f);
             }
-        });
-        TextureDesc hdrDesc;
+            return pixels;
+        };
+        EnvironmentPixels pixels;
+        if (pending)
+        {
+            if (!pending->Poll(prepare, pixels))
+                return {};
+        }
+        else
+            pixels = RunStartupWork(startup, prepare);
+        if (pixels.Error)
+        {
+            if (Log::GetCoreLogger())
+                CORE_ERROR("{}", *pixels.Error);
+            else
+                std::cerr << *pixels.Error << std::endl;
+            return cached;
+        }
+        const uint32_t width = pixels.Width, height = pixels.Height;
+        const auto&    half = pixels.Half;
+        TextureDesc    hdrDesc;
         hdrDesc.Width       = width;
         hdrDesc.Height      = height;
         hdrDesc.PixelFormat = Format::RGBA16Float;

@@ -7,7 +7,7 @@ namespace Kans
     bool SplashSettings::operator==(const SplashSettings& other) const
     {
         return Picture == other.Picture && Background == other.Background && Fit == other.Fit &&
-               MinimumTime == other.MinimumTime && ProgressBar == other.ProgressBar && BarColour == other.BarColour;
+               MinimumTime == other.MinimumTime && EngineLogo == other.EngineLogo;
     }
 
     void SplashSettings::Validate() const
@@ -16,10 +16,9 @@ namespace Kans
             throw std::runtime_error("Enter a minimum time of zero or more seconds");
         if (unsigned(Fit) >= std::size(SplashFitNames))
             throw std::runtime_error("Choose Centre, Whole or Fill");
-        for (auto colour : {Background, BarColour})
-            for (int i = 0; i < 3; ++i)
-                if (!(colour[i] >= 0.f && colour[i] <= 1.f))
-                    throw std::runtime_error("Choose a valid splash colour");
+        for (int i = 0; i < 3; ++i)
+            if (!(Background[i] >= 0.f && Background[i] <= 1.f))
+                throw std::runtime_error("Choose a valid splash colour");
     }
 
     YAML::Node SplashSettings::Save() const
@@ -32,12 +31,9 @@ namespace Kans
         node["Pictures"]    = pictures;
         node["Fit"]         = SplashFitNames[int(Fit)];
         node["MinimumTime"] = MinimumTime;
-        node["ProgressBar"] = ProgressBar;
+        node["EngineLogo"]  = EngineLogo;
         for (int i = 0; i < 3; ++i)
-        {
             node["Background"].push_back(Background[i]);
-            node["BarColour"].push_back(BarColour[i]);
-        }
         return node;
     }
 
@@ -48,7 +44,9 @@ namespace Kans
             return value;
         if (!node.IsMap())
             throw std::runtime_error("Expected splash settings");
-        YamlFields::Check(node, {"Pictures", "Fit", "MinimumTime", "ProgressBar", "Background", "BarColour"});
+        // Ignore the two retired fields in older exports, including their values.
+        YamlFields::Check(node,
+                          {"EngineLogo", "Pictures", "Fit", "MinimumTime", "Background", "ProgressBar", "BarColour"});
         if (const YAML::Node pictures = node["Pictures"])
         {
             if (!pictures.IsSequence() || pictures.size() > 1)
@@ -64,18 +62,14 @@ namespace Kans
         }
         if (node["MinimumTime"])
             value.MinimumTime = node["MinimumTime"].as<float>();
-        if (node["ProgressBar"])
-            value.ProgressBar = node["ProgressBar"].as<bool>();
-        auto read = [&](const char* name, glm::vec3& colour) {
-            if (const YAML::Node rgb = node[name])
-            {
-                if (!rgb.IsSequence() || rgb.size() != 3)
-                    throw std::runtime_error(std::string("Invalid splash colour ") + name);
-                colour = {rgb[0].as<float>(), rgb[1].as<float>(), rgb[2].as<float>()};
-            }
-        };
-        read("Background", value.Background);
-        read("BarColour", value.BarColour);
+        if (node["EngineLogo"])
+            value.EngineLogo = node["EngineLogo"].as<bool>();
+        if (const YAML::Node rgb = node["Background"])
+        {
+            if (!rgb.IsSequence() || rgb.size() != 3)
+                throw std::runtime_error("Invalid splash colour Background");
+            value.Background = {rgb[0].as<float>(), rgb[1].as<float>(), rgb[2].as<float>()};
+        }
         value.Validate();
         return value;
     }

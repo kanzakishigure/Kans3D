@@ -631,6 +631,7 @@ namespace Kans
         auto&      path   = splash.Picture;
         const auto root   = File.parent_path();
         ImGui::PushID("Splash");
+        Grid::Checkbox("Engine logo", splash.EngineLogo);
         const bool selected = !path.empty();
         if (Grid::Row("Picture", "Choose a texture in this project", selected))
         {
@@ -665,8 +666,6 @@ namespace Kans
             splash.Fit = SplashFit(fit);
         if (Grid::Float("Minimum time", splash.MinimumTime, .05f, 0, 0, "%.2f s"))
             splash.MinimumTime = std::fmax(0.f, splash.MinimumTime);
-        Grid::Checkbox("Progress bar", splash.ProgressBar);
-        Grid::Color3("Bar colour", splash.BarColour);
         if (Grid::Row("Preview") && Project.GameResolution.x && Project.GameResolution.y)
         {
             auto        resolution = glm::vec2(Project.GameResolution);
@@ -675,8 +674,9 @@ namespace Kans
             auto        size       = glm::max(glm::ivec2(1), glm::ivec2(glm::round(resolution * scale)));
             auto        icon       = Settings.Icon.empty() ? fs::path {} : root / Settings.Icon;
             if (m_PreviewResolution != Project.GameResolution || m_Splash.Size != size ||
-                m_Splash.Settings.Picture != path || m_Splash.Settings.Background != splash.Background ||
-                m_Splash.Settings.Fit != splash.Fit || m_Splash.Icon != icon || m_Splash.Name != Settings.Name)
+                m_Splash.Settings.EngineLogo != splash.EngineLogo || m_Splash.Settings.Picture != path ||
+                m_Splash.Settings.Background != splash.Background || m_Splash.Settings.Fit != splash.Fit ||
+                m_Splash.Icon != icon || m_Splash.Name != Settings.Name)
             {
                 m_PreviewResolution = Project.GameResolution;
                 m_Splash.Settings   = splash;
@@ -692,13 +692,20 @@ namespace Kans
                 {
                     m_PictureError = error.what();
                 }
-                m_Splash.Render(size, scale, scale);
+                try
+                {
+                    m_Splash.Render(size, scale, scale);
+                }
+                catch (const std::exception& error)
+                {
+                    m_PictureError = error.what();
+                    m_Splash.Pixels.clear();
+                }
                 m_Splash.Picture = {};
             }
-            m_Splash.Settings.ProgressBar = splash.ProgressBar;
-            m_Splash.Settings.BarColour   = splash.BarColour;
             auto pos = ImGui::GetCursorScreenPos();
-            m_Splash.Draw({pos.x, pos.y}, .6f, 1.f, true);
+            if (!m_Splash.Pixels.empty())
+                m_Splash.Draw({pos.x, pos.y}, 1.f, true);
             ImGui::Dummy({float(size.x), float(size.y)});
         }
         if (!m_PictureError.empty())

@@ -2,6 +2,7 @@
 #include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <map>
+#include <optional>
 #include <shared_mutex>
 #include <tuple>
 #include "Kans3D/Asset/Manager/AssetManager.h"
@@ -60,6 +61,14 @@ namespace Kans
         std::shared_ptr<const CapturedGraphFrame> Captures;
         bool             Complete = true;
         AssetLoadRequests                         MissingAssets;
+    };
+    template<class Result>
+    class StartupTask;
+    struct EnvironmentPixels
+    {
+        uint32_t                   Width = 0, Height = 0;
+        std::vector<uint16_t>      Half;
+        std::optional<std::string> Error;
     };
     struct EnvironmentPrecomputeSizes
     {
@@ -133,6 +142,12 @@ namespace Kans
                                                                          EnvironmentPrecomputeSizes   sizes   = {},
                                                                          bool                         refresh = false,
                                                                          Window* startup = nullptr);
+        // Keep polling with the same path while pending. Only CPU decoding runs off-thread.
+        KANS_API std::shared_ptr<EnvironmentLighting> PrepareEnvironment(const std::filesystem::path&    path,
+                                                                         EnvironmentPrecomputeSizes      sizes,
+                                                                         bool                            refresh,
+                                                                         Window*                         startup,
+                                                                         StartupTask<EnvironmentPixels>* pending);
         KANS_API std::shared_ptr<EnvironmentLighting> UpdateEnvironment(const std::filesystem::path& path,
                                                                         EnvironmentPrecomputeSizes   sizes = {});
         uint64_t GetEnvironmentPrecomputeCount() const { return m_EnvironmentPrecomputeCount; }

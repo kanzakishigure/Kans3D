@@ -38,6 +38,8 @@ namespace Kans::RenderHardware
     };
     // Retire the slot before scene update and return the time spent waiting on its fence.
     KANS_API double   PrepareVulkanHeadlessFrame(Device& device);
+    // The native startup painter owns the client area for this frame only.
+    KANS_API void     DeferVulkanWindowPresentation(Window& window);
     KANS_API bool     VulkanWindowPresented(Window& window);
     KANS_API uint64_t GetVulkanQueueSubmits(const Device& device);
     struct InitialUpload

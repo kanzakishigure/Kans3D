@@ -13,6 +13,7 @@ namespace Kans
         std::vector<std::byte> Pixels;
     };
 
+    class WindowsLogo;
     struct WindowsSplash
     {
         SplashSettings        Settings;
@@ -24,9 +25,11 @@ namespace Kans
         std::vector<uint32_t> Pixels;
         Ref<Texture2D>        Image;
 
-        KANS_API void Render(glm::ivec2 size, float scale, float centreScale = 1);
-        KANS_API void Paint(void* dc, float progress) const;
-        KANS_API void Draw(glm::vec2 position, float progress, float opacity = 1, bool preview = false);
+        std::shared_ptr<WindowsLogo> Logo;
+        KANS_API void                RenderLogo(glm::ivec2 size, float frame);
+        KANS_API void                Render(glm::ivec2 size, float scale, float centreScale = 1);
+        KANS_API void                Paint(void* dc) const;
+        KANS_API void                Draw(glm::vec2 position, float opacity = 1, bool preview = false);
     };
 } // namespace Kans
 #endif

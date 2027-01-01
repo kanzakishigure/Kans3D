@@ -1,12 +1,13 @@
 #pragma once
 #ifdef _WIN32
-#include <atomic>
 #include <commctrl.h>
+#include <atomic>
 #include <sstream>
 #include "Kans3D/Asset/Storage/ExportKeys.h"
 #include "Kans3D/Core/FileSystem/FileTrace.h"
 #include "Kans3D/Core/WindowStartup.h"
 #include "Kans3D/Project/ProjectFile.h"
+#include "StartupLogo.h"
 #define GLFW_EXPOSE_NATIVE_WIN32
 #include <GLFW/glfw3native.h>
 #include "Kans3D/Platform/Windows/WindowsSplash.h"
@@ -18,9 +19,12 @@ namespace Kans::Player
 
     class StartupWindow
     {
-        HWND  Native = nullptr;
-        HICON Large = nullptr, Caption = nullptr;
-        bool  Painting = true;
+        StartupLogo                           Logo;
+        bool                                  Prepared = false;
+        std::chrono::steady_clock::time_point Start {};
+        HWND                                  Native = nullptr;
+        HICON                                 Large = nullptr, Caption = nullptr;
+        bool                                  Painting = true;
         static LRESULT CALLBACK
         Procedure(HWND window, UINT message, WPARAM key, LPARAM data, UINT_PTR id, DWORD_PTR user)
         {
@@ -28,8 +32,11 @@ namespace Kans::Player
             if (message == WM_CLOSE)
             {
                 self.Closed = true;
+                self.Logo.RequestStop();
                 ShowWindow(window, SW_HIDE);
             }
+            if (message == WM_DESTROY)
+                self.Logo.Cancel();
             if (message == WM_NCDESTROY)
             {
                 RemoveWindowSubclass(window, Procedure, id);
@@ -39,22 +46,29 @@ namespace Kans::Player
                 return 1;
             if (message == WM_PAINT && self.Painting)
             {
-                if (!self.Splash.Pixels.empty())
+                try
                 {
-                    try
+                    if (self.Prepared && self.Logo.Complete(self.Splash, self.Start))
+                        self.PictureShown();
+                    if (self.Closed || self.Logo.Active())
                     {
+                        // The worker refreshes the entire client area, including during a modal resize.
+                        self.Logo.RequestPaint();
+                        ValidateRect(window, nullptr);
+                        return 0;
+                    }
+                    if (self.Prepared)
                         self.Resize();
-                    }
-                    catch (const std::exception& error)
-                    {
-                        // Never unwind through the native event procedure.
-                        self.Warning = error.what();
-                        self.Splash.Pixels.clear();
-                    }
+                }
+                catch (const std::exception& error)
+                {
+                    // Never unwind through the native event procedure.
+                    self.Warning = error.what();
+                    self.Splash.Pixels.clear();
                 }
                 PAINTSTRUCT paint {};
                 auto        dc = BeginPaint(window, &paint);
-                self.Splash.Paint(dc, self.Progress);
+                self.Splash.Paint(dc);
                 EndPaint(window, &paint);
                 return 0;
             }
@@ -73,7 +87,6 @@ namespace Kans::Player
     public:
         WindowsSplash                         Splash;
         std::atomic<bool>                     Closed {false};
-        float                                 Progress = 0;
         std::chrono::steady_clock::time_point Shown;
         std::string                           Warning;
 
@@ -118,8 +131,14 @@ namespace Kans::Player
             catch (const std::exception& error)
             {
                 if (splash.Picture.Pixels.empty())
-                    throw;
-                warning        = error.what();
+                {
+                    if (!splash.Settings.EngineLogo)
+                        throw;
+                    splash.Settings.EngineLogo = false;
+                    CORE_WARN("Cannot resize the engine logo. {}", error.what());
+                }
+                else
+                    warning = error.what();
                 splash.Picture = {};
                 splash.Render(size, scale);
             }
@@ -141,6 +160,7 @@ namespace Kans::Player
             splash.Settings = Splash.Settings;
             splash.Name     = Splash.Name;
             std::string warning;
+            const bool  animating = Logo.Active();
             RunStartupWork(&window, [&] {
                 if (!splash.Settings.Picture.empty())
                 {
@@ -165,13 +185,37 @@ namespace Kans::Player
                         warning = error.what();
                     }
                 }
-                if (size.x > 0 && size.y > 0)
+                if (size.x > 0 && size.y > 0 && (!animating || !splash.Picture.Pixels.empty()))
                     Render(splash, size, scale, warning);
             });
-            Splash  = std::move(splash);
-            Warning = std::move(warning);
-            Redraw();
+            Splash   = std::move(splash);
+            Warning  = std::move(warning);
+            Prepared = true;
+            if (!Logo.Active())
+            {
+                Redraw();
+                PictureShown();
+            }
+        }
+
+        void PictureShown()
+        {
             Shown = std::chrono::steady_clock::now();
+            if (!Splash.Picture.Pixels.empty())
+            {
+                CORE_INFO("Showing splash picture");
+                Log::Flush();
+            }
+        }
+
+        bool Animating()
+        {
+            if (Logo.Complete(Splash, Start))
+            {
+                Redraw();
+                PictureShown();
+            }
+            return Logo.Active();
         }
 
         void Resize()
@@ -184,7 +228,7 @@ namespace Kans::Player
                 Render(Splash, size, scale, Warning);
         }
 
-        void Show(GLFWwindow* handle)
+        void Show(GLFWwindow* handle, std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now())
         {
             Native = glfwGetWin32Window(handle);
             if (!SetWindowSubclass(Native, Procedure, 1, reinterpret_cast<DWORD_PTR>(this)))
@@ -199,23 +243,30 @@ namespace Kans::Player
             };
             Large   = icon(ICON_BIG, SM_CXICON);
             Caption = icon(ICON_SMALL, SM_CXSMICON);
+            Start   = start;
             glfwShowWindow(handle);
             Redraw();
-        }
-
-        void AdvanceTo(float value)
-        {
-            if (value > Progress)
+            if (Splash.Settings.EngineLogo && !Closed)
             {
-                Progress = value;
-                Redraw();
+                try
+                {
+                    Logo.Start(Native);
+                }
+                catch (const std::exception& error)
+                {
+                    CORE_WARN("Cannot start the engine logo. {}", error.what());
+                    Splash.Settings.EngineLogo = false;
+                }
             }
         }
 
-        bool MinimumElapsed() const
+        bool MinimumElapsed()
         {
-            return std::chrono::duration<float>(std::chrono::steady_clock::now() - Shown).count() >=
-                   Splash.Settings.MinimumTime;
+            if (Animating())
+                return false;
+            return Splash.Picture.Pixels.empty() ||
+                   std::chrono::duration<float>(std::chrono::steady_clock::now() - Shown).count() >=
+                       Splash.Settings.MinimumTime;
         }
 
         void Presented() { Painting = false; }

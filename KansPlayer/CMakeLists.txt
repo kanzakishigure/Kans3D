@@ -40,8 +40,24 @@ if(NOT KANS_PLAYER_PROJECT)
 endif()
 target_include_directories(KansPlayer PRIVATE "${VENDOR_DIR}/json/include" "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>")
 target_link_libraries(KansPlayer PRIVATE ${player_engine})
+# The Vulkan logo also runs in the presentation test on Windows.
+function(kans_renderer_logo target source)
+    find_program(KANS_GLSLC glslc HINTS "${VULKAN_SDK_DIR}/Bin" REQUIRED)
+    set(logo_shader "${KANS3D_DIR}/src/Kans3D/Project/EngineLogo.hlsl")
+    set(logo_dir "${CMAKE_CURRENT_BINARY_DIR}/generated/$<CONFIG>")
+    set(logo_code "${logo_dir}/RendererLogo.inc")
+    add_custom_command(OUTPUT "${logo_code}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${logo_dir}"
+        COMMAND "${KANS_GLSLC}" -x hlsl -fshader-stage=compute -DLOGO_VULKAN --target-env=vulkan1.2
+            -mfmt=c "${logo_shader}" -o "${logo_code}"
+        DEPENDS "${logo_shader}" VERBATIM)
+    target_sources(${target} PRIVATE "${logo_code}")
+    set_property(SOURCE ${source} APPEND PROPERTY INCLUDE_DIRECTORIES "${logo_dir}")
+endfunction()
 if(WIN32)
     target_link_libraries(KansPlayer PRIVATE psapi comctl32)
+else()
+    kans_renderer_logo(KansPlayer Main.cpp)
 endif()
 set_target_properties(KansPlayer KansModuleIndex PROPERTIES KANS_MANUAL_PROFILER ON FOLDER "Player")
 set_target_properties(KansPlayer PROPERTIES WIN32_EXECUTABLE TRUE)

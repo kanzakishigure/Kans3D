@@ -391,6 +391,8 @@ def linux_dependencies(preset):
         Dependency("shaderc", check_library("libshaderc_combined.a"),
                    {"pacman": "shaderc", "apt": "libshaderc-dev", "dnf": "libshaderc-devel"},
                    note="Debian/Ubuntu may lack libshaderc_combined.a; use the LunarG Vulkan SDK there"),
+        Dependency("glslc", has_program("glslc"),
+                   {"pacman": "shaderc", "apt": "glslc", "dnf": "glslc"}),
         Dependency("glslang", check_library("libglslang.so", "libglslang.a"),
                    {"pacman": "glslang", "apt": "glslang-dev", "dnf": "glslang-devel"}),
         Dependency("SPIRV-Cross", check_library("libspirv-cross-glsl.a", "libspirv-cross-glsl.so"),

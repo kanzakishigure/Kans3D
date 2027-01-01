@@ -176,7 +176,17 @@ endforeach()
 
 # ---- Compile definitions ----
 if(WIN32)
-    target_link_libraries(Kans3DObjects PRIVATE dwmapi dbghelp user32 imm32 comctl32 bcrypt crypt32 cabinet)
+    # Embed the startup shader so a packaged player needs no shader compiler or loose assets.
+    find_program(KANS_FXC fxc HINTS
+        "[HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots;KitsRoot10]/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64"
+        "$ENV{WindowsSdkDir}/bin/$ENV{WindowsSDKVersion}/x64" REQUIRED)
+    set(logo_shader "${KANS3D_SRC}/Kans3D/Project/EngineLogo.hlsl")
+    set(logo_code "${CMAKE_CURRENT_BINARY_DIR}/EngineLogo.inc")
+    add_custom_command(OUTPUT "${logo_code}"
+        COMMAND "${KANS_FXC}" /nologo /T cs_5_0 /E main /Vn EngineLogoCode /Fh "${logo_code}" "${logo_shader}"
+        DEPENDS "${logo_shader}" VERBATIM)
+    target_sources(Kans3DObjects PRIVATE "${logo_code}")
+    target_link_libraries(Kans3DObjects PRIVATE d3d11 dxgi dwmapi dbghelp user32 imm32 comctl32 bcrypt crypt32 cabinet)
     target_compile_definitions(spdlog INTERFACE SPDLOG_WCHAR_FILENAMES)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         # /bigobj: large template-heavy units (serializers, VFX compiler, big test files) exceed

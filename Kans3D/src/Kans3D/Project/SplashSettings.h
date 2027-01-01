@@ -1,8 +1,8 @@
 #pragma once
-#include "Kans3D/Core/Base/Api.h"
 #include <filesystem>
 #include <glm/glm.hpp>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Core/Base/Api.h"
 
 namespace Kans
 {
@@ -20,8 +20,7 @@ namespace Kans
         glm::vec3             Background {0.f};
         SplashFit             Fit         = SplashFit::Whole;
         float                 MinimumTime = 0;
-        bool                  ProgressBar = true;
-        glm::vec3             BarColour   = glm::vec3(172, 199, 232) / 255.f;
+        bool                  EngineLogo  = true;
 
         KANS_API bool operator==(const SplashSettings& other) const;
         KANS_API void Validate() const;

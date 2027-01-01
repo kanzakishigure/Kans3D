@@ -92,19 +92,6 @@ namespace Kans
                 --points;
             }
         }
-
-        template<class Fill>
-        void Bar(const WindowsSplash& splash, float progress, Fill fill)
-        {
-            if (!splash.Settings.ProgressBar)
-                return;
-            auto       size = splash.Size;
-            int        x = size.x / 4, y = size.y * 4 / 5;
-            int        bottom = (std::min)(size.y, y + (std::max)(1, int(std::round(5 * splash.Scale))));
-            const auto colour = splash.Settings.BarColour;
-            fill(RECT {x, y, size.x - x, bottom}, glm::mix(splash.Settings.Background, colour, .25f));
-            fill(RECT {x, y, x + int(std::round((size.x - 2 * x) * progress)), bottom}, colour);
-        }
     } // namespace
 
     void WindowsSplash::Render(glm::ivec2 size, float scale, float centreScale)
@@ -112,6 +99,12 @@ namespace Kans
         Image = {};
         Size  = size;
         Scale = scale;
+        if (Settings.EngineLogo && Picture.Pixels.empty())
+        {
+            RenderLogo(size, 120.f);
+            return;
+        }
+        Logo.reset();
         Pixels.resize(size_t(size.x) * size.y);
         Canvas canvas;
         auto   info    = Bitmap(size);
@@ -156,26 +149,23 @@ namespace Kans
         std::memcpy(Pixels.data(), canvas.Data, Pixels.size() * 4);
     }
 
-    void WindowsSplash::Paint(void* context, float progress) const
+    void WindowsSplash::Paint(void* context) const
     {
-        auto dc   = static_cast<HDC>(context);
+        auto dc = static_cast<HDC>(context);
         if (Pixels.empty())
         {
             RECT area {};
             GetClipBox(dc, &area);
-            SetDCBrushColor(dc, glm::packUnorm4x8(glm::vec4(Settings.Background, 0)));
+            SetDCBrushColor(dc,
+                            Settings.EngineLogo ? RGB(0, 0, 0) : glm::packUnorm4x8(glm::vec4(Settings.Background, 0)));
             FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             return;
         }
         auto info = Bitmap(Size);
         SetDIBitsToDevice(dc, 0, 0, Size.x, Size.y, 0, 0, 0, Size.y, Pixels.data(), &info, DIB_RGB_COLORS);
-        Bar(*this, progress, [&](RECT rect, glm::vec3 rgb) {
-            SetDCBrushColor(dc, glm::packUnorm4x8(glm::vec4(rgb, 0)));
-            FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-        });
     }
 
-    void WindowsSplash::Draw(glm::vec2 position, float progress, float opacity, bool preview)
+    void WindowsSplash::Draw(glm::vec2 position, float opacity, bool preview)
     {
         if (!Image)
         {
@@ -194,11 +184,6 @@ namespace Kans
                        {0, 0},
                        {1, 1},
                        IM_COL32(255, 255, 255, int(opacity * 255)));
-        Bar(*this, progress, [&](RECT rect, glm::vec3 rgb) {
-            list->AddRectFilled({position.x + rect.left, position.y + rect.top},
-                                {position.x + rect.right, position.y + rect.bottom},
-                                glm::packUnorm4x8(glm::vec4(rgb, opacity)));
-        });
     }
 } // namespace Kans
 #endif

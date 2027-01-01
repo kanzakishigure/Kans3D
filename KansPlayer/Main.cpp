@@ -42,11 +42,14 @@
 #include "Kans3D/Scene/Serialization/SceneAssetReferences.h"
 #include "Kans3D/Scene/Serialization/SceneSerializer.h"
 #include "Kans3D/Script/ScriptEngine.h"
+#include "Startup/StartupLighting.h"
 #ifdef _WIN32
 #include <shellapi.h>
 #include <windows.h>
 #include "FileTrace.h"
 #include "Startup/StartupWindow.h"
+#else
+#include "Startup/RendererLogo.h"
 #endif
 
 namespace Kans::Player
@@ -136,8 +139,12 @@ namespace Kans::Player
 #ifdef _WIN32
         std::optional<StartupEvents> StartupPump;
         StartupWindow*               Startup           = nullptr;
-        bool                         WaitingForMinimum = false;
+#else
+        std::optional<RendererLogo> Logo;
 #endif
+        StartupTask<Ref<Scene>>           SceneRead;
+        StartupTask<EnvironmentPixels>    EnvironmentRead;
+        bool                              WaitingForMinimum = false;
         std::shared_ptr<const YAML::Node> Document;
         std::shared_ptr<PipelineLibrary>  Pipelines;
 
@@ -226,6 +233,24 @@ namespace Kans::Player
             StartupPump.reset();
             if (Startup)
                 Startup->Splash.Image = {};
+#else
+            Logo.reset();
+            // At most one read is in flight. Join it before releasing scripts and assets.
+            try
+            {
+                if (SceneRead.Pending())
+                    SceneRead.Finish();
+                if (EnvironmentRead.Pending())
+                {
+                    auto pixels = EnvironmentRead.Finish();
+                    if (pixels.Error)
+                        CORE_WARN("{}", *pixels.Error);
+                }
+            }
+            catch (const std::exception& error)
+            {
+                CORE_WARN("Startup failed during close. {}", error.what());
+            }
 #endif
             Cancelled->store(true);
             if (Cooking.valid())
@@ -305,26 +330,25 @@ namespace Kans::Player
                     return;
                 }
                 list->AddImage(static_cast<ImTextureID>(Target->GetOutput(0)), {0, 0}, extent, {0, 1}, {1, 0});
-#ifdef _WIN32
-                if (Startup)
+                if (HasSplash())
                 {
                     const float elapsed = First == Clock::time_point {} ?
                                               0.f :
                                               std::chrono::duration<float>(Clock::now() - First).count();
                     if (elapsed < .3f)
-                    {
-                        Startup->Resize();
-                        Startup->Splash.Draw({}, 1.f, 1.f - elapsed / .3f);
-                    }
+                        DrawSplash(1.f - elapsed / .3f);
                     else
                     {
+#ifdef _WIN32
                         Startup->Finish();
                         Startup = nullptr;
+#else
+                        Logo.reset();
+#endif
                         CORE_INFO("Splash finished");
                         Log::Flush();
                     }
                 }
-#endif
                 if (First == Clock::time_point {})
                     Application::Get().SubmitPostFrame([this] {
                         StartupEvents::Poll();
@@ -343,6 +367,8 @@ namespace Kans::Player
                             PendingFrame.reset();
                             return;
                         }
+                        if (Startup)
+                            Startup->Presented();
                         StartupPump.reset();
 #endif
                         First = Clock::now();
@@ -396,30 +422,69 @@ namespace Kans::Player
                 return;
             }
 #ifdef _WIN32
-            if (Startup)
+            if (Startup && (Startup->Closed || Startup->Animating()))
             {
-                Startup->Resize();
-                Startup->AdvanceTo(Progress);
-                Startup->Splash.Draw({}, Startup->Progress);
+                RenderHardware::DeferVulkanWindowPresentation(Application::Get().GetWindow());
                 Shown = true;
-                Application::Get().SubmitPostFrame([this] {
-                    if (RenderHardware::VulkanWindowPresented(Application::Get().GetWindow()))
-                        Startup->Presented();
-                });
                 return;
             }
 #endif
-            list->AddRectFilled({0, 0}, extent, IM_COL32(16, 18, 22, 255));
-            const float y = extent.y * 0.75f;
-            const auto  status = fmt::format("{}  {} / {}", Phase, Completed, Total);
-            list->AddText({extent.x * .3f, y - ImGui::GetFontSize() - 8}, IM_COL32_WHITE, status.c_str());
-            list->AddRectFilled({extent.x * .3f, y}, {extent.x * .7f, y + 4}, IM_COL32(50, 54, 60, 255));
-            list->AddRectFilled(
-                {extent.x * .3f, y}, {extent.x * (.3f + Progress * .4f), y + 4}, IM_COL32(172, 199, 232, 255));
+            if (HasSplash())
+            {
+                DrawSplash(1.f);
+                Application::Get().SubmitPostFrame([this] {
+                    if (!RenderHardware::VulkanWindowPresented(Application::Get().GetWindow()))
+                        return;
+#ifdef _WIN32
+                    Startup->Presented();
+#else
+                    if (Logo)
+                        Logo->Presented();
+#endif
+                });
+            }
+            else
+                list->AddRectFilled({0, 0}, extent, IM_COL32_BLACK);
             Shown = true;
         }
 
     private:
+        bool HasSplash() const
+        {
+#ifdef _WIN32
+            return Startup != nullptr;
+#else
+            return Logo.has_value();
+#endif
+        }
+
+        void DrawSplash(float opacity)
+        {
+#ifdef _WIN32
+            Startup->Resize();
+            Startup->Splash.Draw({}, opacity);
+#else
+            try
+            {
+                Logo->Draw(opacity);
+            }
+            catch (const std::exception& error)
+            {
+                CORE_WARN("Cannot draw the engine logo. {}", error.what());
+                Logo.reset();
+            }
+#endif
+        }
+
+        bool MinimumElapsed()
+        {
+#ifdef _WIN32
+            return !Startup || Startup->MinimumElapsed();
+#else
+            return !Logo || Logo->Finished();
+#endif
+        }
+
         void Finish()
         {
             Done = true;
@@ -637,7 +702,7 @@ namespace Kans::Player
                     Log::Flush();
                 }
             }
-            // Bound the total wait per progress frame, including when VSync is off.
+            // Bound the total wait per loading frame, including when VSync is off.
             const auto pollUntil = Clock::now() + std::chrono::milliseconds(5);
             for (auto& job : Jobs)
                 if (job.valid() && job.wait_until(pollUntil) == std::future_status::ready)
@@ -646,10 +711,7 @@ namespace Kans::Player
                     ++Completed;
                 }
             if (Completed < Jobs.size())
-            {
-                Progress = .1f + .15f * float(Completed) / float(Total);
                 return;
-            }
             if (!Staged)
                 RenderHardware::FlushVulkanPipelineCache(device);
             CORE_INFO("Prepared {} pipelines in {} ms",
@@ -668,19 +730,22 @@ namespace Kans::Player
             Programs.reset();
         }
 
-        Kans::Window* LoadingWindow() const
+        Kans::Window* LoadingWindow() const { return HasSplash() ? &Application::Get().GetWindow() : nullptr; }
+
+        bool DrawWhileLoading() const
         {
 #ifdef _WIN32
-            if (Startup)
-                return &Application::Get().GetWindow();
+            return false; // The native painter already runs independently.
+#else
+            return Logo.has_value();
 #endif
-            return nullptr;
         }
 
         void Load()
         {
-            AudioSystem::LoadProjectBusLayout(Config, *Assets);
-            World = RunStartupWork(LoadingWindow(), [&] {
+            if (!SceneRead.Pending())
+                AudioSystem::LoadProjectBusLayout(Config, *Assets);
+            auto read = [this] {
 #ifdef _WIN32
                 if (auto game = GamePackage::Active();
                     game && game->Backend != ScriptBackend::Disabled &&
@@ -693,7 +758,14 @@ namespace Kans::Player
                 if (!Assembly.empty() && (!ScriptEngine::IsInitialized() || !ScriptEngine::LoadAppAssembly(Assembly)))
                     throw std::runtime_error(Assembly.u8string() + ": " + ScriptEngine::GetLastError());
                 return Require(SceneSerializer::DeserializeNodeChecked(*Document), Path);
-            });
+            };
+            if (DrawWhileLoading() || SceneRead.Pending())
+            {
+                if (!SceneRead.Poll(read, World))
+                    return;
+            }
+            else
+                World = RunStartupWork(LoadingWindow(), read);
             Document.reset();
 #ifdef _WIN32
             if (Startup && Startup->Closed)
@@ -720,7 +792,7 @@ namespace Kans::Player
             Session.SetInitialScene(Path);
         }
 
-        float Observe(const SceneLoadState& state)
+        void Observe(const SceneLoadState& state)
         {
             using RenderHardware::LoadCounters;
             const auto finished  = LoadCounters::Finished.load();
@@ -740,10 +812,10 @@ namespace Kans::Player
                                              stats.PendingBytes,
                                              uploaded,
                                              resident);
-            return Watch.Observe(Clock::now(),
-                                 message,
-                                 state.PendingCount() + compiling + stats.PendingUploads,
-                                 finished + uploaded + resident);
+            Completed            = size_t(100 * Watch.Observe(Clock::now(),
+                                                              message,
+                                                              state.PendingCount() + compiling + stats.PendingUploads,
+                                                              finished + uploaded + resident));
         }
 
         void BeginPlay(const FrameStatistics& stats)
@@ -845,49 +917,46 @@ namespace Kans::Player
                 PrepareGraphics();
                 return;
             }
-            if (!Ready)
-                Completed = unsigned(Progress * 100);
             if (!World)
             {
                 Load();
-                Progress = .25f;
                 return;
             }
             auto& world = World->GetRenderWorld();
             if (!Lighting)
             {
-                World->PumpLoad(Clock::now() + std::chrono::milliseconds(4));
-                const auto load = World->GetLoadState();
-                if (load.HasFailures())
-                    throw std::runtime_error(Path.u8string() + ": " + load.Describe() + ImportHint);
-                if (!load.IsReady())
+                if (!EnvironmentRead.Pending())
                 {
-                    Progress = .25f + .45f * Observe(load);
+                    World->PumpLoad(Clock::now() + std::chrono::milliseconds(4));
+                    const auto load = World->GetLoadState();
+                    if (load.HasFailures())
+                        throw std::runtime_error(Path.u8string() + ": " + load.Describe() + ImportHint);
+                    if (!load.IsReady())
+                    {
+                        Observe(load);
+                        return;
+                    }
+                    if (LoadingWindow())
+                        SetPhase("Preparing lighting");
+                }
+                auto* task = DrawWhileLoading() || EnvironmentRead.Pending() ? &EnvironmentRead : nullptr;
+                Lighting   = PrepareStartupLighting(world, *Graphics, LightingPath, LoadingWindow(), task);
+                if (EnvironmentRead.Pending())
                     return;
-                }
-                auto sky = world.EnvironmentPath;
-#ifdef _WIN32
-                if (GamePackage::Active() && World->HasEnvironmentSettings())
-                {
-                    auto map = World->GetEnvironmentSettings().Map;
-                    sky      = map.empty() ? fs::path {} : Config.RootDirectory / map;
-                }
-#endif
-                if (LoadingWindow())
-                    SetPhase("Preparing lighting");
-                Lighting     = sky.empty() ? CreateRef<EnvironmentLighting>() :
-                                             Graphics->PrepareEnvironment(sky, {}, false, LoadingWindow());
-                LightingPath = sky;
                 if (!Lighting)
-                    throw std::runtime_error("Cannot prepare " + world.EnvironmentPath.u8string());
+                    throw std::runtime_error("Cannot prepare " + LightingPath.u8string());
                 Watch    = {};
-                Progress = .8f;
                 return;
             }
+            if (WaitingForMinimum && !MinimumElapsed())
+            {
 #ifdef _WIN32
-            if (WaitingForMinimum && !Startup->MinimumElapsed())
-                return;
+                // There is no swapchain wait while the native painter owns this frame.
+                if (Startup->Animating())
+                    Application::Get().GetWindow().WaitEvents(.008);
 #endif
+                return;
+            }
             const glm::uvec2 size(px, py);
             World->OnViewportResize(size.x, size.y);
             const glm::vec2  logical(w, h);
@@ -956,35 +1025,27 @@ namespace Kans::Player
                     load.Assets.Items.insert(result.MissingAssets.Items.begin(), result.MissingAssets.Items.end());
                     if (load.HasFailures())
                         throw std::runtime_error(Path.u8string() + ": " + load.Describe() + ImportHint);
-                    Progress = .8f + .19f * Observe(load);
+                    Observe(load);
                     return;
                 }
-#ifdef _WIN32
-                if (Startup)
-                {
-                    Progress = 1.f;
-                    if (!Startup->MinimumElapsed())
-                    {
-                        WaitingForMinimum = true;
-                        return;
-                    }
-                    WaitingForMinimum = false;
+                if (!WaitingForMinimum && !Limit)
+                    CORE_INFO("First scene ready");
+                WaitingForMinimum = !MinimumElapsed();
+                if (WaitingForMinimum)
+                    return;
+                if (LoadingWindow())
                     SetPhase("Saving pipeline cache");
-                }
-#endif
                 StartupEvents::Poll();
                 RenderHardware::FlushVulkanPipelineCache(*Graphics->GetDevice());
                 const auto count = RenderHardware::RetainedPlayerPipelineCount(*Graphics->GetDevice());
                 if (Limit)
                     CORE_INFO("{} pipelines created while loading the scene ({} missing from package)",
                               count - AtPlay, MissingPipelineCount());
-#ifdef _WIN32
-                if (Startup)
+                if (HasSplash())
                 {
                     PendingFrame = std::move(result.FrameStats);
                     return;
                 }
-#endif
                 BeginPlay(result.FrameStats);
                 return;
             }
@@ -1102,7 +1163,6 @@ namespace Kans::Player
         GLFWwindow*              Handle          = nullptr;
         bool                     ToggleRequested = false, Black = false, Suspended = false;
         bool                     Shown = false, Ready = false, ShortcutHeld = false;
-        float                    Progress = .1f;
         PluginHost               Plugins;
         Scope<AssetManager>      Assets;
         Ref<Renderer>            Graphics;
@@ -1188,7 +1248,12 @@ namespace Kans::Player
                     auto handle = static_cast<GLFWwindow*>(initial->GetNativeWindow());
                     ApplyMode(handle, placement, false);
                     opening.Splash.Name = metadata.Name;
-                    opening.Show(handle);
+                    if (options.TraceFiles)
+                    {
+                        opening.Splash.Settings.EngineLogo  = false;
+                        opening.Splash.Settings.MinimumTime = 0;
+                    }
+                    opening.Show(handle, start);
                     if (opening.Closed)
                         throw OpeningCancelled {};
                     opening.Prepare(*initial, executable);
@@ -1226,7 +1291,6 @@ namespace Kans::Player
                 });
                 if (opening.Closed)
                     throw OpeningCancelled {};
-                opening.AdvanceTo(.035f);
                 FileTrace::Opened(file);
                 showLog          = development || options.ExportLog;
                 project          = game->Settings;
@@ -1285,7 +1349,7 @@ namespace Kans::Player
             }
 #ifdef _WIN32
             if (!opening.Warning.empty())
-                CORE_WARN("Cannot load Splash.kpak. Using the game icon and name. {}", opening.Warning);
+                CORE_WARN("Cannot load Splash.kpak. {}", opening.Warning);
 #endif
             if (!initial)
                 configure(project);
@@ -1339,13 +1403,15 @@ namespace Kans::Player
                 throw OpeningCancelled {};
             if (initial)
                 pending->Startup = &opening;
+#else
+            if (!testing && !options.TraceFiles)
+                pending->Logo.emplace();
 #endif
             auto identity = RunStartupWork(initial.get(), [&] {
                 pending->Prepare();
                 return project.Name + GetEngineShaderDigest();
             });
 #ifdef _WIN32
-            opening.AdvanceTo(.07f);
             if (auto package = GamePackage::Active())
                 identity += package->ShaderIdentity;
             else

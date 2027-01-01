@@ -1111,6 +1111,9 @@ namespace Kans::RenderHardware
                 PrepareVulkanImGuiTextures(*DeviceOwner, data);
                 // Scene work and UI texture barriers precede the swapchain semaphore submission.
                 FlushVulkanPendingCommands(*DeviceOwner);
+                // Still submit scene work and retire frame slots while the native logo draws.
+                if (std::exchange(Deferred, false))
+                    return;
                 if (!Main && !RestoreMainSurface())
                     return;
                 try
@@ -1129,6 +1132,7 @@ namespace Kans::RenderHardware
             }
             // Retention ends at main-window present, after all platform draws.
             void EndFrame() override {}
+            bool Deferred  = false;
             bool Presented = false;
             void Present()
             {
@@ -1200,6 +1204,7 @@ namespace Kans::RenderHardware
         return dynamic_cast<OffscreenUI&>(renderer).Target;
     }
     void BeginVulkanWindowFrame(Device& device, Window&) { BeginVulkanDeviceWindowFrame(device); }
+    void DeferVulkanWindowPresentation(Window& window) { Renderers.at(&window)->Deferred = true; }
     bool VulkanWindowPresented(Window& window)
     {
         const auto found = Renderers.find(&window);
