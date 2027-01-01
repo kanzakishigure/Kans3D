@@ -7,6 +7,10 @@ file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp
 )
 
+# UI Designer and Timeline both use a local Color overload.
+set_source_files_properties(src/Panels/UIDesigner/UIDesignerPanel.cpp
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+
 add_executable(KansEditor ${EDITOR_SOURCES})
 kans_copy_ffmpeg_runtime(KansEditor)
 

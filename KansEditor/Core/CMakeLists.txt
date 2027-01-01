@@ -3,6 +3,14 @@ set(KANSEDITORCORE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 file(GLOB_RECURSE KANSEDITORCORE_HEADERS CONFIGURE_DEPENDS ${KANSEDITORCORE_SRC}/*.h)
 file(GLOB_RECURSE KANSEDITORCORE_SOURCES CONFIGURE_DEPENDS ${KANSEDITORCORE_SRC}/*.cpp)
 
+# Keep default arguments on definitions separate from the declarations used by other translation units.
+set_source_files_properties(
+    "${KANSEDITORCORE_SRC}/KansEditorCore/Scene/SceneOperationsComponents.cpp"
+    "${KANSEDITORCORE_SRC}/KansEditorCore/Scene/SceneOperationsExecute.cpp"
+    "${KANSEDITORCORE_SRC}/KansEditorCore/Scene/SceneOperationsPlay.cpp"
+    "${KANSEDITORCORE_SRC}/KansEditorCore/Scene/SceneOperationsTransactions.cpp"
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+
 list(REMOVE_ITEM KANSEDITORCORE_SOURCES "${KANSEDITORCORE_SRC}/KansEditorCore/Launcher/LauncherModel.cpp")
 add_library(KansEditorCoreObjects OBJECT
     ${KANSEDITORCORE_HEADERS}

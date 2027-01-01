@@ -7,6 +7,11 @@ set(KANS3D_SRC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 file(GLOB_RECURSE KANS3D_HEADERS CONFIGURE_DEPENDS ${KANS3D_SRC}/*.h)
 file(GLOB_RECURSE KANS3D_SOURCES CONFIGURE_DEPENDS ${KANS3D_SRC}/*.cpp)
 
+# Keep default arguments on definitions separate from the declarations used by other translation units.
+set_source_files_properties(
+    "${KANS3D_SRC}/Kans3D/Scene/Serialization/SceneSerializerLighting.cpp"
+    PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+
 # Native caption handling is isolated from the cross-platform GLFW implementation.
 if(NOT WIN32)
     list(FILTER KANS3D_SOURCES EXCLUDE REGEX "/Win32WindowFrame\\.cpp$")
