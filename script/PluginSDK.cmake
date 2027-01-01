@@ -1,5 +1,10 @@
 # Keep installation independent of the build tree's targets and vendor archives.
 include(CMakePackageConfigHelpers)
+# GNU unique inline statics can keep a plugin loaded after dlclose. Evaluate
+# this for the consuming module and its compiler, including in the installed SDK.
+set(kans_plugin_compile_options
+    "$<$<AND:$<PLATFORM_ID:Linux>,$<COMPILE_LANG_AND_ID:CXX,GNU>,$<STREQUAL:$<TARGET_PROPERTY:TYPE>,MODULE_LIBRARY>>:-fno-gnu-unique>")
+target_compile_options(Kans3D INTERFACE "${kans_plugin_compile_options}")
 set_property(TARGET Kans3D PROPERTY KANS_ENGINE_VERSION "${kans_source_version}")
 configure_file(script/Kans3DConfig.cmake.in "${CMAKE_BINARY_DIR}/Kans3DConfig.cmake" @ONLY)
 write_basic_package_version_file("${CMAKE_BINARY_DIR}/Kans3DConfigVersion.cmake"

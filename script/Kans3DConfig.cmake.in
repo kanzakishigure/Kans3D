@@ -23,6 +23,7 @@ _kans_import(Editor KansEditorCore)
 target_link_libraries(Kans3D::Editor INTERFACE Kans3D::Engine)
 target_compile_definitions(Kans3D::Editor INTERFACE KANS_USE_EDITOR)
 target_compile_features(Kans3D::Engine INTERFACE cxx_std_17)
+target_compile_options(Kans3D::Engine INTERFACE "@kans_plugin_compile_options@")
 target_compile_definitions(Kans3D::Engine INTERFACE KANS_USE_ENGINE KANS_RUNTIME ENTT_USE_ATOMIC
     IMGUI_USER_CONFIG="Kans3D/ImGui/ImGuiConfig.h" GLFW_DLL GLFW_INCLUDE_NONE
     "$<$<CONFIG:Release>:KS_RELEASE>" "$<$<CONFIG:Debug>:KS_DEBUG>" "$<$<CONFIG:Dist>:KS_DIST>")

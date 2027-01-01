@@ -2243,7 +2243,7 @@ namespace Kans
                             };
                             double duration = (std::min(last, section.End) - start) * section.Speed;
                             if (duration != 0)
-                                clock.Step(duration, notify, mode);
+                                clock.Step(duration, std::ref(notify), mode);
                             else if (!clock.Entered)
                                 for (const auto& cue : clock.Clip->Frames[clock.Frame].Events)
                                     if (!notify(&cue))

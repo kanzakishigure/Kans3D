@@ -873,15 +873,19 @@ namespace Kans
         auto        p = a.Player;
         if (!p || !p->Playing || PendingDestroy(entity.GetUUID()))
             return;
-        auto* raw    = p.get();
-        auto  handle = entt::entity(entity);
-        p->Step(seconds * a.Speed, [this, handle, raw](const SpriteCue* cue) {
+        auto notify = [this, handle = entt::entity(entity), raw = p.get()](const SpriteCue* cue) {
             if (ScriptEngine::GetSceneContext() == this)
+            {
                 ScriptEngine::SpriteEvent(Entity(handle, this).GetUUID(), *raw, cue);
+                if (ScriptEngine::GetSceneContext() != this)
+                    return false;
+            }
             return m_Registry.valid(handle) && !PendingDestroy(Entity(handle, this).GetUUID()) &&
                    m_Registry.all_of<SpriteAnimatorComponent>(handle) &&
                    m_Registry.get<SpriteAnimatorComponent>(handle).Player.get() == raw;
-        });
+        };
+        // Step calls synchronously. Borrow the callback so std::function needn't allocate for its captures.
+        p->Step(seconds * a.Speed, std::ref(notify));
     }
     void Scene::OnUpdate(TimeStep ts)
     {
