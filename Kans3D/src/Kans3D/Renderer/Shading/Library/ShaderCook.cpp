@@ -1834,7 +1834,8 @@ namespace Kans
             spriteMaterials.insert(SpriteLitMaterialID());
             spriteMaterials.insert(RibbonBlendMaterialID());
         }
-        if (uses("SpriteRenderer") || uses("RuntimeSprite") || uses("Tilemap"))
+        const bool scriptedSprites = uses("SpriteRenderer") || uses("RuntimeSprite") || uses("Tilemap");
+        if (scriptedSprites)
         {
             Mesh = Instances = Sprites = true;
             spriteMaterials.insert(SpriteLitMaterialID());
@@ -1849,7 +1850,7 @@ namespace Kans
         SpriteMasks |= MaskedText || MaskedParticles || maskedSprite || maskedRibbon || uses("SpriteMask");
         OverlayMasks = Temporal && (MaskedText || MaskedParticles || maskedSprite || maskedRibbon) &&
                        (topText || uses("set_AlwaysOnTop"));
-        if (dynamicMask || (maskedSprite && uses("SpriteRenderer")))
+        if (dynamicMask || (maskedSprite && scriptedSprites))
             maskedMaterials.insert(spriteMaterials.begin(), spriteMaterials.end());
         if (animatedLineMask)
             maskedMaterials.insert(lineMaterials.begin(), lineMaterials.end());

@@ -16,5 +16,5 @@ namespace Kans
                               AssetManager*                  assets,
                               const SpriteAsset*             displayed,
                               std::shared_ptr<SpriteFits2D>& fits);
-    void PreparePlaneLighting(RenderView& view, bool& complete);
+    void PreparePlaneLighting(RenderView& view, bool& complete, std::shared_ptr<struct PlaneLightingCache>& cache);
 } // namespace Kans

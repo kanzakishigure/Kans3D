@@ -569,11 +569,6 @@ RenderResult Renderer::RenderCameras(RenderWorld& world, const RenderView& input
     {
         world.SetAssetManager(&assets->GetAssetManager());
         world.Synchronize(input.UpdatePrefabs);
-        std::vector<ViewSprite> sprites;
-        std::vector<ViewSpriteMask> masks;
-        world.CollectSprites(sprites, {}, assets.get(), false, nullptr, &masks);
-        for (auto& mask : masks)
-            sprites.push_back(std::move(mask.Sprite));
         std::map<AssetID, bool> demand;
         for (const auto& pass : cameras)
             if (pass.Settings.Output.IsValid())
@@ -687,7 +682,13 @@ RenderResult Renderer::RenderCameras(RenderWorld& world, const RenderView& input
                     for (const auto& ui : world.CollectUIs(eye, hidden))
                         if ((ui.Screen && !output.IsValid()) || (!ui.Screen && frustum.Intersects(ui.WorldBounds)))
                             widgets(widgets, ui.Instance->Widgets());
-                for (auto sprite : sprites)
+                // Tile extraction needs this camera's projection and layer exclusions.
+                std::vector<ViewSprite>     sprites;
+                std::vector<ViewSpriteMask> masks;
+                world.CollectSprites(sprites, hidden, assets.get(), false, nullptr, &masks, &visible);
+                for (auto& mask : masks)
+                    sprites.push_back(std::move(mask.Sprite));
+                for (auto& sprite : sprites)
                 {
                     PlaceSprite(sprite, visible);
                     if (hidden.count(sprite.LayerOwner) || sprite.Color.a <= 0)

@@ -1643,6 +1643,7 @@ namespace Kans
         if (!m_Scene)
             return;
         auto* assets = GetAssetManager();
+        ++m_SpriteCollections;
         output.reserve(output.size() + m_SpriteOrder.size());
         if (assets)
             for (auto handle : m_Scene->m_Registry.view<TilemapComponent>())
@@ -1652,6 +1653,11 @@ namespace Kans
                     (!view || !view->HidesPart(entity.GetUUID(), SortPart::Tile)))
                     CollectTiles(*m_Scene, entity, *assets, view, output);
             }
+        // Parts of different figures often use the same sprite and atlas.
+        // Hold these requests only for this collection. Display and fallback
+        // state still belong to the individual animator.
+        std::unordered_map<AssetID, AssetLoadStatus<SpriteAsset>>  pictures;
+        std::unordered_map<AssetID, AssetLoadStatus<TextureAsset>> textures;
         const auto collect = [&](const Record& record, entt::entity handle, const SpriteRendererComponent& component) {
             if (view && view->HidesPart(record.Sort.EntityID, SortPart::Sprite))
                 return;
@@ -1744,10 +1750,16 @@ namespace Kans
                         animator->WarnedSprite = id;
                     }
                 };
-                auto sprite = assets->Request<SpriteAsset>(id);
+                auto [picture, fresh] = pictures.try_emplace(id);
+                if (fresh)
+                    picture->second = assets->Request<SpriteAsset>(id);
+                const auto& sprite = picture->second;
                 if (sprite.IsReady())
                 {
-                    auto texture = assets->Request<TextureAsset>(sprite.Asset->Texture);
+                    auto [sheet, added] = textures.try_emplace(sprite.Asset->Texture);
+                    if (added)
+                        sheet->second = assets->Request<TextureAsset>(sprite.Asset->Texture);
+                    const auto& texture = sheet->second;
                     if (texture.IsReady())
                     {
                         // A CPU preload can finish several frames before the first sampleable mip.

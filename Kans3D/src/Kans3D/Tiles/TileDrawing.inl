@@ -42,35 +42,48 @@ CollectTiles(Scene& scene, Entity entity, AssetManager& assets, const RenderView
     glm::ivec2 low(INT_MIN), high(INT_MAX);
     if (view)
     {
+        // Intersect the twelve finite frustum edges with local z = 0. Rays
+        // through the viewport corners alone miss planes crossing the horizon.
         const auto& camera = view->Scene.sceneCamera;
-        auto        clip   = camera.camera.GetProjectionMatrix() * camera.viewMatrix * world;
-        auto        column = [](glm::vec4 v) { return glm::vec3(v.x, v.y, v.w); };
-        glm::mat3   plane(column(clip[0]), column(clip[1]), column(clip[3]));
-        if (glm::determinant(plane) != 0)
+        // Only the XY axes define the map, even when its Z scale is zero.
+        glm::dmat4 plane(world);
+        plane[2] = glm::dvec4(glm::cross(glm::dvec3(plane[0]), glm::dvec3(plane[1])), 0);
+        const auto clip = glm::dmat4(camera.camera.GetProjectionMatrix()) * glm::dmat4(camera.viewMatrix) * plane;
+        if (glm::determinant(clip) != 0)
         {
-            auto inverse = glm::inverse(plane);
-            low          = glm::ivec2(INT_MAX);
-            high         = glm::ivec2(INT_MIN);
-            for (int i = 0; i < 4; ++i)
+            // Square cells extend half a cell from the rounded centre. Keep
+            // one neighbour for boundary ties. Custom materials may displace vertices.
+            const int padding = map.Grid == TileGrid::Square && !map.Material.IsValid() &&
+                                        view->DebugMode != SceneViewMode::PathTraced ?
+                                    1 :
+                                    3;
+            low  = glm::ivec2(INT_MAX);
+            high = glm::ivec2(INT_MIN);
+            auto include = [&](glm::dvec3 point) {
+                const auto cell = glm::clamp(map.Locate(glm::vec2(point)), INT_MIN + padding, INT_MAX - padding);
+                low             = glm::min(low, cell - padding);
+                high            = glm::max(high, cell + padding);
+            };
+            const auto inverse = glm::inverse(clip);
+            glm::dvec3 corners[8];
+            for (int i = 0; i < 8; ++i)
             {
-                auto q = inverse * glm::vec3(i & 1 ? 1 : -1, i & 2 ? 1 : -1, 1);
-                if (!(q.z > 0))
+                const auto q = inverse * glm::dvec4(i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1, 1);
+                const auto a = glm::dvec3(q) / q.w;
+                corners[i]   = a;
+                if (a.z == 0)
+                    include(a);
+                for (int bit : {1, 2, 4})
                 {
-                    low  = glm::ivec2(INT_MIN);
-                    high = glm::ivec2(INT_MAX);
-                    break;
-                }
-                auto p = map.Locate(glm::vec2(q) / q.z);
-                for (int axis = 0; axis < 2; ++axis)
-                {
-                    if (p[axis] < INT_MIN + 3 || p[axis] > INT_MAX - 3)
+                    if (!(i & bit))
                         continue;
-                    if (p[axis] - 3 < low[axis])
-                        low[axis] = p[axis] - 3;
-                    if (p[axis] + 3 > high[axis])
-                        high[axis] = p[axis] + 3;
+                    const auto& b = corners[i ^ bit];
+                    if ((a.z < 0 && b.z > 0) || (a.z > 0 && b.z < 0))
+                        include(glm::mix(a, b, a.z / (a.z - b.z)));
                 }
             }
+            if (low.x > high.x)
+                return;
         }
     }
     draw.Part       = SortPart::Tile;
@@ -82,36 +95,70 @@ CollectTiles(Scene& scene, Entity entity, AssetManager& assets, const RenderView
     draw.TextureAsset               = picture;
     draw.PixelSnap                  = false;
     constexpr int side              = TileChunk::Side;
-    for (const auto& [key, block] : map.Cells.Chunks())
+    const auto&   chunks            = map.Cells.Chunks();
+    const auto    first = TileCells::Key(low), last = TileCells::Key(high);
+    // Blocks are ordered by column, then row. Jump over empty columns and
+    // off-screen rows, retaining the original submission order within a block.
+    struct Region
     {
-        glm::ivec2 base(key.first * side, key.second * side);
-        if (base.x > high.x || base.y > high.y || base.x + (side - 1) < low.x || base.y + (side - 1) < low.y)
-            continue;
-        for (int i = 0; i < side * side; ++i)
+        const TileChunk* Block;
+        glm::ivec2       Base, Begin, End;
+    };
+    std::vector<Region> regions;
+    size_t              cells = 0;
+    for (auto it = chunks.lower_bound(first); it != chunks.end() && it->first.first <= last.first;)
+    {
+        const auto column = it->first.first;
+        if (it->first.second < first.second)
+            it = chunks.lower_bound({column, first.second});
+        while (it != chunks.end() && it->first.first == column && it->first.second <= last.second)
         {
-            auto cell = block->Cells[i];
-            if (!cell.ID)
-                continue;
-            auto p = base + glm::ivec2(i % side, i / side);
-            if (p.x < low.x || p.y < low.y || p.x > high.x || p.y > high.y)
-                continue;
-            auto id     = set->Cached(map, p, cell, *variants);
-            draw.UVRect = set->UV(id, region, pixels, data.Filter == TextureFilter::Nearest);
-            if (draw.UVRect == glm::vec4(0))
-                continue;
-            if (map.Grid == TileGrid::Hexagonal && set->Definition(cell.ID).Rule != TileRule::None)
-                cell.Flags = uint8_t(cell.Flags & 11);
-            draw.FlipX     = cell.Flags & 1;
-            draw.FlipY     = cell.Flags & 2;
-            auto transform = glm::scale(glm::translate(world, glm::vec3(map.Center(p), 0)), glm::vec3(map.CellSize, 1));
-            for (unsigned turn = 0; turn < ((cell.Flags >> 2) & 3); ++turn)
-            {
-                auto x       = transform[0];
-                transform[0] = transform[1];
-                transform[1] = -x;
-            }
-            draw.Transform = transform;
-            output.push_back(draw);
+            const glm::ivec2 base(column * side, it->first.second * side);
+            const auto       begin = glm::max(low, base) - base;
+            const auto       end   = glm::min(high, base + (side - 1)) - base + 1;
+            const auto       span  = end - begin;
+            cells += (std::min)(it->second->Count, unsigned(span.x * span.y));
+            regions.push_back({it->second.get(), base, begin, end});
+            ++it;
         }
+        if (it != chunks.end() && it->first.first == column)
+            it = chunks.upper_bound({column, INT_MAX});
+    }
+    if (output.size() + cells > output.capacity())
+        output.reserve((std::max)(output.size() + cells, output.capacity() + output.capacity() / 2));
+    uint32_t previousID = 0;
+    draw.UVRect         = glm::vec4(0);
+    for (const auto& regionCells : regions)
+    {
+        for (int y = regionCells.Begin.y; y < regionCells.End.y; ++y)
+            for (int x = regionCells.Begin.x; x < regionCells.End.x; ++x)
+            {
+                auto cell = regionCells.Block->Cells[y * side + x];
+                if (!cell.ID)
+                    continue;
+                const auto p  = regionCells.Base + glm::ivec2(x, y);
+                auto       id = set->Cached(map, p, cell, *variants);
+                if (id != previousID)
+                {
+                    draw.UVRect = set->UV(id, region, pixels, data.Filter == TextureFilter::Nearest);
+                    previousID  = id;
+                }
+                if (draw.UVRect == glm::vec4(0))
+                    continue;
+                if (map.Grid == TileGrid::Hexagonal && set->Definition(cell.ID).Rule != TileRule::None)
+                    cell.Flags = uint8_t(cell.Flags & 11);
+                draw.FlipX = cell.Flags & 1;
+                draw.FlipY = cell.Flags & 2;
+                auto transform =
+                    glm::scale(glm::translate(world, glm::vec3(map.Center(p), 0)), glm::vec3(map.CellSize, 1));
+                for (unsigned turn = 0; turn < ((cell.Flags >> 2) & 3); ++turn)
+                {
+                    auto x       = transform[0];
+                    transform[0] = transform[1];
+                    transform[1] = -x;
+                }
+                draw.Transform = transform;
+                output.push_back(draw);
+            }
     }
 }

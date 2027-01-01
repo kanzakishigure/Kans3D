@@ -354,7 +354,7 @@ void SyncTiles()
                     body->TriggerMass -= f->TriggerMass;
                     b2DestroyShape(f->Shape, false);
                     Fixtures.erase(f);
-                    body->MassPending = body->Type == b2_dynamicBody;
+                    body->MassPending = body->Type != b2_staticBody;
                 }
         };
         for (auto it = state.Blocks.begin(); it != state.Blocks.end();)
@@ -397,7 +397,7 @@ void SyncTiles()
                 for (auto f = prior == Fixtures.end() ? Fixtures.begin() : std::next(prior); f != Fixtures.end(); ++f)
                 {
                     piece.Shapes.push_back(f);
-                    body->MassPending = body->Type == b2_dynamicBody;
+                    body->MassPending = body->Type != b2_staticBody;
                     if (!span.Solid || f->Options.Trigger)
                         continue;
                     // A new static shape cannot form a solver pair with a sleeping body.

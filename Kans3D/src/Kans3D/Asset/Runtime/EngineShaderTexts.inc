@@ -633,7 +633,7 @@ KANS_SHADER_TEXT(Skinning_kans_RestPosition_kans_RawPosition,
                  "kans_RestPosition = kans_RawPosition;")
 KANS_SHADER_TEXT(Skinning_void_kans_MaterialMain, "Skinning/void_kans_MaterialMain", "void kans_MaterialMain()")
 KANS_SHADER_TEXT(Skinning_layout_location_in_uvec4, "Skinning/layout_location_in_uvec4_kans_Joints", R"(
-layout(location=5) in uvec4 kans_Joints;
+layout(location=5) in uvec4 kans_RawJoints;
 layout(location=6) in vec4 kans_Weights;
 layout(set=2,binding=0,std430) readonly buffer KansSkinningPalette { mat4 kans_Palette[]; };
 layout(set=2,binding=1,std430) readonly buffer KansMorphDeltas { uint kans_Deltas[]; };
@@ -641,6 +641,11 @@ layout(set=2,binding=1,std430) readonly buffer KansMorphDeltas { uint kans_Delta
 KANS_SHADER_TEXT(Skinning_void_main_vec3_p, "Skinning/void_main_vec3_p_kans_RawPosition", R"(
 void main() {
     precise vec3 p=kans_RawPosition;
+    // A sprite run packs one transform and a local palette per instance.
+    mat4 kans_Run=kans_Palette[kans_Palette.length()-1];
+    bool kans_Figures=kans_Run[3][3]==-2719.;
+    uint kans_Base=kans_Figures ? uint(gl_InstanceIndex)*floatBitsToUint(kans_Run[0][0]) : 0u;
+    uvec4 kans_Joints=kans_RawJoints+(kans_Figures ? kans_Base+1u : 0u);
 )")
 KANS_SHADER_TEXT(Skinning_vec3_sn_kans_RawSmoothNormal,
                  "Skinning/vec3_sn_kans_RawSmoothNormal",
@@ -651,7 +656,7 @@ KANS_SHADER_TEXT(Skinning_vec3_t_kans_RawTangent,
                  "vec3 t=kans_RawTangent.xyz;\n")
 KANS_SHADER_TEXT(Skinning_kans_Position_kans_DeformedPosition,
                  "Skinning/kans_Position_kans_DeformedPosition",
-                 "kans_Position=kans_DeformedPosition;\n")
+                 "kans_Position=kans_Figures ? (kans_Palette[kans_Base]*vec4(kans_DeformedPosition,1)).xyz : kans_DeformedPosition;\n")
 KANS_SHADER_TEXT(Skinning_kans_SmoothNormal_normalize_transpose,
                  "Skinning/kans_SmoothNormal_normalize_transpose_inverse_mat3",
                  "kans_SmoothNormal=normalize(transpose(inverse(mat3(skin)))*sn);\n")

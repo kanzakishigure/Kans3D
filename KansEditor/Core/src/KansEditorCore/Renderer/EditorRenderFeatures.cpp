@@ -113,10 +113,7 @@ namespace Kans
                                     draws.end());
                 }
                 else
-                {
-                    for (auto entity : view.Highlights.Selected)
-                        renderer.AppendEntityDraws(entity, 0, draws);
-                }
+                    renderer.Services.AppendEntityDraws(renderer.World, view, view.Highlights.Selected, 0, draws);
                 renderer.Services.GetOutlineService().RecordMask(
                     context.Commands,
                     context.Texture(mask),

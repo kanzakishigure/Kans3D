@@ -878,7 +878,7 @@ namespace Kans
                                                data.IndirectStride);
         else
         {
-            const uint32_t instances = data.Instances.Buffer ? uint32_t(data.InstanceData->size()) : 1;
+            const uint32_t instances = data.Instances.Buffer ? uint32_t(data.InstanceData->size()) : data.FigureCount;
             const auto&    section   = mesh.IndexRange(data.Section, data.Lod);
             commands->DrawIndexed(section.IndexCount, instances, section.FirstIndex);
         }

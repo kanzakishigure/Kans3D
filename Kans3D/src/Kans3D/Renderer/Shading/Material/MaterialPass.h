@@ -76,6 +76,7 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::BindGroup>              BindlessGroup;
         bool Scatter = false;
         uint8_t StandardMask = 31;
+        uint32_t                                                       FigureCount  = 1;
         UniformRange                                                   Instances;
         const std::vector<InstanceMatrices>*                           InstanceData = nullptr;
         glm::vec4                                                      InstanceRender {0};

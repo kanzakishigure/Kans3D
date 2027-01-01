@@ -161,6 +161,7 @@ namespace Kans
         const Stats&                  GetStats() const { return m_Stats; }
         // Counts the scene's render-relevant changes (component patches, transforms, removals).
         uint64_t                      GetChangeCount() const { return m_ChangeCount; }
+        uint64_t                      GetSpriteCollectionCount() const { return m_SpriteCollections; }
         KANS_API const std::vector<DrawProxy>& GetEntityDraws(entt::entity entity) const;
         void                          SetValidationEnabled(bool enabled) { m_Validate = enabled; }
         // Opt-in full reference extraction, including the mesh order index.
@@ -205,6 +206,7 @@ namespace Kans
         std::optional<DirLight>                                       m_ProceduralDirectional;
         std::unordered_set<entt::entity>         m_Dirty;
         uint64_t                                 m_ChangeCount = 0;
+        mutable uint64_t                                              m_SpriteCollections = 0;
         std::unordered_map<entt::entity, Record> m_Records;
         std::map<MeshSubmissionKey, entt::entity> m_Order;
         struct SpriteEntry

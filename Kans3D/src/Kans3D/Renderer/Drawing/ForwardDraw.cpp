@@ -4,6 +4,7 @@
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/2D/UIRenderer.h"
 #include "Kans3D/Renderer/Passes/ExposureBinding.h"
+#include "Kans3D/Renderer/Shading/Deformation/Skinning.h"
 #include "Kans3D/Renderer/Shading/Library/InternalShader.h"
 #include "Kans3D/Renderer/Shading/Material/MaterialPass.h"
 #include "Kans3D/Renderer/Shading/Sources/SceneShaders.h"
@@ -19,6 +20,63 @@ namespace Kans
     namespace
     {
         using namespace RenderHardware;
+        // Merge only adjacent, already culled figures in this ordered colour pass.
+        // Other passes still have the original mesh, bounds and pose for each owner.
+        Handle<RenderHardware::Buffer> FigurePalette(RenderHardware::Device&                        device,
+                                                     const RenderView&                              view,
+                                                     const std::vector<MeshInstanceBatches::Batch>& groups,
+                                                     size_t                                         index,
+                                                     size_t                                         endOrder,
+                                                     uint32_t&                                      count)
+        {
+            const auto& first    = view.Draws[view.MaterialOrder[groups[index].First].DrawIndex];
+            const auto& sprite   = *first.Sprite;
+            const auto  stride   = first.SkinPose->Palette.size() + 1;
+            const auto  limits   = device.GetBufferLimits();
+            const auto  capacity = (std::min)(limits.MaxBufferBytes, limits.MaxStorageBytes) / sizeof(glm::mat4);
+            const auto  fits     = [&](const ViewShaderDraw& draw) {
+                return draw.Sprite && draw.SkinPose && draw.SkinPose->Palette.size() + 1 == stride &&
+                       draw.Mesh == first.Mesh && draw.Material == first.Material && draw.Section == first.Section &&
+                       draw.Lod == first.Lod && draw.ViewMode == SceneViewMode::Lit && !draw.Parameters &&
+                       draw.Stencil == ModelStencilMode::Disabled && !draw.CastShadows &&
+                       draw.ReceiveShadows == first.ReceiveShadows && draw.Sprite->Unlit && !draw.Sprite->PlaneSlot &&
+                       !draw.Sprite->Parameters && !draw.Sprite->CustomWord && !draw.Sprite->Glow &&
+                       draw.Sprite->Facing == SpriteFacing {} && draw.Sprite->OrderedSurface == sprite.OrderedSurface &&
+                       draw.Sprite->Rect == sprite.Rect && draw.Sprite->Repeat == sprite.Repeat &&
+                       draw.Sprite->Color == sprite.Color && glm::mat3(draw.Transform) == glm::mat3(1) &&
+                       draw.Transform[0].w == 0 && draw.Transform[1].w == 0 && draw.Transform[2].w == 0 &&
+                       draw.Transform[3].w == 1;
+            };
+            size_t end = index;
+            while (end < groups.size() && groups[end].First < endOrder && groups[end].Rest.empty() &&
+                   (end - index + 1) * stride < capacity)
+            {
+                const auto& item = view.MaterialOrder[groups[end].First];
+                if (item.Text || item.UI || !fits(view.Draws[item.DrawIndex]))
+                    break;
+                ++end;
+            }
+            if (end - index < 2)
+                return {};
+            std::vector<glm::mat4> packed;
+            packed.reserve((end - index) * stride + 1);
+            for (size_t i = index; i < end; ++i)
+            {
+                const auto& draw = view.Draws[view.MaterialOrder[groups[i].First].DrawIndex];
+                packed.push_back(draw.Transform);
+                const auto& pose = draw.SkinPose->Palette;
+                packed.insert(packed.end(), pose.begin(), pose.end());
+            }
+            auto& header      = packed.emplace_back(0.f);
+            header[0][0]      = glm::uintBitsToFloat(uint32_t(stride));
+            header[3][3]      = -2719.f;
+            const auto bytes  = packed.size() * sizeof(glm::mat4);
+            auto       buffer = device.CreateBuffer({bytes, BufferUsage::Storage, MemoryUsage::Upload});
+            buffer->Write(0, packed.data(), bytes);
+            count = uint32_t(end - index);
+            return buffer;
+        }
+
         struct SceneDrawData
         {
             glm::mat4 ViewProjection {1}, Transform {1}, DeviceClip {1};
@@ -1016,6 +1074,7 @@ namespace Kans
     {
         if (!Assets())
             return false;
+        const ViewShaderDraw* previous = nullptr;
         for (const auto& item : view.MaterialOrder)
         {
             if (item.Text || item.UI)
@@ -1023,6 +1082,10 @@ namespace Kans
             const auto& draw = view.Draws[item.DrawIndex];
             if (!draw.Ready)
                 continue;
+            // All sprites on a page share the same enabled passes.
+            if (previous && previous->Material == draw.Material && previous->ViewMode == draw.ViewMode)
+                continue;
+            previous             = draw.Sprite ? &draw : nullptr;
             const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
             const auto* shader   = bindings ? GetShader(draw.Material, bindings->Shader) : nullptr;
             if (shader && std::any_of(shader->Passes.begin(), shader->Passes.end(), [&](const auto& pass) {
@@ -1222,8 +1285,9 @@ namespace Kans
         std::optional<float> uploadedDebugView;
         const auto           litFrame = frame;
         MeshInstanceBatches::Batch partial {};
-        for (const auto& group : batches.Groups)
+        for (size_t groupIndex = 0; groupIndex < batches.Groups.size(); ++groupIndex)
         {
+            const auto& group = batches.Groups[groupIndex];
             if (!overlapsRange(group) || !inPhase(ready[group.First]))
                 continue;
             const auto* selected = &group;
@@ -1383,8 +1447,18 @@ namespace Kans
             }
             const bool gpu = cull && draw.GpuCull && bindings == draw.InstanceBindings && shader == draw.InstanceShader;
             const auto*          bindless = gpu ? CameraMaterial(item.DrawIndex) : nullptr;
+            const auto           firstGroup = groupIndex;
+            MaterialPassData     pass;
+            if (primary && draw.Sprite && mesh->Skin && draw.SkinPose && !draw.SkinPose->Palette.empty() &&
+                mesh->MorphTargets.empty() && !view.LayerLights && !view.LayerColours && !view.Sorting.Masked &&
+                IsTransparentMaterial(render.AlphaMode) && IsStandardShader(bindings->Shader))
+            {
+                pass.Palette =
+                    FigurePalette(*GetDevice(), view, batches.Groups, groupIndex, endOrder, pass.FigureCount);
+                groupIndex += pass.FigureCount - 1;
+            }
             EngineObjectUniforms object;
-            object.Transform      = draw.Transform;
+            object.Transform      = pass.FigureCount > 1 ? glm::mat4(1) : draw.Transform;
             object.MaterialRender = {float(render.AlphaMode),
                                      render.AlphaCutoff,
                                      render.DoubleSided ? 1.0f : 0.0f,
@@ -1410,7 +1484,6 @@ namespace Kans
                 objectUniform       = {objects, objectUpload.Offset + range * objectStride};
                 objects->Write(objectUniform.Offset, &object, sizeof(object));
             }
-            MaterialPassData pass;
             if (primary && !Assets()->ForceStandardUber && IsStandardShader(bindings->Shader))
                 pass.StandardMask = bindless ? bindless->Features : bindings->StandardFeatures(draw.Parameters.get());
             if (!gpu && !batch.Rest.empty())
@@ -1428,8 +1501,8 @@ namespace Kans
             pass.MaterialParameters = View.MaterialParameters;
             pass.MaterialMipBias    = MaterialMipBias;
             pass.ReuseMaterialPreparation = DrawCache && !draw.Parameters;
-            pass.Palette            = mesh->Skin ? Assets()->GetSkinningPalette(draw.SkinPose, mesh) :
-                                                   RenderHardware::Handle<RenderHardware::Buffer>();
+            if (mesh->Skin && !pass.Palette)
+                pass.Palette = Assets()->GetSkinningPalette(draw.SkinPose, mesh);
             pass.Frame              = frames;
             if (draw.ViewMode == SceneViewMode::Lit)
                 pass.ClusterLights = ClusterLights;
@@ -1566,7 +1639,8 @@ namespace Kans
                                                           RenderHardware::DrawCategory::Opaque);)
             bool       recorded  = false;
             uint32_t   calls     = 0;
-            const auto triangles = uint64_t(mesh->IndexRange(draw.Section, draw.Lod).IndexCount / 3) * batch.Count();
+            const auto triangles =
+                uint64_t(mesh->IndexRange(draw.Section, draw.Lod).IndexCount / 3) * batch.Count() * pass.FigureCount;
             if (primary && tag.empty())
                 BindClusters(item.DrawIndex, pass);
             if (gpu)
@@ -1592,7 +1666,7 @@ namespace Kans
             {
                 if (draw.Sprite && primary)
                 {
-                    SpriteStats.QuadCount += batch.Count();
+                    SpriteStats.QuadCount += batch.Count() * pass.FigureCount;
                     SpriteStats.DrawCalls += calls;
                 }
                 if (VelocityActive && !suppliedView && !IsTransparentMaterial(render.AlphaMode))
@@ -1607,6 +1681,8 @@ namespace Kans
                 if (!draw.GpuCull)
                 {
                     View.Culling.Drawn += draw.SectionCount;
+                    for (size_t i = firstGroup + 1; i <= groupIndex; ++i)
+                        View.Culling.Drawn += view.Draws[ready[batches.Groups[i].First].DrawIndex].SectionCount;
                     for (auto i : batch.Rest)
                         View.Culling.Drawn += view.Draws[ready[i].DrawIndex].SectionCount;
                 }
@@ -1638,7 +1714,8 @@ namespace Kans
                 Stats.Triangles += triangles;
                 Stats.TrianglesByLod[draw.Lod] += triangles;
                 if (!suppliedView)
-                    Stats.VisibleMeshlets += uint64_t(mesh->SectionMeshlets(draw.Section, draw.Lod)) * batch.Count();
+                    Stats.VisibleMeshlets +=
+                        uint64_t(mesh->SectionMeshlets(draw.Section, draw.Lod)) * batch.Count() * pass.FigureCount;
             }
             ++range;
         }

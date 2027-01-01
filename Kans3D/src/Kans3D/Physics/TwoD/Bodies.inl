@@ -467,7 +467,7 @@ bool SamePose(const glm::mat4& a, const glm::mat4& b) const
 uint64_t MassUpdates = 0;
 void     UpdateMass(Body& body)
 {
-    if (body.Type != b2_dynamicBody)
+    if (body.Type == b2_staticBody)
         return;
 
     // Moving the centre adds an angular contribution to Box2D's linear velocity.
@@ -477,6 +477,10 @@ void     UpdateMass(Body& body)
     b2Body_UpdateMassFromShapes(handle);
     body.MassPending = false;
     ++MassUpdates;
+    // Box2D also clears the dirty flag and computes sleeping extents for
+    // kinematic bodies. Only dynamic bodies take an authored mass.
+    if (body.Type == b2_kinematicBody)
+        return;
     auto        data = b2Body_GetMassData(handle);
     const float mass = body.AuthoredMass > 0 ? body.AuthoredMass :
                        body.TriggerMass > 0  ? data.mass + float(body.TriggerMass) :

@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include <glm/gtc/packing.hpp>
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/RHI/ProfileSubmission.h"
 #include "Kans3D/Renderer/Geometry/OcclusionMap.h"
@@ -328,12 +329,24 @@ namespace Kans
             const auto* effects = world.GetVfxWorld();
             if (view.Environment.Fog.Enabled || (effects && !effects->Instances().empty()))
                 return true;
-            size_t hits = 0;
+            size_t                hits  = 0;
+            const ViewShaderDraw* unlit = nullptr;
             for (const auto& item : view.MaterialOrder)
             {
                 if (item.Text || item.UI)
                     continue;
-                const auto* shader = frame.GetDrawAssets(view, item.DrawIndex, hits).Shader;
+                const auto& draw = view.Draws[item.DrawIndex];
+                if (unlit && draw.Sprite && draw.Sprite->Unlit && draw.Material == unlit->Material &&
+                    draw.ViewMode == unlit->ViewMode)
+                    continue;
+                const auto assets = frame.GetDrawAssets(view, item.DrawIndex, hits);
+                // Standard returns the unlit or plane colour before sampling irradiance.
+                if (draw.Sprite && draw.Sprite->Unlit && assets.Bindings && IsStandardShader(assets.Bindings->Shader))
+                {
+                    unlit = &draw;
+                    continue;
+                }
+                const auto* shader = assets.Shader;
                 if (shader && std::any_of(shader->EngineResources.begin(), shader->EngineResources.end(),
                                           [](const auto& resource) {
                                               return resource.Binding == uint32_t(EngineBinding::IrradianceVolumes);

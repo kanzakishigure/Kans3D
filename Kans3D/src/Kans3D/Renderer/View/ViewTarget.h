@@ -135,6 +135,7 @@ namespace Kans
         std::shared_ptr<TemporalState>                               m_Temporal;
         std::shared_ptr<FogState>                                    m_Fog;
         std::shared_ptr<ClusterLightStorage>                         m_ClusterLights;
+        std::shared_ptr<struct PlaneLightingCache>                   m_PlaneLighting;
         std::shared_ptr<ShadowResources>                             m_Shadows;
         std::shared_ptr<GpuMeshCulling>                              m_GpuMeshCulling;
         std::shared_ptr<StaticBatchCache>                            m_StaticBatches;

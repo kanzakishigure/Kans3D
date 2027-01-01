@@ -127,6 +127,11 @@ namespace Kans
                                                  UUID                   entity,
                                                  uint32_t               id,
                                                  std::vector<MeshDraw>& draws);
+        KANS_API void          AppendEntityDraws(RenderWorld&             world,
+                                                 const RenderView&        view,
+                                                 const std::vector<UUID>& entities,
+                                                 uint32_t                 id,
+                                                 std::vector<MeshDraw>&   draws);
         KANS_API SpriteBatch&  GetSpriteBatch();
         KANS_API TextRenderer& GetTextRenderer();
         KANS_API UIRenderer&   GetUIRenderer();

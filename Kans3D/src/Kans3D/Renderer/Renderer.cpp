@@ -846,12 +846,17 @@ namespace Kans
     {
         if (!view.Assets)
             return;
-        std::map<std::tuple<AssetID, AssetID, std::array<AssetID, 3>, bool, bool>, AssetID> pages;
-        const auto pageFor = [&](const ViewSprite& sprite) {
-            const bool plain      = !sprite.Material.IsValid();
-            const auto maps       = sprite.PlaneSlot ? sprite.Maps : std::array<AssetID, 3> {};
-            auto [page, inserted] = pages.try_emplace(
-                {sprite.Material, sprite.TextureAsset, maps, sprite.Glow, sprite.Part == SortPart::Tile});
+        using PageKey = std::tuple<AssetID, AssetID, std::array<AssetID, 3>, bool, bool>;
+        std::map<PageKey, AssetID> pages;
+        auto                       previous = pages.end();
+        const auto                 pageFor  = [&](const ViewSprite& sprite) {
+            const bool    plain = !sprite.Material.IsValid();
+            const auto    maps  = sprite.PlaneSlot ? sprite.Maps : std::array<AssetID, 3> {};
+            const PageKey key {sprite.Material, sprite.TextureAsset, maps, sprite.Glow, sprite.Part == SortPart::Tile};
+            if (previous != pages.end() && previous->first == key)
+                return previous->second;
+            auto [page, inserted] = pages.try_emplace(key);
+            previous = page;
             if (inserted)
             {
                 auto resources = SpriteBindings(view,
@@ -879,6 +884,16 @@ namespace Kans
             const auto page = pageFor(sprite);
             return page.IsValid() ? view.MaterialResources.at(page).Bindings.get() : nullptr;
         });
+        // Most surfaces are one quad each. Keep their addresses stable even when
+        // sliced sprites append more pieces than the initial estimate.
+        const auto needsSurface = [mix](const ViewSprite& sprite) {
+            return sprite.Deformation || sprite.PlaneSlot || sprite.Material.IsValid() ||
+                   (mix && sprite.EntityID && (sprite.TextureAsset.IsValid() || !sprite.Texture));
+        };
+        auto       surfaces = CreateRef<std::vector<SpriteSurface>>();
+        const auto count    = std::count_if(view.Sprites.begin(), view.Sprites.end(), needsSurface);
+        view.Draws.reserve(view.Draws.size() + count);
+        surfaces->reserve(count);
         std::vector<size_t> kept;
         size_t              next = 0;
         for (size_t i = 0; i < view.Sprites.size(); ++i)
@@ -887,8 +902,7 @@ namespace Kans
             if (!kept.empty())
                 kept[i] = next;
             const bool plain = !sprite.Material.IsValid();
-            if (sprite.Deformation || sprite.PlaneSlot || !plain ||
-                (mix && sprite.EntityID && (sprite.TextureAsset.IsValid() || !sprite.Texture)))
+            if (needsSurface(sprite))
             {
                 const auto page   = pageFor(sprite);
                 const bool masked = view.Sorting.Get({sprite.EntityID, sprite.Part}).Interaction != 0;
@@ -930,13 +944,16 @@ namespace Kans
                                 }
                     }
                     const auto sourcePose = i < placed.size() ? placed[i] : PlaceSprite(sprite, view);
-                    uint32_t piece = 0;
+                    const bool separate = view.SeparatePixelSprites && sprite.HardPixels() && !sprite.Facing.ShadowOnly;
+                    auto&      destination = separate && !mix ? pixels : view.Draws;
+                    uint32_t   piece       = 0;
                     SpritePieces(sprite, [&](const glm::mat4& transform, glm::vec4 rect, glm::vec2 repeat) {
-                        ViewShaderDraw draw {SpriteGeometry(sprite),
-                                             transform,
-                                             page,
-                                             SceneViewMode::Lit,
-                                             ModelStencilMode::Disabled};
+                        auto& draw     = destination.emplace_back();
+                        draw.Mesh      = SpriteGeometry(sprite);
+                        draw.Transform = transform;
+                        draw.Material  = page;
+                        draw.ViewMode  = SceneViewMode::Lit;
+                        draw.Stencil   = ModelStencilMode::Disabled;
                         if (sprite.Deformation)
                         {
                             draw.SkinPose       = sprite.Deformation->Pose;
@@ -949,13 +966,18 @@ namespace Kans
                         draw.InstanceRoot      = sprite.InstanceRoot;
                         draw.CastShadows       = !plain && sprite.CastShadows;
                         draw.ReceiveShadows    = sprite.ReceiveShadows;
-                        draw.Sprite            = CreateRef<SpriteSurface>(SpriteSurface {
+                        if (surfaces->size() == surfaces->capacity())
+                        {
+                            surfaces = CreateRef<std::vector<SpriteSurface>>();
+                            surfaces->reserve(count);
+                        }
+                        surfaces->push_back(SpriteSurface {
                             sprite.Color,
                             rect,
                             repeat,
                             view.UnlitSprites ||
                                 (sprite.PlaneSlot ? sprite.Lighting == SpriteLighting::Plane :
-                                                               plain || sprite.Material == SpriteUnlitMaterialID()),
+                                                    plain || sprite.Material == SpriteUnlitMaterialID()),
                             piece++,
                             sprite.EntityTransform.value_or(sprite.Transform),
                             sprite.Facing,
@@ -968,17 +990,12 @@ namespace Kans
                             view.UnlitSprites ? 0 : sprite.PlaneSlot,
                             sprite.Glow,
                             sharedOrder});
+                        draw.Sprite = Ref<const SpriteSurface>(surfaces, &surfaces->back());
                         if (!packed)
                             draw.Parameters = sprite.Parameters;
-                        const bool separate =
-                            view.SeparatePixelSprites && sprite.HardPixels() && !sprite.Facing.ShadowOnly;
                         if (separate && mix)
-                        {
                             sharp.insert(draw.Sprite.get());
-                            view.Draws.push_back(std::move(draw));
-                            return;
-                        }
-                        if (separate && draw.CastShadows)
+                        else if (separate && draw.CastShadows)
                         {
                             auto caster                = draw;
                             auto surface               = CreateRef<SpriteSurface>(*draw.Sprite);
@@ -986,7 +1003,6 @@ namespace Kans
                             caster.Sprite              = std::move(surface);
                             view.Draws.push_back(std::move(caster));
                         }
-                        (separate ? pixels : view.Draws).push_back(std::move(draw));
                     });
                     continue;
                 }
@@ -1262,9 +1278,11 @@ namespace Kans
                  std::any_of(view.Texts.begin(), view.Texts.end(), [](const auto& text) {
                      return text.Style.Lighting != SpriteLighting::Material;
                  })))
-                PreparePlaneLighting(view, result.Complete);
+                PreparePlaneLighting(view, result.Complete, target.m_PlaneLighting);
+            else
+                target.m_PlaneLighting.reset();
             bool surfaces = false, skinnedSprites = false;
-            std::map<AssetID, Ref<Texture2D>> sheets;
+            std::map<std::pair<AssetID, bool>, Ref<Texture2D>> sheets;
             for (auto& sprite : view.Sprites)
             {
                 // Glow may have activated sorting during lighting preparation.
@@ -1278,21 +1296,22 @@ namespace Kans
                 result.Complete &= !sprite.Pending;
                 if (sprite.TextureAsset.IsValid() && view.Assets)
                 {
-                    auto status = view.Assets->GetAssetManager().Request<TextureAsset>(sprite.TextureAsset);
-                    result.Complete &= status.State != AssetLoadState::Loading;
-                    sprite.Texture = view.Assets->GetTexture(sprite.TextureAsset);
-                    if (sprite.Part == SortPart::Tile && sprite.Texture)
+                    const bool tile  = sprite.Part == SortPart::Tile;
+                    auto&      sheet = sheets[{sprite.TextureAsset, tile}];
+                    if (!sheet)
                     {
-                        auto& sheet = sheets[sprite.TextureAsset];
-                        if (!sheet)
+                        const auto status = view.Assets->GetAssetManager().Request<TextureAsset>(sprite.TextureAsset);
+                        result.Complete &= status.State != AssetLoadState::Loading;
+                        sheet = view.Assets->GetTexture(sprite.TextureAsset);
+                        if (tile && sheet)
                         {
-                            auto sampling = sprite.Texture->GetSampling();
+                            auto sampling   = sheet->GetSampling();
                             sampling.MaxLod = 0;
                             sampling.U = sampling.V = RenderHardware::AddressMode::ClampToEdge;
-                            sheet = CreateRef<Texture2D>(sprite.Texture->GetDevice(), sprite.Texture->GetResource(), sampling);
+                            sheet = CreateRef<Texture2D>(sheet->GetDevice(), sheet->GetResource(), sampling);
                         }
-                        sprite.Texture = sheet;
                     }
+                    sprite.Texture = sheet;
                 }
             }
             const bool mix = view.Sorting.Active();
@@ -2078,22 +2097,34 @@ namespace Kans
                                      uint32_t               id,
                                      std::vector<MeshDraw>& draws)
     {
+        AppendEntityDraws(world, view, std::vector<UUID> {entity}, id, draws);
+    }
+
+    void Renderer::AppendEntityDraws(RenderWorld&             world,
+                                     const RenderView&        view,
+                                     const std::vector<UUID>& entities,
+                                     uint32_t                 id,
+                                     std::vector<MeshDraw>&   draws)
+    {
         auto cache = view.Assets;
         if (!cache && world.GetAssetManager())
             cache = AcquireAssetCache(*world.GetAssetManager());
         if (cache)
             world.SetAssetManager(&cache->GetAssetManager());
         world.Synchronize();
+        std::unordered_set<UUID> roots(entities.begin(), entities.end());
+        roots.erase(UUID::None);
+        const auto selected = world.ResolveHiddenEntities(roots);
+        const auto matches  = [&](UUID owner, UUID instance) { return selected.count(owner) || roots.count(instance); };
         std::vector<ViewSprite> sprites;
         SpriteSelection         context;
         world.CollectSprites(sprites, view.HiddenHierarchy, view.Assets.get(), false, nullptr, nullptr, &view);
         for (auto& sprite : sprites)
-            PlaceSprite(sprite, view);
-        for (const auto& sprite : sprites)
             if (!(sprite.Material.IsValid() && sprite.Facing.ShadowOnly) && sprite.EntityID != UUID::None &&
-                sprite.Color.a > 0 && world.IsIsolated(view.Highlights, sprite.EntityID, sprite.InstanceRoot, 0) &&
-                world.MatchesSubtree(sprite.EntityID, sprite.InstanceRoot, entity))
+                sprite.Color.a > 0 && matches(sprite.EntityID, sprite.InstanceRoot) &&
+                world.IsIsolated(view.Highlights, sprite.EntityID, sprite.InstanceRoot, 0))
             {
+                PlaceSprite(sprite, view);
                 if (AppendSpriteCoverage(*this, view, cache, sprite, id, context, draws))
                     continue;
                 MeshDraw draw {&GetTextRenderer().BoundsQuad(),
@@ -2105,11 +2136,13 @@ namespace Kans
             }
         for (const auto& text : world.CollectTexts(view.HiddenHierarchy, &view))
             if (!text.Style.Text.empty() && view.Highlights.Isolate.empty() &&
-                world.MatchesSubtree(text.EntityID, text.InstanceRoot, entity))
+                matches(text.EntityID, text.InstanceRoot))
                 draws.push_back(GetTextRenderer().BoundsDraw(text, view.Scene.sceneCamera, id));
-        for (const auto& proxy : world.CollectDraws(entity, view.HiddenHierarchy))
+        const bool single = entities.size() == 1;
+        for (const auto& proxy : world.CollectDraws(single ? entities.front() : UUID(UUID::None), view.HiddenHierarchy))
         {
-            if (view.HidesPart(proxy.EntityID, SortPart::Mesh))
+            if ((!single && !matches(proxy.EntityID, proxy.InstanceRoot)) ||
+                view.HidesPart(proxy.EntityID, SortPart::Mesh))
                 continue;
             const auto  resource = view.MeshResources.find(proxy.Mesh);
             const auto* mesh     = resource != view.MeshResources.end() ? resource->second.get() :

@@ -13,6 +13,21 @@
 
 namespace Kans
 {
+    struct PlaneLightingCache
+    {
+        struct Edge
+        {
+            glm::vec2 A, B;
+            int       Owner;
+            bool operator==(const Edge& other) const { return A == other.A && B == other.B && Owner == other.Owner; }
+        };
+        glm::mat4                       Projection;
+        std::vector<Edge>               Edges;
+        std::vector<ViewLight2D>        Lights;
+        std::vector<int32_t>            Receivers;
+        Ref<const std::vector<int32_t>> Data;
+    };
+
     namespace
     {
         // Indexed by world XY, independent of projection jitter, letterboxing and camera motion.
@@ -200,11 +215,7 @@ namespace Kans
             });
         }
 
-        struct Edge
-        {
-            glm::vec2 A, B;
-            int       Owner;
-        };
+        using Edge = PlaneLightingCache::Edge;
         // Coalesce adjacent boundaries. A solid 512 x 512 silhouette still has just four edges.
         void OutlinePiece(const ViewSprite&  sprite,
                           const TextureData& image,
@@ -268,9 +279,16 @@ namespace Kans
         {
             std::vector<Edge>                               edges;
             std::unordered_map<uint64_t, const ViewSprite*> sprites;
+            for (const auto& source : view.Casters2D)
+                if (source.Caster.Shape == ShadowShape2D::Outline)
+                    sprites.emplace(source.Owner, nullptr);
             for (auto& sprite : view.Sprites)
                 if (sprite.Part != SortPart::Tile)
-                    sprites.emplace(sprite.LayerOwner ? sprite.LayerOwner : sprite.EntityID, &sprite);
+                {
+                    auto it = sprites.find(sprite.LayerOwner ? sprite.LayerOwner : sprite.EntityID);
+                    if (it != sprites.end() && !it->second)
+                        it->second = &sprite;
+                }
             for (const auto& source : view.Casters2D)
             {
                 const auto& caster = source.Caster;
@@ -288,7 +306,7 @@ namespace Kans
                 if (caster.Shape == ShadowShape2D::Outline)
                 {
                     auto it = sprites.find(source.Owner);
-                    if (it == sprites.end())
+                    if (it == sprites.end() || !it->second)
                         continue;
                     const auto& sprite = *it->second;
                     if (sprite.TextureAsset.IsValid())
@@ -577,7 +595,7 @@ namespace Kans
         });
     }
 
-    void PreparePlaneLighting(RenderView& view, bool& complete)
+    void PreparePlaneLighting(RenderView& view, bool& complete, std::shared_ptr<PlaneLightingCache>& cache)
     {
         auto                              data  = CreateRef<Words>(5);
         auto&                             words = *data;
@@ -640,7 +658,10 @@ namespace Kans
         };
         size_t glowCount = std::count_if(view.Lights2D.begin(), view.Lights2D.end(), drawsGlow);
         if (!glowCount && receivers.empty())
+        {
+            cache.reset();
             return;
+        }
         size_t slot = receivers.size();
         words.resize(words.size() + 4 * (std::min)(glowCount, SlotBudget - (std::min)(slot, SlotBudget)));
         Bounds2D            bounds;
@@ -648,6 +669,27 @@ namespace Kans
         Cookies             cookies;
         const auto&         eye = view.Scene.sceneCamera;
         const auto          vp  = eye.camera.GetProjectionMatrix() * eye.viewMatrix;
+        // Compare the actual shadow segments after animation, alpha sampling and
+        // collider edits. Receiver slots have already been assigned in draw order.
+        // Cookies read live textures and glow adds sorted geometry, so rebuild those.
+        bool reuse = !edges.empty() && !glowCount &&
+                     std::none_of(view.Lights2D.begin(), view.Lights2D.end(), [](const auto& source) {
+                         return source.Light.Shape == LightShape2D::Sprite;
+                     });
+        if (reuse && cache && cache->Projection == vp && cache->Receivers == words && cache->Edges == edges &&
+            std::equal(cache->Lights.begin(),
+                       cache->Lights.end(),
+                       view.Lights2D.begin(),
+                       view.Lights2D.end(),
+                       [](const auto& a, const auto& b) {
+                           return a.Owner == b.Owner && a.Transform == b.Transform && a.Light == b.Light;
+                       }))
+        {
+            view.PlaneData = cache->Data;
+            return;
+        }
+        cache.reset();
+        const auto receiverWords = words.size();
         for (const auto& source : view.Lights2D)
         {
             const auto&     light = source.Light;
@@ -665,6 +707,7 @@ namespace Kans
             {
                 if (Log::GetCoreLogger())
                     CORE_WARN("2D light {} skipped. No room for its shape and layer lists.", uint64_t(source.Owner));
+                reuse = false;
                 continue;
             }
             const int  k         = int(words.size());
@@ -738,6 +781,7 @@ namespace Kans
                             break;
                         }
                 words.resize(k);
+                reuse = false;
                 if (Log::GetCoreLogger())
                     CORE_WARN("2D light {} skipped. Its picture or shadow edges exceed the light buffer.",
                               uint64_t(source.Owner));
@@ -780,7 +824,20 @@ namespace Kans
         }
         if (slot)
         {
+            std::vector<int32_t> receiverData;
+            if (reuse)
+                receiverData.assign(words.begin(), words.begin() + receiverWords);
             Grid(words, sources, bounds);
+            if (reuse)
+            {
+                auto next        = std::make_shared<PlaneLightingCache>();
+                next->Projection = vp;
+                next->Edges      = std::move(edges);
+                next->Lights     = view.Lights2D;
+                next->Receivers  = std::move(receiverData);
+                next->Data       = data;
+                cache            = std::move(next);
+            }
             view.PlaneData = std::move(data);
         }
     }
