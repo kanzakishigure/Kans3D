@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "RenderFeature.h"
+#include "Kans3D/Scene/Entity.h"
 #include "RenderFeatureOutput.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include <mutex>
@@ -9,6 +10,15 @@
 
 namespace Kans
 {
+    Entity GetRenderFeatureCamera(const RenderFrame& frame)
+    {
+        auto* scene = frame.World.m_Scene;
+        if (!scene)
+            return {};
+        const auto camera = frame.View.Scene.sceneCamera.SourceEntity;
+        return camera != UUID(0) ? scene->GetEntityByUUID(camera) : scene->GetCameraEntity();
+    }
+
     RenderFeatureOutput GetRenderFeatureOutput(RenderFrame& frame)
     {
         return {frame.Services.GetSpriteBatch(), frame.GetDevice(), frame.Output.Target(RenderHardware::LoadOp::Load)};

@@ -49,7 +49,9 @@ set(stage "${CMAKE_BINARY_DIR}/staged")
 # Capture one cutoff before any module compiles, including builds started in Visual Studio.
 set(started "${CMAKE_BINARY_DIR}/started")
 add_custom_target(Kans.BuildStart COMMAND "${CMAKE_COMMAND}" -E touch "${started}" VERBATIM)
+set(outputs "")
 foreach(module IN LISTS KANS_MODULES)
+    string(APPEND outputs "$<TARGET_FILE:${module}>;$<TARGET_RUNTIME_DLLS:${module}>;")
     add_dependencies("${module}" Kans.BuildStart)
     target_compile_options("${module}" PRIVATE /Zi /Od /FC /diagnostics:column)
     target_link_options("${module}" PRIVATE /DEBUG:FULL)
@@ -57,10 +59,36 @@ foreach(module IN LISTS KANS_MODULES)
         RUNTIME_OUTPUT_DIRECTORY "${stage}/$<0:>"
         LIBRARY_OUTPUT_DIRECTORY "${stage}/$<0:>")
 endforeach()
+file(GENERATE OUTPUT "${stage}/outputs.txt" CONTENT "${outputs}")
+# Replacing a mapped DLL requires two renames. Windows rolls both back if
+# Visual Studio terminates this helper before the commit.
+file(CONFIGURE OUTPUT Replace.cpp CONTENT [=[
+#include <windows.h>
+#include <ktmw32.h>
+int wmain(int argc, wchar_t** argv)
+{
+    if (argc != 4)
+        return 1;
+    if (MoveFileExW(argv[1], argv[2], MOVEFILE_REPLACE_EXISTING))
+        return 0;
+    HANDLE transaction = CreateTransaction(nullptr, nullptr, 0, 0, 0, 0, nullptr);
+    if (transaction == INVALID_HANDLE_VALUE)
+        return 1;
+    const bool ok = MoveFileTransactedW(argv[2], argv[3], nullptr, nullptr, 0, transaction) &&
+                    MoveFileTransactedW(argv[1], argv[2], nullptr, nullptr, 0, transaction) &&
+                    CommitTransaction(transaction);
+    CloseHandle(transaction);
+    return ok ? 0 : 1;
+}
+]=] @ONLY)
+add_executable(Kans.Replace "${CMAKE_BINARY_DIR}/Replace.cpp")
+target_link_libraries(Kans.Replace PRIVATE KtmW32)
+set_target_properties(Kans.Replace PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<0:>")
+add_custom_target(Kans.Compile DEPENDS Kans.Replace ${KANS_MODULES})
 add_custom_target(KansEditor ALL
     COMMAND "${CMAKE_COMMAND}" "-Dstage=${stage}" "-Doutput=${CMAKE_CURRENT_SOURCE_DIR}/../../../Binaries/Win64"
         "-Dstarted=${started}" -P "${CMAKE_CURRENT_SOURCE_DIR}/Publish.cmake"
-    DEPENDS ${KANS_MODULES} VERBATIM)
+    DEPENDS Kans.Replace ${KANS_MODULES} VERBATIM)
 get_filename_component(editorFolder "${KANS_EDITOR}" DIRECTORY)
 set_target_properties(KansEditor PROPERTIES
     VS_DEBUGGER_COMMAND "${KANS_EDITOR}"
@@ -73,10 +101,15 @@ set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT KansEditor)
         // which keeps the running editor on the old code until it closes.
         constexpr auto Publish = R"cmake(cmake_minimum_required(VERSION 4.2)
 file(MAKE_DIRECTORY "${output}")
-file(GLOB files RELATIVE "${stage}" "${stage}/*.dll")
-foreach(file IN LISTS files)
+file(READ "${stage}/outputs.txt" files)
+list(REMOVE_DUPLICATES files)
+foreach(source IN LISTS files)
+    get_filename_component(file "${source}" NAME)
+    if(NOT file OR file STREQUAL "Kans3D.dll" OR file STREQUAL "KansEditorCore.dll")
+        continue()
+    endif()
     set(dest "${output}/${file}")
-    file(COPY_FILE "${stage}/${file}" "${dest}.new" ONLY_IF_DIFFERENT)
+    file(COPY_FILE "${source}" "${dest}.new" ONLY_IF_DIFFERENT)
     if(EXISTS "${dest}")
         file(SHA256 "${dest}" old)
         file(SHA256 "${dest}.new" fresh)
@@ -84,18 +117,13 @@ foreach(file IN LISTS files)
             file(REMOVE "${dest}.new")
             continue()
         endif()
-        # Another build may still have a mapped predecessor. Keep its filename distinct.
-        set(backup "${dest}.${old}.previous")
-        file(RENAME "${dest}" "${backup}")
     endif()
-    file(RENAME "${dest}.new" "${dest}" RESULT problem)
+    string(RANDOM LENGTH 16 suffix)
+    execute_process(COMMAND "${stage}/../Kans.Replace.exe" "${dest}.new" "${dest}" "${dest}.${suffix}.previous"
+                    RESULT_VARIABLE problem)
     if(NOT problem STREQUAL "0")
-        if(DEFINED backup AND EXISTS "${backup}")
-            file(RENAME "${backup}" "${dest}")
-        endif()
-        message(FATAL_ERROR "Cannot publish ${file} (${problem})")
+        message(FATAL_ERROR "Cannot replace ${file}. Close the editor and try again.")
     endif()
-    unset(backup)
     file(GLOB previous "${dest}.*.previous")
     foreach(path IN LISTS previous)
         # Ignore sharing violations until the old editor closes.
@@ -123,13 +151,20 @@ file(RENAME "${started}" "${CMAKE_CURRENT_LIST_DIR}/../published")
                 {
                     std::ifstream input(folder / name, std::ios::binary);
                     const std::string contents {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
-                    // Upgrade only the exact generated scripts that stamped publication time.
+                    // Upgrade only known generated scripts.
                     const bool workspace = std::string_view(name) == "CMakeLists.txt";
                     const auto previous = workspace ?
                         "17afc4d9a5ad35452bc0993af8f34942ce4f1a4643db932e13ebc8f860df3a8e" :
                         "6696cd5cb2bb2320ff08dd120ee012135fdce8925e6abf4a9a36a034a94ff6e2";
-                    if (contents != (workspace ? Workspace : Publish) &&
-                        ComputeContentDigest(contents.data(), contents.size()) != previous)
+                    const auto staged = workspace ?
+                        "6bfe1aa05266df47d7f26f4b94f5729e37dccefe1633cf4dbaea55fe5b491fb4" :
+                        "a957d72e75c8cc1226525fa566a7889855f25626c32882dcaf5cfb71253f85c6";
+                    const auto renamed = workspace ?
+                        "8a901432a0d331a8ee1fdf341d4df9149e8c6fab4327c41248dda8a5a1bc1245" :
+                        "422a2855ce90cf2b5aec909c8755118c5ba2ed7f5f071e4c523a841b6118ad9c";
+                    const auto digest = ComputeContentDigest(contents.data(), contents.size());
+                    if (contents != (workspace ? Workspace : Publish) && digest != previous && digest != staged &&
+                        digest != renamed)
                         throw std::runtime_error("Move your existing " + (folder / name).u8string() +
                                                  " out of the generated build folder first.");
                 }
@@ -258,13 +293,13 @@ file(RENAME "${started}" "${CMAKE_CURRENT_LIST_DIR}/../published")
                 print(problem);
                 return result;
             }
-            for (const auto& plugin : plugins)
-            {
+            auto build = [&](const DiscoveredPlugin& plugin) {
                 if (!HasSource(plugin))
                     throw std::runtime_error("Cannot find the CMake project for " + plugin.Manifest.Name);
                 print("Configuring " + plugin.Manifest.Name);
-                auto run = [&](std::vector<std::string> args, bool configure = false) {
-                    auto step = ScriptBuild::RunProcess(std::move(args), plugin.Directory, output, &cancel);
+                auto run = [&](std::vector<std::string> args, bool configure = false, bool publish = false) {
+                    auto step =
+                        ScriptBuild::RunProcess(std::move(args), plugin.Directory, output, publish ? nullptr : &cancel);
                     if (configure)
                         ConfigureDiagnostics(result, step.Output, BuildFolder(plugin) / "Workspace");
                     result.Output += step.Output;
@@ -272,17 +307,18 @@ file(RENAME "${started}" "${CMAKE_CURRENT_LIST_DIR}/../published")
                     return step.Success;
                 };
                 if (!run(Configure(tools, project, plugin), true))
-                    return result;
+                    return false;
                 if (generateOnly)
-                    continue;
-                print("Building " + plugin.Manifest.Name);
+                    return true;
                 const auto folder = BuildFolder(plugin);
+                fs::remove(folder / "build.log");
+                print("Building " + plugin.Manifest.Name);
                 const auto success =
                     run({tools.CMake.u8string(),
                          "--build",
                          BinaryDir(plugin).u8string(),
                          "--target",
-                         "KansEditor",
+                         "Kans.Compile",
                          "--config",
                          Config,
                          "--",
@@ -290,10 +326,43 @@ file(RENAME "${started}" "${CMAKE_CURRENT_LIST_DIR}/../published")
                          "/nr:false",
                          "/flp:logfile=" + (folder / "build.log").u8string() + ";encoding=UTF-8;verbosity=minimal"});
                 Diagnostics(result, plugin);
+                if (!success || cancel.IsCancelled())
+                    return false;
+                // Cancellation kills the compiler job tree. Start publication separately
+                // and let it finish even when closing the panel during a mapped DLL swap.
+                const auto binary = BinaryDir(plugin);
+                print("Publishing " + plugin.Manifest.Name);
+                return run({tools.CMake.u8string(),
+                            "-Dstage=" + (binary / "staged").generic_u8string(),
+                            "-Doutput=" + (plugin.Directory / "Binaries/Win64").generic_u8string(),
+                            "-Dstarted=" + (binary / "started").generic_u8string(),
+                            "-P",
+                            (folder / "Workspace/Publish.cmake").u8string()},
+                           false,
+                           true);
+            };
+            std::string failed;
+            for (const auto& plugin : plugins)
+            {
+                if (cancel.IsCancelled())
+                    break;
+                bool success = false;
+                try
+                {
+                    success = build(plugin);
+                }
+                catch (const std::exception& error)
+                {
+                    print(error.what());
+                }
                 if (!success)
-                    return result;
+                    failed += (failed.empty() ? "" : ", ") + plugin.Manifest.Name;
             }
-            result.Success = !plugins.empty();
+            result.Success = !plugins.empty() && failed.empty() && !cancel.IsCancelled();
+            if (!result.Success && result.ExitCode == 0)
+                result.ExitCode = 1;
+            if (!failed.empty() && !cancel.IsCancelled())
+                print("Failed plugins: " + failed + ".");
         }
         catch (const std::exception& error)
         {

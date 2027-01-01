@@ -4,6 +4,7 @@
 #include "Kans3D/Platform/Windows/WindowsSplash.h"
 #include "KansEditorCore/Export/ExportProtection.h"
 #include "KansEditorCore/Export/ExportService.h"
+#include "KansEditorCore/Export/PluginChecks.h"
 #include "KansEditorCore/Workspace/EditorProgress.h"
 
 namespace Kans
@@ -24,7 +25,7 @@ namespace Kans
         ProjectFile           Project;
         ExportSettings        Settings;
         std::string           Folder, Status, Block, Tools;
-        void                  Bind(const std::filesystem::path& file);
+        void                  Bind(const std::filesystem::path& file, EditorAssetImportService* service = nullptr);
         void                  CheckTools();
         void                  RefreshProject();
         std::string           Problem();
@@ -60,6 +61,9 @@ namespace Kans
         EditorProgress::Clock::time_point m_Start      = EditorProgress::Clock::now();
         bool                              m_Cancelling = false;
 
+        EditorAssetImportService*       m_Service = nullptr;
+        bool                            m_CheckPending = false;
+        PluginChecks                    m_Plugins;
         std::string                     m_LoadError, m_SaveError;
         ExportSettings                  m_Saved;
         std::filesystem::file_time_type m_ProjectTime;

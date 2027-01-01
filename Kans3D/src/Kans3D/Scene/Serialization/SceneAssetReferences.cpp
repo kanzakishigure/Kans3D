@@ -168,7 +168,7 @@ namespace Kans
                     emit(id, path);
                 },
                 0,
-                exporting ? &summary.Scenes : nullptr);
+                exporting || mode == SceneReferenceMode::PluginCheck ? &summary.Scenes : nullptr);
         };
         const auto stored = [&](const std::string& text, const std::string& location) {
             if (text.empty())
@@ -226,13 +226,28 @@ namespace Kans
                         std::find_if(components.begin(), components.end(), [&](const ComponentEntry& item) {
                             return item.Name == entry.first.Scalar();
                         });
-                    if (component == components.end() || !component->Deserialize)
+                    if (mode == SceneReferenceMode::PluginCheck || exporting)
                     {
-                        if (exporting)
-                            throw std::runtime_error(ref.Name + " " + ref.Owner() + " unavailable plugin component " +
-                                                     entry.first.Scalar());
-                        continue;
+                        auto check = [&](const YAML::Node& value) {
+                            const auto tag = value.Tag();
+                            const auto owner = tag.rfind("kans:", 0) == 0 ? tag.substr(5) : std::string {};
+                            const bool available = component != components.end() && component->Deserialize &&
+                                                   (owner.empty() || component->PluginModule == owner);
+                            if (mode == SceneReferenceMode::PluginCheck)
+                                summary.PluginComponents.emplace_back(entry.first.Scalar(),
+                                    available ? component->PluginModule : owner);
+                            else if (!available)
+                                throw std::runtime_error("The plugin for " + entry.first.Scalar() +
+                                    (owner.empty() ? "" : " (" + owner + ")") + " is missing or disabled.");
+                        };
+                        if (entry.second.IsSequence())
+                            for (const auto& value : entry.second)
+                                check(value);
+                        else
+                            check(entry.second);
                     }
+                    if (component == components.end() || !component->Deserialize)
+                        continue;
                     if (component->AssetFields.empty())
                     {
                         if (exporting)

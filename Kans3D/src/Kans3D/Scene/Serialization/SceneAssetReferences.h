@@ -30,6 +30,7 @@ namespace Kans
         bool                     StoredScriptsOnly = false;
         std::vector<std::string> Errors, Warnings, Scenes;
         std::vector<std::string> ErrorOwners;
+        std::vector<std::pair<std::string, std::string>> PluginComponents;
     };
     enum class SceneReferenceMode
     {
@@ -37,7 +38,8 @@ namespace Kans
         ValidatePrefab,
         Export,
         PublishedScripts,
-        NoScripts
+        NoScripts,
+        PluginCheck
     };
     KANS_API SceneReferenceSummary VisitSceneReferences(const YAML::Node&            document,
                                                         const SceneReferenceVisitor& visit,

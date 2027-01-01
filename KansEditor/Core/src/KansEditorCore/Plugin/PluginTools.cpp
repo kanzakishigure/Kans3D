@@ -31,6 +31,34 @@ namespace Kans::PluginBuild
                    File(vs / "VC/Tools/MSVC" / tools / "bin/Hostx64/x64/link.exe");
         }
 
+        fs::path FindWindowsKits()
+        {
+            wchar_t path[32768];
+            DWORD bytes = sizeof(path);
+            if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows Kits\\Installed Roots",
+                             L"KitsRoot10", RRF_RT_REG_SZ, nullptr, path, &bytes) != ERROR_SUCCESS)
+                return {};
+            return path;
+        }
+
+        bool WindowsSDK(const fs::path& root)
+        {
+            if (root.empty())
+                return false;
+            std::error_code ec;
+            fs::directory_iterator it(root / "Include", ec);
+            for (; !ec && it != fs::directory_iterator(); it.increment(ec))
+            {
+                const auto version = it->path().filename();
+                if (File(it->path() / "um/Windows.h") && File(it->path() / "ucrt/stdio.h") &&
+                    File(root / "Lib" / version / "um/x64/kernel32.lib") &&
+                    File(root / "Lib" / version / "ucrt/x64/ucrt.lib") &&
+                    File(root / "bin" / version / "x64/rc.exe") && File(root / "bin" / version / "x64/mt.exe"))
+                    return true;
+            }
+            return false;
+        }
+
         fs::path FindVS(const EnginePaths& engine)
         {
             if (Compiler(engine.VisualStudio))
@@ -111,6 +139,7 @@ namespace Kans::PluginBuild
 #ifdef _WIN32
         tools.VisualStudio = FindVS(engine);
         tools.CMake        = FindCMake(tools.VisualStudio);
+        tools.WindowsKits  = FindWindowsKits();
 #endif
         return tools;
     }
@@ -171,6 +200,8 @@ namespace Kans::PluginBuild
             return Missing::SDK;
         if (!Compiler(VisualStudio))
             return Missing::Compiler;
+        if (!WindowsSDK(WindowsKits))
+            return Missing::WindowsSDK;
         if (!File(CMake))
             return Missing::CMake;
         return Missing::None;
@@ -200,6 +231,8 @@ namespace Kans::PluginBuild
                 return "Install the C++ plugin SDK for Kans3D " + std::string(EngineVersion) + " in Kans Hub.";
             case Missing::Compiler:
                 return "Install the Visual Studio 2026 C++ x64 tools (v145) with Visual Studio Installer.";
+            case Missing::WindowsSDK:
+                return "Install the Windows SDK for x64 with Visual Studio Installer.";
             case Missing::CMake:
                 return "Install CMake 4.2 or later with the Visual Studio C++ CMake tools.";
             case Missing::Platform:

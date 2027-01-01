@@ -10,6 +10,7 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Project/PlayerAssets.h"
+#include "KansEditorCore/Assets/EditorAssetImportService.h"
 #include "KansEditorCore/Export/ExportDestination.h"
 #include "KansEditorCore/Export/PlayerResources.h"
 #include "KansEditorCore/Export/SplashPicture.h"
@@ -63,10 +64,11 @@ namespace Kans
             ImGui::SameLine();
         }
     } // namespace
-    void ExportGamePanel::Bind(const fs::path& file)
+    void ExportGamePanel::Bind(const fs::path& file, EditorAssetImportService* service)
     {
         *this = {};
         File  = file;
+        m_Service = service;
         try
         {
             m_ProjectTime = fs::last_write_time(file);
@@ -151,6 +153,8 @@ namespace Kans
         for (auto& watch : m_Watches)
             if (WaitForSingleObject(watch.get(), 0) != WAIT_TIMEOUT)
                 force = true;
+        const bool importing = m_Service && m_Service->CheckIdle().has_value();
+        force |= m_CheckPending && !importing;
         if (!force && files == m_Watched && Folder == m_CheckedFolder)
             return;
         if (force && !m_Watched.empty())
@@ -160,6 +164,27 @@ namespace Kans
         files[1]  = root / scene;
         m_Watched = files;
         m_Watches.clear();
+        auto settings = Project;
+        settings.StartupScene = scene;
+        try
+        {
+            m_CheckPending = importing;
+            if (!importing)
+                m_Plugins = m_Service ? m_Service->CheckPlugins(settings) : CheckExportPlugins(root, settings);
+        }
+        catch (const std::exception& error)
+        {
+            m_Plugins = {};
+            m_Plugins.Errors.push_back(error.what());
+        }
+        files.insert(files.end(), m_Plugins.Scenes.begin(), m_Plugins.Scenes.end());
+        for (const auto& directory : {root / "Plugins", EnginePluginDirectory()})
+        {
+            auto handle = FindFirstChangeNotificationW(directory.c_str(), TRUE,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+            if (handle != INVALID_HANDLE_VALUE)
+                m_Watches.emplace_back(handle, FindCloseChangeNotification);
+        }
         std::set<fs::path> dirs;
         for (auto& file : files)
         {
@@ -222,6 +247,8 @@ namespace Kans
 
             if (!m_SceneReady)
                 return "Choose a start scene";
+            if (!m_Plugins.Errors.empty())
+                return m_Plugins.Errors.front();
             if (!m_IconError.empty())
                 return m_IconError;
             if (!m_PlayerReady)
@@ -817,6 +844,14 @@ namespace Kans
                 Grid::Text(
                     "Executable",
                     (root / fs::u8path(Folder) / fs::u8path(Settings.Name + ".exe")).lexically_normal().u8string());
+                Grid::EndGroup();
+            }
+            if ((!m_Plugins.Errors.empty() || !m_Plugins.Warnings.empty()) && Grid::BeginGroup("Plugins"))
+            {
+                for (const auto& error : m_Plugins.Errors)
+                    Message("Check", error);
+                for (const auto& warning : m_Plugins.Warnings)
+                    Message("Warning", warning, true);
                 Grid::EndGroup();
             }
             if (Grid::BeginGroup("Game"))

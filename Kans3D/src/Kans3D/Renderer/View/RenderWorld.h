@@ -234,5 +234,6 @@ namespace Kans
         };
         mutable std::map<std::pair<entt::entity, bool>, UIRecord> m_UIRecords;
         friend class Scene;
+        friend Entity GetRenderFeatureCamera(const struct RenderFrame& frame);
     };
 } // namespace Kans

@@ -150,7 +150,7 @@ namespace Kans::Player
 
         void Prepare()
         {
-            auto startPlugins = [this](const PluginResolution& resolution) {
+            auto startPlugins = [this](const PluginResolution& resolution, bool packaged = false) {
                 const std::atomic<bool>* closed = nullptr;
 #ifdef _WIN32
                 if (Startup)
@@ -163,6 +163,8 @@ namespace Kans::Player
                 if (error && error->Code == AssetErrorCode::Cancelled)
                     throw OpeningCancelled {};
 #endif
+                if (error && packaged)
+                    throw std::runtime_error(error->Message);
                 if (error)
                     CORE_ERROR("{}", error->Message);
             };
@@ -170,7 +172,7 @@ namespace Kans::Player
             if (auto game = GamePackage::Active())
             {
                 Pipelines = game->LoadShaders();
-                startPlugins(game->Plugins);
+                startPlugins(game->Plugins, true);
                 auto source = [game, root = Config.RootDirectory](const fs::path& path) {
                     return game->Reader.Read(path.lexically_normal().lexically_relative(root).generic_u8string(),
                                              PackageKind::Scene);
@@ -1052,6 +1054,27 @@ namespace Kans::Player
                 BeginPlay(result.FrameStats);
                 return;
             }
+#ifdef _WIN32
+            // The packaging trial checks the actual player target. Read back only
+            // on explicit request, after loading and outside measured play runs.
+            if (Limit && Frames + 1 == Limit && !ReportFrames)
+                if (const auto* file = _wgetenv(L"KANS_PLAYER_TEST_RGBA"))
+                {
+                    namespace RH      = RenderHardware;
+                    auto&      device = *Graphics->GetDevice();
+                    const auto bytes  = size_t(size.x) * size.y * 4;
+                    auto       buffer =
+                        device.CreateBuffer({bytes, RH::BufferUsage::CopyDestination, RH::MemoryUsage::Readback});
+                    auto commands = device.CreateCommandList();
+                    commands->CopyTextureToBuffer(Target->GetColors().at(0), {}, buffer);
+                    device.Submit(commands);
+                    device.WaitIdle();
+                    auto          pixels = buffer->Read(0, bytes);
+                    std::ofstream output(fs::path(file), std::ios::binary);
+                    if (!output.write(reinterpret_cast<const char*>(pixels.data()), bytes))
+                        throw std::runtime_error("Cannot save the player test frame.");
+                }
+#endif
             Session.RecordRender(result.FrameStats);
             if (!Limit && !ReportedPlay && First != Clock::time_point {})
             {

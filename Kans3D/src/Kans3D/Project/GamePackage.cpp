@@ -10,6 +10,7 @@
 #include "Kans3D/Renderer/Shading/Library/ShaderCook.h"
 #include "Kans3D/Renderer/Shading/Library/ShaderVariant.h"
 #include "PlayerAssets.h"
+#include "Kans3D/Plugin/PluginBinary.h"
 namespace Kans
 {
     namespace fs = std::filesystem;
@@ -94,6 +95,9 @@ namespace Kans
             item["Name"]    = name;
             item["Modules"] = plugin.Manifest.Modules;
             item["Version"] = plugin.Manifest.Version;
+            for (const auto& binary : plan.PluginFiles)
+                if (binary.Plugin == name)
+                    item["Binaries"][binary.Destination.filename().u8string()] = binary.Digest;
             manifest["RuntimePlugins"].push_back(item);
         }
         auto file =
@@ -233,14 +237,55 @@ namespace Kans
         for (const auto& pair : manifest["Models"])
             game->Models.emplace(SourceAssetID::FromString(pair.first.Scalar()),
                                  AssetPath(fs::u8path(pair.second.Scalar())));
+        std::vector<PluginFile> verified;
         for (const YAML::Node item : manifest["RuntimePlugins"])
         {
-            const auto name         = item["Name"].as<std::string>();
-            auto&      plugin       = game->Plugins.Plugins[name];
+            const auto name = item["Name"].as<std::string>();
+            if (!IsPluginName(name) || game->Plugins.Plugins.count(name))
+                throw std::runtime_error("Invalid game plugin name.");
+            auto& plugin            = game->Plugins.Plugins[name];
             plugin.Enabled          = true;
             plugin.Manifest.Name    = name;
             plugin.Manifest.Version = item["Version"].as<std::string>();
             plugin.Manifest.Modules = item["Modules"].as<std::vector<std::string>>();
+            for (const auto& module : plugin.Manifest.Modules)
+                if (!IsPluginName(module))
+                    throw std::runtime_error("Invalid module name for plugin " + name + ".");
+            if (item["Binaries"])
+            {
+                // Never discover plugins beside an exported game. Only a packaged
+                // binary inventory grants a plugin a directory for dynamic loading.
+                plugin.Directory    = fs::absolute(file.parent_path()) / "Plugins" / name;
+                const auto expected = item["Binaries"].as<std::map<std::string, std::string>>();
+                // A DLL can override a built-in module with the same name. Otherwise
+                // let compiled siblings resolve after the project has been moved.
+                const auto compiled = CompiledRuntimePluginModules();
+                plugin.ProjectOwned = std::any_of(
+                    plugin.Manifest.Modules.begin(), plugin.Manifest.Modules.end(), [&](const auto& module) {
+                        return expected.count(module + ".dll") && FindCompiledModule(plugin, module, compiled);
+                    });
+                const auto folder = plugin.Directory / "Binaries/Win64";
+                for (const auto& [leaf, digest] : expected)
+                {
+                    const auto path = fs::u8path(leaf);
+                    if (leaf.find_first_of("/\\:") != leaf.npos || !path.has_extension() || !IsContentDigest(digest))
+                        throw std::runtime_error("Invalid DLL inventory for plugin " + name + ".");
+                    const auto binary = folder / path;
+                    if (!fs::is_regular_file(binary))
+                        throw std::runtime_error("Plugin " + name + " is missing " + leaf + ".");
+                    if (ComputeContentDigest(Player::Require(ReadProductFile(binary), binary)) != digest)
+                        throw std::runtime_error("Plugin " + name + " DLL " + leaf + " has changed.");
+                }
+                // Recheck imports, including any newly introduced local shadows of system DLLs.
+                auto files = RuntimePluginFiles(plugin, verified);
+                if (files.size() != expected.size() || std::any_of(files.begin(), files.end(), [&](const auto& entry) {
+                        const auto found = expected.find(entry.Source.filename().u8string());
+                        return found == expected.end() || found->second != entry.Digest;
+                    }))
+                    throw std::runtime_error("Plugin " + name + " has an unexpected DLL.");
+                for (auto& binary : files)
+                    verified.push_back(std::move(binary));
+            }
             game->Plugins.Order.push_back(name);
         }
         for (const YAML::Node item : manifest["Assemblies"])

@@ -6,7 +6,7 @@
 namespace Kans
 {
 #ifdef _WIN32
-    inline constexpr uint32_t PlayerTemplateVersion = 3; // Player and engine are distributed together.
+    inline constexpr uint32_t PlayerTemplateVersion = 4; // Player and engine are distributed together.
 
     enum class PlayerConfiguration
     {

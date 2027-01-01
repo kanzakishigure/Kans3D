@@ -31,7 +31,7 @@ function Get-ProgramHashes {
     }
     $cache = "$build\CMakeCache.txt"
     if ([IO.File]::Exists($cache) -and (Select-String -LiteralPath $cache -Pattern '^KANS_PLAYER_PROJECT:BOOL=OFF$' -Quiet)) {
-        $file = 'KansPlayer\Release\KansCooked.dll'
+        $file = 'KansPlayer\Release\Kans3D.dll'
         $hashes[$file] = Get-Digest "$build\$file"
     }
     return $hashes

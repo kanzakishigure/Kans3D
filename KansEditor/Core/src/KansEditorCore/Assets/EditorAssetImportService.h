@@ -13,6 +13,8 @@
 
 namespace Kans
 {
+    struct PluginChecks;
+    struct ProjectFile;
     // Build target the editor imports into and loads from.
     inline constexpr const char* EditorAssetTarget = "vulkan12";
 
@@ -169,6 +171,9 @@ namespace Kans
         KANS_EDITOR_API std::optional<AssetError> CheckIdle() const;
         KANS_EDITOR_API void StartExportPlan(const std::filesystem::path& file, std::shared_ptr<nlohmann::json> reply);
         nlohmann::json                                      ExportPlanReport(const std::filesystem::path& projectFile);
+#ifdef _WIN32
+        KANS_EDITOR_API PluginChecks CheckPlugins(const ProjectFile& settings) const;
+#endif
         PluginHost&                                         GetPluginHost() { return m_Project->GetPluginHost(); }
         const std::map<std::string, std::filesystem::path>& GetContentMounts() const { return m_ContentMounts; }
         KANS_EDITOR_API std::filesystem::path ResolveSourcePath(const AssetPath& path) const;

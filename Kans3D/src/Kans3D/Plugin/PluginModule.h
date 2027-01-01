@@ -2,6 +2,8 @@
 #include "Kans3D/Core/Base/Api.h"
 #include <atomic>
 #include <functional>
+#include <initializer_list>
+#include <set>
 #include <memory>
 #include "Kans3D/Asset/Importer/ImporterRegistry.h"
 #include "Kans3D/Renderer/Features/RenderFeature.h"
@@ -21,6 +23,12 @@ namespace Kans
         std::function<void()> Execute;
     };
     using PluginTimelineProperty = std::function<bool(Scene&, Entity, glm::vec4&, bool)>;
+    // Declare every optional renderer path the feature can enable, even in an otherwise empty scene.
+    enum class FeatureShader
+    {
+        SpriteBatch, Bloom, DepthOfField, AutomaticExposure, Fog, Reflections, AmbientOcclusion,
+        Text, UI, Video, Mesh, Shadows, SpotLight, Subsurface, TemporalAA, ReflectionProbe
+    };
     class IPluginContext
     {
     public:
@@ -28,6 +36,9 @@ namespace Kans
         virtual void RegisterComponent(ComponentEntry entry)                                        = 0;
         virtual void RegisterRenderFeature(std::string                                     name,
                                            std::function<std::unique_ptr<RenderFeature>()> factory) = 0;
+        KANS_API void RegisterRenderFeature(std::string name,
+                                            std::function<std::unique_ptr<RenderFeature>()> factory,
+                                            std::initializer_list<FeatureShader> requirements);
         virtual void RegisterAssetImporter(RegisteredImporter importer)                             = 0;
         virtual void RegisterEditorPanel(PluginEditorPanel panel)                                   = 0;
         virtual void RegisterMenuItem(PluginMenuItem item)                                          = 0;
@@ -55,6 +66,12 @@ namespace Kans
     struct PluginReport
     {
         std::string Error;
+        PluginType Type = PluginType::Runtime;
+        std::filesystem::path Directory;
+        std::string Version;
+        std::vector<std::string> Modules;
+        std::map<std::filesystem::path, std::string> Binaries;
+        std::set<FeatureShader> Shaders;
         std::vector<std::string> Components, Features, Importers, Panels, Compiled;
     };
     class KANS_TYPE_API PluginHost final : public IPluginContext
@@ -74,6 +91,7 @@ namespace Kans
         const std::vector<PluginEditorPanel>&      Panels() const { return m_Panels; }
         const std::vector<PluginMenuItem>&         MenuItems() const { return m_Menus; }
         KANS_API void                                       RegisterComponent(ComponentEntry entry) override;
+        using IPluginContext::RegisterRenderFeature;
         KANS_API void RegisterRenderFeature(std::string                                     name,
                                             std::function<std::unique_ptr<RenderFeature>()> factory) override;
         KANS_API void RegisterAssetImporter(RegisteredImporter importer) override;
@@ -84,6 +102,7 @@ namespace Kans
         KANS_API void OnShutdown(std::function<void()> callback) override;
 
     private:
+        friend class IPluginContext;
         struct ModuleState
         {
             std::string                        Name;

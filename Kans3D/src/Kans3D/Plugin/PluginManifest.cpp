@@ -191,8 +191,9 @@ namespace Kans
             return false;
         }
     }
-    std::variant<PluginManifest, AssetError> LoadPluginManifest(const std::filesystem::path& file,
-                                                                const std::string&           engineVersion)
+    static std::variant<PluginManifest, AssetError> ReadManifest(const std::filesystem::path& file,
+                                                                 const std::string& engineVersion,
+                                                                 PluginManifest* requested)
     {
         try
         {
@@ -227,6 +228,13 @@ namespace Kans
             m.Name = node["Name"].as<std::string>();
             if (!IsPluginName(m.Name))
                 throw std::runtime_error("Invalid plugin Name " + m.Name);
+            // Discovery needs the requested state even when compatibility validation fails.
+            if (requested)
+            {
+                requested->Name = m.Name;
+                requested->Type = node["Type"].Scalar() == "Editor" ? PluginType::Editor : PluginType::Runtime;
+                requested->EnabledByDefault = node["EnabledByDefault"].as<bool>();
+            }
             m.FriendlyName = node["FriendlyName"].as<std::string>();
             m.Description  = node["Description"].as<std::string>();
             if (node["Author"])
@@ -292,6 +300,11 @@ namespace Kans
             return AssetError {AssetErrorCode::InvalidData, file.u8string() + ": " + e.what()};
         }
     }
+    std::variant<PluginManifest, AssetError> LoadPluginManifest(const std::filesystem::path& file,
+                                                               const std::string& engineVersion)
+    {
+        return ReadManifest(file, engineVersion, nullptr);
+    }
     PluginResolution DiscoverPlugins(const std::filesystem::path&       engineRoot,
                                      const std::filesystem::path&       projectRoot,
                                      const std::map<std::string, bool>& overrides,
@@ -317,10 +330,11 @@ namespace Kans
                     DiscoveredPlugin plugin;
                     plugin.Directory    = std::filesystem::canonical(file.parent_path());
                     plugin.ProjectOwned = owned;
-                    auto loaded         = LoadPluginManifest(file, engineVersion);
+                    auto loaded         = ReadManifest(file, engineVersion, &plugin.Manifest);
                     if (const auto* error = std::get_if<AssetError>(&loaded))
                     {
-                        plugin.Manifest.Name = file.parent_path().filename().u8string();
+                        if (plugin.Manifest.Name.empty())
+                            plugin.Manifest.Name = file.parent_path().filename().u8string();
                         plugin.Errors.push_back(error->Message);
                     }
                     else

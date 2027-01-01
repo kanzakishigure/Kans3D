@@ -11,5 +11,11 @@ extern "C" __declspec(dllexport) const uint32_t KansPlayerTemplate[] = {Kans::Pl
                                                                         0,
 #endif
                                                                         KANS_PLAYER_CORECLR,
-                                                                        1};
+                                                                        1,
+#ifdef KANS_COOKED_PLAYER
+                                                                        1
+#else
+                                                                        0
+#endif
+};
 #endif

@@ -31,7 +31,7 @@ namespace Kans
         m_Solution  = generate ? plugins.front().Directory : std::filesystem::path {};
         m_Work =
             std::async(std::launch::async,
-                       [this, tools = m_Tools, project = m_Settings.File(), plugins = std::move(plugins), generate] {
+                       [this, tools = m_Info.Tools, project = m_Settings.File(), plugins = std::move(plugins), generate] {
                            return PluginBuild::Run(
                                tools,
                                project,
@@ -66,15 +66,19 @@ namespace Kans
             if (Report)
                 Report(result);
             if (!result.Success)
-                m_Status = "Build failed. See the Console for details.";
+            {
+                const auto summary = result.Output.rfind("Failed plugins: ");
+                m_Status = summary == result.Output.npos ? "Build failed. See the Console for details." :
+                                                          result.Output.substr(summary);
+            }
             else if (!m_Solution.empty())
             {
                 DiscoveredPlugin plugin;
                 plugin.Directory    = m_Solution;
                 const auto solution = PluginBuild::Solution(plugin);
                 m_Status            = "Solution generated in " + solution.u8string();
-                if (!m_Tools.IDE().empty() &&
-                    !ScriptBuild::LaunchEditor({m_Tools.IDE().u8string(), solution.u8string()}))
+                if (!m_Info.IDE.empty() &&
+                    !ScriptBuild::LaunchEditor({m_Info.IDE.u8string(), solution.u8string()}))
                     m_Status = "Could not start Visual Studio.";
                 else
                     m_DebugReady = true;
@@ -86,7 +90,7 @@ namespace Kans
 
     void PluginsPanel::OpenSource(const ScriptBuild::Diagnostic& diagnostic)
     {
-        const auto ide = m_Tools.IDE();
+        const auto ide = m_Info.IDE;
         if (!ide.empty() && ScriptBuild::LaunchEditor({ide.u8string(),
                                                        "/Edit",
                                                        diagnostic.File.u8string(),
@@ -127,13 +131,26 @@ namespace Kans
         m_Output.clear();
         if (auto error = m_Settings.Load(file))
             m_Status = error->Message;
+        m_Scan = {};
+        m_Current = {};
         m_Session.Capture(m_Settings.Get(), host);
         m_Refresh = 0;
     }
     void PluginsPanel::DrawTools()
     {
         if (!m_Checked && !m_Detect.valid())
-            m_Detect = std::async(std::launch::async, [] { return PluginBuild::Detect(EngineInstallation()); });
+            m_Detect = std::async(std::launch::async, [] {
+                ToolInfo info;
+                info.Tools = PluginBuild::Detect(EngineInstallation());
+                info.Missing = info.Tools.Check();
+                info.Problem = info.Tools.Problem();
+                info.IDE = info.Tools.IDE();
+                if (info.Missing == PluginBuild::Missing::SDK && !info.Tools.Source)
+                    info.Hub = info.Tools.HubCommand();
+                else if (info.Missing != PluginBuild::Missing::None)
+                    info.Installer = info.Tools.Installer();
+                return info;
+            });
         if (m_Detect.valid())
         {
             if (m_Detect.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
@@ -141,29 +158,24 @@ namespace Kans
                 ImGui::TextDisabled("Checking C++ tools...");
                 return;
             }
-            m_Tools   = m_Detect.get();
-            m_Problem = m_Tools.Problem();
+            m_Info    = m_Detect.get();
             m_Checked = true;
         }
-        if (m_Problem.empty())
+        if (m_Info.Problem.empty())
             return;
-        const auto missing = m_Tools.Check();
-        if (missing == PluginBuild::Missing::None)
+        const auto missing = m_Info.Missing;
+        ImGui::TextWrapped("%s", m_Info.Problem.c_str());
+        if (missing == PluginBuild::Missing::SDK && !m_Info.Tools.Source)
         {
-            m_Problem.clear();
-            return;
-        }
-        ImGui::TextWrapped("%s", m_Problem.c_str());
-        if (missing == PluginBuild::Missing::SDK && !m_Tools.Source)
-        {
-            const auto hub = m_Tools.HubCommand();
+            const auto& hub = m_Info.Hub;
             if (!hub.empty() && ImGui::Button("Manage components in Kans Hub") &&
                 !ScriptBuild::LaunchEditor(hub))
                 m_Status = "Cannot open Kans Hub.";
         }
-        else if (missing == PluginBuild::Missing::Compiler || missing == PluginBuild::Missing::CMake)
+        else if (missing == PluginBuild::Missing::Compiler || missing == PluginBuild::Missing::WindowsSDK ||
+                 missing == PluginBuild::Missing::CMake)
         {
-            const auto installer = m_Tools.Installer();
+            const auto& installer = m_Info.Installer;
             if (installer.empty())
             {
                 if (missing == PluginBuild::Missing::CMake)
@@ -262,6 +274,7 @@ namespace Kans
                                        status.State == "Refused"  ? palette.Danger :
                                                                     palette.Warning;
                     ImGui::PushStyleColor(ImGuiCol_Text, color);
+                    ImGui::AlignTextToFramePadding();
                     ImGui::TextWrapped("%s", status.State.c_str());
                     ImGui::PopStyleColor();
                 }
@@ -287,15 +300,15 @@ namespace Kans
                     PropertyGrid::Text(dependency.c_str(), range);
                 PropertyGrid::EndGroup();
             }
-            if (auto source = m_Session.Buildable(plugin); PluginBuild::HasSource(source))
+            if (auto source = m_Current.Sources.find(name); source != m_Current.Sources.end())
             {
                 ImGui::BeginDisabled(!available);
                 if (ImGui::Button("Build"))
-                    Start({source}, false);
-                const auto* open = m_Tools.IDE().empty() ? "Generate solution" : "Open in Visual Studio";
+                    Start({source->second}, false);
+                const auto* open = m_Info.IDE.empty() ? "Generate solution" : "Open in Visual Studio";
                 NextButton(open);
                 if (ImGui::Button(open))
-                    Start({source}, true);
+                    Start({source->second}, true);
                 ImGui::EndDisabled();
                 NextButton("Show folder");
             }
@@ -317,23 +330,36 @@ namespace Kans
             m_Refresh = 0;
         }
         const auto& plugins = m_Settings.Get().Plugins;
-        if (ImGui::GetTime() >= m_Refresh)
+        if (m_Scan.valid() && m_Scan.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
         {
-            m_States.clear();
-            for (const auto& [name, plugin] : plugins)
-                m_States[name] = m_Session.Inspect(plugin);
+            auto scan = m_Scan.get();
+            if (m_Refresh != 0)
+                m_Current = std::move(scan);
+        }
+        if (!m_Scan.valid() && ImGui::GetTime() >= m_Refresh)
+        {
+            m_Scan = std::async(std::launch::async, [plugins, session = m_Session] {
+                Scan scan;
+                for (const auto& [name, plugin] : plugins)
+                {
+                    scan.States[name] = session.Inspect(plugin);
+                    auto source = session.Buildable(plugin);
+                    if (PluginBuild::HasSource(source))
+                        scan.Sources.emplace(name, std::move(source));
+                }
+                return scan;
+            });
             m_Refresh = ImGui::GetTime() + 1;
         }
         bool                          restart = false;
         std::vector<DiscoveredPlugin> sources;
         for (const auto& [name, plugin] : plugins)
         {
-            restart |= m_States[name].Restart;
-            auto source = m_Session.Buildable(plugin);
-            if (PluginBuild::HasSource(source))
-                sources.push_back(std::move(source));
+            restart |= m_Current.States.try_emplace(name, PluginStatus {"Checking..."}).first->second.Restart;
+            if (auto it = m_Current.Sources.find(name); it != m_Current.Sources.end())
+                sources.push_back(it->second);
         }
-        const bool available = !m_Work.valid() && m_Checked && m_Problem.empty();
+        const bool available = !m_Work.valid() && m_Checked && m_Info.Problem.empty();
         if (!sources.empty())
         {
             NextButton("Build All");
@@ -379,7 +405,7 @@ namespace Kans
             for (const auto& [name, plugin] : plugins)
                 if (plugin.ProjectOwned == project)
                 {
-                    DrawCard(plugin, m_States[name], available);
+                    DrawCard(plugin, m_Current.States[name], available);
                     any = true;
                 }
             if (!any)

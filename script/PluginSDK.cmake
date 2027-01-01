@@ -15,4 +15,6 @@ install(FILES "$<TARGET_LINKER_FILE:Kans3D>" "$<TARGET_LINKER_FILE:KansEditorCor
     DESTINATION SDK/lib COMPONENT SDK EXCLUDE_FROM_ALL)
 install(FILES "${CMAKE_BINARY_DIR}/Kans3D/KansBuild.h" DESTINATION SDK/include COMPONENT SDK EXCLUDE_FROM_ALL)
 configure_file(script/PluginHeaders.cmake.in "${CMAKE_BINARY_DIR}/PluginHeaders.cmake" @ONLY)
+install(FILES script/PluginExamples/Rangefinder/CMakeLists.txt script/PluginExamples/Rangefinder/kansplugin.yaml
+    script/PluginExamples/Rangefinder/Rangefinder.cpp DESTINATION SDK/examples/Rangefinder COMPONENT SDK EXCLUDE_FROM_ALL)
 install(SCRIPT "${CMAKE_BINARY_DIR}/PluginHeaders.cmake" COMPONENT SDK EXCLUDE_FROM_ALL)

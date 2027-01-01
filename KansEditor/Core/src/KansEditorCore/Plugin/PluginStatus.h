@@ -11,7 +11,7 @@ namespace Kans
     struct PluginStatus
     {
         std::string State, Reason;
-        bool        Restart = false;
+        bool        Restart = false, Stale = false;
     };
 
     struct PluginSession

@@ -41,6 +41,12 @@ namespace Kans
     KANS_API SceneRequirements ResolveSceneRequirements(Scene&                             scene,
                                                         AssetManager&                      assets,
                                                         const std::function<void(Entity)>& visit = {});
+    struct PluginFile
+    {
+        std::string Plugin, Digest;
+        std::filesystem::path Source, Destination;
+        uint64_t Bytes = 0;
+    };
     struct ExportPlan
     {
         std::map<std::string, ExportTarget> Targets;
@@ -56,9 +62,17 @@ namespace Kans
         std::map<std::string, std::string>  ScriptDigests;
         std::set<std::string>               ScriptReferences;
         int                                 ValidatedBackend = -1;
+        std::vector<PluginFile>             PluginFiles;
+        std::set<FeatureShader>             PluginShaders;
         bool                                UsesHrtf         = false;
         uint64_t                            DigestBytesRead = 0; // Content read for input and product integrity checks.
     };
+
+    // Read saved scene and prefab references without importing assets or starting scripts.
+    using PluginDocumentVisitor = std::function<void(const std::filesystem::path&,
+                                                      const std::vector<std::pair<std::string, std::string>>&)>;
+    KANS_API void VisitPluginDocuments(Project& project, const ProjectFile& settings,
+                                       const PluginDocumentVisitor& visit);
 
     // Dispatch runs one scene's script and plugin callbacks on the editor thread and waits for them.
     using ExportDispatch = std::function<void(std::function<void()>)>;

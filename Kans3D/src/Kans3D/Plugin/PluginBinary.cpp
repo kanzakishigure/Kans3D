@@ -8,6 +8,8 @@
 #include "PluginStamp.h"
 #ifdef _WIN32
 #include <Windows.h>
+#include "Kans3D/Asset/Product/ContentDigest.h"
+#include "Kans3D/Project/ExportPlan.h"
 #else
 #include <dlfcn.h>
 #include <elf.h>
@@ -104,7 +106,10 @@ namespace Kans
                 return {};
             }
 
-            void CheckImports(const fs::path& directory, std::set<fs::path>& visited) const
+            std::string Digest() const { return ComputeContentDigest(Bytes.data(), Bytes.size()); }
+
+            template<class Visit>
+            void Imports(Visit visit) const
             {
                 const auto imports = Headers().OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
                 if (!imports.VirtualAddress)
@@ -115,23 +120,49 @@ namespace Kans
                     const auto descriptor = Read<IMAGE_IMPORT_DESCRIPTOR>(offset);
                     if (!descriptor.Name)
                         break;
-                    const auto name = String(Offset(descriptor.Name));
-                    if (GetModuleHandleA(name.c_str()) || name.rfind("api-ms-", 0) == 0 ||
-                        name.rfind("ext-ms-", 0) == 0)
-                        continue;
+                    visit(String(Offset(descriptor.Name)));
+                }
+            }
+
+            void CheckImports(const fs::path& directory, std::set<fs::path>& visited, PluginReport* report) const
+            {
+                Imports([&](const std::string& name) {
+                    const auto loaded = GetModuleHandleA(name.c_str());
+                    if ((loaded && (!report || report->Type != PluginType::Runtime)) ||
+                        name.rfind("api-ms-", 0) == 0 || name.rfind("ext-ms-", 0) == 0)
+                        return;
                     const auto sibling = directory / fs::u8path(name);
                     if (fs::is_regular_file(sibling))
                     {
                         if (visited.insert(sibling).second)
-                            Image(sibling).CheckImports(directory, visited);
-                        continue;
+                        {
+                            // Windows may reuse an editor plugin's helper. Compare the runtime
+                            // sibling at export with the image selected at startup.
+                            auto source = sibling;
+                            if (loaded)
+                            {
+                                std::wstring path(32768, L'\0');
+                                const auto   length = GetModuleFileNameW(loaded, path.data(), DWORD(path.size()));
+                                if (!length || length >= path.size())
+                                    throw std::runtime_error("cannot locate the loaded DLL " + name);
+                                path.resize(length);
+                                source = path;
+                            }
+                            Image image(source);
+                            if (report)
+                                report->Binaries.emplace(sibling, image.Digest());
+                            image.CheckImports(directory, visited, report);
+                        }
+                        return;
                     }
+                    if (loaded)
+                        return;
                     wchar_t system[MAX_PATH];
                     if (GetSystemDirectoryW(system, MAX_PATH) && fs::is_regular_file(fs::path(system) / name))
-                        continue;
+                        return;
                     if (!fs::is_regular_file(EngineInstallation().Root / name))
                         throw std::runtime_error("needs the missing DLL " + name);
-                }
+                });
             }
 #else
             std::string Stamp() const
@@ -208,14 +239,114 @@ namespace Kans
 #endif
     }
 
-    PluginModuleEntry LoadPluginBinary(const fs::path& path, const std::string& module, std::shared_ptr<void>& library)
+#ifdef _WIN32
+    std::vector<PluginFile> RuntimePluginFiles(const DiscoveredPlugin& plugin,
+                                               const std::vector<PluginFile>& earlier,
+                                               const PluginReport* loaded)
+    {
+        std::vector<PluginFile> files;
+        if (!plugin.Enabled || plugin.Manifest.Type != PluginType::Runtime || plugin.Manifest.Modules.empty())
+            return files;
+
+        const auto            compiled    = CompiledRuntimePluginModules();
+        const auto&           name        = plugin.Manifest.Name;
+        const auto            destination = fs::path("Plugins") / name / "Binaries/Win64";
+        std::set<std::string> visited;
+        auto                  lower = [](std::string value) {
+            for (auto& c : value)
+                if (c >= 'A' && c <= 'Z')
+                    c += 'a' - 'A';
+            return value;
+        };
+        wchar_t    system[MAX_PATH];
+        const auto count = GetSystemDirectoryW(system, MAX_PATH);
+        if (!count || count >= MAX_PATH)
+            throw std::runtime_error("Cannot locate the Windows system directory.");
+
+        // Never use the editor's loaded module list as evidence that a dependency
+        // will exist on a different machine. Only earlier runtime imports can be reused.
+        auto inspect = [&](auto&& self, const fs::path& source, const std::string& module) -> void {
+            const auto leaf  = source.filename();
+            const bool first = visited.insert(lower(leaf.u8string())).second;
+            if (!first && module.empty())
+                return;
+            Image image(source);
+            if (image.Headers().FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64)
+                throw std::runtime_error("needs an x64 build of " + leaf.u8string());
+            if (!module.empty())
+                CheckStamp(image.Stamp(), module);
+            else if (!image.Stamp().empty() &&
+                     std::none_of(
+                         plugin.Manifest.Modules.begin(), plugin.Manifest.Modules.end(), [&](const auto& declared) {
+                             return lower(declared + ".dll") == lower(leaf.u8string());
+                         }))
+                throw std::runtime_error("imports an undeclared module " + leaf.u8string());
+            if (!first)
+                return;
+            const auto digest = image.Digest();
+            const auto previous = std::find_if(earlier.begin(), earlier.end(), [&](const auto& dll) {
+                return lower(dll.Source.filename().u8string()) == lower(leaf.u8string());
+            });
+            if (previous != earlier.end() && previous->Digest != digest)
+                throw std::runtime_error("requires a different version of " + leaf.u8string() + " than " + previous->Plugin);
+            if (loaded && loaded->Error.empty())
+            {
+                const auto found = loaded->Binaries.find(source);
+                if ((found != loaded->Binaries.end() && found->second != digest) ||
+                    (found == loaded->Binaries.end() && previous == earlier.end()))
+                    throw std::runtime_error("has changed on disk, so restart the editor before exporting");
+            }
+            files.push_back({name, digest, source, destination / leaf, fs::file_size(source)});
+            image.Imports([&](const std::string& dependency) {
+                const auto key = lower(dependency);
+                if (key.find_first_of("/\\:") != key.npos || fs::u8path(key).extension() != ".dll")
+                    throw std::runtime_error("has an invalid DLL import");
+                if (key == "kanseditorcore.dll")
+                    throw std::runtime_error("depends on the editor");
+                if (key == "kans3d.dll" || key.rfind("api-ms-", 0) == 0 || key.rfind("ext-ms-", 0) == 0 ||
+                    key.rfind("msvcp14", 0) == 0 || key.rfind("vcruntime14", 0) == 0 || key == "concrt140.dll" ||
+                    key == "vcomp140.dll" || key == "vulkan-1.dll")
+                    return;
+                const auto sibling = source.parent_path() / fs::u8path(dependency);
+                if (fs::is_regular_file(sibling))
+                    self(self, sibling, {});
+                else if (std::none_of(earlier.begin(), earlier.end(), [&](const auto& dll) {
+                             return lower(dll.Source.filename().u8string()) == key;
+                         }) && !fs::is_regular_file(fs::path(system) / fs::u8path(dependency)))
+                    throw std::runtime_error("needs the missing DLL " + dependency);
+            });
+        };
+        for (const auto& module : plugin.Manifest.Modules)
+        {
+            if (FindCompiledModule(plugin, module, compiled))
+                continue;
+            const auto source = PluginBinaryPath(plugin.Directory, module);
+            try
+            {
+                if (!fs::is_regular_file(source))
+                    throw std::runtime_error("has not been built or is missing " + source.filename().u8string());
+                inspect(inspect, source, module);
+            }
+            catch (const std::exception& error)
+            {
+                throw std::runtime_error("Plugin " + name + "/" + module + " " + error.what() + ".");
+            }
+        }
+        return files;
+    }
+#endif
+
+    PluginModuleEntry LoadPluginBinary(const fs::path& path, const std::string& module,
+                                       std::shared_ptr<void>& library, PluginReport* report)
     {
         const auto file = fs::absolute(path);
         Image      image(file);
         CheckStamp(image.Stamp(), module);
 #ifdef _WIN32
         std::set<fs::path> visited {file};
-        image.CheckImports(file.parent_path(), visited);
+        if (report)
+            report->Binaries.emplace(file, image.Digest());
+        image.CheckImports(file.parent_path(), visited, report);
         auto handle = LoadLibraryExW(file.c_str(),
                                      nullptr,
                                      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR |
@@ -226,6 +357,7 @@ namespace Kans
         library.reset(handle, [](void* value) { FreeLibrary(static_cast<HMODULE>(value)); });
         const auto entry = reinterpret_cast<PluginModuleEntry>(GetProcAddress(handle, "KansPluginEntry"));
 #else
+        (void)report;
         auto handle = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!handle)
             throw std::runtime_error(dlerror());

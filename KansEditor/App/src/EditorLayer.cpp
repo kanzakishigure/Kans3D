@@ -8,6 +8,7 @@
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include "Debug/CaptureControls.h"
 #include "KansEditorCore/Components/MaterialAssignment.h"
+#include "KansEditorCore/Launcher/EditorProcess.h"
 #include "Panels/ContentBrowser/FileDropTargets.h"
 #include "UI/Windows/MainWindowCommands.h"
 
@@ -41,6 +42,7 @@ namespace Kans
             if (RequestClose())
                 Application::Get().Close();
         };
+        m_LaunchProject = EditorProcess::LaunchWithProject;
         m_PluginsPanel.Restart = [this] { SwitchProject(m_ProjectFile, true); };
         m_PluginsPanel.Report = [this](const auto& result) {
             m_Console.ReplaceDiagnostics(result, "Plugins");

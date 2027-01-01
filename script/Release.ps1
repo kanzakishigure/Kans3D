@@ -268,7 +268,7 @@ try {
         [IO.Directory]::Move("$work\packages.partial",$packages)
     }
     Invoke-Stage Artifacts {
-        $filter = 'SetupArtifacts.ReleaseFiles'
+        $filter = 'SetupArtifacts.ReleaseFiles:SetupArtifacts.PluginTeam'
         $manifest = Read-Json "$packages\versions.json"
         if ($manifest.versions[0].components.nativeaot) {
             $vs = [IO.File]::ReadAllLines("$build\KansEditor\Release\KansSource.paths")[2]

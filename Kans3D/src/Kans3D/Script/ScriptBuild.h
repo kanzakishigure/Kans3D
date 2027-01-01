@@ -56,6 +56,11 @@ namespace Kans
         class Cancellation
         {
         public:
+            bool IsCancelled()
+            {
+                std::lock_guard<std::mutex> guard(Lock);
+                return Requested;
+            }
             void Cancel()
             {
                 std::lock_guard<std::mutex> guard(Lock);

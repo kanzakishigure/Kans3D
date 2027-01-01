@@ -148,6 +148,10 @@ if(NOT KANS_PLAYER_PROJECT)
     # A cooked game loads just this variant of Kans3D. Keep it separate from
     # the full DLL used by the module index tool, the editor and the CLI.
     add_library(KansCooked SHARED ${player_units})
+    if(WIN32)
+        # The SDK import library binds to Kans3D.dll in either player.
+        set_target_properties(KansCooked PROPERTIES OUTPUT_NAME Kans3D)
+    endif()
     set_target_properties(KansCooked PROPERTIES DEBUG_POSTFIX ""
         KANS_COOKED_PLAYER ON LINK_LIBRARY_OVERRIDE_ImGui WHOLE_ARCHIVE
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/cooked"

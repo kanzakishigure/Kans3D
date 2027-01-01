@@ -1439,6 +1439,21 @@ namespace Kans
     {
         if (!plan.Errors.empty() || !plan.Registry)
             throw std::invalid_argument(plan.Errors.empty() ? "Missing export registry" : plan.Errors.front());
+        const auto needs = [&](FeatureShader shader) { return plan.PluginShaders.count(shader) != 0; };
+        PluginSprites |= needs(FeatureShader::SpriteBatch);
+        Bloom |= needs(FeatureShader::Bloom);
+        Dof |= needs(FeatureShader::DepthOfField);
+        AutomaticExposure |= needs(FeatureShader::AutomaticExposure);
+        Fog |= needs(FeatureShader::Fog);
+        Reflections |= needs(FeatureShader::Reflections);
+        Text |= needs(FeatureShader::Text);
+        Canvas |= needs(FeatureShader::UI);
+        Video |= needs(FeatureShader::Video);
+        Mesh |= needs(FeatureShader::Mesh);
+        ShadowLights |= needs(FeatureShader::Shadows);
+        Spot |= needs(FeatureShader::SpotLight);
+        Scatter |= needs(FeatureShader::Subsurface);
+        CaptureProbes |= needs(FeatureShader::ReflectionProbe);
         GameOnly = true;
         SortedSprites = plan.Sorting != SortingMode::Distance;
         bool authoredLight = false, disabledRay = false, animatedShadows = false;
@@ -1448,7 +1463,7 @@ namespace Kans
         bool topText = false, dynamicMask = false, maskedSprite = false, maskedRibbon = false;
         bool animatedLineMask = false, animatedTrailMask = false;
         bool              scripts      = !plan.ScriptDigests.empty();
-        bool              aoEnabled    = false;
+        bool              aoEnabled    = needs(FeatureShader::AmbientOcclusion);
         bool              fixedPicture = false, filteredAA = false, dynamicMode = false, dynamicFilter = false;
         auto              includePicture = [&](const PictureSettings& picture) {
             if (picture.Mode == PictureMode::Window)
@@ -1463,6 +1478,8 @@ namespace Kans
             Temporal |= mode == AntiAliasing::TAA;
             filteredAA |= mode == AntiAliasing::TAA || mode == AntiAliasing::FXAA;
         };
+        if (needs(FeatureShader::TemporalAA))
+            includeCamera(AntiAliasing::TAA);
         for (auto mode : plan.InstanceCameraModes)
             includeCamera(mode);
 

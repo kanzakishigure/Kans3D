@@ -99,7 +99,7 @@ namespace Kans
         }
         if (!updated && report && !report->Error.empty())
             return Refusal(report->Error);
-        if (oldest && PluginBuild::HasSource(buildable))
+        if (oldest)
         {
             std::error_code ec;
             const auto stamp = fs::last_write_time(plugin.Directory / "Build/Kans/published", ec);
@@ -107,8 +107,9 @@ namespace Kans
             const auto built = ec ? *oldest : stamp;
             const auto shared = plugin.Directory.parent_path() / "CMakeLists.txt";
             if (SourcesNewer(plugin.Directory, built) ||
-                (!fs::exists(plugin.Directory / "CMakeLists.txt", ec) && fs::last_write_time(shared, ec) > built))
-                return {"Sources newer than the DLL", loaded ? "The previous build is loaded." : "", updated || !loaded};
+                (plugin.ProjectOwned && !fs::exists(plugin.Directory / "CMakeLists.txt", ec) &&
+                 fs::last_write_time(shared, ec) > built))
+                return {"Sources newer than the DLL", loaded ? "The previous build is loaded." : "", updated || !loaded, true};
         }
         if (updated || !loaded)
             return {"Restart needed", {}, true};

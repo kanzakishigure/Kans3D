@@ -25,12 +25,25 @@ namespace Kans
         void          DrawTools();
         void          DrawCard(const DiscoveredPlugin& plugin, const PluginStatus& status, bool available);
         PluginSession m_Session;
-        std::map<std::string, PluginStatus>         m_States;
+        struct Scan
+        {
+            std::map<std::string, PluginStatus> States;
+            std::map<std::string, DiscoveredPlugin> Sources;
+        };
+        struct ToolInfo
+        {
+            PluginBuild::Tools Tools;
+            PluginBuild::Missing Missing;
+            std::string Problem;
+            std::vector<std::string> Hub;
+            std::filesystem::path Installer, IDE;
+        };
+        std::future<Scan> m_Scan;
+        Scan m_Current;
         std::optional<std::pair<std::string, bool>> m_Toggle;
         double                                      m_Refresh = 0;
-        std::future<PluginBuild::Tools>             m_Detect;
-        PluginBuild::Tools                          m_Tools;
-        std::string                                 m_Problem;
+        std::future<ToolInfo>                       m_Detect;
+        ToolInfo                                    m_Info;
         bool                                        m_Checked = false;
         std::shared_ptr<ScriptBuild::Cancellation>  m_Cancel;
         std::mutex                                  m_Lock;

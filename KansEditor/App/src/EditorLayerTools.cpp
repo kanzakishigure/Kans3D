@@ -878,7 +878,7 @@ namespace Kans
                     if (!DirtyDocuments().empty())
                         throw std::runtime_error("Save all changes before exporting");
                     if (m_Export.File != m_ProjectFile)
-                        m_Export.Bind(m_ProjectFile);
+                        m_Export.Bind(m_ProjectFile, m_AssetImports.get());
                     exporting->Resources   = KansFileSystem::GetResoucesFolder();
                     exporting->Fonts       = KansFileSystem::GetFontsFolder();
                     exporting->EditorState = [this, file = m_ProjectFile, client = std::weak_ptr<J>(user.Pending)] {

@@ -9,12 +9,13 @@ namespace Kans::PluginBuild
         None,
         SDK,
         Compiler,
+        WindowsSDK,
         CMake,
         Platform
     };
     struct Tools
     {
-        std::filesystem::path   SDK, Editor, VisualStudio, CMake;
+        std::filesystem::path   SDK, Editor, VisualStudio, CMake, WindowsKits;
         bool                    Source = false;
         KANS_EDITOR_API Missing Check() const;
         KANS_EDITOR_API std::string Problem() const;

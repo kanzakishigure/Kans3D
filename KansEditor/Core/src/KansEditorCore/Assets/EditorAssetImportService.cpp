@@ -21,6 +21,7 @@
 #include "Kans3D/Scene/Serialization/SceneSerializer.h"
 #include "KansEditorCore/Assets/AssetChoiceNames.h"
 #include "KansEditorCore/Export/ExportSettings.h"
+#include "KansEditorCore/Export/PluginChecks.h"
 #include "KansEditorCore/Export/SplashPicture.h"
 #include "KansEditorCore/Panels/Import/ImportSettingsDraft.h"
 
@@ -945,6 +946,13 @@ namespace Kans
             throw std::runtime_error(error->Message);
     }
 
+#ifdef _WIN32
+    PluginChecks EditorAssetImportService::CheckPlugins(const ProjectFile& settings) const
+    {
+        return CheckExportPlugins(m_Config.RootDirectory, settings, m_Project.get());
+    }
+#endif
+
     nlohmann::json EditorAssetImportService::ExportPlanReport(const std::filesystem::path& projectFile)
     {
         if (auto error = CheckIdle())
@@ -959,8 +967,15 @@ namespace Kans
                                  const AssetBuildOptions&     options,
                                  const ExportDispatch&        dispatch)
     {
-        const auto projectSettings = Player::Require(LoadProjectFile(file), file);
+        auto projectSettings = Player::Require(LoadProjectFile(file), file);
         const auto settings        = ExportSettings::Load(file.parent_path(), projectSettings);
+#ifdef _WIN32
+        if (!settings.StartupScene.empty())
+            projectSettings.StartupScene = settings.StartupScene;
+        auto checks = CheckExportPlugins(file.parent_path(), projectSettings, &project);
+        if (!checks.Errors.empty())
+            return {{"entries", Json::array()}, {"bytes", 0}, {"errors", checks.Errors}, {"warnings", checks.Warnings}};
+#endif
         auto       plan     = PlanExport(project,
                                file,
                                KansFileSystem::GetResoucesFolder(),
@@ -971,6 +986,11 @@ namespace Kans
                                nullptr,
                                settings.StartupScene.empty() ? projectSettings.StartupScene : settings.StartupScene);
 
+#ifdef _WIN32
+        plan.Warnings.insert(plan.Warnings.end(), checks.Warnings.begin(), checks.Warnings.end());
+        for (const auto& dll : plan.PluginFiles)
+            plan.Entries.push_back({"Plugin DLL", dll.Destination.generic_u8string(), dll.Plugin, dll.Bytes});
+#endif
         const auto& picture = settings.Splash.Picture;
         if (!picture.empty())
         {

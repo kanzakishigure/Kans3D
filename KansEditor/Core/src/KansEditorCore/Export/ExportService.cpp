@@ -13,6 +13,7 @@
 #include "ExportDestination.h"
 #include "ExportProtection.h"
 #include "ExportReport.h"
+#include "PluginChecks.h"
 #include "KansEditorCore/Agent/HeadlessSession.h"
 #include "KansEditorCore/Assets/EditorAssetImportService.h"
 #include "KansEditorCore/Script/ScriptSession.h"
@@ -582,8 +583,11 @@ namespace Kans
                 live    = &session->GetProject();
             }
             auto& project = *live;
-            if (!project.PluginStartupError().empty())
-                throw std::runtime_error(project.PluginStartupError());
+            auto checks = CheckExportPlugins(root, settings, &project);
+            result.Warnings.insert(result.Warnings.end(), checks.Warnings.begin(), checks.Warnings.end());
+            report.Errors = std::move(checks.Errors);
+            if (!report.Errors.empty())
+                throw std::runtime_error(report.Errors.front());
             if (!fs::equivalent(project.GetConfig().RootDirectory, root))
                 throw std::runtime_error("The open project does not match the selected project");
             auto work = output.parent_path() / (".kans-build-" + target.BuildID());
@@ -681,6 +685,18 @@ namespace Kans
             poll();
             if (!plan.Errors.empty())
                 throw std::runtime_error(plan.Errors.front());
+            report.Data["plugins"] = nlohmann::json::array();
+            for (const auto& name : project.GetPlugins().Order)
+            {
+                const auto& manifest = project.GetPlugins().Plugins.at(name).Manifest;
+                if (manifest.Type != PluginType::Runtime)
+                    continue;
+                uint64_t bytes = 0;
+                for (const auto& file : plan.PluginFiles)
+                    if (file.Plugin == name)
+                        bytes += file.Bytes;
+                report.Data["plugins"].push_back({{"name", name}, {"version", manifest.Version}, {"bytes", bytes}});
+            }
             phase("Shaders", "Builtins");
             ShaderCook cook;
             {
@@ -747,6 +763,9 @@ namespace Kans
                     throw std::runtime_error("Cannot copy " + file.Source.u8string() + ": " +
                                              std::system_category().message(GetLastError()));
             }
+            for (const auto& binary : plan.PluginFiles)
+                if (fingerprint(stage / binary.Destination) != binary.Digest)
+                    throw std::runtime_error("Plugin " + binary.Plugin + " changed during export.");
             std::optional<PackageKey> splashKey;
             if (!config.Splash.Picture.empty())
             {

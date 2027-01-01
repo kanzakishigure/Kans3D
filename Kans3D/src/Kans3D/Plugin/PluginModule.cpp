@@ -78,6 +78,13 @@ namespace Kans
             if (!plugin.Enabled || (!editor && plugin.Manifest.Type == PluginType::Editor))
                 continue;
             auto& report = m_Reports[name];
+            report.Type = plugin.Manifest.Type;
+            if (editor)
+            {
+                report.Directory = plugin.Directory;
+                report.Version = plugin.Manifest.Version;
+                report.Modules = plugin.Manifest.Modules;
+            }
             const auto  checkpoint = m_Modules.size();
             std::string subject    = "Plugin " + name;
             std::string problem;
@@ -114,7 +121,7 @@ namespace Kans
                             throw std::runtime_error("is missing " + file.filename().u8string());
                         if (plugin.ProjectOwned && !allowProjectBinaries)
                             throw std::runtime_error("does not have permission to run");
-                        entry = LoadPluginBinary(file, module, Current().Library);
+                        entry = LoadPluginBinary(file, module, Current().Library, editor ? &report : nullptr);
                     }
                     entry(*this);
                     for (const auto& startup : Current().Startup)
@@ -220,13 +227,22 @@ namespace Kans
     }
     void PluginHost::RegisterRenderFeature(std::string name, std::function<std::unique_ptr<RenderFeature>()> factory)
     {
-        Current();
+        // Existing SDK overlays use SpriteBatch and predate explicit requirements.
+        RegisterRenderFeature(std::move(name), std::move(factory), {FeatureShader::SpriteBatch});
+    }
+    void IPluginContext::RegisterRenderFeature(std::string name,
+                                               std::function<std::unique_ptr<RenderFeature>()> factory,
+                                               std::initializer_list<FeatureShader> requirements)
+    {
+        auto& host = dynamic_cast<PluginHost&>(*this);
+        const auto& module = host.Current().Name;
         if (name.empty() || !factory)
             throw std::runtime_error("Invalid plugin render feature");
-        for (const auto& feature : m_Features)
+        for (const auto& feature : host.m_Features)
             if (feature.first == name)
                 throw std::runtime_error("Duplicate plugin render feature " + name);
-        m_Features.emplace_back(std::move(name), std::move(factory));
+        host.m_Features.emplace_back(std::move(name), std::move(factory));
+        host.m_Reports.at(module.substr(0, module.find('/'))).Shaders.insert(requirements);
     }
     void PluginHost::RegisterAssetImporter(RegisteredImporter importer)
     {

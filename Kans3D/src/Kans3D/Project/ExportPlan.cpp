@@ -17,6 +17,7 @@
 #include "Kans3D/Text/ScopedFontSystem.h"
 #include "../../../vendor/json/single_include/nlohmann/json.hpp"
 #include "ExportCache.h"
+#include "Kans3D/Plugin/PluginBinary.h"
 #include "ScriptPublish.h"
 
 namespace Kans
@@ -143,6 +144,7 @@ namespace Kans
                 Inputs.emplace(file, Cache.Digests.Describe(file));
             }
 
+            PluginDocumentVisitor                    PluginDocument;
             SceneReferenceMode                       Mode = SceneReferenceMode::Export;
             std::deque<std::pair<Path, std::string>> LinkedScenes;
             void Verify()
@@ -285,6 +287,12 @@ namespace Kans
                 const auto summary = VisitSceneReferences(
                     document,
                     [&](const SceneReference& ref) {
+                        if (PluginDocument)
+                        {
+                            if (ref.ID.IsValid() && !ref.ID.IsRuntime())
+                                Build.emplace(ref.ID.GetSourceID(), reason);
+                            return;
+                        }
                         const auto location = reason + " > " + ref.Name + " " + ref.Owner() + " " + ref.Field;
                         Origins[location] = {Origins.at(reason).File, ref.Owner()};
                         const auto& file = Origins.at(reason).File;
@@ -294,6 +302,8 @@ namespace Kans
                             Include(ref.ID, location, ref.Type, {}, file);
                     },
                     Mode);
+                if (PluginDocument)
+                    PluginDocument(Origins.at(reason).File, summary.PluginComponents);
                 Plan.UsesHrtf |= summary.UsesHrtf;
                 for (const auto& name : summary.Scenes)
                 {
@@ -393,6 +403,8 @@ namespace Kans
                 const auto reason = from + " > " + path;
                 Origins[reason] = {file};
                 Attempt(reason, [&] {
+                    if (PluginDocument)
+                        return Visit(*Checked(SceneSerializer::ReadChecked(file)), reason);
                     File(file, "Scene", path, from);
                     Plan.SceneProducts.try_emplace(file);
                     auto document = Document(file);
@@ -430,7 +442,7 @@ namespace Kans
                 Whole.emplace(found->second, reason);
             }
 
-            void Roots(const ProjectFile& settings, const ImporterRegistry& importers)
+            void Roots(const ProjectFile& settings, const ImporterRegistry* importers)
             {
                 for (const auto& source : Game.GetSourceAssetDatabase().GetAllSources())
                     if (source.Exists)
@@ -446,16 +458,26 @@ namespace Kans
                     else
                         SceneFile(start, "Start scene");
                 }
-                Include(settings.AudioBusLayout, "Project > Audio bus layout", AssetType::AudioBusLayout);
-                Include(settings.AudioHRTF, "Project > HRTF", AssetType::AudioHRTF);
-                for (const auto& [name, id] : settings.UIStyles)
-                    Include(id, "Project > Default style > " + name, AssetType::UIStyle);
+                if (!PluginDocument)
+                {
+                    Include(settings.AudioBusLayout, "Project > Audio bus layout", AssetType::AudioBusLayout);
+                    Include(settings.AudioHRTF, "Project > HRTF", AssetType::AudioHRTF);
+                    for (const auto& [name, id] : settings.UIStyles)
+                        Include(id, "Project > Default style > " + name, AssetType::UIStyle);
+                }
                 for (const auto& row : settings.AlwaysInclude)
                 {
                     const auto reason = "Always include > " + row.Value;
                     Attempt(reason, [&] {
                         if (row.Kind == "Asset")
-                            return Include(AssetID::FromString(row.Value), reason);
+                        {
+                            auto id = AssetID::FromString(row.Value);
+                            if (PluginDocument && id.IsValid())
+                                Build.emplace(id.GetSourceID(), reason);
+                            else
+                                Include(id, reason);
+                            return;
+                        }
                         const auto path = (Root / fs::u8path(row.Value)).lexically_normal();
                         if (!Inside(fs::weakly_canonical(path), fs::canonical(Root)))
                             throw std::runtime_error("Outside the project");
@@ -474,9 +496,12 @@ namespace Kans
                             SceneFile(scene, reason);
                         for (const auto& [file, id] : Sources)
                             if (Inside(file, path) && file.extension() != ".kans" &&
-                                std::holds_alternative<RegisteredImporter>(importers.Resolve(
-                                    file, Game.GetSourceAssetDatabase().FindByID(id).Import.Importer)))
+                                (PluginDocument ? file.extension() == ".prefab" :
+                                    std::holds_alternative<RegisteredImporter>(importers->Resolve(
+                                        file, Game.GetSourceAssetDatabase().FindByID(id).Import.Importer))))
                                 Source(file, reason + " > " + file.lexically_relative(Root).generic_u8string());
+                        if (PluginDocument)
+                            return;
                         for (const auto& [name, error] : Game.GetScanFailures())
                             if (Inside(Game.GetConfig().AssetDirectory / fs::u8path(name), path))
                             {
@@ -657,6 +682,30 @@ namespace Kans
         };
     } // namespace
 
+    void VisitPluginDocuments(Project& project, const ProjectFile& settings,
+                              const PluginDocumentVisitor& visit)
+    {
+        ExportCache scratch;
+        Collector collector {project, project.GetConfig().RootDirectory, {}, {}, scratch};
+        collector.Mode = SceneReferenceMode::PluginCheck;
+        collector.PluginDocument = visit;
+        collector.Roots(settings, nullptr);
+        std::map<SourceAssetID, Path> prefabs;
+        for (const auto& [path, id] : collector.Sources)
+            if (path.extension() == ".prefab")
+                prefabs.emplace(id, path);
+        // A prefab can reference another prefab or link to a scene through a saved script field.
+        do
+        {
+            collector.FollowScenes();
+            auto reached = std::move(collector.Build);
+            collector.Build.clear();
+            for (const auto& [id, reason] : reached)
+                if (auto found = prefabs.find(id); found != prefabs.end())
+                    collector.SceneFile(found->second, reason);
+        } while (!collector.LinkedScenes.empty() || !collector.Build.empty());
+    }
+
     ExportPlan PlanExport(Project&                                               project,
                           const std::filesystem::path&                           projectFile,
                           const std::filesystem::path&                           resources,
@@ -771,8 +820,24 @@ namespace Kans
                     throw std::runtime_error(
                         name + ": " + (plugin.Errors.empty() ? "Runtime plugin is disabled" : plugin.Errors.front()));
             }
+#ifdef _WIN32
+            for (const auto& name : plugins.Order)
+            {
+                const auto& plugin = plugins.Plugins.at(name);
+                if (plugin.Manifest.Type != PluginType::Runtime)
+                    continue;
+                auto& files = collector.Plan.PluginFiles;
+                const auto& reports = project.GetPluginHost().Reports();
+                auto found = reports.find(name);
+                const auto* report = found == reports.end() ? nullptr : &found->second;
+                for (auto& binary : RuntimePluginFiles(plugin, files, report))
+                    files.push_back(std::move(binary));
+                if (report)
+                    collector.Plan.PluginShaders.insert(report->Shaders.begin(), report->Shaders.end());
+            }
+#endif
             auto importers = Checked(project.GetPluginHost().CreateImporters());
-            collector.Roots(settings, importers);
+            collector.Roots(settings, &importers);
             collector.FollowScenes();
             AssetBuildOptions options;
             options.Target         = "vulkan12";

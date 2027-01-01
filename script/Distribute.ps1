@@ -92,8 +92,8 @@ foreach ($library in @('Kans3D','KansEditorCore')) {
 }
 $cache = "$buildRoot\CMakeCache.txt"
 if ([IO.File]::Exists($cache) -and (Select-String -LiteralPath $cache -Pattern '^KANS_PLAYER_PROJECT:BOOL=OFF$' -Quiet)) {
-    Copy-EngineFile "$buildRoot\KansPlayer\Release\KansCooked.dll" "KansCooked.dll"
-    if ($Symbols) { Copy-EngineFile "$buildRoot\Kans3D\cooked\Release\KansCooked.pdb" "KansCooked.pdb" }
+    Copy-EngineFile "$buildRoot\KansPlayer\Release\Kans3D.dll" "KansCooked.dll"
+    if ($Symbols) { Copy-EngineFile "$buildRoot\Kans3D\cooked\Release\Kans3D.pdb" "KansCooked.pdb" }
 }
 foreach ($dll in Get-ChildItem -LiteralPath $editor -Filter '*.dll') {
     if ($dll.Name -ne 'nethost.dll' -or $EngineOnly) {

@@ -1401,7 +1401,7 @@ namespace Kans
             !ImGui::FindWindowSettingsByID(ImGui::GetCurrentWindow()->ID))
             ImGui::SetWindowSize({EditorTheme::Px(660), EditorTheme::Px(640)});
         if (!m_Export.Busy() && m_Export.File != m_ProjectFile)
-            m_Export.Bind(m_ProjectFile);
+            m_Export.Bind(m_ProjectFile, m_AssetImports.get());
         m_Export.Block = ExportBlock();
         auto action    = m_Export.Draw();
         if (action == ExportGamePanel::Action::Export)
@@ -2074,10 +2074,10 @@ namespace Kans
                 if (m_Placements)
                     m_Placements->Remember(Application::Get().GetWindow().GetPlacement());
                 // Detach finishes imports and destroying the layer releases the project lock.
-                Application::Get().SubmitPostFrame([this, project] {
+                Application::Get().SubmitPostFrame([this, project, launch = m_LaunchProject] {
                     auto& app = Application::Get();
                     app.PopLayer(this);
-                    if (auto error = EditorProcess::LaunchWithProject(project))
+                    if (auto error = launch(project))
                     {
                         CORE_ERROR("Cannot restart the editor: {}", *error);
                         app.SetExitCode(1);
@@ -2094,7 +2094,7 @@ namespace Kans
             // Before the next editor starts, so it opens where this one is.
             if (m_Placements)
                 m_Placements->Remember(Application::Get().GetWindow().GetPlacement());
-            if (auto error = EditorProcess::LaunchWithProject(project))
+            if (auto error = m_LaunchProject(project))
             {
                 Record(AssetError {AssetErrorCode::IoError, *error});
                 return;

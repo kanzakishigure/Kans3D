@@ -164,16 +164,22 @@ namespace Kans
                           data[2] == uint32_t(configuration) &&
                           (scripts.Backend != ScriptBackend::CoreCLR || data[3]) &&
                           (scripts.Backend != ScriptBackend::NativeAot || data[4]);
+        const bool cooked = compatible && data[5];
         FreeLibrary(module);
         if (!compatible)
             throw std::runtime_error("Player version, configuration or scripting support does not match " +
                                      player.u8string());
-        auto        folder  = player.parent_path();
-        const auto  imports = Imports(player);
-        const char* engine  = std::find(imports.begin(), imports.end(), "kanscooked.dll") != imports.end() ?
-                                  "KansCooked.dll" :
-                                  "Kans3D.dll";
-        list.Add(folder / engine, engine, "game engine", {}, true);
+        const auto folder = player.parent_path();
+        // An installed template shares its directory with the authoring engine.
+        // In the game the player and SDK modules must import the same image.
+        const auto engine = cooked && fs::exists(folder / "KansEditorCore.dll") ? "KansCooked.dll" : "Kans3D.dll";
+        list.Add(folder / engine, "Kans3D.dll", "game engine", {}, true);
+        std::set<Path> pluginLibraries;
+        for (const auto& file : plan.PluginFiles)
+        {
+            list.Add(file.Source, file.Destination, "plugin " + file.Plugin, {}, true);
+            pluginLibraries.insert(file.Source);
+        }
         auto vendor   = EngineInstallation().Vendor;
         auto licenses = vendor / "json/LICENSES";
         list.Add(vendor / "imgui/LICENSE.txt", "Licenses/ImGui.txt", "ImGui licence");
@@ -273,6 +279,8 @@ namespace Kans
                         openmp.replace_extension(".OpenMP");
                     list.Add(openmp / name, name, "Visual C++ OpenMP runtime", {}, true);
                 }
+                else if (pluginLibraries.count(library) && fs::is_regular_file(system / name))
+                    continue;
                 else if (!windows.count(name) &&
                          std::none_of(list.Libraries.begin(), list.Libraries.end(), [&](const Path& dependency) {
                              return dependency.parent_path() == library.parent_path() &&
