@@ -62,19 +62,19 @@ namespace Kans::Hub
             else
             {
                 int row = 0;
-                for (std::string name : {"engine", "symbols", "samples", "nativeaot"})
+                for (std::string name : {"engine", "symbols", "samples", "nativeaot", "SDK"})
                 {
                     bool present = std::find(version.Components.begin(), version.Components.end(), name) !=
                                    version.Components.end();
                     Symbol(
-                        inset, top + 122 + 35 * row, present ? Icon::Check : Icon::Minus, Style::ButtonSymbol, Accent);
-                    Text(inset + 30, top + 124 + 35 * row, ComponentName(name), Style::Body, present ? Ink : Muted);
+                        inset, top + 122 + 25 * row, present ? Icon::Check : Icon::Minus, Style::ButtonSymbol, Accent);
+                    Text(inset + 30, top + 124 + 25 * row, ComponentName(name), Style::Body, present ? Ink : Muted);
                     for (const auto& job : Jobs)
                         if (job.Id == version.Id && !job.Done && !present &&
                             std::find(job.Components.begin(), job.Components.end(), name) != job.Components.end())
                         {
                             Text(inset + inner,
-                                 top + 124 + 35 * row,
+                                 top + 124 + 25 * row,
                                  job.Running         ? "Downloading" :
                                  job.Failure.empty() ? "Paused" :
                                                        "Failed",
@@ -95,7 +95,7 @@ namespace Kans::Hub
             }
             else
                 Text(inset,
-                     top + 244,
+                     top + 247,
                      "Nothing was installed. You can delete this folder.",
                      Style::Detail,
                      Muted,

@@ -1,4 +1,4 @@
-# Use the runtime parser at configure time, including under MSVC. No ABI/dynamic loading step.
+# Use the runtime parser at configure time, including under MSVC.
 set(KANS_PLUGIN_PROJECT "" CACHE FILEPATH "Project .kproj whose enabled C++ plugin modules are compiled")
 set(_kans_plugin_tool "${CMAKE_BINARY_DIR}/plugin-configure")
 set(_kans_plugin_generated "${CMAKE_BINARY_DIR}/plugins")
@@ -107,7 +107,7 @@ function(kans_stage_player_plugin directory content shaders)
     add_custom_command(TARGET KansPlayerPlugins POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E make_directory "${destination}"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${directory}/kansplugin.yaml" "${destination}" VERBATIM)
-    foreach(resource IN ITEMS "${content}" "${shaders}")
+    foreach(resource IN ITEMS "${content}" "${shaders}" "Binaries")
         if(resource AND IS_DIRECTORY "${directory}/${resource}")
             add_custom_command(TARGET KansPlayerPlugins POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different

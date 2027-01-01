@@ -5,7 +5,7 @@
 #include <unordered_set>
 #include <entt.hpp>
 #include "Kans3D/Renderer/Drawing/DebugDraw.h"
-#include "RenderView.h"
+#include "RenderViewInternal.h"
 
 namespace Kans
 {

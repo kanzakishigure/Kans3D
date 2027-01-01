@@ -177,7 +177,8 @@ namespace Kans
     {
         // Weights roughly follow how long each stage takes on a typical project.
         m_Startup.Add("Opening the project", 0.5f, [this] { return OpenProject(); });
-        m_Startup.Add("Scanning assets", 2.5f, [this] { return FinishOpeningProject(); });
+        m_Startup.Add("Scanning assets", 2.5f, [this] { return CheckProjectPlugins(); });
+        m_Startup.Add("Starting plugins", 0.5f, [this] { return FinishOpeningProject(); });
         m_Startup.Add("Loading project scripts", 1.0f, [this] {
             OpenProjectScripts();
             return std::nullopt;
@@ -562,6 +563,7 @@ namespace Kans
         m_ActiveScene.reset();
         m_AssetTools = {};
         m_MajorTabs.SetSources(nullptr);
+        m_Panels = {};
         m_AssetImports.reset();
         m_Console.Detach();
     }

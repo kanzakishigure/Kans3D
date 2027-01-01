@@ -621,6 +621,8 @@ namespace Kans
         void   CapturePrefabRow(Entity root, Entity part, const std::string& key);
         friend class Vfx::VfxWorld;
         std::unique_ptr<Vfx::VfxWorld> m_VfxWorld;
+        // EnTT keeps even empty component pools until the registry is destroyed.
+        std::vector<std::shared_ptr<void>> m_ComponentLibraries;
         entt::registry                 m_Registry;
         std::unordered_set<UUID>         m_Persistent;
         std::unordered_set<entt::entity> m_Continuing;

@@ -780,11 +780,6 @@ namespace Kans
         return source;
     }
 
-    bool ViewSprite::HardPixels() const
-    {
-        return !Pending && Color.a > 0 && (!Texture || Texture->GetSampling().Mag == RenderHardware::Filter::Nearest);
-    }
-
     static bool HasBillboard(const Vfx::EmitterInstance& emitter)
     {
         const auto& renderers = emitter.Compiled->Settings.Renderers;

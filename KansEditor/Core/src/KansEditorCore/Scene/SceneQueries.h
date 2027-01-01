@@ -5,6 +5,7 @@ namespace Kans
 {
     struct RenderView;
     class Renderer;
+    class PluginHost;
     class RenderAssetCache;
 }
 namespace Kans::SceneQueries
@@ -19,7 +20,8 @@ namespace Kans::SceneQueries
                                   const fs::path&,
                                   const fs::path&,
                                   const std::shared_ptr<RenderHardware::Device>&,
-                                  const std::map<SourceAssetID, std::string>&);
+                                  const std::map<SourceAssetID, std::string>&,
+                                  const PluginHost&);
     using SourcePath = std::function<std::string(SourceAssetID)>;
     KANS_EDITOR_API void CheckPictureFiles(const std::vector<Json>& requests, const fs::path& scene = {});
     KANS_EDITOR_API Json MaterialPicture(const std::shared_ptr<Renderer>&         renderer,
@@ -33,5 +35,6 @@ namespace Kans::SceneQueries
                                 const Json&,
                                 const std::shared_ptr<RenderHardware::Device>&,
                                 bool              windowDevice = false,
-                                const SourcePath& sourcePath   = {});
+                                const SourcePath& sourcePath   = {},
+                                const PluginHost* plugins      = nullptr);
 } // namespace Kans::SceneQueries

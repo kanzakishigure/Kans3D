@@ -23,7 +23,7 @@ target_link_libraries(KansEditorCore PRIVATE KansEditorCoreObjects KansEditorPlu
 target_compile_definitions(KansEditorCore INTERFACE KANS_USE_EDITOR)
 set_target_properties(KansEditorCoreObjects KansEditorCore KansEditorHeaders PROPERTIES FOLDER "Editor"
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES
-    INTERPROCEDURAL_OPTIMIZATION_RELEASE YES INTERPROCEDURAL_OPTIMIZATION_DIST YES)
+    INTERPROCEDURAL_OPTIMIZATION_RELEASE ${KANS_RELEASE_IPO} INTERPROCEDURAL_OPTIMIZATION_DIST YES)
 
 
 kans_set_output_dirs(KansEditorCore)

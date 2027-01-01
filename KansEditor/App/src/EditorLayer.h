@@ -112,6 +112,8 @@ namespace Kans
     class EditorLayer : public Kans::Layer
     {
 
+        // Plugin code must outlive panels, clipboards, scene pools and viewports.
+        Scope<EditorAssetImportService> m_AssetImports;
         friend struct CaptureRunner;
         friend struct ViewportInputTest;
         friend struct StartupFrameTest;
@@ -125,7 +127,9 @@ namespace Kans
         // Version choices and read-only inspection use the editor window without advancing startup.
         const EditorStartup* Loading() const
         {
-            return m_Startup.Running() && m_SavedVersion.empty() && !m_Inspection ? &m_Startup : nullptr;
+            return m_Startup.Running() && m_PluginNames.empty() && m_SavedVersion.empty() && !m_Inspection ?
+                       &m_Startup :
+                       nullptr;
         }
 
         virtual void OnAttach() override;
@@ -185,6 +189,11 @@ namespace Kans
         // Loads and opens the project; an error message when it cannot.
         void BindPrefabCommands();
         std::optional<std::string> OpenProject();
+        std::optional<std::string>                            CheckProjectPlugins();
+        bool                                                  DrawPluginPermission();
+        Scope<Project>                                        m_StartingProject;
+        std::string                                           m_PluginNames;
+        bool                                                  m_AllowProjectBinaries = false;
         std::optional<std::string>                            FinishOpeningProject();
         AssetScanProgress                                     m_ScanProgress;
         std::atomic<bool>                                     m_CancelScan {false};
@@ -687,7 +696,6 @@ namespace Kans
         std::string                      m_ScriptStatus;
         bool         m_EditPending = false;
 
-        Scope<EditorAssetImportService> m_AssetImports;
         Scope<AssetManager>             m_Assets;
         // Clip auditions outside Play mode (Content Browser, Audio Source card), through the
         // application's audio engine; unbound before the asset manager goes.

@@ -24,6 +24,8 @@ namespace Kans
         size_t                   Reused = 0;
         bool                              SortedSprites = false, SpriteMasks = false;
         bool                     MaskedText = false, OverlayMasks = false;
+        // An external render pass can use SpriteBatch without a sprite entity.
+        bool PluginSprites = false;
         std::function<void()>    Checkpoint;
         std::vector<std::string> Warnings;
 

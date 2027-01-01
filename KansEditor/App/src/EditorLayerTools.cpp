@@ -1190,7 +1190,8 @@ namespace Kans
                                                        {"snapshotTime", m_Play.GetPlayTime()}},
                                                       m_Viewport->GetRenderer()->GetDevice(),
                                                       true,
-                                                      sourcePath);
+                                                      sourcePath,
+                                                      m_AssetImports ? &m_AssetImports->GetPluginHost() : nullptr);
                     }
                     else if (m_ToolCapture)
                         result["path"] = m_ToolCapture(panel).generic_u8string();

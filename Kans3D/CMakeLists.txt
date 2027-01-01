@@ -59,6 +59,7 @@ set_target_properties(KansRuntimeHeaders PROPERTIES FOLDER "Core")
 target_compile_definitions(KansRuntimeHeaders INTERFACE KANS_RUNTIME IMGUI_USER_CONFIG="Kans3D/ImGui/ImGuiConfig.h")
 target_link_libraries(Kans3DObjects PUBLIC KansRuntimeHeaders)
 target_compile_definitions(Kans3DObjects PRIVATE KANS_BUILD_ENGINE)
+set_property(SOURCE src/Kans3D/Plugin/PluginBinary.cpp APPEND PROPERTY COMPILE_DEFINITIONS KANS_PLUGIN_CONFIG="$<CONFIG>")
 add_library(Kans3D SHARED)
 set_target_properties(Kans3D PROPERTIES DEBUG_POSTFIX "")
 target_link_libraries(Kans3D PRIVATE Kans3DObjects KansHubProjects
@@ -66,7 +67,7 @@ target_link_libraries(Kans3D PRIVATE Kans3DObjects KansHubProjects
 set_property(TARGET Kans3D PROPERTY LINK_LIBRARY_OVERRIDE_ImGui WHOLE_ARCHIVE)
 target_compile_definitions(Kans3D INTERFACE KANS_USE_ENGINE GLFW_DLL TRACY_IMPORTS)
 set_target_properties(Kans3D Kans3DObjects PROPERTIES FOLDER "Core"
-    INTERPROCEDURAL_OPTIMIZATION_RELEASE YES INTERPROCEDURAL_OPTIMIZATION_DIST YES
+    INTERPROCEDURAL_OPTIMIZATION_RELEASE ${KANS_RELEASE_IPO} INTERPROCEDURAL_OPTIMIZATION_DIST YES
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
 
 
@@ -159,7 +160,7 @@ if(NOT KANS_PLAYER_PROJECT)
     target_compile_definitions(KansCooked PRIVATE KANS_BUILD_ENGINE KANS_COOKED_PLAYER)
     target_include_directories(KansCooked PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     set_target_properties(KansCooked KansAuthoringObjects PROPERTIES FOLDER "Core"
-        INTERPROCEDURAL_OPTIMIZATION_RELEASE YES INTERPROCEDURAL_OPTIMIZATION_DIST YES
+        INTERPROCEDURAL_OPTIMIZATION_RELEASE ${KANS_RELEASE_IPO} INTERPROCEDURAL_OPTIMIZATION_DIST YES
         CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
     list(APPEND engine_libraries KansCooked)
 else()
@@ -232,7 +233,7 @@ target_link_libraries(KansRuntimeHeaders INTERFACE
     harfbuzz
 )
 
-target_link_libraries(Kans3DObjects PRIVATE miniaudio msdfgen-core meshoptimizer)
+target_link_libraries(Kans3DObjects PRIVATE miniaudio msdfgen-core meshoptimizer ${CMAKE_DL_LIBS})
 add_library(kans_texture_codec STATIC
     vendor/bc7enc_rdo/bc7enc.cpp
     vendor/bc7enc_rdo/bc7decomp.cpp
@@ -268,7 +269,6 @@ if(DOTNET)
     endif()
 else()
     target_compile_definitions(Kans3DObjects PRIVATE KANS_HAS_DOTNET=0)
-    target_link_libraries(Kans3DObjects PRIVATE ${CMAKE_DL_LIBS})
 endif()
 
 if(WIN32)

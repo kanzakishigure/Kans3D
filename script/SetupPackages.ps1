@@ -96,6 +96,7 @@ function New-KansPackages([string]$outputFolder, [string]$stub, [string]$engine,
             }
             if ($name -match '^(KansHub\.exe$|HubResources/|files\.json$)') { continue }
             $group = switch -Regex ($name) {
+                '^SDK/' { 'SDK'; break }
                 '^dotnet/nativeaot/' { 'nativeaot'; break }
                 '\.pdb$' { 'symbols'; break }
                 '^Samples/' { 'samples'; break }
@@ -103,7 +104,7 @@ function New-KansPackages([string]$outputFolder, [string]$stub, [string]$engine,
             }
             if (!$groups.Contains($group)) { $groups[$group] = [ordered]@{} }
             $groups[$group][$name] = $item.FullName
-            if ($group -eq 'engine' -or (!$ReleaseMark -and $group -ne 'symbols')) { $portable[$name] = $item.FullName }
+            if ($group -eq 'engine' -or (!$ReleaseMark -and $group -notin @('symbols','SDK'))) { $portable[$name] = $item.FullName }
         }
         # Keep each inventory and the size breakdown consistent with its archive.
         function Write-Inventory($entries, $rows, [string]$stem) {

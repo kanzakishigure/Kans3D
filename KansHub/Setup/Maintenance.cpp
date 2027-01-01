@@ -20,7 +20,7 @@ namespace Kans::Hub::Setup
 /quiet    Install without opening windows or starting the Hub
 /folder PATH    Parent folder for a new installation (each version has its own subfolder)
 /hubfolder PATH    Optional separate Hub folder for a combined install
-/components engine,symbols,samples,nativeaot    Only included components can be installed
+/components engine,symbols,samples,nativeaot,SDK    Only included components can be installed
 /desktop or /nodesktop    Create or remove the Hub desktop shortcut
 /allowdowngrade    Allow replacing a newer Hub
 /log PATH    Write a UTF-8 log

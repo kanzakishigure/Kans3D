@@ -1,5 +1,5 @@
 #include "kspch.h"
-#include "RenderView.h"
+#include "RenderViewInternal.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include <algorithm>
 #include <cmath>

@@ -27,8 +27,6 @@ namespace Kans
 
     namespace
     {
-        const auto MainThread = std::this_thread::get_id();
-
         std::optional<RuntimeWorkers>& Workers()
         {
             static std::optional<RuntimeWorkers> workers(std::in_place);
@@ -36,16 +34,18 @@ namespace Kans
         }
     } // namespace
 
+    // Construct storage before registering the executable guard's destructor.
+    // On ELF a function-local static first used in main would otherwise die first.
+    RuntimeWorkerLifetime::RuntimeWorkerLifetime() { (void)Workers(); }
     RuntimeWorkerLifetime::~RuntimeWorkerLifetime() { Workers().reset(); }
 
     RuntimeWorkers& SharedWorkers() { return *Workers(); }
 
     std::unique_ptr<ParallelFor>& RecordingWorkers()
     {
-        if (std::this_thread::get_id() == MainThread)
-            return SharedWorkers().Recording;
-        static thread_local std::unique_ptr<ParallelFor> pool;
-        return pool;
+        auto&           workers = SharedWorkers();
+        std::lock_guard lock(workers.RecordingMutex);
+        return workers.Recording[std::this_thread::get_id()];
     }
 
     void RunImportJobs(size_t count, void* context, void (*job)(void*, size_t))

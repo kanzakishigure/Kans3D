@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "RenderFeature.h"
+#include "RenderFeatureOutput.h"
+#include "Kans3D/Renderer/RenderFrame.h"
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -7,6 +9,11 @@
 
 namespace Kans
 {
+    RenderFeatureOutput GetRenderFeatureOutput(RenderFrame& frame)
+    {
+        return {frame.Services.GetSpriteBatch(), frame.GetDevice(), frame.Output.Target(RenderHardware::LoadOp::Load)};
+    }
+
     void RenderFeatureSet::Register(std::string name, std::unique_ptr<RenderFeature> feature, bool enabled)
     {
         if (name.empty() || !feature)

@@ -221,6 +221,7 @@ set(CMAKE_SHARED_LINKER_FLAGS_DIST "${CMAKE_SHARED_LINKER_FLAGS_RELEASE}" CACHE 
 # ============================================================
 # Dependencies - vendor static libraries (centralized in vendor/CMakeLists.txt)
 # ============================================================
+option(KANS_RELEASE_IPO "Use link-time optimization for Release DLLs" OFF)
 option(KANS_BUILD_TESTS "Build the Kans3D-tests submodule when it is present" ON)
 option(KANS_BUILD_CLI "Build KansCLI, the headless command-line tool and MCP server" ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -381,6 +382,7 @@ if(NOT kans_engine_line MATCHES [[EngineVersion *= *"([^"]+)"]])
     message(FATAL_ERROR "Cannot read EngineVersion from ${kans_engine_header}")
 endif()
 set(kans_source_version "${CMAKE_MATCH_1}")
+include(script/PluginSDK.cmake)
 
 # Keep build-host paths out of redistributable binaries.
 foreach(consumer KansPlayer KansEditor KansCLI Kans3DTests KansHubTests)

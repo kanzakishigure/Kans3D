@@ -55,6 +55,8 @@ namespace Kans
             bool                           Enabled;
             bool                           FailedFrame = false;
         };
+        friend class PluginHost;
+        std::vector<std::shared_ptr<void>> m_Libraries;
         std::vector<Entry> m_Entries;
     };
 } // namespace Kans

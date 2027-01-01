@@ -420,8 +420,11 @@ namespace Kans
             if (plugin.Enabled)
                 result.Order.push_back(name);
         };
-        for (const auto& [name, plugin] : result.Plugins)
-            visit(name);
+        // Visit engine roots first. An overridden dependency still precedes its consumer.
+        for (bool projectOwned : {false, true})
+            for (const auto& [name, plugin] : result.Plugins)
+                if (plugin.ProjectOwned == projectOwned)
+                    visit(name);
         // A cycle may have invalidated a node visited earlier in the active stack.
         bool changed;
         do

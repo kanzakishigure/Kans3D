@@ -102,6 +102,9 @@ namespace Kans
 
     Scene::Scene(const std::string& name) : m_Name(name)
     {
+        for (const auto& entry : ComponentRegistry::Runtime().Entries())
+            if (entry.Library)
+                m_ComponentLibraries.push_back(entry.Library);
         m_RenderWorld = std::make_unique<RenderWorld>(*this);
         m_VfxWorld    = std::make_unique<Vfx::VfxWorld>(*this);
         auto physics  = [&](auto* type) {
@@ -1640,6 +1643,7 @@ namespace Kans
         CopyComponent<ShadowCaster2DComponent>(source, copy);
         CopyComponent<FogVolumeComponent>(source, copy);
         CopyComponent<ScriptComponent>(source, copy);
+        CopyComponent<MissingPluginComponents>(source, copy);
         if (copy.HasComponent<ScriptComponent>())
             for (auto& entry : copy.GetComponent<ScriptComponent>().Entries)
                 entry.InstanceID = UUID();

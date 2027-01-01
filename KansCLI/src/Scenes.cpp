@@ -109,7 +109,7 @@ namespace Kans::CLI
             m_RenderCache = m_Renderer->AcquireAssetCache(assets);
         auto acquired = Clock::now();
         if (tool == Tool::SceneValidate)
-            return Validate(*scene, assets, file, root, device, m_ImportFailures);
+            return Validate(*scene, assets, file, root, device, m_ImportFailures, project.GetPluginHost());
         if (!m_ImportFailures.empty())
             for (auto asset : scene->GetReferencedAssets())
                 if (const auto failure = m_ImportFailures.find(asset.GetSourceID()); failure != m_ImportFailures.end())
@@ -131,7 +131,7 @@ namespace Kans::CLI
         if (!arguments.contains("views"))
         {
             SceneQueries::ApplyTimelineDrafts(*scene, drafts);
-            auto result = Render(*scene, assets, arguments, device, false, sourcePath);
+            auto result = Render(*scene, assets, arguments, device, false, sourcePath, &project.GetPluginHost());
             if (arguments.value("snapshotOnly", false))
             {
                 using Millis = std::chrono::duration<double, std::milli>;
@@ -149,7 +149,7 @@ namespace Kans::CLI
             if (!answer.is_null())
                 scene->Restore(initial);
             SceneQueries::ApplyTimelineDrafts(*scene, drafts);
-            auto result = Render(*scene, assets, request, device, false, sourcePath);
+            auto result = Render(*scene, assets, request, device, false, sourcePath, &project.GetPluginHost());
             if (result.contains("error"))
                 return result;
             if (answer.is_null())

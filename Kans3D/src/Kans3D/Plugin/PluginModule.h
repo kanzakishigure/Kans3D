@@ -45,6 +45,7 @@ namespace Kans
         std::filesystem::path Directory;
         std::string           Version;
     };
+    KANS_API std::filesystem::path PluginBinaryPath(const std::filesystem::path& directory, const std::string& module);
     // Generated CMake translation units reference every entry explicitly, retaining static archives.
     KANS_API std::vector<PluginModuleRegistration> CompiledRuntimePluginModules();
     KANS_EDITOR_API std::vector<PluginModuleRegistration> CompiledEditorPluginModules();
@@ -56,8 +57,10 @@ namespace Kans
         KANS_API std::optional<AssetError> Start(const PluginResolution&                      resolution,
                                                  const std::vector<PluginModuleRegistration>& modules,
                                                  bool                                         editor,
-                                                 const std::atomic<bool>*                     cancelled = nullptr);
+                                                 const std::atomic<bool>*                     cancelled = nullptr,
+                                                 bool allowProjectBinaries                              = false);
         KANS_API void                      Shutdown() noexcept;
+        bool HasRenderFeatures() const { return !m_Features.empty(); }
         KANS_API void                      InstallRenderFeatures(RenderFeatureSet& features) const;
         KANS_API std::variant<ImporterRegistry, AssetError> CreateImporters() const;
         const std::vector<PluginEditorPanel>&      Panels() const { return m_Panels; }
@@ -77,8 +80,11 @@ namespace Kans
         {
             std::string                        Name;
             PluginType                         Type;
+            std::shared_ptr<void>              Library;
             std::vector<std::function<void()>> Startup, Shutdown;
+            size_t                             Components, Paths, Features, Importers, Panels, Menus;
         };
+        void                     Rollback(size_t count) noexcept;
         std::vector<ModuleState> m_Modules;
         std::vector<std::string> m_Components, m_TimelinePaths;
         std::vector<std::pair<std::string, std::function<std::unique_ptr<RenderFeature>()>>> m_Features;
@@ -92,4 +98,14 @@ namespace Kans
     bool ApplyPluginTimelineProperty(Scene&, Entity, const std::string&, glm::vec4&, bool);
 } // namespace Kans
 
+#ifdef KANS_PLUGIN_DLL
+#include "KansBuild.h"
+#include "PluginStamp.h"
+#define KANS_PLUGIN_MODULE(Name) \
+    KANS_PLUGIN_EXPORT const char KansPluginStamp[] = \
+        "Kans|" KANS_PLUGIN_VERSION "|" KANS_BUILD_ID "|" KANS_PLUGIN_TOOLSET "|" KANS_PLUGIN_CONFIG \
+        "|" KANS_PLUGIN_INTERFACE "|" #Name; \
+    KANS_PLUGIN_EXPORT void KansPluginEntry(::Kans::IPluginContext& context)
+#else
 #define KANS_PLUGIN_MODULE(Name) void KansPluginModule_##Name(::Kans::IPluginContext& context)
+#endif

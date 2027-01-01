@@ -60,7 +60,16 @@ namespace Kans
         const std::vector<EditorAssetChoice>& AssetChoices() const { return m_AssetChoices; }
         // Used to show model parts and material names; may be null.
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
-        void SetImportService(EditorAssetImportService* imports) { m_Imports = imports; }
+        void SetImportService(EditorAssetImportService* imports)
+        {
+            if (m_Imports != imports)
+            {
+                // The copied value and its type information may belong to a plugin.
+                m_Clipboard.reset();
+                m_ClipboardType = typeid(void);
+            }
+            m_Imports = imports;
+        }
         // Material previews (as the Content Browser shows them) and its selected files; set by the editor.
         using ThumbnailProvider = std::function<Ref<Texture2D>(AssetID, uint32_t size)>;
         void SetMaterialThumbnailProvider(ThumbnailProvider provider) { m_Thumbnail = std::move(provider); }

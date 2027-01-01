@@ -212,12 +212,21 @@ try {
     Invoke-Stage Build {
         [IO.File]::Delete("$build\release-build.json")
         $cmake = 'cmake'
+        $previousIPO = 'OFF'
         if (Test-Path "$build\CMakeCache.txt") {
             $cmake = (Select-String '^CMAKE_COMMAND:INTERNAL=' "$build\CMakeCache.txt").Line.Split('=')[1]
+            $cached = Select-String '^KANS_RELEASE_IPO:BOOL=' "$build\CMakeCache.txt"
+            if ($cached) { $previousIPO = $cached.Line.Split('=')[1] }
         }
-        Invoke-BuildTool configure @('-S',$root,'-B',$build,'-DKANS_BUILD_TESTS=ON','-DKANS_BUILD_HUB=ON','-DKANS_BUILD_CLI=ON')
-        Clear-ReleaseInputs
-        Invoke-BuildTool build @('--build',$build,'--config','Release','--clean-first','--target','KansHubTests','KansHubKey','KansCliTests','KansPlayer','--','/m:1','/nr:false')
+        try {
+            Invoke-BuildTool configure @('-S',$root,'-B',$build,'-DKANS_RELEASE_IPO=ON','-DKANS_BUILD_TESTS=ON','-DKANS_BUILD_HUB=ON','-DKANS_BUILD_CLI=ON')
+            Clear-ReleaseInputs
+            Invoke-BuildTool build @('--build',$build,'--config','Release','--clean-first','--target','KansHubTests','KansHubKey','KansCliTests','KansPlayer','--','/m:1','/nr:false')
+        } finally {
+            if ($previousIPO -ne 'ON') {
+                Invoke-BuildTool restore @('-S',$root,'-B',$build,"-DKANS_RELEASE_IPO:BOOL=$previousIPO")
+            }
+        }
         Save-BuildIdentity
         Assert-Build
     }
@@ -242,7 +251,7 @@ try {
         if ($Samples) { $options.Samples = $Samples }
         Write-Text "$work\vc-notice.txt" "Microsoft Visual C++ Redistributable. Copyright (c) Microsoft Corporation. All rights reserved. Microsoft Software License Terms apply. https://visualstudio.microsoft.com/license-terms/"
         Reset-Stage "$work\distribution.partial"
-        & "$PSScriptRoot\Distribute.ps1" @options -Symbols -VCNotice "$work\vc-notice.txt" -ReleaseMark $mark -Destination "$work\distribution.partial" -Build $build
+        & "$PSScriptRoot\Distribute.ps1" @options -Symbols -PluginSDK -VCNotice "$work\vc-notice.txt" -ReleaseMark $mark -Destination "$work\distribution.partial" -Build $build
         Reset-Stage $engine
         [IO.Directory]::Move("$work\distribution.partial",$engine)
         Assert-Distribution

@@ -67,6 +67,7 @@ namespace Kans
         // Called on the opening thread while the source scan runs.
         std::function<void()> ProcessEvents;
         AssetScanProgress*    ScanProgress = nullptr;
+        bool                  AllowProjectBinaries = false;
     };
 
     struct AssetBuildGraphResult

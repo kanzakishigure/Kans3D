@@ -1,4 +1,5 @@
 #include "SceneQueries.h"
+#include "Kans3D/Plugin/PluginModule.h"
 #include "Kans3D/Renderer/Preview/UIPreviewRenderer.h"
 #include "Kans3D/Scene/Serialization/SceneAssetReferences.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
@@ -175,7 +176,8 @@ namespace Kans::SceneQueries
                   const fs::path&                             file,
                   const fs::path&                             root,
                   const std::shared_ptr<RH::Device>&          device,
-                  const std::map<SourceAssetID, std::string>& importFailures)
+                  const std::map<SourceAssetID, std::string>& importFailures,
+                  const PluginHost&                           plugins)
     {
         auto       issues   = Json::array();
         const auto deadline = Clock::now() + std::chrono::seconds(120);
@@ -183,6 +185,7 @@ namespace Kans::SceneQueries
         auto           renderer = Renderer::Acquire(device);
         auto           cache    = renderer->AcquireAssetCache(assets);
         ViewTarget     target(device, 1);
+        plugins.InstallRenderFeatures(target.GetDefaultFeatures());
         SceneLoadState state;
         RenderResult   result;
         const auto     pending = [](const AssetLoadRequests& requests) {
@@ -439,7 +442,8 @@ namespace Kans::SceneQueries
                 const Json&                        arguments,
                 const std::shared_ptr<RH::Device>& device,
                 bool                               windowDevice,
-                const SourcePath&                  sourcePath)
+                const SourcePath&                  sourcePath,
+                const PluginHost*                  plugins)
     {
         CheckPictureFiles({arguments});
         const auto       dimensions = arguments["size"].get<std::string>();
@@ -552,7 +556,16 @@ namespace Kans::SceneQueries
             view.ReadOnlyParticles = windowDevice;
         }
         view.Assets   = renderer->AcquireAssetCache(assets);
-        auto   target = std::make_unique<ViewTarget>(device, 1);
+        auto makeTarget = [&] {
+            auto target = std::make_unique<ViewTarget>(device, 1);
+            if (plugins)
+            {
+                view.Features = &target->GetDefaultFeatures();
+                plugins->InstallRenderFeatures(*view.Features);
+            }
+            return target;
+        };
+        auto   target = makeTarget();
         double upload = 0;
         // The renderer's asset cache is new here, so fonts, UI and pipelines may still be loading
         // on the first frames. An incomplete frame starts over on a fresh target, so the image
@@ -588,7 +601,7 @@ namespace Kans::SceneQueries
             // Start the single asset retry budget once that submission has finished.
             if (!deadline)
                 deadline = Clock::now() + std::chrono::seconds(30);
-            target = std::make_unique<ViewTarget>(device, 1);
+            target = makeTarget();
             frame  = 0;
             upload = 0;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));

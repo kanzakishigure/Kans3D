@@ -368,7 +368,7 @@ namespace Kans
     {
         auto modules = CompiledRuntimePluginModules();
         modules.insert(modules.end(), options.EditorModules.begin(), options.EditorModules.end());
-        if (auto error = m_PluginHost.Start(m_Plugins, modules, options.Editor))
+        if (auto error = m_PluginHost.Start(m_Plugins, modules, options.Editor, nullptr, options.AllowProjectBinaries))
         {
             m_PluginStartupError = error->Message;
             m_AssetWarnings.push_back(*error);

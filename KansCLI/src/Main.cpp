@@ -1,7 +1,9 @@
 #include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Project/ProjectFile.h"
+#include "Kans3D/Scene/Runtime/ScenePlaySession.h"
 #include "KansEditorCore/Agent/EditorLink.h"
+#include "KansEditorCore/Plugin/PluginPermission.h"
 #include "Tools.h"
 
 #include <algorithm>
@@ -32,6 +34,7 @@ namespace Kans::CLI
     {
         constexpr auto Usage =
             "KansCLI --version\n"
+            "Use --allow-project-plugins to run native plugins for this command. Only allow trusted projects.\n"
             "KansCLI project info <project>\n"
             "KansCLI project version|check <project>   Check exits 1 when an upgrade or newer editor is needed.\n"
             "KansCLI project upgrade <project> [--copy]   Keep a sibling copy with --copy.\n"
@@ -703,6 +706,10 @@ int main(int argc, char** argv)
     if (!stream)
         return 1;
     Log::Init();
+    struct ReaderShutdown
+    {
+        ~ReaderShutdown() { ScenePlaySession::ShutdownReader(); }
+    } readerShutdown;
     bool         plain = false, usage = true, formatSpecified = false;
     const Output output = [&](const Json& result) {
         const auto line = result.dump(plain ? 2 : -1, ' ', false, Json::error_handler_t::replace);
@@ -716,7 +723,9 @@ int main(int argc, char** argv)
         std::vector<std::string> args {input.front()};
         for (size_t index = 1; index < input.size(); ++index)
         {
-            if (input[index] == "--json" && !formatSpecified)
+            if (input[index] == "--allow-project-plugins")
+                PluginPermission::AllowForCommand();
+            else if (input[index] == "--json" && !formatSpecified)
                 formatSpecified = true;
             else if (input[index] != "--format")
                 args.push_back(input[index]);

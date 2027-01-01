@@ -182,12 +182,22 @@ namespace Kans
                     edits = std::make_shared<EntitySnapshot>();
                 edits->PluginComponents.emplace(entry.Name, entry.Serialize(part));
             }
+        if (part.HasComponent<MissingPluginComponents>())
+        {
+            if (!edits)
+                edits = std::make_shared<EntitySnapshot>();
+            Capture(part, edits->MissingPlugins);
+        }
         change.Components = std::move(edits);
     }
 
     void ApplyPartComponents(Entity part, const EntitySnapshot* base, const PrefabNodeOverride* change)
     {
         const auto* edits = change ? change->Components.get() : nullptr;
+        if (part.HasComponent<MissingPluginComponents>())
+            part.RemoveComponent<MissingPluginComponents>();
+        if (edits)
+            Restore(part, edits->MissingPlugins);
         VisitPrefabComponents([&](const char* name, auto member) {
             using Slot = std::decay_t<decltype(base->*member)>;
             using T = typename Slot::value_type;
@@ -238,7 +248,9 @@ namespace Kans
             return a.ID == b.ID && a.Transform.Position == b.Transform.Position &&
                    a.Transform.Rotation == b.Transform.Rotation && Same(a.Relationship,b.Relationship) &&
                    Same(a.PrefabParent,b.PrefabParent) && Same(a.Prefab,b.Prefab);
-        return a.PluginComponents == b.PluginComponents && a.ID == b.ID && a.Tag == b.Tag &&
+        return a.MissingPlugins.has_value() == b.MissingPlugins.has_value() &&
+               (!a.MissingPlugins || a.MissingPlugins->Values == b.MissingPlugins->Values) &&
+               a.PluginComponents == b.PluginComponents && a.ID == b.ID && a.Tag == b.Tag &&
                Same(a.Transform, b.Transform) && Same(a.Relationship, b.Relationship) && Same(a.Camera, b.Camera) &&
                Same(a.Line, b.Line) && Same(a.Trail, b.Trail) && Same(a.SpriteAnimator, b.SpriteAnimator) &&
                Same(a.SortingGroup, b.SortingGroup) && Same(a.SpriteMask, b.SpriteMask) && Same(a.Sprite, b.Sprite) &&
@@ -342,6 +354,7 @@ namespace Kans
         Kans::Capture(entity, item.GeometryCache);
         Kans::Capture(entity, item.Cloth);
         Kans::Capture(entity, item.MotionCollider);
+        Kans::Capture(entity, item.MissingPlugins);
 
         for (const auto& entry : ComponentRegistry::Runtime().Entries())
             if (entry.Serialize && entry.Has(entity))
@@ -523,6 +536,7 @@ namespace Kans
             Kans::Restore(entity, item.GeometryCache);
             Kans::Restore(entity, item.Cloth);
             Kans::Restore(entity, item.MotionCollider);
+            Kans::Restore(entity, item.MissingPlugins);
             for (const auto& entry : ComponentRegistry::Runtime().Entries())
                 if (entry.Serialize)
                 {

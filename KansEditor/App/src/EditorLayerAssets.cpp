@@ -1,5 +1,4 @@
 #include <imgui.h>
-#include "Kans3D/Renderer/View/Sorting.h"
 #include <algorithm>
 #include <cstdlib>
 #include <ctime>
@@ -19,41 +18,43 @@
 #include "Kans3D/Project/ProjectThumbnail.h"
 #include "Kans3D/Project/RecentProjects.h"
 #include "Kans3D/Project/ScriptPaths.h"
-#include "Kans3D/Renderer/View/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/View/RenderWorld.h"
+#include "Kans3D/Renderer/View/Sorting.h"
 #include "Kans3D/Scene/Prefab/AuthoredPrefab.h"
 #include "Kans3D/Scene/Serialization/SceneSerializer.h"
+#include "Kans3D/Tiles/TileSet.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
 #include "Kans3D/UI/StringTable.h"
-#include "Debug/CaptureControls.h"
 #include "Components/ComponentEditors.h"
 #include "Components/ReflectionProbeBake.h"
+#include "Debug/CaptureControls.h"
 #include "EditorLayer.h"
 #include "KansEditorCore/Animation/ActionMarkerEditing.h"
 #include "KansEditorCore/Assets/AssetChoiceNames.h"
+#include "KansEditorCore/Assets/SurfaceShaderTemplate.h"
 #include "KansEditorCore/Audio/AudioAttenuationEditing.h"
 #include "KansEditorCore/Audio/AudioEditing.h"
 #include "KansEditorCore/Audio/AudioEventEditing.h"
 #include "KansEditorCore/Audio/MusicSetEditing.h"
 #include "KansEditorCore/Components/MaterialAssignment.h"
 #include "KansEditorCore/Components/ParticleSystemEditing.h"
-#include "KansEditorCore/Scene/EntityCreation.h"
-#include "KansEditorCore/Scene/EntityNames.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
+#include "KansEditorCore/Plugin/PluginPermission.h"
+#include "KansEditorCore/Scene/EntityCreation.h"
+#include "KansEditorCore/Scene/EntityNames.h"
 #include "KansEditorCore/Scene/SceneOperations.h"
-#include "KansEditorCore/Assets/SurfaceShaderTemplate.h"
 #include "KansEditorCore/Timeline/TimelineEditing.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "Panels/Sprite/SpriteAnimationDocument.h"
 #include "Panels/Sprite/SpriteAtlasDocument.h"
-#include "Kans3D/Tiles/TileSet.h"
 #include "Panels/Sprite/SpriteDocument.h"
 #include "PrefabDocument.inl"
 #include "UI/Fields/AssetChoiceRow.h"
-#include "UI/Widgets/EditorIcons.h"
 #include "UI/Fields/Picker.h"
 #include "UI/Fields/PropertyGrid.h"
+#include "UI/Widgets/EditorIcons.h"
 
 #include "AutosaveSources.inl"
 #include "AutosaveRecovery.inl"
@@ -258,17 +259,32 @@ namespace Kans
         return std::nullopt;
     }
 
-    std::optional<std::string> EditorLayer::FinishOpeningProject()
+    std::optional<std::string> EditorLayer::CheckProjectPlugins()
     {
-        const auto& config = m_ProjectConfig;
         auto        opened = m_OpeningProject.get();
         if (const auto* error = std::get_if<AssetError>(&opened))
         {
             CORE_ERROR("Cannot open project: {}", error->Message);
             return "Cannot open the project: " + error->Message;
         }
-        auto project = std::move(std::get<std::unique_ptr<Project>>(opened));
+        m_StartingProject = std::move(std::get<Scope<Project>>(opened));
+        auto names        = PluginPermission::Names(m_StartingProject->GetPlugins());
+        if (!names.empty())
+        {
+            if (const auto answer = PluginPermission(m_ProjectFile).Read())
+                m_AllowProjectBinaries = *answer;
+            else if (!OffscreenSession::Current)
+                m_PluginNames = std::move(names);
+        }
+        return std::nullopt;
+    }
+
+    std::optional<std::string> EditorLayer::FinishOpeningProject()
+    {
+        const auto&        config  = m_ProjectConfig;
+        auto               project = std::move(m_StartingProject);
         ProjectOpenOptions pluginOptions;
+        pluginOptions.AllowProjectBinaries = m_AllowProjectBinaries;
         pluginOptions.Editor        = true;
         pluginOptions.EditorModules = CompiledEditorPluginModules();
         project->StartPlugins(pluginOptions);

@@ -1769,6 +1769,15 @@ namespace Kans
             return p;
         }
 
+        // A YAML tag keeps the original scalar format readable by older projects.
+        void
+        WritePluginComponent(YAML::Node row, const std::string& name, const std::string& owner, const std::string& text)
+        {
+            row["PluginComponents"][name] = text;
+            if (!owner.empty())
+                row["PluginComponents"][name].SetTag("kans:" + owner);
+        }
+
         // Use the ordinary entity codec so component fields and validation stay identical.
         YAML::Node EncodePartComponents(const EntitySnapshot& edits, Ref<Scene>& scratch)
         {
@@ -1781,6 +1790,8 @@ namespace Kans
                 if (slot)
                     part.AddComponent<T>(*slot);
             });
+            if (edits.MissingPlugins)
+                part.AddComponent<MissingPluginComponents>(*edits.MissingPlugins);
             auto row = SceneSerializer::SerializeRow(part);
             // DestroyEntity stops playback, which a copied Timeline player can share with the source.
             if (part.HasComponent<TimelinePlayerComponent>())
@@ -1792,13 +1803,12 @@ namespace Kans
             const auto& entries = ComponentRegistry::Runtime().Entries();
             for (const auto& [name, text] : edits.PluginComponents)
             {
-                auto it = std::find_if(entries.begin(), entries.end(), [&name = name](const auto& entry) {
-                    return entry.Name == name && !entry.SceneKey.empty();
-                });
-                if (it != entries.end())
+                auto it = std::find_if(
+                    entries.begin(), entries.end(), [&name = name](const auto& entry) { return entry.Name == name; });
+                if (it != entries.end() && !it->SceneKey.empty())
                     row[it->SceneKey] = YAML::Load(text);
                 else
-                    row["PluginComponents"][name] = text;
+                    WritePluginComponent(row, name, it == entries.end() ? "" : it->PluginModule, text);
             }
             return row;
         }
@@ -3205,13 +3215,51 @@ namespace Kans
                 if (entry.Serialize && entry.Has(entity))
                 {
                     if (entry.SceneKey.empty())
-                        node["PluginComponents"][entry.Name] = entry.Serialize(entity);
+                        WritePluginComponent(node, entry.Name, entry.PluginModule, entry.Serialize(entity));
                     else
                         node[entry.SceneKey] = YAML::Load(entry.Serialize(entity));
                 }
+            if (entity.HasComponent<MissingPluginComponents>())
+                for (const auto& [name, payload] : entity.GetComponent<MissingPluginComponents>().Values)
+                    WritePluginComponent(node, name, payload.first, payload.second);
             return node;
         }
     } // namespace
+
+    void ReadPluginComponents(Entity entity, const YAML::Node& plugins)
+    {
+        if (entity.HasComponent<MissingPluginComponents>())
+            entity.RemoveComponent<MissingPluginComponents>();
+        if (!plugins)
+            return;
+        Require(plugins.IsMap(), "PluginComponents must be a mapping");
+        std::set<std::string> names;
+        for (const auto& pair : plugins)
+        {
+            const auto name = pair.first.as<std::string>();
+            Require(names.insert(name).second, ("Duplicate plugin component " + name).c_str());
+            const auto  tag     = pair.second.Tag();
+            const auto  owner   = tag.rfind("kans:", 0) == 0 ? tag.substr(5) : std::string {};
+            const auto  text    = pair.second.as<std::string>();
+            const auto& entries = ComponentRegistry::Runtime().Entries();
+            const auto  found   = std::find_if(entries.begin(), entries.end(), [&](const ComponentEntry& entry) {
+                return entry.SceneKey.empty() && entry.Name == name && entry.Deserialize &&
+                       (owner.empty() || owner == entry.PluginModule);
+            });
+            if (found != entries.end())
+                found->Deserialize(entity, text);
+            else
+            {
+                if (!entity.HasComponent<MissingPluginComponents>())
+                    entity.AddComponent<MissingPluginComponents>();
+                entity.GetComponent<MissingPluginComponents>().Values[name] = {owner, text};
+                if (Log::GetCoreLogger())
+                    CORE_WARN(
+                        "Missing plugin {} for component {}. Its data was kept.", owner.empty() ? name : owner, name);
+            }
+        }
+    }
+
     YAML::Node SceneSerializer::SerializeNode(const Scene& scene, bool includeGenerated)
     {
         return SerializeNode(scene, includeGenerated, false);
@@ -4706,20 +4754,7 @@ namespace Kans
             for (const auto& node : entities)
                 if (const auto plugins = node["PluginComponents"])
                 {
-                    Require(plugins.IsMap(), "PluginComponents must be a mapping");
-                    auto                  entity = candidate->GetEntityByUUID(UInt(node["Entity"]));
-                    std::set<std::string> names;
-                    for (const auto& pair : plugins)
-                    {
-                        const auto name = pair.first.as<std::string>();
-                        Require(names.insert(name).second, ("Duplicate plugin component " + name).c_str());
-                        const auto& entries = ComponentRegistry::Runtime().Entries();
-                        auto        found   = std::find_if(entries.begin(), entries.end(), [&](const auto& e) {
-                            return e.SceneKey.empty() && e.Name == name && bool(e.Deserialize);
-                        });
-                        Require(found != entries.end(), ("Unavailable plugin component " + name).c_str());
-                        found->Deserialize(entity, pair.second.as<std::string>());
-                    }
+                    ReadPluginComponents(candidate->GetEntityByUUID(UInt(node["Entity"])), plugins);
                 }
             if (const auto collections = root["MaterialParameterCollections"])
             {

@@ -1,5 +1,6 @@
 #include "HeadlessSession.h"
 #include "KansEditorCore/Assets/EditorAssetImportService.h"
+#include "KansEditorCore/Plugin/PluginPermission.h"
 
 #include <cstdlib>
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -36,11 +37,16 @@ namespace Kans
             KansFileSystem::Init(m_ConfigFile);
             KansFileSystem::SetProject(config);
             ProjectOpenOptions options;
+            options.AllowProjectBinaries =
+                PluginPermission::AllowedForCommand() || PluginPermission(*file).Read().value_or(false);
             options.Editor        = true;
             options.EditorModules = CompiledEditorPluginModules();
             auto opened           = Project::Open(config, options);
             if (const auto* error = std::get_if<AssetError>(&opened))
                 throw std::runtime_error(error->Message);
+            const auto& problem = std::get<Scope<Project>>(opened)->PluginStartupError();
+            if (!problem.empty() && Log::GetCoreLogger())
+                CORE_WARN("{}", problem);
             m_Imports.reset(new EditorAssetImportService(std::move(std::get<Scope<Project>>(opened))));
         }
         catch (...)

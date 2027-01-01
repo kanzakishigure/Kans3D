@@ -1,11 +1,9 @@
 #include "PropertiesPanel.h"
-#include "Kans3D/Renderer/View/RenderLayers.h"
-#include "Kans3D/Renderer/View/Sorting.h"
-#include "Kans3D/Tiles/Tilemap.h"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <filesystem>
 #include <set>
 #include "Kans3D/Asset/Runtime/MeshData.h"
@@ -13,23 +11,25 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/Resource/Texture.h"
+#include "Kans3D/Renderer/View/RenderLayers.h"
+#include "Kans3D/Renderer/View/Sorting.h"
 #include "Kans3D/Scene/Prefab/AuthoredPrefab.h"
-#include <charconv>
 #include "Kans3D/Scene/Serialization/SceneSnapshot.h"
+#include "Kans3D/Tiles/Tilemap.h"
 #include "../../Debug/CaptureControls.h"
 #include "Components/ScriptList.h"
-#include "KansEditorCore/Scene/EntityNames.h"
 #include "KansEditorCore/Panels/HierarchyVisibility.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
+#include "KansEditorCore/Scene/EntityNames.h"
 #include "KansEditorCore/Scene/SceneOperations.h"
-#include "UI/Docking/PanelFocus.h"
 #include "PrefabChanges.inl"
+#include "UI/Docking/PanelFocus.h"
 #include "UI/Fields/AssetChoiceRow.h"
-#include "UI/Widgets/EditorIcons.h"
-#include "UI/Widgets/FileCard.h"
 #include "UI/Fields/MaterialSlotRow.h"
 #include "UI/Fields/NormalMapWarning.h"
 #include "UI/Fields/PropertyGrid.h"
+#include "UI/Widgets/EditorIcons.h"
+#include "UI/Widgets/FileCard.h"
 
 namespace Kans
 {
@@ -655,7 +655,10 @@ namespace Kans
             m_DrawnComponent = component.Type;
             if (changed)
                 PropertyGrid::SetChangeMenu(menu);
-            component.Draw(entity, *this);
+            if (component.Draw)
+                component.Draw(entity, *this);
+            else
+                ImGui::TextDisabled("This component has no editable fields.");
             DrawSorting(entity, component, selection);
             PropertyGrid::SetChangeMenu({});
             m_DrawnComponent = typeid(void);
@@ -670,6 +673,9 @@ namespace Kans
 
     void PropertiesPanel::DrawAddComponent(Entity entity)
     {
+        if (entity.HasComponent<MissingPluginComponents>())
+            for (const auto& [name, payload] : entity.GetComponent<MissingPluginComponents>().Values)
+                ImGui::TextWrapped("%s  Missing plugin %s", name.c_str(), payload.first.c_str());
         const auto& components = ComponentRegistry::Get().Entries();
         const auto  addable    = [&](const ComponentEntry& c) {
             return c.Add && !c.Has(entity) && (!c.CanAdd || c.CanAdd(entity));

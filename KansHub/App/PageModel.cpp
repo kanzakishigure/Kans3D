@@ -629,6 +629,8 @@ namespace Kans::Hub
             return "Symbols";
         if (name == "samples")
             return "Samples";
+        if (name == "SDK")
+            return "C++ plugin SDK";
         if (name == "nativeaot")
             return "NativeAOT export";
         return name;

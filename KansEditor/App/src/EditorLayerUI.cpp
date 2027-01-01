@@ -8,28 +8,29 @@
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/Engine.h"
 #include "Kans3D/Core/Input/Input.h"
+#include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
-#include "Kans3D/Core/WorkCancellation.h"
 #include "Kans3D/Project/ProjectSelection.h"
-#include "Kans3D/Scene/Serialization/SceneSerializer.h"
-#include "KansEditorCore/Launcher/LauncherModel.h"
 #include "Kans3D/Project/RecentProjects.h"
+#include "Kans3D/Scene/Serialization/SceneSerializer.h"
 #include "Kans3D/Script/Bindings/ScriptInput.h"
-#include "Debug/CaptureControls.h"
 #include "Components/ComponentEditors.h"
+#include "Debug/CaptureControls.h"
 #include "EditorLayer.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
+#include "KansEditorCore/Launcher/LauncherModel.h"
 #include "KansEditorCore/Launcher/ProjectGrid.h"
+#include "KansEditorCore/Plugin/PluginPermission.h"
 #include "Panels/ContentBrowser/FileDropTargets.h"
-#include "UI/Docking/PanelFocus.h"
 #include "Panels/Scene/PlaneLightShape.h"
+#include "UI/Docking/PanelFocus.h"
+#include "UI/Fields/PropertyGrid.h"
 #include "UI/Widgets/BloomSettingsWidget.h"
 #include "UI/Widgets/ClusterStatistics.h"
 #include "UI/Widgets/EditorIcons.h"
-#include "UI/Windows/MainWindowCommands.h"
-#include "UI/Fields/PropertyGrid.h"
 #include "UI/Widgets/Widgets.h"
+#include "UI/Windows/MainWindowCommands.h"
 
 // Editor window layout: menu bar, main toolbar, dock space with the panels, and
 // the viewport with its overlay toolbar.
@@ -916,6 +917,38 @@ namespace Kans
         return true;
     }
 
+    bool EditorLayer::DrawPluginPermission()
+    {
+        if (m_PluginNames.empty())
+            return false;
+        constexpr auto title = "Run project plugins?";
+        if (!ImGui::IsPopupOpen(title))
+            ImGui::OpenPopup(title);
+        if (ImGui::BeginPopupModal(
+                title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
+        {
+            ImGui::TextUnformatted("These plugins can run code with your permissions.");
+            ImGui::TextUnformatted("Allow them only if you trust this project.");
+            ImGui::BeginChild("Plugins", {EditorTheme::Px(420), EditorTheme::Px(125)});
+            ImGui::TextWrapped("%s", m_PluginNames.c_str());
+            ImGui::EndChild();
+            ImGui::TextDisabled("Remember this choice for this project.");
+            const bool deny = ImGui::Button("Skip project plugins") || ImGui::IsKeyPressed(ImGuiKey_Escape);
+            ImGui::SameLine();
+            const bool allow = ImGui::Button("Allow plugins");
+            if (deny || allow)
+            {
+                m_AllowProjectBinaries = allow && !deny;
+                if (!PluginPermission(m_ProjectFile).Save(m_AllowProjectBinaries))
+                    CORE_WARN("Could not save the plugin choice for {}.", m_ProjectFile.u8string());
+                m_PluginNames.clear();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndPopup();
+        }
+        return true;
+    }
+
     void EditorLayer::DrawStartupSplash()
     {
         using EditorTheme::Px;
@@ -946,7 +979,7 @@ namespace Kans
                 DrawWindowTitlebar(m_Titlebar, title.c_str(), window.IsMaximized(), window.GetTitlebarButtonState()));
         }
 
-        if (DrawProjectVersion())
+        if (DrawProjectVersion() || DrawPluginPermission())
         {
             ImGui::End();
             return;

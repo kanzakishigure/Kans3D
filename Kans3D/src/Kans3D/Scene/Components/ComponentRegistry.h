@@ -120,6 +120,8 @@ namespace Kans
     // so a new component is registered in one place.
     struct ComponentEntry
     {
+        // Keep the DLL alive through destruction of any copied callbacks.
+        std::shared_ptr<void> Library;
         // Plugin persistence also supplies snapshots and undo. Text is owned, deterministic YAML or JSON.
         std::function<std::string(Entity)>              Serialize;
         std::function<void(Entity, const std::string&)> Deserialize;

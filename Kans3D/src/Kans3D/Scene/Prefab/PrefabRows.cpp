@@ -1,10 +1,11 @@
 #include "kspch.h"
 #include <set>
 #include <yaml-cpp/yaml.h>
-#include "AuthoredPrefab.h"
 #include "Kans3D/Scene/Components/ComponentRegistry.h"
-#include "PrefabReferences.h"
 #include "Kans3D/Scene/Serialization/SceneSerializer.h"
+#include "Kans3D/Scene/Serialization/SceneSnapshot.h"
+#include "AuthoredPrefab.h"
+#include "PrefabReferences.h"
 
 namespace Kans
 {
@@ -147,23 +148,15 @@ namespace Kans
         void ApplyPlugins(const YAML::Node& row, Entity target)
         {
             const YAML::Node plugins = row["PluginComponents"];
-            size_t           applied = 0;
+            ReadPluginComponents(target, plugins);
             for (const auto& entry : ComponentRegistry::Runtime().Entries())
                 if (entry.Deserialize)
                 {
                     if (!entry.SceneKey.empty() && row[entry.SceneKey])
                         entry.Deserialize(target, YAML::Dump(row[entry.SceneKey]));
-                    else if (entry.SceneKey.empty() && plugins && plugins[entry.Name])
-                    {
-                        entry.Deserialize(target, plugins[entry.Name].as<std::string>());
-                        ++applied;
-                    }
-                    else if (entry.Has(target))
+                    else if ((!entry.SceneKey.empty() || !plugins || !plugins[entry.Name]) && entry.Has(target))
                         entry.Remove(target);
                 }
-            if (plugins && applied != plugins.size())
-                throw std::runtime_error("A plugin required by " + target.GetComponent<TagComponent>().Tag +
-                                         " is unavailable");
         }
 
         void DecodeFields(YAML::Node row, Entity target)

@@ -354,7 +354,8 @@ namespace Kans::Benchmark
                        const std::shared_ptr<RH::Device>& device,
                        const ComplexSceneData*            complex,
                        LoadClock::time_point              loadStart,
-                       bool                               asyncLoad = false)
+                       bool                               asyncLoad = false,
+                       const PluginHost*                  plugins   = nullptr)
         {
             if (options.FramesInFlight < 1 || options.FramesInFlight > MaxFramesInFlight ||
                 device->GetDesc().FramesInFlight != options.FramesInFlight)
@@ -368,6 +369,8 @@ namespace Kans::Benchmark
             world.Settings.Piplinestate.EnableGridShader = false;
             auto       renderer                          = Renderer::Acquire(device);
             ViewTarget target(device, 1);
+            if (plugins)
+                plugins->InstallRenderFeatures(target.GetDefaultFeatures());
             RenderView view;
             ApplyProjectSpotShadows(view);
             view.Viewport                             = resolution;
@@ -793,7 +796,8 @@ namespace Kans::Benchmark
                     throw std::runtime_error("Cannot load benchmark scripts " + assembly.string() + " " + ScriptEngine::GetLastError());
             }
         }
-        auto            report             = Run(*scene, *assets, reportOptions, device, nullptr, loadStart, asyncLoad);
+        auto report =
+            Run(*scene, *assets, reportOptions, device, nullptr, loadStart, asyncLoad, &project.GetPluginHost());
         report["settings"]["scene_digest"] = JsonString(digest);
         report["load"]["source_build_ms"]  = published;
         return report;

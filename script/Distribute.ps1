@@ -22,6 +22,7 @@ param(
     [string]$Samples,
     [string]$NativeAOT,
     [switch]$Symbols,
+    [switch]$PluginSDK,
     [string]$ReleaseMark,
     [Parameter(Mandatory,ParameterSetName='Preview')][switch]$EngineOnly,
     [Parameter(ParameterSetName='Preview')][string]$RuntimeGame,
@@ -71,6 +72,7 @@ function Copy-EngineTree([string]$source,[string]$name,[switch]$AllFiles) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link in package input $item" }
         $relative = "$name\$($item.Name)"
         if ($item.PSIsContainer) {
+            if ($relative -match '^Plugins\\[^\\]+\\Source$') { continue }
             if ($relative -notin @('Resources\Scripts','Resources\Cache') -and $item.Name -ne '.git' -and
                 $relative -notmatch '^Templates\\[^\\]+\\Cache$') {
                 Copy-EngineTree $item.FullName $relative -AllFiles:$AllFiles
@@ -191,6 +193,14 @@ if ($NativeAOT) {
     }
 }
 $patterns = Get-DistributionPatterns $roots
+if ($PluginSDK) {
+    $cmake = (Select-String '^CMAKE_COMMAND:INTERNAL=' $cache).Line.Split('=')[1]
+    & $cmake --install $buildRoot --config Release --component SDK --prefix $destination
+    if ($LASTEXITCODE) { throw 'Could not install the C++ plugin SDK' }
+    if (![IO.File]::ReadAllText("$destination\SDK\include\KansBuild.h").Contains($identity.build)) {
+        throw 'Plugin SDK and engine build differ'
+    }
+}
 $inventory = [Collections.Generic.List[object]]::new()
 $sizes = [ordered]@{}
 function Add-EngineRecord([string]$name) {

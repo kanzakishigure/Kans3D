@@ -4,7 +4,7 @@
 #include <string>
 #include "Graph/RenderGraph.h"
 #include "Features/RenderFeature.h"
-#include "View/RenderView.h"
+#include "View/RenderViewInternal.h"
 
 namespace Kans
 {

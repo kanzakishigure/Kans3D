@@ -85,7 +85,7 @@ int main(int argc, char** argv)
                     throw std::runtime_error("Duplicate module target " + module);
                 const auto source = p.Directory / "Source" / module;
                 if (!fs::exists(source / "CMakeLists.txt"))
-                    throw std::runtime_error("Missing CMakeLists.txt for " + name + "/" + module);
+                    continue; // Binary-only plugins are checked when the project opens.
                 cmake << "add_subdirectory(" << Quote(source) << " " << Quote(output / "modules" / module) << ")\n"
                       << "if(NOT TARGET " << module
                       << ")\nmessage(FATAL_ERROR \"Plugin module target missing: " << module << "\")\nendif()\n"

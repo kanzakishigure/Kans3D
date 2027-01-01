@@ -2039,7 +2039,7 @@ namespace Kans
                      (family == &Shaders::Object && (!Mesh || ((i & 4) && !Skin) || ((i & 2) && !Instances))) ||
                      (family == &Shaders::Diffusion && !Scatter) ||
                      (family == &Shaders::Text && (!Text || (i == 2 && !PlaneText))) ||
-                     (family == &Shaders::Sprite && !Sprites && !SpriteMasks) ||
+                     (family == &Shaders::Sprite && !Sprites && !SpriteMasks && !PluginSprites) ||
                      (family == &Shaders::VelocityBindless && (!Mesh || !Instances)) ||
                      (family == &Shaders::Gtao && !Occlusion) ||
                      (family == &Shaders::ParticleLighting && !ParticleVolume) ||

@@ -158,13 +158,13 @@ namespace Kans::Player
                 if (closed && closed->load())
                     throw OpeningCancelled {};
 #endif
-                auto error = Plugins.Start(resolution, CompiledRuntimePluginModules(), false, closed);
+                auto error = Plugins.Start(resolution, CompiledRuntimePluginModules(), false, closed, true);
 #ifdef _WIN32
                 if (error && error->Code == AssetErrorCode::Cancelled)
                     throw OpeningCancelled {};
 #endif
                 if (error)
-                    throw std::runtime_error(error->Message);
+                    CORE_ERROR("{}", error->Message);
             };
 #ifdef _WIN32
             if (auto game = GamePackage::Active())
@@ -524,9 +524,11 @@ namespace Kans::Player
             plan.Picture  = Config.Picture;
             plan.Sorting  = Config.Sorting.Mode;
             ShaderCookingScope scope;
+            const bool pluginSprites = Plugins.HasRenderFeatures();
             std::set<AssetID>  pending;
             std::string        identity =
-                GetEngineShaderDigest() + "player-16" + std::to_string(unsigned(Config.Sorting.Mode)) +
+                GetEngineShaderDigest() + (pluginSprites ? "player-16-plugins" : "player-16") +
+                std::to_string(unsigned(Config.Sorting.Mode)) +
                 std::to_string(unsigned(Config.Picture.Mode)) +
                 std::to_string(unsigned(Config.Picture.Filter)) + std::to_string(Config.Picture.SnapCamera);
             {
@@ -597,6 +599,7 @@ namespace Kans::Player
             if (!fs::exists(root))
                 root = Config.RootDirectory;
             ShaderCook cook;
+            cook.PluginSprites = pluginSprites;
             cook.Cancel = [this] { return Cancelled->load(); };
             cook.Game(plan, *Require(LooseFileAssetProvider::Open(root), root));
             for (const auto& warning : cook.Warnings)

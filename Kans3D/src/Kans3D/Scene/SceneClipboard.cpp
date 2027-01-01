@@ -6,6 +6,7 @@
 #include <set>
 #include <yaml-cpp/yaml.h>
 #include "Serialization/SceneSerializer.h"
+#include "Serialization/SceneSnapshot.h"
 #include "Components/ComponentRegistry.h"
 #include "Prefab/PrefabReferences.h"
 #include "Prefab/AuthoredPrefab.h"
@@ -40,6 +41,7 @@ namespace Kans
         static void Clone(Entity source, Entity target, ComponentGroup<T...>)
         {
             (CloneComponent<T>(source, target), ...);
+            CloneComponent<MissingPluginComponents>(source, target);
             for (const auto& entry : ComponentRegistry::Runtime().Entries())
                 if (entry.Serialize && entry.Has(source))
                     entry.Deserialize(target, entry.Serialize(source));

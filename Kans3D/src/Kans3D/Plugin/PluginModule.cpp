@@ -1,11 +1,38 @@
 #include "PluginModule.h"
 #include <algorithm>
+#include <cstdio>
+#include <set>
 #include <stdexcept>
+#include "Kans3D/Core/Log/Log.h"
+#include "PluginBinary.h"
 
 namespace Kans
 {
     namespace
     {
+        void ReportShutdown(const std::string& module, const char* reason)
+        {
+            if (Log::GetCoreLogger())
+                CORE_ERROR("Plugin {} failed to shut down: {}", module, reason);
+            else
+                std::fprintf(stderr, "Plugin %s failed to shut down: %s\n", module.c_str(), reason);
+        }
+
+        // Copies of callbacks and importer handles can outlive the project.
+        template<class T>
+        struct PluginObject
+        {
+            std::shared_ptr<void> Library;
+            T                     Object;
+        };
+
+        std::function<void()> KeepCallback(std::shared_ptr<void> library, std::function<void()> callback)
+        {
+            return [state = PluginObject<std::function<void()>> {std::move(library), std::move(callback)}] {
+                state.Object();
+            };
+        }
+
         std::map<std::string, PluginTimelineProperty>& TimelinePaths()
         {
             static std::map<std::string, PluginTimelineProperty> paths;
@@ -22,7 +49,8 @@ namespace Kans
     std::optional<AssetError> PluginHost::Start(const PluginResolution&                      resolution,
                                                 const std::vector<PluginModuleRegistration>& modules,
                                                 bool                                         editor,
-                                                const std::atomic<bool>*                     cancelled)
+                                                const std::atomic<bool>*                     cancelled,
+                                                bool                                         allowProjectBinaries)
     {
         if (!m_Modules.empty())
             return AssetError {AssetErrorCode::InvalidArgument, "Plugin host already started"};
@@ -30,30 +58,55 @@ namespace Kans
             Shutdown();
             return AssetError {AssetErrorCode::Cancelled, "Plugin startup cancelled"};
         };
-        try
+        std::set<std::string> failed, seen;
+        std::string           errors;
+        for (const auto& name : resolution.Order)
         {
-            std::set<std::string> seen;
-            for (const auto& name : resolution.Order)
+            const auto& plugin = resolution.Plugins.at(name);
+            if (!plugin.Enabled || (!editor && plugin.Manifest.Type == PluginType::Editor))
+                continue;
+            const auto  checkpoint = m_Modules.size();
+            std::string subject    = "Plugin " + name;
+            std::string problem;
+            try
             {
-                const auto& plugin = resolution.Plugins.at(name);
-                if (!plugin.Enabled || (!editor && plugin.Manifest.Type == PluginType::Editor))
-                    continue;
+                for (const auto& dependency : plugin.Manifest.Dependencies)
+                    if (failed.count(dependency.first))
+                        throw std::runtime_error("needs unavailable plugin " + dependency.first);
                 for (const auto& module : plugin.Manifest.Modules)
                 {
-                    const auto found = std::find_if(modules.begin(), modules.end(), [&](const auto& m) {
-                        return m.Plugin == name && m.Name == module && m.Type == plugin.Manifest.Type;
-                    });
-                    if (found == modules.end() || !found->Register ||
-                        (!found->Directory.empty() && plugin.ProjectOwned && found->Directory != plugin.Directory) ||
-                        (!found->Version.empty() && found->Version != plugin.Manifest.Version))
-                        throw std::runtime_error("Plugin " + name + " module " + module +
-                                                 " is not compiled; rebuild required");
-                    if (!seen.insert(module).second)
-                        throw std::runtime_error("Duplicate compiled module " + module);
                     if (cancelled && cancelled->load())
                         return cancel();
-                    m_Modules.push_back({name + "/" + module, plugin.Manifest.Type, {}, {}});
-                    found->Register(*this);
+                    subject = "Plugin " + name + "/" + module;
+                    if (seen.count(module))
+                        throw std::runtime_error("has a duplicate module name");
+                    const auto found = std::find_if(modules.begin(), modules.end(), [&](const auto& m) {
+                        return m.Plugin == name && m.Name == module && m.Type == plugin.Manifest.Type && m.Register &&
+                               (m.Directory.empty() || !plugin.ProjectOwned || m.Directory == plugin.Directory) &&
+                               (m.Version.empty() || m.Version == plugin.Manifest.Version);
+                    });
+                    m_Modules.push_back({name + "/" + module,
+                                         plugin.Manifest.Type,
+                                         {},
+                                         {},
+                                         {},
+                                         m_Components.size(),
+                                         m_TimelinePaths.size(),
+                                         m_Features.size(),
+                                         m_Importers.size(),
+                                         m_Panels.size(),
+                                         m_Menus.size()});
+                    auto entry = found == modules.end() ? nullptr : found->Register;
+                    if (!entry)
+                    {
+                        const auto file = PluginBinaryPath(plugin.Directory, module);
+                        if (plugin.Directory.empty() || !std::filesystem::is_regular_file(file))
+                            throw std::runtime_error("is missing " + file.filename().u8string());
+                        if (plugin.ProjectOwned && !allowProjectBinaries)
+                            throw std::runtime_error("does not have permission to run");
+                        entry = LoadPluginBinary(file, module, Current().Library);
+                    }
+                    entry(*this);
                     for (const auto& startup : Current().Startup)
                     {
                         if (cancelled && cancelled->load())
@@ -62,43 +115,74 @@ namespace Kans
                     }
                 }
             }
-            if (cancelled && cancelled->load())
-                return cancel();
-            return std::nullopt;
+            catch (const std::exception& error)
+            {
+                problem = subject + " " + error.what() + ".";
+            }
+            catch (...)
+            {
+                problem = subject + " threw an exception during startup.";
+            }
+            // The exception itself may have a destructor in the DLL.
+            if (problem.empty())
+                seen.insert(plugin.Manifest.Modules.begin(), plugin.Manifest.Modules.end());
+            else
+            {
+                Rollback(checkpoint);
+                failed.insert(name);
+                if (!errors.empty())
+                    errors += "\n";
+                errors += problem;
+            }
         }
-        catch (const std::exception& e)
-        {
-            const auto message = std::string("Plugin startup: ") + e.what();
-            Shutdown();
-            return AssetError {AssetErrorCode::InvalidData, message};
-        }
+        if (cancelled && cancelled->load())
+            return cancel();
+        if (!errors.empty())
+            return AssetError {AssetErrorCode::InvalidData, errors};
+        return std::nullopt;
     }
-    void PluginHost::Shutdown() noexcept
+
+    void PluginHost::Shutdown() noexcept { Rollback(0); }
+
+    void PluginHost::Rollback(size_t count) noexcept
     {
-        for (auto module = m_Modules.rbegin(); module != m_Modules.rend(); ++module)
-            for (auto callback = module->Shutdown.rbegin(); callback != module->Shutdown.rend(); ++callback)
+        while (m_Modules.size() > count)
+        {
+            auto& module = m_Modules.back();
+            for (auto callback = module.Shutdown.rbegin(); callback != module.Shutdown.rend(); ++callback)
                 try
                 {
                     (*callback)();
                 }
-                catch (...)
-                { /* Continue unwinding every module. */
+                catch (const std::exception& error)
+                {
+                    ReportShutdown(module.Name, error.what());
                 }
-        for (const auto& component : m_Components)
-            ComponentRegistry::Runtime().Unregister(component);
-        for (const auto& path : m_TimelinePaths)
-            TimelinePaths().erase(path);
-        m_Modules.clear();
-        m_Components.clear();
-        m_TimelinePaths.clear();
-        m_Features.clear();
-        m_Importers.clear();
-        m_Panels.clear();
-        m_Menus.clear();
+                catch (...)
+                {
+                    ReportShutdown(module.Name, "unknown exception");
+                }
+            while (m_Components.size() > module.Components)
+            {
+                ComponentRegistry::Runtime().Unregister(m_Components.back());
+                m_Components.pop_back();
+            }
+            while (m_TimelinePaths.size() > module.Paths)
+            {
+                TimelinePaths().erase(m_TimelinePaths.back());
+                m_TimelinePaths.pop_back();
+            }
+            m_Features.resize(module.Features);
+            m_Importers.resize(module.Importers);
+            m_Panels.resize(module.Panels);
+            m_Menus.resize(module.Menus);
+            m_Modules.pop_back();
+        }
     }
     void PluginHost::RegisterComponent(ComponentEntry entry)
     {
         entry.PluginModule = Current().Name;
+        entry.Library      = Current().Library;
         if (!entry.Icon)
             entry.Icon = "+";
         const auto name = entry.Name;
@@ -117,7 +201,12 @@ namespace Kans
     }
     void PluginHost::RegisterAssetImporter(RegisteredImporter importer)
     {
-        Current();
+        if (Current().Library && importer.Importer)
+        {
+            using Owner       = PluginObject<decltype(importer.Importer)>;
+            auto owner        = std::make_shared<Owner>(Owner {Current().Library, importer.Importer});
+            importer.Importer = decltype(importer.Importer)(owner, owner->Object.get());
+        }
         m_Importers.push_back(std::move(importer));
         auto validation = CreateImporters();
         if (const auto* error = std::get_if<AssetError>(&validation))
@@ -129,6 +218,7 @@ namespace Kans
             throw std::runtime_error("Editor panels require an Editor plugin");
         if (panel.Name.empty() || !panel.Draw)
             throw std::runtime_error("Invalid editor panel");
+        panel.Draw = KeepCallback(Current().Library, std::move(panel.Draw));
         m_Panels.push_back(std::move(panel));
     }
     void PluginHost::RegisterMenuItem(PluginMenuItem item)
@@ -137,6 +227,7 @@ namespace Kans
             throw std::runtime_error("Editor menu items require an Editor plugin");
         if (item.Name.empty() || !item.Execute)
             throw std::runtime_error("Invalid editor menu item");
+        item.Execute = KeepCallback(Current().Library, std::move(item.Execute));
         m_Menus.push_back(std::move(item));
     }
     void PluginHost::RegisterTimelineProperty(std::string path, PluginTimelineProperty property)
@@ -159,8 +250,29 @@ namespace Kans
     }
     void PluginHost::InstallRenderFeatures(RenderFeatureSet& features) const
     {
-        for (const auto& [name, factory] : m_Features)
-            features.Register(name, factory());
+        for (size_t i = 0; i < m_Modules.size(); ++i)
+        {
+            const auto& module = m_Modules[i];
+            const auto  end    = i + 1 == m_Modules.size() ? m_Features.size() : m_Modules[i + 1].Features;
+            if (module.Library && end > module.Features)
+                features.m_Libraries.push_back(module.Library);
+            for (size_t j = module.Features; j < end; ++j)
+            {
+                const auto& [name, factory] = m_Features[j];
+                try
+                {
+                    features.Register(name, factory());
+                }
+                catch (const std::exception& error)
+                {
+                    RenderFeatureSet::ReportPipelineFailure("Plugin " + module.Name + " " + name + ": " + error.what());
+                }
+                catch (...)
+                {
+                    RenderFeatureSet::ReportPipelineFailure("Plugin " + module.Name + " could not create " + name);
+                }
+            }
+        }
     }
     std::variant<ImporterRegistry, AssetError> PluginHost::CreateImporters() const
     {

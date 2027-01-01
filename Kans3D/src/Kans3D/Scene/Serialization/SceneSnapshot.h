@@ -8,14 +8,27 @@
 #include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Environment/EnvironmentSettings.h"
 
+namespace YAML
+{
+    class Node;
+}
 namespace Kans
 {
+    class Entity;
+    struct MissingPluginComponents
+    {
+        // Component name -> original owner and opaque serialized text.
+        std::map<std::string, std::pair<std::string, std::string>> Values;
+    };
+    void ReadPluginComponents(Entity entity, const YAML::Node& plugins);
+
     // In-memory copy of a scene's editable state, for undo/redo. Entities keep
     // their UUIDs, so references and selections survive a restore. Runtime-only
     // state (native scripts) is not captured.
     struct EntitySnapshot
     {
         std::map<std::string, std::string>     PluginComponents;
+        std::optional<MissingPluginComponents> MissingPlugins;
         UUID                                   ID = 0;
         std::string                            Tag;
         TransformComponent                     Transform;
@@ -78,7 +91,6 @@ namespace Kans
         std::optional<JointComponent>                    Joint;
     };
 
-    class Entity;
     // Component-level prefab edits share the ordinary snapshot and scene codecs.
     // Transform, mesh, scripts and legacy override fields have their own merge rules.
     template<class F>

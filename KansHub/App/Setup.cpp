@@ -152,7 +152,7 @@ namespace Kans::Hub
             Text(x + 250, field + 40, Space.Problem, 14, Danger, false, Span - 250);
         Text(x, cards - 28, "Components", Style::Name, Ink, true);
         const auto& components = Release()->at("components");
-        Names       keys       = {"engine", "symbols", "samples", "nativeaot"};
+        Names       keys       = {"engine", "symbols", "samples", "nativeaot", "SDK"};
         for (const auto& pair : components.items())
             if (std::find(keys.begin(), keys.end(), pair.key()) == keys.end())
                 keys.push_back(pair.key());
@@ -200,6 +200,7 @@ namespace Kans::Hub
                         key == "engine"    ? "Required to open and create projects" :
                         key == "symbols"   ? "Debug code and read crash reports" :
                         key == "samples"   ? "Example projects for Kans3D" :
+                        key == "SDK"       ? "Build C++ plugins" :
                         key == "nativeaot" ? "Build native apps with NativeAOT" :
                                              "Optional component";
             Text(px + 44, center + 5, help, Style::Detail, Muted, false, available);
