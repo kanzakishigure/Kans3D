@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -391,7 +392,7 @@ namespace Kans::RenderHardware
     public:
         virtual const SamplerDesc& GetDesc() const = 0;
     };
-    class PipelineCreationError : public std::runtime_error
+    class KANS_TYPE_API PipelineCreationError : public std::runtime_error
     {
     public:
         using std::runtime_error::runtime_error;

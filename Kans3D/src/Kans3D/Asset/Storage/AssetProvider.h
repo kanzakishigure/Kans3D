@@ -33,7 +33,7 @@ namespace Kans
         }
     };
 
-    class LooseFileAssetProvider final : public IAssetProvider
+    class KANS_TYPE_API LooseFileAssetProvider final : public IAssetProvider
     {
     public:
         [[nodiscard]] static KANS_API std::variant<Ref<LooseFileAssetProvider>, AssetError>

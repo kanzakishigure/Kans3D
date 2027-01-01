@@ -6,7 +6,7 @@
 
 namespace Kans
 {
-    class MissingShader final : public std::runtime_error
+    class KANS_TYPE_API MissingShader final : public std::runtime_error
     {
     public:
         MissingShader(const std::string& key, const std::string& material, const std::string& pass);

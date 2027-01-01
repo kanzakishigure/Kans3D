@@ -43,7 +43,7 @@ namespace Kans
         FontMetrics                                   Metrics;
         std::vector<GlyphBitmap>                      Preloaded;
     };
-    class FontAsset final : public Asset
+    class KANS_TYPE_API FontAsset final : public Asset
     {
     public:
         explicit FontAsset(FontData data, GlyphAtlasOptions options = {});
@@ -55,8 +55,8 @@ namespace Kans
         const FontData&  GetData() const { return m_Data; }
         hb_font_t*       GetFont() const { return m_Font; }
         hb_face_t*       GetFace() const { return m_Face; }
-        uint32_t         GlyphIndex(uint32_t codepoint) const;
-        GlyphAtlas&      Atlas() const;
+        KANS_HIDDEN uint32_t    GlyphIndex(uint32_t codepoint) const;
+        KANS_HIDDEN GlyphAtlas& Atlas() const;
 
     private:
         FontData                    m_Data;

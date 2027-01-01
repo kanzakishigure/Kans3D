@@ -4,7 +4,7 @@
 namespace Kans
 {
     // Draws tagged passes of the pipeline's prepared, visible material draw list.
-    class MaterialPassFeature final : public RenderFeature
+    class KANS_TYPE_API MaterialPassFeature final : public RenderFeature
     {
     public:
         explicit KANS_API MaterialPassFeature(std::string          tag,

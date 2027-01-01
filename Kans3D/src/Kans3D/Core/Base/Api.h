@@ -25,9 +25,13 @@
 #endif
 
 // ELF emits the vtable and type information alongside a virtual key function.
-// MSVC consumers import the individual members marked above.
+// Exceptions crossing library boundaries also need visible type information.
+// Keep implementation members of visible types local. MSVC still imports
+// only the individual members marked above.
 #if defined(_WIN32)
 #define KANS_TYPE_API
+#define KANS_HIDDEN
 #else
 #define KANS_TYPE_API KANS_API
+#define KANS_HIDDEN __attribute__((visibility("hidden")))
 #endif
