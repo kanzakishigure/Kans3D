@@ -1,0 +1,68 @@
+if(TARGET Kans3D::Engine)
+    return()
+endif()
+get_filename_component(_kans_sdk "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+if(WIN32 AND (NOT MSVC OR MSVC_VERSION LESS 1950 OR MSVC_VERSION GREATER_EQUAL 1960 OR
+              (CMAKE_VS_PLATFORM_TOOLSET AND NOT CMAKE_VS_PLATFORM_TOOLSET STREQUAL "v145")))
+    message(FATAL_ERROR "Kans3D plugins require Visual Studio 2026 with toolset v145.")
+endif()
+function(_kans_import target library)
+    add_library(Kans3D::${target} SHARED IMPORTED)
+    set_target_properties(Kans3D::${target} PROPERTIES FOLDER "Plugins"
+        INTERFACE_INCLUDE_DIRECTORIES "${_kans_sdk}/include")
+    if(WIN32)
+        set_target_properties(Kans3D::${target} PROPERTIES
+            IMPORTED_IMPLIB "${_kans_sdk}/lib/${library}.lib"
+            IMPORTED_LOCATION "${_kans_sdk}/../${library}.dll")
+    else()
+        set_target_properties(Kans3D::${target} PROPERTIES IMPORTED_LOCATION "${_kans_sdk}/lib/lib${library}.so")
+    endif()
+endfunction()
+_kans_import(Engine Kans3D)
+_kans_import(Editor KansEditorCore)
+target_link_libraries(Kans3D::Editor INTERFACE Kans3D::Engine)
+target_compile_definitions(Kans3D::Editor INTERFACE KANS_USE_EDITOR)
+target_compile_features(Kans3D::Engine INTERFACE cxx_std_17)
+target_compile_options(Kans3D::Engine INTERFACE "@kans_plugin_compile_options@")
+target_compile_definitions(Kans3D::Engine INTERFACE KANS_USE_ENGINE KANS_RUNTIME ENTT_USE_ATOMIC
+    IMGUI_USER_CONFIG="Kans3D/ImGui/ImGuiConfig.h" GLFW_DLL GLFW_INCLUDE_NONE
+    "$<$<CONFIG:Release>:KS_RELEASE>" "$<$<CONFIG:Debug>:KS_DEBUG>" "$<$<CONFIG:Dist>:KS_DIST>")
+if(WIN32)
+    target_compile_definitions(Kans3D::Engine INTERFACE PLATFORM_WINDOWS NOMINMAX _CRT_SECURE_NO_WARNINGS SPDLOG_WCHAR_FILENAMES)
+    target_compile_options(Kans3D::Engine INTERFACE /Zc:preprocessor /utf-8 /bigobj)
+else()
+    target_compile_definitions(Kans3D::Engine INTERFACE PLATFORM_LINUX)
+endif()
+if("@KANS_TRACY@")
+    target_compile_definitions(Kans3D::Engine INTERFACE
+        "$<$<CONFIG:Debug,Release>:TRACY_ENABLE;TRACY_ON_DEMAND;TRACY_MANUAL_LIFETIME;TRACY_TIMER_FALLBACK;TRACY_IMPORTS>"
+        "$<$<AND:$<PLATFORM_ID:Windows>,$<CONFIG:Debug,Release>>:TRACY_NO_CALLSTACK>")
+endif()
+
+# kans_plugin_module(Name [EDITOR] [ROOT plugin-directory] SOURCES source...)
+function(kans_plugin_module name)
+    cmake_parse_arguments(PARSE_ARGV 1 plugin "EDITOR" "ROOT" "SOURCES")
+    if(NOT plugin_ROOT)
+        set(plugin_ROOT "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
+    get_filename_component(folder "${plugin_ROOT}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    if(WIN32)
+        set(platform Win64)
+    else()
+        set(platform Linux)
+    endif()
+    add_library(${name} MODULE ${plugin_SOURCES})
+    if(plugin_EDITOR)
+        target_link_libraries(${name} PRIVATE Kans3D::Editor)
+    else()
+        target_link_libraries(${name} PRIVATE Kans3D::Engine)
+    endif()
+    target_compile_definitions(${name} PRIVATE KANS_PLUGIN_DLL KANS_PLUGIN_CONFIG="$<CONFIG>"
+        KANS_PLUGIN_VERSION="@kans_source_version@")
+    set_target_properties(${name} PROPERTIES FOLDER "Plugins" PREFIX "" DEBUG_POSTFIX ""
+        CXX_EXTENSIONS OFF CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES
+        MSVC_RUNTIME_LIBRARY "MultiThreadedDLL"
+        BUILD_WITH_INSTALL_RPATH TRUE INSTALL_RPATH "$ORIGIN"
+        LIBRARY_OUTPUT_DIRECTORY "${folder}/Binaries/${platform}/$<0:>"
+        RUNTIME_OUTPUT_DIRECTORY "${folder}/Binaries/${platform}/$<0:>")
+endfunction()

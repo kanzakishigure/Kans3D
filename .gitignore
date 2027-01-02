@@ -28,12 +28,21 @@ Intermediates/
 KansEditor/Resources/Scripts
 # python cache
 script/__pycache__
+# Release staging and local trials
+/.codex-tmp/
 # cmake build
 build/
 build_clangd/
 # Rebuildable local source asset snapshots
+.kans-project.lock
 SourceAssetDatabase.cache.yaml
 SourceAssetDatabase.cache.yaml.tmp-*/
 # SDK-style managed projects and intermediates
 !KansScriptCore/**/*.csproj
 **/obj/
+# ImGui runtime layout and log files
+imgui.ini
+imgui_log.txt
+
+/Kans3D/vendor/ffmpeg-bin/
+/Kans3D/vendor/steamaudio-bin/

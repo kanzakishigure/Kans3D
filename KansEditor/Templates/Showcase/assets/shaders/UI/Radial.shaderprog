@@ -1,0 +1,15 @@
+KansShaderProgram 1
+domain=ui
+fragment=Radial.glsl
+
+default Amount = 0.7
+default Thickness = 7
+default FillColor = 0.42 0.83 1 1
+default TrackColor = 1 1 1 0.14
+default Shade = 0.35
+
+hint Amount = range 0 1
+hint Thickness = range 1 40
+hint FillColor = color
+hint TrackColor = color
+hint Shade = range 0 1

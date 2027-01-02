@@ -1,0 +1,8 @@
+Name: Rangefinder
+FriendlyName: Rangefinder
+Version: 1.0.0
+Description: Add Rangefinder to a camera for a graduated sight with adjustable aim spacing.
+EngineVersion: '^1.0.0'
+Type: Runtime
+EnabledByDefault: true
+Modules: [Rangefinder]

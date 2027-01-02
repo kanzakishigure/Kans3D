@@ -1,9 +1,10 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <map>
 #include <optional>
 #include <glm/glm.hpp>
-#include "Kans3D/Renderer/Resource/AntiAliasingPass.h"
+#include "Kans3D/Renderer/Passes/AntiAliasingPass.h"
 #include "RenderGraph.h"
 
 namespace Kans
@@ -40,7 +41,9 @@ namespace Kans
     {
         uint64_t                   Frame = 0;
         std::vector<CapturedImage> Images;
-        const CapturedImage*       Find(CaptureSelection selection, bool fullResolution = false) const;
+        std::vector<CompiledGraphResource> Resources;
+        std::vector<CompiledGraphPass>     Passes;
+        KANS_API const CapturedImage*      Find(CaptureSelection selection, bool fullResolution = false) const;
     };
     struct CaptureDisplaySettings
     {
@@ -74,13 +77,14 @@ namespace Kans
         std::shared_ptr<const CapturedGraphFrame> Latest() const { return m_Current; }
         // RGBA8Unorm, sampled 2D, suitable for Device::GetImGuiTextureID.
         // Mip/layer/face is selected by CapturedImage::Selection, requested before rendering.
-        RenderHardware::Handle<RenderHardware::Texture> Display(const CapturedImage&          image,
-                                                                const CaptureDisplaySettings& settings = {});
+        KANS_API RenderHardware::Handle<RenderHardware::Texture> Display(const CapturedImage&          image,
+                                                                         const CaptureDisplaySettings& settings = {});
         // Full-resolution inspector images give original texel coordinates and native stored values.
         // Returns no request if unsupported or the bounded probe queue is full.
-        std::optional<uint64_t> RequestPixel(const CapturedImage& image, glm::uvec2 pixel);
+        KANS_API std::optional<uint64_t> RequestPixel(const CapturedImage& image, glm::uvec2 pixel);
+        KANS_API void                    CancelPixel(uint64_t request);
         // Empty until readback retires. A result is consumed by this call. No WaitIdle.
-        std::optional<PixelProbeResult> PollPixel(uint64_t request);
+        KANS_API std::optional<PixelProbeResult> PollPixel(uint64_t request);
 
     private:
         RenderHardware::Handle<RenderHardware::Texture> Acquire(RenderHardware::TextureDesc desc);

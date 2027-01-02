@@ -1,8 +1,5 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Text;
-using System.Threading.Tasks;
 
 namespace Kans
 {
@@ -140,10 +137,110 @@ namespace Kans
         RightSuper = 347,
         Menu = 348
     };
+    public enum MouseButton
+    {
+        Left = 0,
+        Right = 1,
+        Middle = 2,
+        Button3 = 3,
+        Button4 = 4,
+        Button5 = 5,
+        Button6 = 6,
+        Button7 = 7
+    }
+    public enum CursorMode { Visible, Hidden, Locked }
+    public enum GamepadButton { A, B, X, Y, LeftBumper, RightBumper, Back, Start, Guide, LeftStick, RightStick, Up, Right, Down, Left }
+    /// <summary>Index 0 through 3. Sticks have a radial dead zone of 0.15 and positive Y points up. Triggers run from zero to one.</summary>
+    public readonly struct Gamepad
+    {
+        public int Index { get; }
+        public Gamepad(int index)
+        {
+            if ((uint)index >= 4) throw new ArgumentOutOfRangeException(nameof(index), "Choose a gamepad slot from 0 to 3.");
+            Index = index;
+        }
+        private bool State(int query, int button) => Input.Query(query, 358 + Index * 16 + button) != 0;
+        public bool Connected => State(6, 15);
+        public bool ConnectedThisFrame => State(7, 15);
+        public bool DisconnectedThisFrame => State(8, 15);
+        public bool Held(GamepadButton button) => State(6, (int)button);
+        public bool Pressed(GamepadButton button) => State(7, (int)button);
+        public bool Released(GamepadButton button) => State(8, (int)button);
+        public Vector2 LeftStick => Input.Mouse(11, Index);
+        public Vector2 RightStick => Input.Mouse(12, Index);
+        public Vector2 Triggers => Input.Mouse(13, Index);
+    }
     static public class Input
     {
-       
+        private static readonly Signal<Gamepad> connected = new(), disconnected = new();
+
+        /// <summary>Raised on the play thread when a pad becomes available.</summary>
+        public static event Action<Gamepad> GamepadConnected
+        {
+            add => connected.Add(value);
+            remove => connected.Remove(value);
+        }
+        /// <summary>Raised when a pad is removed. Its index identifies the vacated slot.</summary>
+        public static event Action<Gamepad> GamepadDisconnected
+        {
+            add => disconnected.Add(value);
+            remove => disconnected.Remove(value);
+        }
+        /// <summary>Waits for the first connection, returning the pad on the play thread.</summary>
+        public static System.Threading.Tasks.Task<Gamepad> GamepadConnectedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<Gamepad>(h => GamepadConnected += h, h => GamepadConnected -= h, token);
+        /// <summary>Waits for the first disconnection, returning the vacated slot.</summary>
+        public static System.Threading.Tasks.Task<Gamepad> GamepadDisconnectedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<Gamepad>(h => GamepadDisconnected += h, h => GamepadDisconnected -= h, token);
+
+        internal static void DispatchConnections()
+        {
+            if (!connected.Any && !disconnected.Any) return;
+            for (int i=0;i<4;i++)
+            {
+                var pad = new Gamepad(i);
+                if (pad.ConnectedThisFrame) connected.Invoke(pad);
+                if (pad.DisconnectedThisFrame) disconnected.Invoke(pad);
+            }
+        }
+        internal static unsafe int Query(int query, int button)
+        {
+            Interop.PropertyValue v = default;
+            return InternalCalls.Api.MouseState(query, button, &v) > 0 ? (int)v.Integer : 0;
+        }
+        public static CursorMode Cursor { get => (CursorMode)Query(10,-1); set => Query(10,(int)value); }
+        public static bool WasKeyPressed(KeyCode key) => Query(7,(int)key) != 0;
+        public static bool WasKeyReleased(KeyCode key) => Query(8,(int)key) != 0;
+        public static bool WasMouseButtonPressed(MouseButton button) => Query(4,(int)button) != 0;
+        public static bool WasMouseButtonReleased(MouseButton button) => Query(5,(int)button) != 0;
+        public static string Text
+        {
+            get
+            {
+                int count = Query(9,-1);
+                if (count == 0) return string.Empty;
+                var result = new StringBuilder(count);
+                for (int i=0;i<count;i++) result.Append(char.ConvertFromUtf32(Query(9,i)));
+                return result.ToString();
+            }
+        }
         public static bool IsKeyPressed(KeyCode keycode) => InternalCalls.Input_IsKeyPressed(keycode);
- 
+
+        // The mouse over the game view this frame: position in game-view pixels (origin top-left,
+        // Y down), the movement since the previous frame, and this frame's wheel (Y vertical,
+        // X horizontal). All zero outside play.
+        public static Vector2 MousePosition => Mouse(0);
+        public static Vector2 MouseDelta => Mouse(1);
+        public static Vector2 MouseScroll => Mouse(2);
+        public static unsafe bool IsMouseButtonPressed(MouseButton button)
+        {
+            Interop.PropertyValue value = default;
+            return InternalCalls.Api.MouseState(3, (int)button, &value) > 0 && value.Integer != 0;
+        }
+        internal static unsafe Vector2 Mouse(int query, int index = 0)
+        {
+            Interop.PropertyValue value = default;
+            return InternalCalls.Api.MouseState(query, index, &value) > 0 ? new Vector2(value.X, value.Y) : new Vector2(0, 0);
+        }
     }
 }

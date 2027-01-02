@@ -1,15 +1,17 @@
 #include "kspch.h"
+#include "ModelMaterialOperations.h"
 #include <algorithm>
 #include <cstring>
 #include <set>
 #include "Kans3D/Asset/AssetScanner.h"
-#include "Kans3D/Asset/Importer/MaterialImporter.h"
-#include "Kans3D/Asset/Importer/ModelImporter.h"
+#include "Kans3D/Asset/Importer/Material/MaterialImporter.h"
+#include "Kans3D/Asset/Importer/Model/ModelImporter.h"
 #include "Kans3D/Asset/Product/ModelProduct.h"
 #include "Kans3D/Asset/Product/ShaderProduct.h"
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Core/FileSystem/PathResolution.h"
 #include "Project.h"
 
 namespace Kans
@@ -39,6 +41,42 @@ namespace Kans
             return result;
         }
     } // namespace
+
+    std::variant<MaterialSource, AssetError> EmbeddedMaterialSource(const AssetRegistry&         registry,
+                                                                    const std::filesystem::path& directory,
+                                                                    AssetID                      id,
+                                                                    const std::string&           target)
+    {
+        const auto record = registry.Find(id, target);
+        if (!record || record->Metadata.Type != AssetType::Material)
+            return AssetError {AssetErrorCode::NotFound, "Choose a built embedded material"};
+        auto bytes = ReadRegisteredProduct(directory, *record);
+        if (const auto* error = std::get_if<AssetError>(&bytes))
+            return *error;
+        const auto& input   = std::get<std::vector<std::byte>>(bytes);
+        auto        decoded = DecodeMaterialProduct(input.data(), input.size());
+        if (const auto* error = std::get_if<AssetError>(&decoded))
+            return *error;
+        const auto& material = std::get<MaterialData>(decoded);
+        ShaderData  shader   = GetStandardShader();
+        if (material.Shader == SixWaySmokeShaderID())
+            shader = GetSixWaySmokeShader();
+        else if (!IsStandardShader(material.Shader))
+        {
+            const auto shaderRecord = registry.Find(material.Shader, target);
+            if (!shaderRecord || shaderRecord->Metadata.Type != AssetType::Shader)
+                return AssetError {AssetErrorCode::NotFound, "Embedded material Shader is unavailable"};
+            auto shaderBytes = ReadRegisteredProduct(directory, *shaderRecord);
+            if (const auto* error = std::get_if<AssetError>(&shaderBytes))
+                return *error;
+            const auto& code       = std::get<std::vector<std::byte>>(shaderBytes);
+            auto        shaderData = DecodeShaderProduct(code.data(), code.size());
+            if (const auto* error = std::get_if<AssetError>(&shaderData))
+                return *error;
+            shader = std::get<ShaderData>(std::move(shaderData));
+        }
+        return EditableMaterial(material, shader);
+    }
 
     std::variant<std::vector<ModelMaterialSlot>, AssetError>
     Project::GetModelMaterialSlots(SourceAssetID source, const std::string& target) const
@@ -126,9 +164,9 @@ namespace Kans
         ModelMaterialExtractionResult result;
         try
         {
-            const auto destination = std::filesystem::weakly_canonical(m_Config.AssetDirectory / directory);
-            const auto relative    = destination.lexically_relative(m_Config.AssetDirectory);
-            if (relative.empty() || *relative.begin() == "..")
+            const auto destination = ResolvePath(m_Config.AssetDirectory / directory);
+            const auto relative    = RelativePathWithin(destination, m_Config.AssetDirectory);
+            if (relative.empty())
                 return AssetError {AssetErrorCode::InvalidArgument,
                                    "Extraction directory must be inside the asset directory"};
             if (!AssetScanner::IsDiscoverablePath(AssetPath(relative / "material.material")))
@@ -148,46 +186,7 @@ namespace Kans
                     result.Skipped.push_back(slot.Key);
                     continue;
                 }
-                const auto record = registry->Find(slot.EmbeddedMaterial, target);
-                auto       bytes  = ReadRegisteredProduct(GetProductDirectory(), *record);
-                if (const auto* error = std::get_if<AssetError>(&bytes))
-                {
-                    result.Error = *error;
-                    return result;
-                }
-                const auto& input   = std::get<std::vector<std::byte>>(bytes);
-                auto        decoded = DecodeMaterialProduct(input.data(), input.size());
-                if (const auto* error = std::get_if<AssetError>(&decoded))
-                {
-                    result.Error = *error;
-                    return result;
-                }
-                const auto& material = std::get<MaterialData>(decoded);
-                ShaderData  shader   = GetStandardShader();
-                if (!IsStandardShader(material.Shader))
-                {
-                    const auto shaderRecord = registry->Find(material.Shader, target);
-                    if (!shaderRecord || shaderRecord->Metadata.Type != AssetType::Shader)
-                    {
-                        result.Error = AssetError {AssetErrorCode::NotFound, "Embedded material Shader is unavailable"};
-                        return result;
-                    }
-                    auto shaderBytes = ReadRegisteredProduct(GetProductDirectory(), *shaderRecord);
-                    if (const auto* error = std::get_if<AssetError>(&shaderBytes))
-                    {
-                        result.Error = *error;
-                        return result;
-                    }
-                    const auto& code       = std::get<std::vector<std::byte>>(shaderBytes);
-                    auto        shaderData = DecodeShaderProduct(code.data(), code.size());
-                    if (const auto* error = std::get_if<AssetError>(&shaderData))
-                    {
-                        result.Error = *error;
-                        return result;
-                    }
-                    shader = std::get<ShaderData>(std::move(shaderData));
-                }
-                auto editable = EditableMaterial(material, shader);
+                auto editable = EmbeddedMaterialSource(*registry, GetProductDirectory(), slot.EmbeddedMaterial, target);
                 if (const auto* error = std::get_if<AssetError>(&editable))
                 {
                     result.Error = *error;
@@ -197,12 +196,12 @@ namespace Kans
                 std::vector<std::byte> output(text.size());
                 std::memcpy(output.data(), text.data(), text.size());
                 const auto name = stem + "_" + FileStem(slot.DisplayName);
-                auto       file = destination / (name + ".material");
+                auto       file = destination / std::filesystem::u8path(name + ".material");
                 for (size_t suffix = 1;
                      std::filesystem::exists(std::filesystem::symlink_status(file)) ||
-                     std::filesystem::exists(std::filesystem::symlink_status(file.string() + ".kmeta"));
+                     std::filesystem::exists(std::filesystem::symlink_status(std::filesystem::path(file) += ".kmeta"));
                      ++suffix)
-                    file = destination / (name + "_" + std::to_string(suffix) + ".material");
+                    file = destination / std::filesystem::u8path(name + "_" + std::to_string(suffix) + ".material");
                 auto written = WriteProductFile(file, output); // Exclusive create; never overwrites.
                 if (const auto* error = std::get_if<AssetError>(&written))
                 {
@@ -222,7 +221,7 @@ namespace Kans
                 for (auto& created : result.Created)
                 {
                     created.Source = m_SourceAssetDatabase.FindIDByPath(
-                        AssetPath(created.File.lexically_relative(m_Config.AssetDirectory)));
+                        AssetPath(relative / created.File.filename()));
                     if (!created.Source.IsValid())
                     {
                         result.Error = AssetError {AssetErrorCode::IoError,

@@ -10,10 +10,11 @@
     <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900</WarningsNotAsErrors>
     <WarningsAsErrors>$(WarningsAsErrors);IL2*;IL3*</WarningsAsErrors>
     <GenerateRuntimeConfigurationFiles>true</GenerateRuntimeConfigurationFiles>
+    <DefineConstants Condition="'$(KansGame)' == 'true'">$(DefineConstants);KANS_GAME</DefineConstants>
     <AssemblyName>ScriptCore</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Generators/KansScriptCore.Generators.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" GlobalPropertiesToRemove="PublishAot;PublishTrimmed;RuntimeIdentifier;SelfContained" />
-    <AdditionalFiles Include="../../Kans3D/src/Kans3D/Script/ComponentTypes.def" />
+    <AdditionalFiles Include="../../Kans3D/src/Kans3D/Script/Interop/ComponentTypes.def" />
   </ItemGroup>
 </Project>

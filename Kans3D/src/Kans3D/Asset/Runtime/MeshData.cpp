@@ -1,29 +1,162 @@
 #include "kspch.h"
 #include "MeshData.h"
+#include <meshoptimizer.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
-#include <map>
+#include <numeric>
 #include <set>
+#include "MeshCalculation.h"
 
 namespace Kans
 {
-    void GenerateSmoothNormals(MeshData& mesh)
+    MeshletData BuildMeshlets(const MeshData& mesh, uint32_t vertexLimit, uint32_t triangleLimit)
     {
-        // Bit keys preserve the imported representation (including signed zero). Map lookup never
-        // determines summation order: triangles and corners are accumulated in source index order.
-        std::map<std::array<uint32_t, 3>, size_t> groups;
-        std::vector<size_t>                       membership;
-        std::vector<glm::dvec3>                   sums;
+        if (vertexLimit < 3 || vertexLimit > 256 || !triangleLimit || triangleLimit > 512)
+            throw std::invalid_argument("Invalid meshlet limits");
+        MeshletData output;
+        std::vector<glm::vec3> positions;
+        positions.reserve(mesh.Vertices.size());
         for (const auto& vertex : mesh.Vertices)
         {
-            std::array<uint32_t, 3> key;
-            std::memcpy(key.data(), vertex.Position.data(), sizeof(key));
-            const auto [at, inserted] = groups.emplace(key, sums.size());
-            if (inserted)
+            const auto& p = vertex.Position;
+            const glm::vec3 point(p[0], p[1], p[2]);
+            positions.push_back(mesh.Skin.empty() ? point : glm::vec3(mesh.SkinBindTransform * glm::vec4(point, 1)));
+        }
+        std::vector<meshopt_Meshlet> clusters;
+        for (size_t level = 0; level <= mesh.Lods.size(); ++level)
+        {
+            const auto* lod = level ? &mesh.Lods[level - 1] : nullptr;
+            const auto& indices = lod ? lod->Indices : mesh.Indices;
+            uint32_t start = 0;
+            for (size_t section = 0; section < mesh.Sections.size(); ++section)
+            {
+                const auto count = lod ? lod->SectionCounts.at(section) : mesh.Sections[section].IndexCount;
+                if (!lod)
+                    start = mesh.Sections[section].FirstIndex;
+                output.Ranges.push_back({uint32_t(output.Records.size()), 0});
+                if (!count)
+                    continue;
+                const auto vertexBase = output.Vertices.size(), byteBase = output.Triangles.size();
+                if (byteBase + count > UINT32_MAX || size_t(start) + count > indices.size() || count % 3)
+                    throw std::invalid_argument("Invalid meshlet index range");
+                output.Vertices.resize(vertexBase + count);
+                output.Triangles.resize(byteBase + count);
+                clusters.resize(meshopt_buildMeshletsBound(count, vertexLimit, triangleLimit));
+                auto* vertices = output.Vertices.data() + vertexBase;
+                auto* triangles = output.Triangles.data() + byteBase;
+                const auto total = meshopt_buildMeshlets(clusters.data(), vertices, triangles, indices.data() + start,
+                    count, &positions.front().x, positions.size(), sizeof(glm::vec3), vertexLimit, triangleLimit, 0.f);
+                output.Ranges.back().IndexCount = uint32_t(total);
+                size_t used = 0;
+                for (size_t i = 0; i < total; ++i)
+                {
+                    const auto& c = clusters[i];
+                    auto* v = vertices + c.vertex_offset;
+                    auto* t = triangles + c.triangle_offset;
+                    meshopt_optimizeMeshlet(v, t, c.triangle_count, c.vertex_count);
+                    auto b = meshopt_computeMeshletBounds(v, t, c.triangle_count,
+                        &positions.front().x, positions.size(), sizeof(glm::vec3));
+                    // Degenerate faces can be ignored by the cone fit. Include their vertices too.
+                    if (b.radius == 0)
+                    {
+                        // meshoptimizer returns a zero sphere at the origin for an all-degenerate cluster.
+                        glm::vec3 points[256];
+                        for (unsigned j = 0; j < c.vertex_count; ++j)
+                            points[j] = positions[v[j]];
+                        const auto sphere = meshopt_computeSphereBounds(&points[0].x, c.vertex_count,
+                                                                       sizeof(glm::vec3), nullptr, 0);
+                        std::copy_n(sphere.center, 3, b.center);
+                        b.radius = sphere.radius;
+                        b.cone_cutoff = 1;
+                    }
+                    float radius = b.radius;
+                    for (unsigned j = 0; j < c.vertex_count; ++j)
+                        radius = std::max(radius, glm::distance(positions[v[j]], glm::vec3(b.center[0], b.center[1], b.center[2])));
+                    output.Bounds.push_back({{b.center[0], b.center[1], b.center[2], radius},
+                        {b.cone_apex[0], b.cone_apex[1], b.cone_apex[2], 0},
+                        {b.cone_axis[0], b.cone_axis[1], b.cone_axis[2], b.cone_cutoff}});
+                    output.Records.push_back({uint32_t(vertexBase + c.vertex_offset),
+                        uint32_t(byteBase + c.triangle_offset), c.vertex_count, c.triangle_count});
+                    used += c.vertex_count;
+                }
+                output.Vertices.resize(vertexBase + used);
+                start += count;
+            }
+        }
+        return output;
+    }
+
+    float ComputeMeshUvDensity(const MeshData& mesh)
+    {
+        double positionLengthSquared = 0, uvLengthSquared = 0;
+        for (size_t i = 0; i + 2 < mesh.Indices.size(); i += 3)
+            for (size_t edge = 0; edge < 3; ++edge)
+            {
+                const auto&      a        = mesh.Vertices[mesh.Indices[i + edge]];
+                const auto&      b        = mesh.Vertices[mesh.Indices[i + (edge + 1) % 3]];
+                const glm::dvec3 position = glm::dvec3(a.Position[0], a.Position[1], a.Position[2]) -
+                                            glm::dvec3(b.Position[0], b.Position[1], b.Position[2]);
+                const glm::dvec2 uv       = glm::dvec2(a.UV[0], a.UV[1]) - glm::dvec2(b.UV[0], b.UV[1]);
+                positionLengthSquared += glm::dot(position, position);
+                uvLengthSquared += glm::dot(uv, uv);
+            }
+        const double density = positionLengthSquared > 0 ? std::sqrt(uvLengthSquared / positionLengthSquared) : 0;
+        return float((std::min)(density, double((std::numeric_limits<float>::max)())));
+    }
+    const MeshData& MeshAsset::GetData() const
+    {
+        if (!m_Geometry)
+            return m_Data;
+        const auto& geometry = GetGeometry();
+        // Preserve the complete MeshData API for callers that need geometry and its authored slots together.
+        std::call_once(m_AliasDataOnce, [&] {
+            const auto sameSlot = [](const auto& a, const auto& b) {
+                return a.Name == b.Name && a.ObjectKey == b.ObjectKey && a.DefaultMaterial == b.DefaultMaterial &&
+                       a.AuthoredMaterial == b.AuthoredMaterial;
+            };
+            if (!std::equal(m_AliasSlots.begin(),
+                            m_AliasSlots.end(),
+                            geometry.MaterialSlots.begin(),
+                            geometry.MaterialSlots.end(),
+                            sameSlot))
+            {
+                m_AliasData                   = geometry;
+                m_AliasData->MaterialSlots    = m_AliasSlots;
+                m_AliasData->Material         = m_AliasSlots.front().DefaultMaterial;
+                m_AliasData->AuthoredMaterial = m_AliasSlots.front().AuthoredMaterial;
+            }
+        });
+        return m_AliasData ? *m_AliasData : geometry;
+    }
+
+    void GenerateSmoothNormals(MeshData& mesh)
+    {
+        MeshCalculation scratch;
+        GenerateSmoothNormals(mesh, scratch);
+    }
+    void GenerateSmoothNormals(MeshData& mesh, MeshCalculation& scratch)
+    {
+        // Sort only the lookup indices. Triangle accumulation stays in source order
+        // and position bits still distinguish positive and negative zero.
+        auto& order      = scratch.Order;
+        auto& membership = scratch.Membership;
+        auto& sums       = scratch.Sums;
+        order.resize(mesh.Vertices.size());
+        membership.resize(order.size());
+        sums.clear();
+        sums.reserve(order.size());
+        std::iota(order.begin(), order.end(), size_t(0));
+        auto compare = [&](size_t a, size_t b) {
+            return std::memcmp(mesh.Vertices[a].Position.data(), mesh.Vertices[b].Position.data(), sizeof(float) * 3);
+        };
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return compare(a, b) < 0; });
+        for (size_t i = 0; i < order.size(); ++i)
+        {
+            if (!i || compare(order[i - 1], order[i]))
                 sums.emplace_back(0);
-            membership.push_back(at->second);
+            membership[order[i]] = sums.size() - 1;
         }
         for (size_t i = 0; i + 2 < mesh.Indices.size(); i += 3)
         {
@@ -122,7 +255,7 @@ namespace Kans
         if (!std::isfinite(weight) || weight <= 0)
             return;
         for (size_t i = 0; i < 4; ++i)
-            if (weight > vertex.Weights[i])
+            if (weight > vertex.Weights[i] || (weight == vertex.Weights[i] && joint < vertex.Joints[i]))
             {
                 for (size_t k = 3; k > i; --k)
                 {
@@ -156,6 +289,15 @@ namespace Kans
 
     std::variant<std::monostate, AssetError> ValidateMeshData(const MeshData& mesh)
     {
+        if (!mesh.ImportedClothMaxDistance.empty())
+        {
+            if (mesh.ImportedClothMaxDistance.size() != mesh.Vertices.size())
+                return AssetError {AssetErrorCode::InvalidData, "Invalid cloth colour map size"};
+            for (float v : mesh.ImportedClothMaxDistance)
+                if (!std::isfinite(v) || v < 0)
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid cloth colour map value"};
+        }
+
         const auto vertices = mesh.Vertices.size(), indices = mesh.Indices.size();
         if (!vertices || !indices || indices % 3 || vertices > std::numeric_limits<uint32_t>::max() ||
             indices > std::numeric_limits<uint32_t>::max())
@@ -192,27 +334,30 @@ namespace Kans
                    std::isfinite(bounds.Min.z) && std::isfinite(bounds.Max.x) && std::isfinite(bounds.Max.y) &&
                    std::isfinite(bounds.Max.z);
         };
-        std::set<std::string> morphNames;
-        uint64_t              morphBytes = 0;
-        for (const auto& target : mesh.MorphTargets)
+        uint64_t morphBytes = 0;
+        if (!mesh.MorphTargets.empty())
         {
-            if (target.Name.empty() || target.Name.size() > 4096 || target.Name.find('\0') != std::string::npos ||
-                !morphNames.insert(target.Name).second || !std::isfinite(target.DefaultWeight) ||
-                !validBounds(target.PositionBounds))
-                return AssetError {AssetErrorCode::InvalidData, "Invalid morph target metadata"};
-            int64_t previous = -1;
-            for (const auto& d : target.Deltas)
+            std::set<std::string> morphNames;
+            for (const auto& target : mesh.MorphTargets)
             {
-                if (d.Vertex >= vertices || int64_t(d.Vertex) <= previous || !finite(d.Position) || !finite(d.Normal) ||
-                    !finite(d.Tangent) ||
-                    glm::any(glm::lessThan(glm::vec3(d.Position[0], d.Position[1], d.Position[2]),
-                                           target.PositionBounds.Min)) ||
-                    glm::any(glm::greaterThan(glm::vec3(d.Position[0], d.Position[1], d.Position[2]),
-                                              target.PositionBounds.Max)))
-                    return AssetError {AssetErrorCode::InvalidData, "Invalid sparse morph delta"};
-                previous = d.Vertex;
+                if (target.Name.empty() || target.Name.size() > 4096 || target.Name.find('\0') != std::string::npos ||
+                    !morphNames.insert(target.Name).second || !std::isfinite(target.DefaultWeight) ||
+                    !validBounds(target.PositionBounds))
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid morph target metadata"};
+                int64_t previous = -1;
+                for (const auto& d : target.Deltas)
+                {
+                    if (d.Vertex >= vertices || int64_t(d.Vertex) <= previous || !finite(d.Position) ||
+                        !finite(d.Normal) || !finite(d.Tangent) ||
+                        glm::any(glm::lessThan(glm::vec3(d.Position[0], d.Position[1], d.Position[2]),
+                                               target.PositionBounds.Min)) ||
+                        glm::any(glm::greaterThan(glm::vec3(d.Position[0], d.Position[1], d.Position[2]),
+                                                  target.PositionBounds.Max)))
+                        return AssetError {AssetErrorCode::InvalidData, "Invalid sparse morph delta"};
+                    previous = d.Vertex;
+                }
+                morphBytes += 36 + target.Name.size() + target.Deltas.size() * 40ull;
             }
-            morphBytes += 36 + target.Name.size() + target.Deltas.size() * 40ull;
         }
         if (mesh.MorphTargets.size() > 65536 ||
             morphBytes + mesh.SmoothNormals.size() * 12ull + vertices * 64ull + indices * 4ull > 512ull * 1024 * 1024)
@@ -278,6 +423,53 @@ namespace Kans
         }
         if (end != indices)
             return AssetError {AssetErrorCode::InvalidData, "Mesh Product sections do not cover indices"};
+        if (mesh.Lods.size() >= MeshLodLimit || (!mesh.Lods.empty() && !mesh.MorphTargets.empty()))
+            return AssetError {AssetErrorCode::InvalidData, "Invalid mesh LOD chain"};
+        const MeshLod* previous = nullptr;
+        for (const auto& lod : mesh.Lods)
+        {
+            if (!std::isfinite(lod.Error) || lod.Error < (previous ? previous->Error : 0.f) ||
+                !std::isfinite(lod.ScreenSize) || lod.ScreenSize <= 0.f || lod.ScreenSize > 1.f ||
+                (previous && lod.ScreenSize >= previous->ScreenSize) ||
+                lod.SectionCounts.size() != mesh.Sections.size() ||
+                lod.Indices.size() >= (previous ? previous->Indices.size() : indices))
+                return AssetError {AssetErrorCode::InvalidData, "Invalid mesh LOD metadata"};
+            size_t count = 0;
+            for (size_t section = 0; section < lod.SectionCounts.size(); ++section)
+            {
+                const auto sectionCount = lod.SectionCounts[section];
+                if (!sectionCount || sectionCount % 3 ||
+                    sectionCount > (previous ? previous->SectionCounts[section] : mesh.Sections[section].IndexCount))
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid mesh LOD section range"};
+                count += sectionCount;
+            }
+            if (count != lod.Indices.size() ||
+                std::any_of(lod.Indices.begin(), lod.Indices.end(), [&](auto index) { return index >= vertices; }))
+                return AssetError {AssetErrorCode::InvalidData, "Invalid mesh LOD indices"};
+            size += 12 + (lod.SectionCounts.size() + lod.Indices.size()) * 4ull;
+            previous = &lod;
+        }
+        if (size > 512ull * 1024 * 1024)
+            return AssetError {AssetErrorCode::InvalidData, "Mesh Product exceeds size limit"};
+        if (!mesh.Lods.empty())
+        {
+            std::vector<uint32_t>                verticesBySection(vertices);
+            std::array<size_t, MeshLodLimit - 1> offsets {};
+            for (size_t i = 0; i < mesh.Sections.size(); ++i)
+            {
+                const auto& section = mesh.Sections[i];
+                for (size_t j = 0; j < section.IndexCount; ++j)
+                    verticesBySection[mesh.Indices[section.FirstIndex + j]] = uint32_t(i + 1);
+                for (size_t level = 0; level < mesh.Lods.size(); ++level)
+                {
+                    const auto& lod       = mesh.Lods[level];
+                    const auto  endOffset = offsets[level] + lod.SectionCounts[i];
+                    for (; offsets[level] < endOffset; ++offsets[level])
+                        if (verticesBySection[lod.Indices[offsets[level]]] != i + 1)
+                            return AssetError {AssetErrorCode::InvalidData, "LOD index leaves its source section"};
+                }
+            }
+        }
         return std::monostate {};
     }
 } // namespace Kans

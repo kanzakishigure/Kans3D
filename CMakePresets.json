@@ -46,9 +46,9 @@
         {
             "name": "windows-common",
             "hidden": true,
-            "description": "Windows: Visual Studio 2022, x64",
+            "description": "Windows: Visual Studio 2026, x64",
             "inherits": "common",
-            "generator": "Visual Studio 17 2022",
+            "generator": "Visual Studio 18 2026",
             "architecture": {
                 "value": "x64",
                 "strategy": "external"

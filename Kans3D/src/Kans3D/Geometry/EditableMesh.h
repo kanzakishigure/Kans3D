@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <array>
 #include <string>
 #include <vector>
@@ -19,7 +20,7 @@ namespace Kans
         FaceUV                UV;
     };
     using MeshEdge = std::array<uint32_t, 2>;
-    MeshEdge SortedEdge(uint32_t a, uint32_t b);
+    KANS_API MeshEdge SortedEdge(uint32_t a, uint32_t b);
     struct TopologyEdge
     {
         MeshEdge              Vertices;
@@ -30,19 +31,20 @@ namespace Kans
     {
         std::vector<glm::vec3>    Positions;
         std::vector<Face>         Faces;
-        std::vector<TopologyEdge> Edges() const;
+        KANS_API std::vector<TopologyEdge> Edges() const;
         std::vector<MeshEdge>     BoundaryEdges() const;
         // Empty meshes are valid. A nonempty string describes the first error.
         std::string Validate() const;
         // UINT32_MAX denotes an unused old vertex.
         std::vector<uint32_t> Compact();
     };
-    bool       operator==(const FaceUV& a, const FaceUV& b);
-    bool       operator==(const Face& a, const Face& b);
-    bool       operator==(const EditableMesh& a, const EditableMesh& b);
+    KANS_API bool operator==(const FaceUV& a, const FaceUV& b);
+    KANS_API bool operator==(const Face& a, const Face& b);
+    KANS_API bool operator==(const EditableMesh& a, const EditableMesh& b);
     glm::dvec3 FaceAreaNormal(const EditableMesh& mesh, const Face& face);
     // Triangles contain shared position indices, in the original winding.
-    std::vector<std::array<uint32_t, 3>> TriangulateFace(const EditableMesh& mesh, const Face& face);
+    KANS_API std::vector<std::array<uint32_t, 3>> TriangulateFace(const EditableMesh& mesh, const Face& face);
     // Invalid input throws invalid_argument. Empty input returns empty MeshData (no draw).
     MeshData Build(const EditableMesh& mesh);
+    void     GenerateMeshTangents(MeshData& result);
 } // namespace Kans

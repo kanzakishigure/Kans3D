@@ -1,0 +1,12 @@
+magic: KansMaterial
+version: 4
+name: Aurora
+shader: "007c8d37cec2448c:0000000000000001"
+render: {alpha_mode: opaque, alpha_cutoff: 0.5, double_sided: false}
+parameters:
+  ColorA: [0.006, 0.011, 0.026, 1]
+  ColorB: [0.014, 0.06, 0.105, 1]
+  ColorC: [0.062, 0.045, 0.14, 1]
+  Speed: 0.18
+textures:
+  {}

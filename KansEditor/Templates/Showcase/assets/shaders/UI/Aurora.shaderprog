@@ -1,0 +1,15 @@
+KansShaderProgram 1
+domain=ui
+fragment=Aurora.glsl
+
+default ColorA = 0.03 0.07 0.16 1
+default ColorB = 0.09 0.33 0.52 1
+default ColorC = 0.45 0.3 0.62 1
+default Speed = 0.25
+default Grain = 0.012
+
+hint ColorA = color
+hint ColorB = color
+hint ColorC = color
+hint Speed = range 0 2
+hint Grain = range 0 0.05

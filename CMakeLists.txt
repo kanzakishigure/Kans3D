@@ -1,19 +1,70 @@
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 4.2)
 project(Kans3D LANGUAGES C CXX)
+
+# Keep large Debug links serial while compilation can use the requested parallelism.
+set_property(GLOBAL APPEND PROPERTY JOB_POOLS kans_link_pool=1)
+set(CMAKE_JOB_POOL_LINK kans_link_pool)
+
+# MSBuild runs projects in parallel but compiles one source file at a time inside a project
+# unless cl gets /MP; Kans3D alone has ~700 sources. Set before the vendor and engine targets
+# so PhysX, assimp and the rest compile in parallel too. Ninja already schedules per file.
+#
+# The cap is solution-wide: MSBuild's MultiToolTask with EnforceProcessCountAcrossBuilds shares
+# one pool of cl.exe processes across all projects building in parallel, so the machine keeps
+# free cores. /MP:N is the per-project fallback when MultiToolTask is not in effect.
+set(KANS_MSVC_COMPILE_JOBS 0 CACHE STRING
+    "Visual Studio: max parallel C/C++ compiles for the whole build (0 = half of the logical cores)")
+if(MSVC AND CMAKE_GENERATOR MATCHES "Visual Studio")
+    set(KANS_COMPILE_JOBS ${KANS_MSVC_COMPILE_JOBS})
+    if(NOT KANS_COMPILE_JOBS GREATER 0)
+        cmake_host_system_information(RESULT KANS_LOGICAL_CORES QUERY NUMBER_OF_LOGICAL_CORES)
+        math(EXPR KANS_COMPILE_JOBS "${KANS_LOGICAL_CORES} / 2")
+        if(KANS_COMPILE_JOBS LESS 1)
+            set(KANS_COMPILE_JOBS 1)
+        endif()
+    endif()
+    message(STATUS "Kans3D: Visual Studio compiles use at most ${KANS_COMPILE_JOBS} parallel jobs")
+    set(CMAKE_VS_GLOBALS
+        "UseMultiToolTask=true"
+        "EnforceProcessCountAcrossBuilds=true"
+        "MultiProcMaxCount=${KANS_COMPILE_JOBS}"
+        "CL_MPCount=${KANS_COMPILE_JOBS}")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/MP${KANS_COMPILE_JOBS}>)
+endif()
 
 if(POLICY CMP0112)
     cmake_policy(SET CMP0112 NEW)
 endif()
 
-include(CTest)
+# Group targets in IDE solutions (Visual Studio); CMake's own ALL_BUILD/ZERO_CHECK/RUN_TESTS
+# go into one predefined folder.
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+set_property(GLOBAL PROPERTY PREDEFINED_TARGETS_FOLDER "CMakePredefinedTargets")
 
-find_program(DOTNET dotnet)
+option(KANS_REQUIRE_RELEASE_COMPONENTS "Require all installed engine features during release packaging" OFF)
+option(KANS_ENABLE_SCRIPTING "Build C# scripting when the .NET SDK is available" ON)
+if(KANS_ENABLE_SCRIPTING)
+    find_program(DOTNET dotnet)
+    if(DOTNET)
+        execute_process(COMMAND "${DOTNET}" --list-sdks OUTPUT_VARIABLE KANS_SDK_LIST RESULT_VARIABLE KANS_SDK_RESULT)
+        if(NOT KANS_SDK_RESULT EQUAL 0 OR NOT KANS_SDK_LIST MATCHES "(^|\n)[1-9][0-9]+[.]")
+            if(NOT KANS_REQUIRE_RELEASE_COMPONENTS)
+                message(WARNING ".NET SDK 10 or newer is missing. Continuing without C# scripting.")
+            endif()
+            set(DOTNET "")
+        endif()
+    endif()
+else()
+    set(DOTNET "")
+endif()
 option(KANS_SCRIPTS_AOT "Publish a NativeAOT shared script library" OFF)
 set(KANS_SCRIPT_PROJECT "" CACHE FILEPATH "User script csproj for NativeAOT packaging")
 if(DOTNET)
+    # .NET tools localise their output; English keeps it ASCII so no console or IDE code page garbles it.
+    set(KANS_DOTNET_ENV DOTNET_CLI_UI_LANGUAGE=en VSLANG=1033)
     get_filename_component(KANS_DOTNET_REAL "${DOTNET}" REALPATH)
     get_filename_component(KANS_DOTNET_ROOT "${KANS_DOTNET_REAL}" DIRECTORY)
-    execute_process(COMMAND "${DOTNET}" --info OUTPUT_VARIABLE KANS_DOTNET_INFO)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env ${KANS_DOTNET_ENV} "${DOTNET}" --info OUTPUT_VARIABLE KANS_DOTNET_INFO)
     string(REGEX MATCH "RID:[ \t]+([^ \r\n]+)" _ "${KANS_DOTNET_INFO}")
     set(KANS_HOST_RID "${CMAKE_MATCH_1}")
     file(GLOB KANS_HOST_PACKS "${KANS_DOTNET_ROOT}/packs/Microsoft.NETCore.App.Host.${KANS_HOST_RID}/*/runtimes/${KANS_HOST_RID}/native")
@@ -25,11 +76,28 @@ if(DOTNET)
         endif()
     endforeach()
     if(NOT KANS_NETHOST_DIR)
-        message(FATAL_ERROR "dotnet was found but its ${KANS_HOST_RID} nethost SDK pack is missing")
+        message(FATAL_ERROR "The ${KANS_HOST_RID} nethost SDK pack is missing. Install the .NET 10 SDK with Setup.")
     endif()
+    if(WIN32)
+        # The SDK's static libnethost.lib uses /MT; use the DLL import library with /MD.
+        add_library(kans_nethost SHARED IMPORTED)
+        set_target_properties(kans_nethost PROPERTIES
+            IMPORTED_IMPLIB "${KANS_NETHOST_DIR}/nethost.lib"
+            IMPORTED_LOCATION "${KANS_NETHOST_DIR}/nethost.dll")
+    else()
+        add_library(kans_nethost STATIC IMPORTED)
+        set_target_properties(kans_nethost PROPERTIES
+            IMPORTED_LOCATION "${KANS_NETHOST_DIR}/libnethost.a"
+            INTERFACE_LINK_LIBRARIES "${CMAKE_DL_LIBS}")
+    endif()
+    set_target_properties(kans_nethost PROPERTIES
+        IMPORTED_NO_SYSTEM TRUE
+        INTERFACE_INCLUDE_DIRECTORIES "${KANS_NETHOST_DIR}")
     message(STATUS "Kans scripting: ${DOTNET}, host pack ${KANS_NETHOST_DIR}")
+elseif(KANS_REQUIRE_RELEASE_COMPONENTS)
+    message(FATAL_ERROR "Release requires C# scripting. Install the .NET 10 SDK with Setup.")
 else()
-    message(WARNING "dotnet not found: scripting is disabled")
+    message(STATUS "C# scripting is disabled")
 endif()
 
 
@@ -46,6 +114,15 @@ endif()
 # ============================================================
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+
+# ============================================================
+# MSVC: program databases in every configuration, so crash reports and dumps from Release and Dist builds
+# name their functions. /OPT:REF and /OPT:ICF keep the optimized link that /DEBUG would otherwise turn off.
+# ============================================================
+set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "ProgramDatabase")
+if(MSVC)
+    add_link_options("$<$<CONFIG:Release,Dist>:/DEBUG;/OPT:REF;/OPT:ICF>")
+endif()
 # ============================================================
 # Custom configuration types: Debug, Release, Dist
 # ============================================================
@@ -108,6 +185,7 @@ endfunction()
 #   Linux:   system-installed packages (vulkan, shaderc, spirv-cross, SPIRV-Tools)
 # ============================================================
 if(WIN32)
+    message(STATUS "Kans3D supports Vulkan SDK 1.3.290 or newer, including 1.4.370")
     if(NOT DEFINED ENV{VULKAN_SDK})
         message(WARNING "VULKAN_SDK environment variable is not set. Vulkan features may not build.")
         set(VULKAN_SDK_DIR "" CACHE INTERNAL "")
@@ -125,6 +203,7 @@ endif()
 set(KANS3D_DIR     "${CMAKE_CURRENT_SOURCE_DIR}/Kans3D"      CACHE INTERNAL "")
 set(KANSEDITOR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/KansEditor"  CACHE INTERNAL "")
 set(VENDOR_DIR     "${KANS3D_DIR}/vendor"                   CACHE INTERNAL "")
+include("${KANS3D_DIR}/cmake/SteamAudio.cmake")
 
 
 # ============================================================
@@ -148,11 +227,25 @@ set(CMAKE_SHARED_LINKER_FLAGS_DIST "${CMAKE_SHARED_LINKER_FLAGS_RELEASE}" CACHE 
 # ============================================================
 # Dependencies - vendor static libraries (centralized in vendor/CMakeLists.txt)
 # ============================================================
+option(KANS_RELEASE_IPO "Use link-time optimization for Release DLLs" OFF)
+option(KANS_BUILD_TESTS "Build the Kans3D-tests submodule when it is present" ON)
+option(KANS_BUILD_CLI "Build KansCLI, the headless command-line tool and MCP server" ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(${VENDOR_DIR})
+set(MESHOPT_BUILD_SHARED_LIBS OFF)
+set(MESHOPT_INSTALL OFF)
+add_subdirectory(${VENDOR_DIR}/meshoptimizer EXCLUDE_FROM_ALL)
+set_target_properties(meshoptimizer PROPERTIES POSITION_INDEPENDENT_CODE ON FOLDER "Dependencies")
+if(LINUX)
+    set_target_properties(meshoptimizer PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN YES)
+endif()
 
 # ============================================================
-# Core - Kans3D engine static library
+# Core - Kans3D engine shared library
 # ============================================================
+include("${KANS3D_DIR}/cmake/VideoFFmpeg.cmake")
+option(KANS_BUILD_HUB "Build KansHub, its CLI and signing tool" ON)
+add_subdirectory(KansHub)
 add_subdirectory(${KANS3D_DIR})
 
 # ============================================================
@@ -164,18 +257,65 @@ endif()
 # ============================================================
 # Editor - KansEditor console application
 # ============================================================
+# Refresh even when the DLL changes without a change to its import library.
+function(kans_stage_libraries consumer folder)
+    if(WIN32)
+        set(files "")
+        foreach(library IN LISTS ARGN)
+            list(APPEND files "$<TARGET_FILE:${library}>")
+        endforeach()
+        add_custom_target(${consumer}Libraries
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${consumer}>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${files} "$<TARGET_FILE_DIR:${consumer}>"
+            DEPENDS ${ARGN} VERBATIM)
+        set_target_properties(${consumer}Libraries PROPERTIES FOLDER "${folder}")
+        add_dependencies(${consumer} ${consumer}Libraries)
+    endif()
+endfunction()
+
+
+add_subdirectory(KansPlayer)
 add_subdirectory(${KANSEDITOR_DIR})
+if(KANS_BUILD_HUB)
+    add_dependencies(KansEditor KansHubApp)
+endif()
+if(WIN32)
+    add_dependencies(KansEditor KansPlayer)
+endif()
+if(KANS_BUILD_CLI)
+    add_subdirectory(KansCLI)
+endif()
 
 # Tests live in the Kans3D-tests submodule; the engine builds without it
 # (submodule not pulled, KANS_BUILD_TESTS=OFF, or GoogleTest not installed).
-option(KANS_BUILD_TESTS "Build the Kans3D-tests submodule when it is present" ON)
-if(BUILD_TESTING AND KANS_BUILD_TESTS)
+if(KANS_BUILD_TESTS)
+    # enable_testing() only: include(CTest) would add unused dashboard targets
+    # (Continuous, Experimental, Nightly, NightlyMemoryCheck) and a BUILD_TESTING option.
+    enable_testing()
     if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/CMakeLists.txt")
         message(STATUS "Kans3D: test/ submodule not checked out, skipping tests")
     else()
+        # A system GoogleTest (Linux packages) wins; otherwise the copy that Setup pulls into
+        # test/vendor/googletest (a submodule of the tests repository; Windows has no package).
         find_package(GTest QUIET)
+        set(KANS_VENDORED_GTEST "${CMAKE_CURRENT_SOURCE_DIR}/test/vendor/googletest")
+        if(NOT GTest_FOUND AND EXISTS "${KANS_VENDORED_GTEST}/CMakeLists.txt")
+            set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+            set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+            set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+            add_subdirectory("${KANS_VENDORED_GTEST}" "${CMAKE_CURRENT_BINARY_DIR}/vendor/googletest" EXCLUDE_FROM_ALL)
+            foreach(gtest_target gtest gtest_main)
+                set_target_properties(${gtest_target} PROPERTIES FOLDER "Dependencies")
+            endforeach()
+            set(GTest_FOUND TRUE)
+            message(STATUS "Kans3D: using GoogleTest from test/vendor/googletest")
+        endif()
         if(GTest_FOUND)
             add_subdirectory(test)
+            get_property(KANS_TEST_TARGETS DIRECTORY test PROPERTY BUILDSYSTEM_TARGETS)
+            foreach(test_target IN LISTS KANS_TEST_TARGETS)
+                set_target_properties(${test_target} PROPERTIES FOLDER "Tests")
+            endforeach()
         else()
             message(WARNING "Kans3D: GoogleTest not found, skipping tests")
         endif()
@@ -185,7 +325,10 @@ endif()
 # Stage the full managed output even when only a consumer target is requested.
 # A separate copy target avoids relying on a native relink when C# alone changed.
 if(DOTNET)
-    foreach(consumer KansEditor SceneRender Kans3DTests RenderFeatureTests GpuTests
+    # The test executables share one output directory, so the copies run one after another
+    # instead of writing the same files in parallel.
+    set(KANS_PREVIOUS_SCRIPTS "")
+    foreach(consumer KansPlayer KansEditor KansCLI SceneRender Kans3DTests RenderFeatureTests GpuTests
             RHIConformanceTests WindowPresentationTests AnimationPerformanceTests ScriptingTests)
         if(TARGET ${consumer})
             add_custom_target(${consumer}Scripts
@@ -193,6 +336,15 @@ if(DOTNET)
                 COMMAND ${CMAKE_COMMAND} -E copy_directory "${KANS_MANAGED_OUTPUT}" "$<TARGET_FILE_DIR:${consumer}>/Resources/Scripts"
                 DEPENDS KansScriptCore VERBATIM)
             add_dependencies(${consumer} ${consumer}Scripts)
+            # Script staging sits next to its consumer in the IDE.
+            get_target_property(KANS_CONSUMER_FOLDER ${consumer} FOLDER)
+            if(KANS_CONSUMER_FOLDER)
+                set_target_properties(${consumer}Scripts PROPERTIES FOLDER "${KANS_CONSUMER_FOLDER}")
+            endif()
+            if(KANS_PREVIOUS_SCRIPTS)
+                add_dependencies(${consumer}Scripts ${KANS_PREVIOUS_SCRIPTS})
+            endif()
+            set(KANS_PREVIOUS_SCRIPTS ${consumer}Scripts)
             if(WIN32)
                 add_custom_command(TARGET ${consumer}Scripts POST_BUILD
                     COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -216,10 +368,31 @@ if(DOTNET)
             message(FATAL_ERROR "KANS_SCRIPTS_AOT needs KANS_SCRIPT_PROJECT=<user.csproj>")
         endif()
         add_custom_target(KansScriptsAot
-            COMMAND "${DOTNET}" publish "${PROJECT_SOURCE_DIR}/KansScriptCore/Aot/KansScriptAot.csproj"
+            COMMAND "${CMAKE_COMMAND}" -E env ${KANS_DOTNET_ENV} "${DOTNET}" publish "${PROJECT_SOURCE_DIR}/KansScriptCore/Aot/KansScriptAot.csproj"
                 -c Release -r "${KANS_AOT_RID}"
                 "-p:KansScriptProject=${KANS_SCRIPT_PROJECT}" -m:1 -nr:false
                 -p:UseSharedCompilation=false --output "${CMAKE_BINARY_DIR}/scripts-aot"
             DEPENDS KansScriptCore VERBATIM)
+        set_target_properties(KansScriptsAot PROPERTIES FOLDER "Core")
     endif()
 endif()
+
+include("${PROJECT_SOURCE_DIR}/script/Plugins.cmake")
+
+# Let another Hub identify this source build without running its editor.
+set(kans_engine_header "${KANS3D_DIR}/src/Kans3D/Core/Engine.h")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${kans_engine_header}")
+file(STRINGS "${kans_engine_header}" kans_engine_line REGEX "constexpr .*EngineVersion *=")
+if(NOT kans_engine_line MATCHES [[EngineVersion *= *"([^"]+)"]])
+    message(FATAL_ERROR "Cannot read EngineVersion from ${kans_engine_header}")
+endif()
+set(kans_source_version "${CMAKE_MATCH_1}")
+include(script/PluginSDK.cmake)
+
+# Keep build-host paths out of redistributable binaries.
+foreach(consumer KansPlayer KansEditor KansCLI Kans3DTests KansHubTests)
+    if(TARGET ${consumer})
+        file(GENERATE OUTPUT "$<TARGET_FILE_DIR:${consumer}>/KansSource.paths"
+             CONTENT "${VENDOR_DIR}\n${KANS_FFMPEG_ROOT}\n${CMAKE_GENERATOR_INSTANCE}\n${KANS_DOTNET_ROOT}\nEngineVersion=${kans_source_version}\n")
+    endif()
+endforeach()

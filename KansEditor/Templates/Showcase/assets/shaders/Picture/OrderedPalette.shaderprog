@@ -1,0 +1,13 @@
+KansShaderProgram 1
+domain=post_process
+stage=after_tonemap
+fragment=OrderedPalette.glsl
+default Ink = 0.06 0.08 0.2 1
+default Shade = 0.21 0.35 0.5 1
+default Light = 0.47 0.72 0.66 1
+default Paper = 1 0.93 0.74 1
+default Pattern = 1
+hint Ink = color
+hint Shade = color
+hint Light = color
+hint Paper = color

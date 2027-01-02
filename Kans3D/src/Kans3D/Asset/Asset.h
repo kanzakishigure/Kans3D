@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -16,7 +17,7 @@ namespace Kans
     {
     public:
         AssetPath() noexcept = default;
-        explicit AssetPath(const std::filesystem::path& path);
+        explicit KANS_API AssetPath(const std::filesystem::path& path);
         ~AssetPath() = default;
 
         bool                         IsValid() const noexcept { return !(m_Path.empty() || m_Hash == Hash::None); }
@@ -46,11 +47,11 @@ namespace Kans
     class SourceAssetID
     {
     public:
-        SourceAssetID();
+        KANS_API SourceAssetID();
         ~SourceAssetID() = default;
-        static SourceAssetID FromString(const std::string& sourceIDStr);
-        static SourceAssetID Generate();
-        std::string          ToString() const;
+        static KANS_API SourceAssetID FromString(const std::string& sourceIDStr);
+        static KANS_API SourceAssetID Generate();
+        KANS_API std::string ToString() const;
 
         bool     IsValid() const noexcept { return m_ID != UUID::None; }
         uint64_t GetHash() const noexcept { return m_Hash; }
@@ -67,9 +68,9 @@ namespace Kans
     class AssetID
     {
     public:
-        AssetID();
-        AssetID(SourceAssetID sourceAssetID, uint64_t localID);
-        static AssetID FromString(const std::string& assetIDStr);
+        KANS_API                AssetID();
+        KANS_API                AssetID(SourceAssetID sourceAssetID, uint64_t localID);
+        static KANS_API AssetID FromString(const std::string& assetIDStr);
 
         bool operator==(const AssetID& other) const noexcept
         {
@@ -84,8 +85,17 @@ namespace Kans
         }
         bool                 IsValid() const noexcept { return m_sourceID.IsValid() && m_localID != UUID::None; }
         const SourceAssetID& GetSourceID() const noexcept { return m_sourceID; }
+        // Runtime products share a reserved source. Only the local part varies.
+        static SourceAssetID RuntimeSource()
+        {
+            static const auto source = SourceAssetID::FromString("d5a55e7d5a55e701");
+            return source;
+        }
+        static AssetID       Runtime() { return {RuntimeSource(), SourceAssetID::Generate().GetUUID()}; }
+        bool                 IsRuntime() const { return m_sourceID == RuntimeSource(); }
+        AssetID              Persistent() const { return IsRuntime() ? AssetID {} : *this; }
         uint64_t             GetLocalID() const noexcept { return m_localID; }
-        std::string          ToString() const;
+        KANS_API std::string ToString() const;
 
     private:
         uint64_t      m_localID;

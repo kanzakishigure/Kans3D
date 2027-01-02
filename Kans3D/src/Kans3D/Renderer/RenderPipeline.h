@@ -3,8 +3,8 @@
 #include <memory>
 #include <string>
 #include "Graph/RenderGraph.h"
-#include "RenderFeature.h"
-#include "RenderView.h"
+#include "Features/RenderFeature.h"
+#include "View/RenderViewInternal.h"
 
 namespace Kans
 {
@@ -42,7 +42,11 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Sampler> m_PostLinearSampler, m_PostPointSampler;
         void                  PreparePostMaterials(RenderFrame& frame);
         void                  AddPostMaterials(RenderGraph& graph, RenderFrame& frame, PostProcessStage stage);
+        void                  Finish(RenderGraph& graph, RenderFrame& renderer);
         void BuildMSAA(RenderGraph& graph, RenderFrame& frame);
+        void                  AddScreenUI(RenderGraph&, RenderFrame&);
+        RenderHardware::Handle<RenderHardware::Shader> m_FadeShader;
+        void                                           DrawFade(RenderGraphContext&, RenderFrame&, GraphTexture);
         void AddFXAA(RenderGraph& graph, RenderFrame& frame);
         void AddReconstructionFilter(RenderGraph& graph, RenderFrame& frame);
     };

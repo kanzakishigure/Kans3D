@@ -3,7 +3,7 @@
 #include <set>
 #include <vector>
 #include "Kans3D/Asset/Asset.h"
-#include "LocalIDMap.h"
+#include "Build/LocalIDMap.h"
 
 namespace Kans
 {
@@ -13,6 +13,7 @@ namespace Kans
         SourceAssetID         SourceID;
         // Absolute paths of the source file and the project asset root.
         std::filesystem::path SourceFile;
+        std::map<std::string, std::filesystem::path> ShaderIncludeRoots;
         std::filesystem::path AssetRoot;
         std::string           Target = "default";
         // Exclusive empty directory for staged Product files. Unused by discovery.
@@ -21,6 +22,7 @@ namespace Kans
         // Object key -> LocalID from previous imports, including removed objects.
         // LocalIDs are persistent identity; never derive them from array order.
         LocalIDMap PreviousLocalIDs;
+        std::string SpriteRecords;
 
         // Inputs resolved by the build coordinator from DiscoverInputs. Paths are
         // absolute and lexically normal.
@@ -38,6 +40,8 @@ namespace Kans
     {
         // Other source files read while importing (.mtl, glTF buffers, shader includes).
         std::vector<std::filesystem::path> SourceFiles;
+        // Engine-owned source roots carry stable IDs and participate in source fingerprints.
+        std::map<std::filesystem::path, SourceAssetID> BuiltinSourceFiles;
         // Source files whose Products are referenced by path (model textures).
         std::vector<std::filesystem::path> ProductSources;
         // Subset of ProductSources: build failures warn and resolve to an invalid
@@ -76,5 +80,6 @@ namespace Kans
         LocalIDMap LocalIDs;
         // Recoverable problems found while decoding inputs or emitting Products.
         std::vector<std::string> Warnings;
+        std::string              SpriteRecords;
     };
 } // namespace Kans

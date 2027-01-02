@@ -4,6 +4,10 @@
 #include <cmath>
 #include <stdexcept>
 #include <glm/gtx/quaternion.hpp>
+#include "ContactTracks.h"
+#include "DeformationComponents.h"
+#include "JointLimits.h"
+#include "Retarget.h"
 
 namespace Kans
 {
@@ -66,9 +70,11 @@ namespace Kans
     }
     void RestPose(const SkeletonData& skeleton, AnimationPose& pose)
     {
+        pose.ContactSettings = nullptr;
         pose.Resize(skeleton.Joints.size());
         for (size_t j = 0; j < pose.Local.size(); ++j)
             pose.Local[j] = skeleton.Joints[j].RestLocal;
+        pose.MorphInfluence.assign(skeleton.ShapeKeys.size(), 0);
         pose.MorphWeights.resize(skeleton.ShapeKeys.size());
         for (size_t k = 0; k < pose.MorphWeights.size(); ++k)
             pose.MorphWeights[k] = skeleton.ShapeKeys[k].DefaultWeight;
@@ -89,8 +95,11 @@ namespace Kans
                     SampleAnimationJoint(pose.Local[j], binding.Clip->Tracks.at(binding.JointTracks[j]), time);
         for (size_t k = 0; k < pose.MorphWeights.size(); ++k)
             if (binding.MorphTracks.at(k) >= 0)
-                pose.MorphWeights[k] = SampleAnimationTrack(
-                    binding.Clip->MorphTracks.at(binding.MorphTracks[k]).Weight, time, pose.MorphWeights[k]);
+            {
+                const auto& track      = binding.Clip->MorphTracks.at(binding.MorphTracks[k]).Weight;
+                pose.MorphInfluence[k] = track.KeyCount() ? 1.f : 0.f;
+                pose.MorphWeights[k]   = SampleAnimationTrack(track, time, pose.MorphWeights[k]);
+            }
     }
     void BuildModelPose(const SkeletonData& skeleton, AnimationPose& pose)
     {
@@ -122,6 +131,17 @@ namespace Kans
         if (a.MorphWeights.size() != b.MorphWeights.size() ||
             (!morphMask.empty() && morphMask.size() != a.MorphWeights.size()))
             throw std::invalid_argument("Morph pose/mask size mismatch");
+        const AnimationPose& source = weight >= 1 ? b : a;
+        const bool  fullMask = mask.empty() || std::all_of(mask.begin(), mask.end(), [](float w) { return w >= 1; });
+        const auto* contact  = fullMask && (weight <= 0 || weight >= 1) ? source.ContactSettings : nullptr;
+        out.ContactBinding   = source.ContactBinding;
+        out.ContactTime      = source.ContactTime;
+        out.ContactSettings  = contact;
+        out.MorphInfluence.resize(a.MorphWeights.size());
+        for (size_t k = 0; k < a.MorphWeights.size(); ++k)
+            out.MorphInfluence[k] = glm::mix(k < a.MorphInfluence.size() ? a.MorphInfluence[k] : 0.f,
+                                             k < b.MorphInfluence.size() ? b.MorphInfluence[k] : 0.f,
+                                             std::clamp(weight * (morphMask.empty() ? 1 : morphMask[k]), 0.f, 1.f));
         out.MorphWeights.resize(a.MorphWeights.size());
         for (size_t k = 0; k < a.MorphWeights.size(); ++k)
             out.MorphWeights[k] = glm::mix(a.MorphWeights[k],
@@ -145,6 +165,8 @@ namespace Kans
             pose.MorphWeights.size() != reference.MorphWeights.size() ||
             (!morphMask.empty() && morphMask.size() != pose.MorphWeights.size()))
             throw std::invalid_argument("Additive morph pose/mask size mismatch");
+        if (weight > 0)
+            pose.ContactSettings = nullptr;
         for (size_t k = 0; k < pose.MorphWeights.size(); ++k)
             pose.MorphWeights[k] += (additive.MorphWeights[k] - reference.MorphWeights[k]) *
                                     std::clamp(weight * (morphMask.empty() ? 1 : morphMask[k]), 0.f, 1.f);
@@ -263,7 +285,8 @@ namespace Kans
     }
     AnimationValidation Animator::Prepare(const SkeletonData&            skeleton,
                                           const AnimationControllerData& controller,
-                                          const ClipResolver&            resolve)
+                                          const ClipResolver&            resolve,
+                                          const ActionResolver&          resolveAction)
     {
         m_Skeleton = nullptr;
         auto valid = ValidateSkeleton(skeleton);
@@ -272,10 +295,22 @@ namespace Kans
         valid = ValidateAnimationController(controller);
         if (std::holds_alternative<AssetError>(valid))
             return valid;
-        m_Controller = &controller;
+        m_Controller     = &controller;
+        m_ClipResolver   = resolve;
+        m_ActionResolver = resolveAction;
+        m_Actions.assign(controller.Layers.size(), {});
+        m_ActionStatus.assign(controller.Layers.size(), {});
+        m_ActionEvents.clear();
+        m_TimelinePoses.clear();
+        m_HeldChannels.clear();
+        m_ActionError.reset();
+        for (size_t l = 0; l < controller.Layers.size(); ++l)
+            m_ActionStatus[l].Slot = controller.Layers[l].Slot;
         m_Parameters.clear();
+        Driven.assign(controller.Parameters.size(), std::nullopt);
         for (const auto& p : controller.Parameters)
             m_Parameters.push_back(p.Default);
+        ConvertedClips.clear();
         m_Clips.clear();
         m_Clips.resize(controller.Motions.size());
         m_MotionPoses.resize(controller.Motions.size());
@@ -287,6 +322,7 @@ namespace Kans
                 const auto& motion = controller.Motions[i];
                 m_MotionPoses[i].Resize(skeleton.Joints.size());
                 m_MotionPoses[i].MorphWeights.resize(skeleton.ShapeKeys.size());
+                m_MotionPoses[i].MorphInfluence.resize(skeleton.ShapeKeys.size());
                 m_Weights[i].resize(motion.Children.size());
                 if (motion.Type != AnimationMotionType::Clip || (!motion.InlineClip && !motion.Clip.IsValid()))
                     continue; // Unassigned clips sample the rest pose.
@@ -296,7 +332,24 @@ namespace Kans
                 valid = ValidateAnimationClip(*clip);
                 if (std::holds_alternative<AssetError>(valid))
                     return valid;
-                m_Clips[i] = BindAnimationClip(skeleton, *clip, motion.Mapping);
+                auto rig = motion.RetargetProfile.IsValid() && ResolveProfile ? ResolveProfile(motion.RetargetProfile) :
+                                                                                RigPair {};
+                auto profile   = rig.Profile ? rig.Profile : Profile;
+                auto sourceRig = rig.Profile ? rig.Source : SourceRig;
+                if (profile && sourceRig && &sourceRig->GetData() != &skeleton &&
+                    (!motion.Clip.IsValid() ||
+                     motion.Clip.GetSourceID() != profile->GetData().Target.Skeleton.GetSourceID()))
+                {
+                    // Compile once to target-local tracks. Root motion, masks and blends
+                    // then consume exactly the same data as the exported product.
+                    auto settings = FindClipRetarget(Retargets, clip);
+                    auto baked    = BakeRetarget(
+                        profile->GetData(), sourceRig->GetData(), skeleton, *clip, motion.Mapping, settings);
+                    clip = &ConvertedClips.emplace_back(CreateRef<AnimationClipAsset>(std::move(baked)))->GetData();
+                    m_Clips[i] = BindAnimationClip(skeleton, *clip);
+                }
+                else
+                    m_Clips[i] = BindAnimationClip(skeleton, *clip, motion.Mapping);
             }
         }
         catch (const std::exception& e)
@@ -313,8 +366,11 @@ namespace Kans
             work.Target.Resize(skeleton.Joints.size());
             work.Frozen.Resize(skeleton.Joints.size());
             work.Source.MorphWeights.resize(skeleton.ShapeKeys.size());
+            work.Source.MorphInfluence.resize(skeleton.ShapeKeys.size());
             work.Target.MorphWeights.resize(skeleton.ShapeKeys.size());
+            work.Target.MorphInfluence.resize(skeleton.ShapeKeys.size());
             work.Frozen.MorphWeights.resize(skeleton.ShapeKeys.size());
+            work.Frozen.MorphInfluence.resize(skeleton.ShapeKeys.size());
             work.MorphMask.assign(skeleton.ShapeKeys.size(),
                                   layer.Mask.empty() && layer.ShapeKeyMask.empty() ? 1.f : 0.f);
             for (const auto& key : layer.ShapeKeyMask)
@@ -355,6 +411,7 @@ namespace Kans
         m_Pose.Resize(skeleton.Joints.size());
         const auto count = skeleton.ShapeKeys.size();
         m_Pose.MorphWeights.resize(count);
+        m_Pose.MorphInfluence.resize(count);
         m_Overrides.assign(count, 0);
         m_Offsets.assign(count, 0);
         m_HasOverride.assign(count, 0);
@@ -362,8 +419,15 @@ namespace Kans
         m_ExpressionFrom.assign(count, 0);
         m_ExpressionTo.assign(count, 0);
         m_ExpressionElapsed = m_ExpressionDuration = 0;
-        m_RootDelta = {};
-        PrepareIK();
+        m_RootDelta                                = {};
+        if (EvaluateControllerIK)
+            PrepareIK();
+        else
+        {
+            m_TwoBone.clear();
+            m_LookAt.clear();
+            m_IKWarnings.clear();
+        }
         RebuildPose();
         return std::monostate {};
     }
@@ -375,10 +439,16 @@ namespace Kans
                     return int32_t(i);
         return -1;
     }
+    void Animator::DriveParameter(const std::string& name, double value, bool replace)
+    {
+        int i = Parameter(name);
+        if (i >= 0 && m_Controller->Parameters[i].Type == AnimationParameterType::Float)
+            Driven[i] = value + (replace ? 0 : Value(name));
+    }
     double Animator::Value(const std::string& name) const
     {
         auto i = Parameter(name);
-        return i < 0 ? 0 : m_Parameters[i];
+        return i < 0 ? 0 : Driven[i].value_or(m_Parameters[i]);
     }
     bool Animator::Set(const std::string& name, double value, AnimationParameterType type)
     {
@@ -386,6 +456,7 @@ namespace Kans
         if (i < 0 || !std::isfinite(value) || m_Controller->Parameters[i].Type != type)
             return false;
         m_Parameters[i] = value;
+        Driven[i].reset();
         return true;
     }
     bool Animator::SetFloat(const std::string& n, float v) { return Set(n, v, AnimationParameterType::Float); }
@@ -396,7 +467,7 @@ namespace Kans
     std::optional<double> Animator::GetParameter(const std::string& name) const
     {
         auto i = Parameter(name);
-        return i < 0 ? std::optional<double>() : m_Parameters[i];
+        return i < 0 ? std::optional<double>() : Driven[i].value_or(m_Parameters[i]);
     }
     bool Animator::SetLayerWeight(size_t layer, float weight)
     {
@@ -410,6 +481,7 @@ namespace Kans
         if (!IsPrepared() || layer >= m_Status.size() || state >= m_Controller->Layers[layer].States.size() ||
             !std::isfinite(time))
             return false;
+        ++DiscontinuityVersion;
         auto& s = m_Status[layer];
         s       = {};
         s.State = s.Target      = state;
@@ -433,8 +505,12 @@ namespace Kans
                 StatePose(layer, s.State, s.Time, w.Source);
             else
             {
-                w.Source.Local        = w.Frozen.Local;
-                w.Source.MorphWeights = w.Frozen.MorphWeights;
+                w.Source.ContactBinding  = w.Frozen.ContactBinding;
+                w.Source.ContactSettings = w.Frozen.ContactSettings;
+                w.Source.ContactTime     = w.Frozen.ContactTime;
+                w.Source.Local          = w.Frozen.Local;
+                w.Source.MorphWeights   = w.Frozen.MorphWeights;
+                w.Source.MorphInfluence = w.Frozen.MorphInfluence;
             }
             StatePose(layer, s.Target, s.TargetTime, w.Target);
             BlendAnimationPoses(w.Source, w.Target, s.CrossfadeWeight(), w.Frozen);
@@ -464,6 +540,12 @@ namespace Kans
         if (m.Type == AnimationMotionType::Clip)
         {
             SampleAnimation(*m_Skeleton, m_Clips[motion], time, loop, out);
+            if (auto settings = FindClipRetarget(Retargets, m_Clips[motion].Clip))
+                ApplyClipRetarget(*m_Skeleton,
+                                  m_Clips[motion],
+                                  *settings,
+                                  AnimationSampleTime(time, m_Clips[motion].Clip->Duration, loop),
+                                  out);
             return;
         }
         AnimationBlendWeights(m, {float(Value(m.ParameterX)), float(Value(m.ParameterY))}, m_Weights[motion]);
@@ -480,8 +562,12 @@ namespace Kans
             SampleMotion(child, duration > 0 ? time * Duration(child) / duration : 0, loop, pose);
             if (total == 0)
             {
-                out.Local        = pose.Local;
-                out.MorphWeights = pose.MorphWeights;
+                out.ContactBinding  = pose.ContactBinding;
+                out.ContactSettings = pose.ContactSettings;
+                out.ContactTime     = pose.ContactTime;
+                out.Local          = pose.Local;
+                out.MorphWeights   = pose.MorphWeights;
+                out.MorphInfluence = pose.MorphInfluence;
             }
             else
                 BlendAnimationPoses(out, pose, weight / (total + weight), out);
@@ -502,9 +588,15 @@ namespace Kans
             return false;
         out.Resize(m_Skeleton->Joints.size());
         StatePose(layer, state, time, out);
+        for (size_t k = 0; k < out.MorphWeights.size(); ++k)
+            if (auto saved = BaseShapeKeyWeights.find(m_Skeleton->ShapeKeys[k].Name);
+                saved != BaseShapeKeyWeights.end())
+                out.MorphWeights[k] += (saved->second - m_Rest.MorphWeights[k]) * (1 - out.MorphInfluence[k]);
+        ApplyAction(layer, out);
         if (m_Modifier)
             m_Modifier(*m_Skeleton, out);
-        EvaluateIK(out);
+        if (EvaluateControllerIK)
+            EvaluateIK(out);
         BuildModelPose(*m_Skeleton, out);
         return true;
     }
@@ -521,6 +613,9 @@ namespace Kans
             return;
         }
         const auto& m = m_Controller->Motions[motion];
+        // A clip state without its clip yet (or an empty blend tree) samples the rest pose and has no events.
+        if (m.Type == AnimationMotionType::Clip || m.Children.empty())
+            return;
         AnimationBlendWeights(m, {float(Value(m.ParameterX)), float(Value(m.ParameterY))}, m_Weights[motion]);
         // Events from the dominant child only, preventing duplicate footsteps in a blend. Ties use child order.
         size_t best       = 0;
@@ -591,13 +686,13 @@ namespace Kans
             const auto& binding = m_Clips[motion];
             if (!binding.Clip)
                 return {};
-            const auto& clip    = *binding.Clip;
-            const auto  rest    = m_Skeleton->Joints[m_Root].RestLocal;
-            const auto  t       = binding.JointTracks[m_Root];
+            const auto& clip = *binding.Clip;
+            const auto  rest = m_Skeleton->Joints[m_Root].RestLocal;
+            const auto  t    = binding.JointTracks[m_Root];
             if (t < 0)
                 return {};
-            const auto parent           = m_Skeleton->Joints[m_Root].Parent;
-            const auto parentModel      = parent < 0 ? glm::mat4(1) : m_Rest.Model[parent];
+            const auto parent      = m_Skeleton->Joints[m_Root].Parent;
+            const auto parentModel = parent < 0 ? glm::mat4(1) : m_Rest.Model[parent];
             auto       reference =
                 m_Controller->RootMotionKeepInitialOffset ?
                     JointTransform::FromMatrix(
@@ -613,8 +708,15 @@ namespace Kans
                                       at >= clip.Duration ? AnimationSampleEndpoint::Last :
                                                             AnimationSampleEndpoint::Interpolated;
                 auto       local    = SampleAnimationJoint(rest, clip.Tracks[t], at, endpoint);
-                auto model  = JointTransform::FromMatrix(parentModel * local.Matrix());
-                model.Scale = glm::vec3(1);
+                if (auto settings = FindClipRetarget(Retargets, &clip);
+                    settings && m_Skeleton->FindJoint(settings->RootJoint) == m_Root)
+                {
+                    const auto initial = SampleAnimationJoint(rest, clip.Tracks[t], 0, AnimationSampleEndpoint::First);
+                    local.Translation  = initial.Translation +
+                                         (local.Translation - initial.Translation) * settings->RootTranslationScale;
+                }
+                auto model          = JointTransform::FromMatrix(parentModel * local.Matrix());
+                model.Scale         = glm::vec3(1);
                 if (m_Controller->RootMotionPlanar)
                     model = PlanarRoot(model);
                 // Motion is a factor in instance model space, relative to the rest joint. This
@@ -691,21 +793,57 @@ namespace Kans
         }
         return true;
     }
-    bool
-    Animator::Exit(const AnimationTransition& transition, size_t layer, uint32_t state, double from, double to) const
+    const AnimationTransition* Animator::NextTransition(size_t index, double& seconds) const
     {
-        if (!transition.ExitTime)
-            return true;
-        const double duration = Duration(m_Controller->Layers[layer].States[state].Motion);
-        if (duration <= 0)
-            return true;
-        from /= duration;
-        to /= duration;
-        const auto exit = *transition.ExitTime;
-        if (exit >= 1 || !m_Controller->Layers[layer].States[state].Loop)
-            return to >= from ? from <= exit && exit <= to : to <= exit && exit <= from;
-        const double crossing = to >= from ? std::floor(from - exit) + 1 + exit : std::ceil(from - exit) - 1 + exit;
-        return to >= from ? crossing <= to : crossing >= to;
+        const auto& layer = m_Controller->Layers[index];
+        const auto& s     = m_Status[index];
+        if (s.Transitioning && s.Interruption == AnimationInterruption::None)
+            return nullptr;
+
+        const AnimationTransition* chosen   = nullptr;
+        double                     fraction = 1;
+        for (const auto& t : layer.Transitions)
+        {
+            const bool source =
+                t.Source == -1 || (uint32_t(t.Source) == s.State &&
+                                   (!s.Transitioning || s.Interruption != AnimationInterruption::Destination));
+            const bool destination =
+                s.Transitioning && uint32_t(t.Source) == s.Target && s.Interruption != AnimationInterruption::Source;
+            if (!source && !destination)
+                continue;
+            if ((!t.CanTransitionToSelf && t.Target == (s.Transitioning ? s.Target : s.State)) || !Conditions(t))
+                continue;
+
+            double delay = 0;
+            if (t.ExitTime)
+            {
+                const auto&  state    = layer.States[source ? s.State : s.Target];
+                const double duration = Duration(state.Motion);
+                if (duration > 0)
+                {
+                    const double time    = source ? s.Time : s.TargetTime;
+                    const double advance = seconds * Speed * state.Speed;
+                    const double from = time / duration, to = (time + advance) / duration;
+                    double       crossing = *t.ExitTime;
+                    if (state.Loop && crossing < 1)
+                        crossing += advance < 0 ? std::ceil(from - crossing) - 1 : std::floor(from - crossing) + 1;
+                    if (advance < 0 ? crossing > from || crossing < to : crossing < from || crossing > to)
+                        continue;
+                    if (advance != 0)
+                        delay = std::clamp((crossing * duration - time) / advance, 0., 1.);
+                }
+            }
+            // A shorter update would reach the earliest exit first. Break ties by any-state, then list order.
+            if (!chosen || delay < fraction || (delay == fraction && t.Source == -1 && chosen->Source != -1))
+            {
+                chosen   = &t;
+                fraction = delay;
+                if (fraction == 0 && t.Source == -1)
+                    break;
+            }
+        }
+        seconds *= fraction;
+        return chosen;
     }
     void Animator::Consume(const AnimationTransition& transition)
     {
@@ -716,6 +854,18 @@ namespace Kans
                 m_Parameters[i] = 0;
         }
     }
+    void Animator::SampleExternalTime(double seconds)
+    {
+        if (!IsPrepared() || !std::isfinite(seconds))
+            return;
+        m_RootDelta = {};
+        if (std::any_of(m_Status.begin(), m_Status.end(), [&](const auto& layer) { return seconds < layer.Time; }))
+            ++DiscontinuityVersion;
+        for (auto& layer : m_Status)
+            layer.Time = layer.TargetTime = seconds;
+        RebuildPose();
+    }
+
     void Animator::Advance(double seconds, const AnimationEventSink& sink, const RootMotionSink& applyMotion)
     {
         if (IsPrepared() && std::isfinite(seconds))
@@ -728,67 +878,19 @@ namespace Kans
 
         if (!IsPrepared() || !std::isfinite(seconds) || !std::isfinite(Speed))
             return;
-        const double dt = seconds * Speed;
-        m_RootDelta     = {};
+        const size_t queued = m_ActionEvents.size();
+        m_RootDelta         = {};
         for (size_t l = 0; l < m_Status.size(); ++l)
         {
             auto&       s     = m_Status[l];
             auto&       work  = m_Work[l];
             const auto& layer = m_Controller->Layers[l];
-            // One transition per layer per update. Any-state has priority and obeys the active transition's
-            // interruption rule.
-            const auto                 permission      = s.Transitioning ? s.Interruption : AnimationInterruption::Both;
-            const AnimationTransition* chosen          = nullptr;
-            double                     transitionDelay = 0;
-            for (int pass = 0; pass < 2 && !chosen; ++pass)
-                for (const auto& t : layer.Transitions)
-                {
-                    if ((t.Source == -1) != (pass == 0) ||
-                        (s.Transitioning && permission == AnimationInterruption::None))
-                        continue;
-                    uint32_t origin = s.State;
-                    double   time   = s.Time;
-                    if (t.Source >= 0)
-                    {
-                        if (uint32_t(t.Source) == s.State &&
-                            (!s.Transitioning || permission == AnimationInterruption::Source ||
-                             permission == AnimationInterruption::Both))
-                        {
-                        }
-                        else if (s.Transitioning && uint32_t(t.Source) == s.Target &&
-                                 (permission == AnimationInterruption::Destination ||
-                                  permission == AnimationInterruption::Both))
-                        {
-                            origin = s.Target;
-                            time   = s.TargetTime;
-                        }
-                        else
-                            continue;
-                    }
-                    if ((!t.CanTransitionToSelf && t.Target == (s.Transitioning ? s.Target : s.State)) ||
-                        !Conditions(t) || !Exit(t, l, origin, time, time + dt * layer.States[origin].Speed))
-                        continue;
-                    chosen = &t;
-                    if (t.ExitTime)
-                    {
-                        const double duration = Duration(layer.States[origin].Motion);
-                        const double advance  = dt * layer.States[origin].Speed;
-                        if (duration > 0 && advance != 0)
-                        {
-                            const double from = time / duration, exit = *t.ExitTime;
-                            const double crossing = exit >= 1 || !layer.States[origin].Loop ? exit :
-                                                    advance > 0 ? std::floor(from - exit) + 1 + exit :
-                                                                  std::ceil(from - exit) - 1 + exit;
-                            transitionDelay       = std::clamp((crossing * duration - time) / advance, 0.0, 1.0);
-                        }
-                    }
-                    break;
-                }
-            auto step = [&](double frameSeconds) {
+            auto        step  = [&](double frameSeconds) {
+                if (l == 0)
+                    AdvanceMotion(frameSeconds);
                 const double advance = frameSeconds * Speed;
                 const double old     = s.Time;
                 s.Time += advance * layer.States[s.State].Speed;
-                auto delta = work.UseFrozen ? RootMotionDelta {} : StateRootDelta(l, s.State, old, s.Time);
                 if (!s.Transitioning)
                 {
                     if (sink)
@@ -801,11 +903,6 @@ namespace Kans
                     const double elapsed = s.FadeElapsed;
                     const float  before  = s.CrossfadeWeight();
                     s.FadeElapsed += std::abs(frameSeconds);
-                    const float after       = s.CrossfadeWeight();
-                    const float weight      = .5f * (before + after);
-                    const auto  targetDelta = StateRootDelta(l, s.Target, previousTarget, s.TargetTime);
-                    delta.Translation       = glm::mix(delta.Translation, targetDelta.Translation, weight);
-                    delta.Rotation = BlendAnimationRotations(delta.Rotation, targetDelta.Rotation, weight, true);
                     if (sink)
                     {
                         // Dominant stream policy. Split at the exact half-fade crossing so changing
@@ -831,37 +928,59 @@ namespace Kans
                         work.UseFrozen  = false;
                     }
                 }
-                if (l == 0)
-                {
-                    const float weight = work.Weight * (m_Root >= 0 ? work.Mask[m_Root] : 0);
-                    m_RootDelta.Translation += m_RootDelta.Rotation * (delta.Translation * weight);
-                    m_RootDelta.Rotation =
-                        glm::normalize(m_RootDelta.Rotation *
-                                       BlendAnimationRotations(glm::quat(1, 0, 0, 0), delta.Rotation, weight, true));
-                }
             };
-            auto advance = [&](double frameSeconds) {
-                if (s.Transitioning && std::abs(frameSeconds) > s.FadeDuration - s.FadeElapsed)
-                {
-                    const double untilComplete =
-                        std::copysign(std::max(0.0, s.FadeDuration - s.FadeElapsed), frameSeconds);
-                    step(untilComplete);
-                    step(frameSeconds - untilComplete);
-                }
-                else
-                    step(frameSeconds);
-            };
-            if (chosen)
+            double remaining = seconds;
+            size_t immediate = 0;
+            for (;;)
             {
-                advance(seconds * transitionDelay);
-                CrossFade(l, chosen->Target, chosen->Duration);
-                s.Interruption = chosen->Interruption;
-                Consume(*chosen);
-                advance(seconds * (1 - transitionDelay));
+                // A completed fade changes which exits may fire, even if no transition interrupts it.
+                const bool  endsFade = s.Transitioning && std::abs(remaining) >= s.FadeDuration - s.FadeElapsed;
+                double      elapsed  = endsFade ? std::copysign(s.FadeDuration - s.FadeElapsed, remaining) : remaining;
+                const auto* chosen   = immediate < layer.Transitions.size() ? NextTransition(l, elapsed) : nullptr;
+                if (elapsed != 0 || (!chosen && (endsFade || seconds == 0)))
+                    step(elapsed);
+                if (!chosen && !endsFade)
+                    break;
+
+                // More instantaneous jumps than edges must repeat an edge. Spend the remaining time
+                // in the current state instead of spinning. Timed cycles can repeat as often as needed.
+                const double rest = remaining - elapsed;
+                immediate         = rest == remaining ? immediate + 1 : 0;
+                remaining         = rest;
+                if (chosen)
+                {
+                    CrossFade(l, chosen->Target, chosen->Duration);
+                    s.Interruption = chosen->Interruption;
+                    Consume(*chosen);
+                }
             }
-            else
-                advance(seconds);
         }
+        // Slots without root motion advance independently of the base state's subdivisions.
+        for (size_t l = 0; l < m_Actions.size(); ++l)
+            if (seconds >= 0 && (m_Root < 0 || !m_Actions[l].Data.RootMotion))
+            {
+                double remaining = seconds;
+                while (m_ActionStatus[l].Playing)
+                {
+                    const double step = ActionInterval(l, remaining);
+                    if (remaining > 0 && remaining - step >= remaining)
+                        throw std::overflow_error("Action interval is too short to advance");
+                    AdvanceAction(l, step, m_RootDelta);
+                    if (step >= remaining)
+                        break;
+                    remaining -= step;
+                }
+            }
+        // Preserve the original queue order, followed by this update's crossings in layer order.
+        if (m_Root >= 0 && m_Actions.size() > 1 && m_ActionEvents.size() > queued)
+            std::stable_sort(m_ActionEvents.begin() + queued, m_ActionEvents.end(), [](const auto& a, const auto& b) {
+                return a.Layer < b.Layer;
+            });
+        auto actionEvents = std::move(m_ActionEvents);
+        m_ActionEvents.clear();
+        if (sink)
+            for (const auto& e : actionEvents)
+                sink(e);
         if (applyMotion)
             applyMotion(m_RootDelta);
         RebuildPose();
@@ -954,6 +1073,117 @@ namespace Kans
             auto right = IKUnit(glm::cross(up, forward), IKPerpendicular(forward));
             return glm::normalize(glm::quat_cast(glm::mat3(right, glm::cross(forward, right), forward)));
         }
+        struct Hinge
+        {
+            glm::vec3 Axis;
+            float     Lower, Upper;
+        };
+
+        std::optional<Hinge> GetHinge(const IKLimitBinding& binding)
+        {
+            const auto* limit = binding.Limit;
+            if (!limit)
+                return {};
+            if (limit->Mode == IKLimitMode::SwingTwist)
+            {
+                if (limit->Swing != glm::vec2(0))
+                    return {};
+                return Hinge {limit->ReferenceRotation * limit->TwistAxis.value_or(binding.Child),
+                              limit->TwistMinimum,
+                              limit->TwistMaximum};
+            }
+            std::optional<Hinge> result;
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto& range = limit->Axes[i];
+                if (range.Mode == IKAxisMode::Locked)
+                    continue;
+                if (result)
+                    return {};
+                bool freeAxis = range.Mode == IKAxisMode::Free;
+                result        = Hinge {limit->ReferenceRotation * glm::mat3(1)[i],
+                                       freeAxis ? -glm::pi<float>() : range.Minimum,
+                                       freeAxis ? glm::pi<float>() : range.Maximum};
+            }
+            return result;
+        }
+
+        void SolveHinge(const Hinge&          hinge,
+                        const IKLimitBinding& binding,
+                        glm::quat             base,
+                        glm::quat             rootRest,
+                        glm::quat             rest,
+                        glm::vec3             upper,
+                        glm::vec3             lower,
+                        glm::vec3             target,
+                        glm::vec3             direction,
+                        glm::vec3             bend,
+                        glm::quat&            rootQ,
+                        glm::quat&            midQ)
+        {
+            const auto  axis = hinge.Axis;
+            const float lo = hinge.Lower, hi = hinge.Upper;
+            const float a = glm::length(upper), c = glm::length(lower);
+            const float reach = glm::clamp(glm::length(target), std::abs(a - c), a + c);
+            // Work in the root frame. Squared reach is a sinusoid in the hinge
+            // angle, including oblique axes and non-straight rest poses.
+            const auto arm       = glm::inverse(rest) * upper;
+            float      offset    = glm::dot(arm, axis) * glm::dot(lower, axis);
+            float      cosine    = glm::dot(arm, lower) - offset;
+            float      sine      = glm::dot(arm, glm::cross(axis, lower));
+            float      phase     = std::atan2(sine, cosine);
+            float      amplitude = std::hypot(cosine, sine);
+            float      arc =
+                amplitude > 1e-9f ?
+                    std::acos(std::clamp(((reach * reach - a * a - c * c) * .5f - offset) / amplitude, -1.f, 1.f)) :
+                    0;
+            float best = 1e30f, bestAngle = 0, bestRoll = 0;
+            auto  candidate = [&](float angle, float roll) {
+                angle    = std::clamp(angle, lo, hi);
+                auto mid = rest * glm::angleAxis(angle, axis);
+                auto tip = upper + mid * lower;
+                // At extension use the limiting bend plane instead of normalizing zero.
+                auto normal = glm::cross(upper, mid * lower);
+                if (glm::length2(normal) < 1e-12f)
+                    normal = (hi > 0 ? 1.f : -1.f) * (rest * axis);
+                auto forward = IKUnit(tip, IKUnit(glm::cross(normal, upper), {0, 1, 0}));
+                auto up      = IKUnit(glm::cross(forward, normal), IKPerpendicular(forward));
+                auto desired =
+                    glm::angleAxis(roll, direction) * IKFrame(direction, bend) * glm::inverse(IKFrame(forward, up));
+                if (binding.Limit)
+                    desired =
+                        base * LimitRotation(*binding.Limit, rootRest, glm::inverse(base) * desired, binding.Child);
+                float error =
+                    glm::length2(desired * tip - target) + 1e-6f * (a * a + c * c) * glm::length2(desired * up - bend);
+                if (error < best - 1e-12f * (a * a + c * c))
+                {
+                    best      = error;
+                    rootQ     = desired;
+                    midQ      = mid;
+                    bestAngle = angle;
+                    bestRoll  = roll;
+                }
+            };
+            for (float turn : {0.f, -glm::two_pi<float>(), glm::two_pi<float>()})
+            {
+                candidate(phase + arc + turn, 0);
+                candidate(phase - arc + turn, 0);
+            }
+            if (binding.Limit && best > 1e-10f)
+            {
+                // Search redundant roll around the target, then refine the
+                // bend and roll together if the root clips the solution.
+                for (int i = -8; i <= 8; ++i)
+                    candidate(bestAngle, i * glm::pi<float>() / 8);
+                for (float step = .4f; step > 1e-5f; step *= .5f)
+                {
+                    candidate(bestAngle + step, bestRoll);
+                    candidate(bestAngle - step, bestRoll);
+                    candidate(bestAngle, bestRoll + step);
+                    candidate(bestAngle, bestRoll - step);
+                }
+            }
+        }
     } // namespace
     void Animator::PrepareIK()
     {
@@ -968,9 +1198,25 @@ namespace Kans
         };
         for (const auto& data : m_Controller->TwoBoneConstraints)
         {
-            BoundTwoBone b {data, bind(data.Root), bind(data.Middle), bind(data.End)};
-            if (b.Root >= 0 && b.Middle >= 0 && b.End >= 0 &&
-                (m_Skeleton->Joints[b.Middle].Parent != b.Root || m_Skeleton->Joints[b.End].Parent != b.Middle))
+            BoundTwoBone b {data, bind(data.Root), data.Planar ? -1 : bind(data.Middle), bind(data.End)};
+            if (data.Planar)
+            {
+                for (int j = b.End; j >= 0; j = m_Skeleton->Joints[j].Parent)
+                {
+                    b.Chain.push_back(j);
+                    if (j == b.Root)
+                        break;
+                }
+                if (b.Chain.size() < 3 || b.Chain.back() != b.Root)
+                    m_IKWarnings.push_back("Choose a root at least two joints above the end: " + data.Name);
+                else
+                {
+                    std::reverse(b.Chain.begin(), b.Chain.end());
+                    b.Middle = b.Chain[1];
+                }
+            }
+            else if (b.Root >= 0 && b.Middle >= 0 && b.End >= 0 &&
+                     (m_Skeleton->Joints[b.Middle].Parent != b.Root || m_Skeleton->Joints[b.End].Parent != b.Middle))
             {
                 m_IKWarnings.push_back("IK requires consecutive root-middle-end joints: " + data.Name);
                 b.Root = -1;
@@ -983,6 +1229,28 @@ namespace Kans
             b.Data = data;
             for (const auto& bone : data.Bones)
                 b.Joints.push_back(bind(bone.Joint));
+            if (std::any_of(
+                    b.Data.Bones.begin(), b.Data.Bones.end(), [](const auto& bone) { return !bone.AimChild.empty(); }))
+            {
+                AnimationPose bindPose;
+                RestPose(*m_Skeleton, bindPose);
+                for (size_t j = 0; j < bindPose.Local.size(); ++j)
+                    bindPose.Local[j] = m_Skeleton->Joints[j].BindLocal;
+                BuildModelPose(*m_Skeleton, bindPose);
+                for (size_t k = 0; k < b.Data.Bones.size(); ++k)
+                {
+                    auto& bone = b.Data.Bones[k];
+                    if (bone.AimChild.empty())
+                        continue;
+                    const auto child = bind(bone.AimChild), joint = b.Joints[k];
+                    if (child < 0 || joint < 0)
+                    {
+                        bone.Weight = 0;
+                        continue;
+                    }
+                    bone.Forward = glm::vec3(glm::inverse(bindPose.Model[joint]) * bindPose.Model[child][3]);
+                }
+            }
             m_LookAt.push_back(std::move(b));
         }
         m_IKModel.resize(m_Skeleton->Joints.size());
@@ -992,11 +1260,30 @@ namespace Kans
         m_IKParentGeneration.assign(m_Skeleton->Joints.size(), 0);
         m_IKChain.resize(m_Skeleton->Joints.size());
     }
+    static FullBodyEffector* SceneEffector(Animator& player, const std::string& path)
+    {
+        auto slash = path.find('/');
+        if (!player.SceneIK || slash == std::string::npos)
+            return nullptr;
+        if (auto* component = player.SceneIK())
+            for (auto& c : component->Constraints)
+                if (c.Name.size() == slash && path.compare(0, slash, c.Name) == 0)
+                    if (auto* body = std::get_if<FullBodyIK>(&c.Data))
+                        for (auto& e : body->Effectors)
+                            if (path.compare(slash + 1, std::string::npos, e.Joint) == 0)
+                                return &e;
+        return nullptr;
+    }
     bool Animator::SetIKTarget(const std::string& name, const IKTarget& target)
     {
         if (!IKFinite(target.Position) || !IKFinite(target.Rotation) ||
             glm::dot(target.Rotation, target.Rotation) < 1e-12f)
             return false;
+        if (auto* e = SceneEffector(*this, name))
+        {
+            e->Target = target;
+            return true;
+        }
         for (auto& b : m_TwoBone)
             if (b.Data.Name == name)
             {
@@ -1016,6 +1303,11 @@ namespace Kans
         if (!std::isfinite(weight))
             return false;
         weight = std::clamp(weight, 0.f, 1.f);
+        if (auto* e = SceneEffector(*this, name))
+        {
+            e->PositionWeight = weight;
+            return true;
+        }
         for (auto& b : m_TwoBone)
             if (b.Data.Name == name)
             {
@@ -1047,6 +1339,12 @@ namespace Kans
     {
         if (!IKFinite(rotation) || glm::dot(rotation, rotation) < 1e-12f || !std::isfinite(weight))
             return false;
+        if (auto* e = SceneEffector(*this, name))
+        {
+            e->Target.Rotation = glm::normalize(rotation);
+            e->RotationWeight = std::clamp(weight, 0.f, 1.f);
+            return true;
+        }
         for (auto& b : m_TwoBone)
             if (b.Data.Name == name)
             {
@@ -1056,8 +1354,19 @@ namespace Kans
             }
         return false;
     }
-    bool Animator::ResolveIK(const IKTarget& target, glm::vec3& position, glm::quat& rotation) const
+    bool
+    Animator::ResolveIK(const IKTarget& target, const AnimationPose& pose, glm::vec3& position, glm::quat& rotation)
     {
+        if (!target.Joint.empty())
+        {
+            const auto j = m_Skeleton->FindJoint(target.Joint);
+            if (j < 0)
+                return false;
+            RefreshIK(pose, j);
+            position = glm::vec3(m_IKModel[j][3]);
+            rotation = m_IKRotations[j];
+            return IKFinite(position) && IKFinite(rotation);
+        }
         auto point = target.Position;
         auto q     = target.Rotation;
         if (target.Entity)
@@ -1099,6 +1408,8 @@ namespace Kans
         const auto parent = m_Skeleton->Joints[joint].Parent;
         pose.Local[joint].Rotation =
             glm::normalize(parent < 0 ? modelRotation : glm::inverse(m_IKRotations[parent]) * modelRotation);
+        if (m_IKLimits)
+            m_IKLimits[joint].Apply(*m_Skeleton, pose, joint);
         m_IKDirty[joint] = 1;
         RefreshIK(pose, joint);
     }
@@ -1119,14 +1430,14 @@ namespace Kans
                 continue;
             glm::vec3 target;
             glm::quat rotation;
-            if (!ResolveIK(ik.Target, target, rotation))
+            if (!ResolveIK(ik.Target, pose, target, rotation))
                 continue;
             RefreshIK(pose, b.End);
             const auto root   = glm::vec3(m_IKModel[b.Root][3]);
             auto       middle = glm::vec3(m_IKModel[b.Middle][3]);
             auto       end    = glm::vec3(m_IKModel[b.End][3]);
             auto       pole   = glm::mat3(m_IKInverse) * ik.PoleDirection;
-            if (ik.PoleEntity)
+            if (!ik.Planar && ik.PoleEntity)
             {
                 glm::mat4 world;
                 if (!m_IKResolver || !m_IKResolver(ik.PoleEntity, world))
@@ -1134,7 +1445,9 @@ namespace Kans
                 pole = glm::vec3(m_IKInverse * world[3]) - root;
             }
             float a = glm::length(middle - root), c = glm::length(end - middle);
-            if (ik.Weight > 0 && a > 1e-7f && c > 1e-7f)
+            if (ik.Planar && ik.Weight > 0)
+                SolvePlanar(b, pose, glm::vec2(target));
+            else if (ik.Weight > 0 && a > 1e-7f && c > 1e-7f)
             {
                 const auto  oldRoot = pose.Local[b.Root].Rotation, oldMiddle = pose.Local[b.Middle].Rotation;
                 const auto  oldMiddleT = pose.Local[b.Middle].Translation, oldEndT = pose.Local[b.End].Translation;
@@ -1155,17 +1468,45 @@ namespace Kans
                 const float x     = reach > 1e-7f ? (a * a - c * c + reach * reach) / (2 * reach) : 0;
                 const float h     = std::sqrt(std::max(0.f, a * a - x * x));
                 auto        bend  = IKUnit(pole - direction * glm::dot(pole, direction), IKPerpendicular(direction));
-                const auto  desiredMiddle = root + x * direction + h * bend;
-                const auto  desiredEnd    = root + reach * direction;
-                RotateIK(pose, b.Root, IKBetween(middle - root, desiredMiddle - root) * m_IKRotations[b.Root]);
-                RefreshIK(pose, b.End);
-                middle = glm::vec3(m_IKModel[b.Middle][3]);
-                end    = glm::vec3(m_IKModel[b.End][3]);
-                RotateIK(pose, b.Middle, IKBetween(end - middle, desiredEnd - middle) * m_IKRotations[b.Middle]);
+                auto        hinge = m_IKLimits ? GetHinge(m_IKLimits[b.Middle]) : std::nullopt;
+                if (hinge)
+                {
+                    int       parent = m_Skeleton->Joints[b.Root].Parent;
+                    glm::quat rootQ = m_IKRotations[b.Root], midQ = oldMiddle;
+                    SolveHinge(*hinge,
+                               m_IKLimits[b.Root],
+                               parent < 0 ? glm::quat(1, 0, 0, 0) : m_IKRotations[parent],
+                               m_Skeleton->Joints[b.Root].RestLocal.Rotation,
+                               m_Skeleton->Joints[b.Middle].RestLocal.Rotation,
+                               glm::inverse(rootQ) * (middle - root),
+                               glm::inverse(m_IKRotations[b.Middle]) * (glm::vec3(m_IKModel[b.End][3]) - middle),
+                               target - root,
+                               direction,
+                               bend,
+                               rootQ,
+                               midQ);
+                    RotateIK(pose, b.Root, rootQ);
+                    RotateIK(pose, b.Middle, m_IKRotations[b.Root] * midQ);
+                }
+                else
+                {
+                    const auto desiredMiddle = root + x * direction + h * bend;
+                    const auto desiredEnd    = root + reach * direction;
+                    RotateIK(pose, b.Root, IKBetween(middle - root, desiredMiddle - root) * m_IKRotations[b.Root]);
+                    RefreshIK(pose, b.End);
+                    middle = glm::vec3(m_IKModel[b.Middle][3]);
+                    end    = glm::vec3(m_IKModel[b.End][3]);
+                    RotateIK(pose, b.Middle, IKBetween(end - middle, desiredEnd - middle) * m_IKRotations[b.Middle]);
+                }
                 pose.Local[b.Root].Rotation =
                     BlendAnimationRotations(oldRoot, pose.Local[b.Root].Rotation, ik.Weight, true);
                 pose.Local[b.Middle].Rotation =
                     BlendAnimationRotations(oldMiddle, pose.Local[b.Middle].Rotation, ik.Weight, true);
+                if (m_IKLimits)
+                {
+                    m_IKLimits[b.Root].Apply(*m_Skeleton, pose, b.Root);
+                    m_IKLimits[b.Middle].Apply(*m_Skeleton, pose, b.Middle);
+                }
                 pose.Local[b.Middle].Translation = glm::mix(oldMiddleT, pose.Local[b.Middle].Translation, ik.Weight);
                 pose.Local[b.End].Translation    = glm::mix(oldEndT, pose.Local[b.End].Translation, ik.Weight);
                 m_IKDirty[b.Root] = m_IKDirty[b.Middle] = m_IKDirty[b.End] = 1;
@@ -1173,6 +1514,8 @@ namespace Kans
             if (ik.RotationWeight > 0)
             {
                 RefreshIK(pose, b.End);
+                if (ik.Planar)
+                    rotation = glm::angleAxis(glm::eulerAngles(rotation).z, glm::vec3(0, 0, 1));
                 RotateIK(pose, b.End, BlendAnimationRotations(m_IKRotations[b.End], rotation, ik.RotationWeight, true));
             }
         }
@@ -1183,7 +1526,7 @@ namespace Kans
                 continue;
             glm::vec3 target;
             glm::quat ignored;
-            if (!ResolveIK(ik.Target, target, ignored))
+            if (!ResolveIK(ik.Target, pose, target, ignored))
                 continue;
             for (size_t k = 0; k < b.Joints.size(); ++k)
             {
@@ -1205,8 +1548,10 @@ namespace Kans
                          BlendAnimationRotations(glm::quat(1, 0, 0, 0), swing, ik.AngleLimit / angle, true) :
                          swing) *
                     forward;
-                const auto solved = IKFrame(clampedForward, glm::mat3(m_IKInverse) * ik.WorldUp) *
-                                    glm::inverse(IKFrame(bone.Forward, bone.Up));
+                const auto solved = bone.AimChild.empty() ?
+                                        IKFrame(clampedForward, glm::mat3(m_IKInverse) * ik.WorldUp) *
+                                            glm::inverse(IKFrame(bone.Forward, bone.Up)) :
+                                        IKBetween(forward, clampedForward) * current;
                 RotateIK(pose, j, BlendAnimationRotations(current, solved, ik.Weight * bone.Weight, true));
             }
         }
@@ -1215,9 +1560,14 @@ namespace Kans
     {
         if (!IsPrepared())
             return;
-        m_Pose.Local = m_Rest.Local;
+        m_Pose.ContactSettings = nullptr;
+        m_Pose.Local        = m_Rest.Local;
         m_Pose.MorphWeights = m_Rest.MorphWeights;
-        auto rootReference  = m_Root >= 0 ? m_Rest.Local[m_Root] : JointTransform {};
+        for (size_t k = 0; k < m_Skeleton->ShapeKeys.size(); ++k)
+            if (auto found = BaseShapeKeyWeights.find(m_Skeleton->ShapeKeys[k].Name);
+                found != BaseShapeKeyWeights.end())
+                m_Pose.MorphWeights[k] = found->second;
+        auto rootReference = m_Root >= 0 ? m_Rest.Local[m_Root] : JointTransform {};
         for (size_t l = 0; l < m_Status.size(); ++l)
         {
             const auto& s     = m_Status[l];
@@ -1241,8 +1591,9 @@ namespace Kans
             }
             if (s.Transitioning && w.UseFrozen)
             {
-                w.Source.Local        = w.Frozen.Local;
-                w.Source.MorphWeights = w.Frozen.MorphWeights;
+                w.Source.Local          = w.Frozen.Local;
+                w.Source.MorphWeights   = w.Frozen.MorphWeights;
+                w.Source.MorphInfluence = w.Frozen.MorphInfluence;
             }
             else
                 StatePose(l, s.State, s.Time, w.Source);
@@ -1254,7 +1605,19 @@ namespace Kans
             if (layer.Mode == AnimationLayerMode::Additive)
                 AddAnimationPose(m_Pose, w.Source, m_Rest, w.Weight, w.Mask, w.MorphMask);
             else
-                BlendAnimationPoses(m_Pose, w.Source, w.Weight, m_Pose, w.Mask, w.MorphMask);
+            {
+                w.DrivenMorphMask.resize(w.MorphMask.size());
+                for (size_t k = 0; k < w.MorphMask.size(); ++k)
+                {
+                    const float coverage = w.Source.MorphInfluence[k];
+                    w.DrivenMorphMask[k] = w.MorphMask[k] * coverage;
+                    if (coverage > 0)
+                        w.Source.MorphWeights[k] =
+                            (w.Source.MorphWeights[k] - m_Rest.MorphWeights[k] * (1 - coverage)) / coverage;
+                }
+                BlendAnimationPoses(m_Pose, w.Source, w.Weight, m_Pose, w.Mask, w.DrivenMorphMask);
+            }
+            ApplyAction(l, m_Pose);
         }
         if (ExtractRootMotion && m_Root >= 0)
         {
@@ -1289,9 +1652,22 @@ namespace Kans
         }
         if (m_Modifier)
             m_Modifier(*m_Skeleton, m_Pose);
-        EvaluateIK(m_Pose);
+        if (EvaluateControllerIK)
+            EvaluateIK(m_Pose);
         for (auto& weight : m_Pose.MorphWeights)
             weight = std::isfinite(weight) ? std::clamp(weight, 0.f, 1.f) : 0;
+        // Masked timeline layers are applied after the controller, including its IK.
+        // Keep only their final channels fixed while the rest of the controller advances.
+        for (const auto& [slot, held] : m_HeldChannels)
+        {
+            for (const auto& [index, joint] : held.Joints)
+                m_Pose.Local[index] = joint;
+            for (const auto& [index, morph] : held.Morphs)
+            {
+                m_Pose.MorphWeights[index]   = morph.first;
+                m_Pose.MorphInfluence[index] = morph.second;
+            }
+        }
         BuildModelPose(*m_Skeleton, m_Pose);
     }
 } // namespace Kans

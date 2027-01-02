@@ -1,5 +1,6 @@
 
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <map>
 #include <unordered_map>
 #include <variant>
@@ -21,13 +22,13 @@ namespace Kans
         SourceAssetDatabase(SourceAssetDatabase&&) noexcept            = default;
         SourceAssetDatabase& operator=(SourceAssetDatabase&&) noexcept = default;
         // Queries return copies; an absent entry returns an invalid value.
-        SourceAssetMetadata FindByID(SourceAssetID sourceAssetID) const;
-        SourceAssetID       FindIDByPath(const AssetPath& path) const;
+        KANS_API SourceAssetMetadata FindByID(SourceAssetID sourceAssetID) const;
+        KANS_API SourceAssetID       FindIDByPath(const AssetPath& path) const;
         bool                Contains(SourceAssetID sourceAssetID) const;
         bool                Contains(const AssetPath& path) const;
         // Snapshot for persistence and tooling; callers cannot mutate internal
         // records.
-        std::vector<SourceAssetMetadata> GetAllSources() const;
+        KANS_API std::vector<SourceAssetMetadata> GetAllSources() const;
         size_t                           GetSourceCount() const noexcept { return m_DataBase.size(); }
         // ID-only enumeration avoids copying every configuration during persistence.
         std::vector<SourceAssetID> GetSourceIDs() const;

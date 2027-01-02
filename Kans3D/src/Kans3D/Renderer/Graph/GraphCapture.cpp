@@ -2,7 +2,8 @@
 #include "GraphCapture.h"
 #include <cstring>
 #include <glm/gtc/packing.hpp>
-#include "Kans3D/Renderer/Resource/InternalShader.h"
+#include "Kans3D/RHI/ProfileSubmission.h"
+#include "Kans3D/Renderer/Shading/Library/InternalShader.h"
 namespace Kans
 {
     namespace
@@ -23,6 +24,7 @@ namespace Kans
                 case Format::RGBA16Float:
                     return 8;
                 case Format::RG8Unorm:
+                case Format::R16Float:
                     return 2;
                 case Format::R8Unorm:
                     return 1;
@@ -38,7 +40,7 @@ namespace Kans
         {
             return a.Width == b.Width && a.Height == b.Height && a.MipLevels == b.MipLevels &&
                    a.Dimension == b.Dimension && a.ArrayLayers == b.ArrayLayers && a.PixelFormat == b.PixelFormat &&
-                   a.Usage == b.Usage && a.Samples == b.Samples;
+                   a.Usage == b.Usage && a.Samples == b.Samples && a.Depth == b.Depth;
         }
     } // namespace
     const CapturedImage* CapturedGraphFrame::Find(CaptureSelection selection, bool fullResolution) const
@@ -88,10 +90,13 @@ namespace Kans
             return;
         auto       commands = m_Device->CreateCommandList();
         bool       recorded = false;
+        m_Current->Resources = graph.Resources();
+        m_Current->Passes    = graph.Passes();
         const auto passID   = graph.Passes().at(pass).ID;
         for (auto use : graph.Passes()[pass].Uses)
         {
-            if (use.Access == GraphAccess::SampledRead || use.Access == GraphAccess::TransferRead)
+            if (use.IsBuffer || use.Access == GraphAccess::SampledRead || use.Access == GraphAccess::TransferRead ||
+                use.Access == GraphAccess::StorageRead)
                 continue;
             const auto&                   resource = graph.Resources().at(use.Texture);
             const auto&                   desc     = resource.Description;
@@ -164,11 +169,14 @@ namespace Kans
                     image.FullResolution    = kind == 1;
                     image.InverseProjection = m_InverseProjection;
                     const auto sub          = selection.Subresource;
-                    if (sub.Mip >= desc.MipLevels || sub.Face >= Layers(desc))
+                    if (desc.Dimension == TextureDimension::Texture3D)
+                        image.Unavailable = "Volume preview requires a slice selection";
+                    else if (sub.Mip >= desc.MipLevels || sub.Face >= Layers(desc))
                         image.Unavailable = "Invalid mip/layer";
                     else
                     {
-                        const bool canCopy   = image.FullResolution &&
+                        const bool compressed = TextureBlockExtent(desc.PixelFormat) > 1;
+                        const bool canCopy   = image.FullResolution && !compressed &&
                                                (uint32_t(source->GetDesc().Usage) & uint32_t(TextureUsage::CopySource));
                         const bool canSample = uint32_t(source->GetDesc().Usage) & uint32_t(TextureUsage::Sampled);
                         if (!canCopy && !canSample)
@@ -186,14 +194,15 @@ namespace Kans
                                 output.Height = std::max(1u, uint32_t(output.Height * scale));
                             }
                             image.DepthInColor = Depth(desc.PixelFormat) && !canCopy;
-                            output.PixelFormat = image.DepthInColor ? Format::RGBA32Float : desc.PixelFormat;
+                            output.PixelFormat = image.DepthInColor || compressed ? Format::RGBA32Float : desc.PixelFormat;
                             output.Usage  = TextureUsage::Sampled | RenderHardware::TextureUsage::CopySource |
                                             RenderHardware::TextureUsage::CopyDestination |
                                             (Depth(output.PixelFormat) ? RenderHardware::TextureUsage::DepthStencil :
                                                                          RenderHardware::TextureUsage::RenderTarget);
                             image.Texture = Acquire(output);
                             if (canCopy)
-                                commands->CopyTexture(source, sub, image.Texture);
+                                commands->CopyTextureRegion(
+                                    source, sub, image.Texture, {}, {0, 0, 0, 0, output.Width, output.Height});
                             else
                                 Convert(*commands, source, sub, image.Texture, false, true, m_InverseProjection);
                             recorded = true;
@@ -204,7 +213,7 @@ namespace Kans
             }
         }
         if (recorded)
-            m_Device->Submit(commands);
+            RenderHardware::QueueGraphCommands(*m_Device, commands);
     }
     void GraphCapture::Convert(RenderHardware::CommandList&                           commands,
                                const RenderHardware::Handle<RenderHardware::Texture>& source,
@@ -372,6 +381,16 @@ void main() { vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2); gl_Position=v
         m_Probes.push_back({result, buffer});
         return result.Request;
     }
+    void GraphCapture::CancelPixel(uint64_t request)
+    {
+        // Submitted copies retain their buffers until execution finishes.
+        for (auto it = m_Probes.begin(); it != m_Probes.end(); ++it)
+            if (it->Result.Request == request)
+            {
+                m_Probes.erase(it);
+                return;
+            }
+    }
     std::optional<PixelProbeResult> GraphCapture::PollPixel(uint64_t request)
     {
         using namespace RenderHardware;
@@ -385,15 +404,20 @@ void main() { vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2); gl_Position=v
                 auto read    = [&](size_t offset, auto& value) {
                     std::memcpy(&value, result.Bytes.data() + offset, sizeof(value));
                 };
-                if (result.StoredFormat == Format::RGBA16Float)
-                    for (size_t i = 0; i < 4; ++i)
+                if (result.StoredFormat == Format::RGBA16Float || result.StoredFormat == Format::RG16Float ||
+                    result.StoredFormat == Format::R16Float)
+                    for (size_t i = 0; i < (result.StoredFormat == Format::R16Float  ? 1u :
+                                            result.StoredFormat == Format::RG16Float ? 2u :
+                                                                                       4u);
+                         ++i)
                     {
                         uint16_t value;
                         read(i * 2, value);
                         result.Value[i] = glm::unpackHalf1x16(value);
                     }
-                else if (result.StoredFormat == Format::RGBA32Float || result.StoredFormat == Format::Depth32Float)
-                    for (size_t i = 0; i < (result.StoredFormat == Format::Depth32Float ? 1u : 4u); ++i)
+                else if (result.StoredFormat == Format::RGBA32Float || result.StoredFormat == Format::Depth32Float ||
+                         result.StoredFormat == Format::R32Float)
+                    for (size_t i = 0; i < (result.StoredFormat == Format::RGBA32Float ? 4u : 1u); ++i)
                     {
                         float value;
                         read(i * 4, value);

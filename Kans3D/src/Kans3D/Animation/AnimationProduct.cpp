@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "AnimationProduct.h"
 #include <array>
 #include <cmath>
@@ -6,6 +7,7 @@
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
+#include "ContactTracks.h"
 namespace Kans
 {
     namespace
@@ -58,6 +60,7 @@ namespace Kans
         YAML::Node Target(const IKTarget& t)
         {
             YAML::Node n;
+            n["joint"]    = t.Joint;
             n["entity"]   = t.Entity;
             n["position"] = Vec(t.Position);
             n["rotation"] = Quat(t.Rotation);
@@ -65,7 +68,10 @@ namespace Kans
         }
         IKTarget ReadTarget(const YAML::Node& n)
         {
-            return {n["entity"].as<uint64_t>(), ReadVec(n["position"]), ReadQuat(n["rotation"])};
+            return {n["entity"].as<uint64_t>(),
+                    ReadVec(n["position"]),
+                    ReadQuat(n["rotation"]),
+                    n["joint"] ? n["joint"].as<std::string>() : std::string()};
         }
         AssetID ReadID(const YAML::Node& n)
         {
@@ -73,6 +79,13 @@ namespace Kans
             auto id   = AssetID::FromString(text);
             Require(id.ToString() == text);
             return id;
+        }
+        template<class Enum>
+        Enum ReadEnum(const YAML::Node& node, Enum last)
+        {
+            const auto value = node.as<unsigned>();
+            Require(value <= static_cast<unsigned>(last));
+            return static_cast<Enum>(value);
         }
         template<class T>
         YAML::Node Track(const AnimationTrack<T>& t)
@@ -99,7 +112,7 @@ namespace Kans
         AnimationTrack<T> ReadTrack(const YAML::Node& n)
         {
             AnimationTrack<T> t;
-            t.Interpolation = TrackInterpolation(n["interpolation"].as<unsigned>());
+            t.Interpolation = ReadEnum(n["interpolation"], TrackInterpolation::Spherical);
             Sequence(n["keys"]);
             for (const auto& k : n["keys"])
             {
@@ -165,6 +178,8 @@ namespace Kans
             n["source"]     = c.SourceName;
             n["duration"]   = c.Duration;
             n["frame_rate"] = c.FrameRate;
+            if (c.Contacts)
+                n["contacts"] = EncodeClipRetargets({*c.Contacts});
             n["tracks"]     = YAML::Node(YAML::NodeType::Sequence);
             n["events"]     = YAML::Node(YAML::NodeType::Sequence);
             for (const auto& t : c.Tracks)
@@ -206,6 +221,8 @@ namespace Kans
             c.SourceName = n["source"].as<std::string>();
             c.Duration   = n["duration"].as<double>();
             c.FrameRate  = n["frame_rate"].as<double>();
+            if (n["contacts"])
+                c.Contacts = CreateRef<ClipRetargetSettings>(DecodeClipRetargets(n["contacts"]).at(0));
             Sequence(n["tracks"], 65536);
             Sequence(n["events"]);
             for (const auto& v : n["tracks"])
@@ -250,6 +267,8 @@ namespace Kans
             auto docs = YAML::LoadAll(std::string(reinterpret_cast<const char*>(data), size));
             Require(docs.size() == 1);
             auto root = docs.front();
+            if (root.IsMap() && (root.size() != 3 || !root["magic"] || !root["version"]))
+                YamlFields::Check(root, {"magic", "version", "data"});
             Require(root.IsMap() && root.size() == 3 && root["magic"].as<std::string>() == magic);
             Require(root["version"].as<unsigned>() == 1 || root["version"].as<unsigned>() == 2);
             return root["data"];
@@ -258,14 +277,14 @@ namespace Kans
         // stores explicit little-endian words; small/legacy clips retain their YAML codec.
         struct ClipWriter
         {
-            std::vector<std::byte> Data;
+            std::vector<std::byte>                                   Data;
             std::unordered_map<const std::vector<double>*, uint32_t> TableIDs;
             void                                                     U16(uint16_t v)
             {
                 Data.push_back(std::byte(v & 255));
                 Data.push_back(std::byte(v >> 8));
             }
-            void                   U32(uint32_t v)
+            void U32(uint32_t v)
             {
                 for (int i = 0; i < 4; ++i)
                     Data.push_back(std::byte((v >> (i * 8)) & 255));
@@ -349,8 +368,8 @@ namespace Kans
         };
         struct ClipReader
         {
-            const std::byte* Data;
-            size_t           Size, At = 0;
+            const std::byte*                                               Data;
+            size_t                                                         Size, At = 0;
             const std::vector<std::shared_ptr<const std::vector<double>>>* Tables = nullptr;
             uint16_t                                                       U16()
             {
@@ -358,7 +377,7 @@ namespace Kans
                 const auto low = uint16_t(Data[At++]);
                 return low | (uint16_t(Data[At++]) << 8);
             }
-            uint32_t         U32()
+            uint32_t U32()
             {
                 Require(At <= Size && Size - At >= 4);
                 uint32_t v = 0;
@@ -681,7 +700,7 @@ namespace Kans
                 }
                 in.Tables = &c.TimeTables;
             }
-            auto count   = in.Count(65536, 28);
+            auto count = in.Count(65536, 28);
             c.Tracks.reserve(count);
             for (uint32_t i = 0; i < count; ++i)
             {
@@ -743,7 +762,7 @@ namespace Kans
                 keys += t.Translation.KeyCount() + t.Rotation.KeyCount() + t.Scale.KeyCount();
             for (const auto& t : clip.MorphTracks)
                 keys += t.Weight.KeyCount();
-            if (keys > 100000)
+            if (keys > 100000 && !clip.Contacts)
                 return PackedClip(clip, true);
             auto encoded = Bytes("KCLP", Clip(clip));
             if (auto* error = std::get_if<AssetError>(&encoded))
@@ -785,16 +804,23 @@ namespace Kans
     YAML::Node EncodeAnimationControllerNode(const AnimationControllerData& c)
     {
         Valid(ValidateAnimationController(c));
+        return EncodeControllerDraft(c);
+    }
+    YAML::Node EncodeControllerDraft(const AnimationControllerData& c)
+    {
         YAML::Node n;
-        n["root_motion_joint"] = c.RootMotionJoint;
+        n["root_motion_joint"]               = c.RootMotionJoint;
         n["root_motion_planar"]              = c.RootMotionPlanar;
         n["root_motion_keep_initial_offset"] = c.RootMotionKeepInitialOffset;
-        n["parameters"]        = YAML::Node(YAML::NodeType::Sequence);
-        n["motions"]           = YAML::Node(YAML::NodeType::Sequence);
-        n["layers"]            = YAML::Node(YAML::NodeType::Sequence);
-        n["expressions"]       = YAML::Node(YAML::NodeType::Sequence);
-        n["two_bone_ik"]       = YAML::Node(YAML::NodeType::Sequence);
-        n["look_at_ik"]        = YAML::Node(YAML::NodeType::Sequence);
+        n["parameters"]                      = YAML::Node(YAML::NodeType::Sequence);
+        n["motions"]                         = YAML::Node(YAML::NodeType::Sequence);
+        n["layers"]                          = YAML::Node(YAML::NodeType::Sequence);
+        if (!c.Expressions.empty())
+            n["expressions"] = YAML::Node(YAML::NodeType::Sequence);
+        if (!c.TwoBoneConstraints.empty())
+            n["two_bone_ik"] = YAML::Node(YAML::NodeType::Sequence);
+        if (!c.LookAtConstraints.empty())
+            n["look_at_ik"] = YAML::Node(YAML::NodeType::Sequence);
         for (const auto& ik : c.TwoBoneConstraints)
         {
             YAML::Node v;
@@ -808,6 +834,10 @@ namespace Kans
             v["weight"]          = ik.Weight;
             v["rotation_weight"] = ik.RotationWeight;
             v["stretch"]         = ik.Stretch;
+            if (ik.Planar)
+                v["planar"] = true;
+            if (ik.FlipBend)
+                v["flip_bend"] = true;
             n["two_bone_ik"].push_back(v);
         }
         for (const auto& ik : c.LookAtConstraints)
@@ -823,6 +853,7 @@ namespace Kans
             {
                 YAML::Node a;
                 a["joint"]   = b.Joint;
+                a["aim_child"] = b.AimChild;
                 a["weight"]  = b.Weight;
                 a["forward"] = Vec(b.Forward);
                 a["up"]      = Vec(b.Up);
@@ -850,6 +881,8 @@ namespace Kans
             YAML::Node v;
             v["type"] = int(m.Type);
             v["clip"] = m.Clip.ToString();
+            if (m.RetargetProfile.IsValid())
+                v["profile"] = m.RetargetProfile.ToString();
             if (m.InlineClip)
                 v["inline_clip"] = Clip(*m.InlineClip);
             v["strip_prefix"] = m.Mapping.StripPrefix;
@@ -871,13 +904,15 @@ namespace Kans
         for (const auto& l : c.Layers)
         {
             YAML::Node v;
-            v["name"]        = l.Name;
-            v["weight"]      = l.Weight;
-            v["mode"]        = int(l.Mode);
-            v["entry"]       = l.EntryState;
-            v["mask"]        = YAML::Node(YAML::NodeType::Sequence);
-            v["states"]      = YAML::Node(YAML::NodeType::Sequence);
-            v["transitions"] = YAML::Node(YAML::NodeType::Sequence);
+            v["name"] = l.Name;
+            if (!l.Slot.empty())
+                v["slot"] = l.Slot;
+            v["weight"]         = l.Weight;
+            v["mode"]           = int(l.Mode);
+            v["entry"]          = l.EntryState;
+            v["mask"]           = YAML::Node(YAML::NodeType::Sequence);
+            v["states"]         = YAML::Node(YAML::NodeType::Sequence);
+            v["transitions"]    = YAML::Node(YAML::NodeType::Sequence);
             v["shape_key_mask"] = ShapeKeys(l.ShapeKeyMask);
             for (const auto& m : l.Mask)
             {
@@ -926,10 +961,10 @@ namespace Kans
         }
         return n;
     }
-    AnimationControllerData DecodeAnimationControllerNode(const YAML::Node& n)
+    AnimationControllerData DecodeControllerDraft(const YAML::Node& n)
     {
         AnimationControllerData c;
-        c.RootMotionJoint = n["root_motion_joint"].as<std::string>();
+        c.RootMotionJoint  = n["root_motion_joint"].as<std::string>();
         c.RootMotionPlanar = n["root_motion_planar"] ? n["root_motion_planar"].as<bool>() : false;
         c.RootMotionKeepInitialOffset =
             n["root_motion_keep_initial_offset"] ? n["root_motion_keep_initial_offset"].as<bool>() : false;
@@ -958,6 +993,10 @@ namespace Kans
                 ik.Weight         = v["weight"].as<float>();
                 ik.RotationWeight = v["rotation_weight"].as<float>();
                 ik.Stretch        = v["stretch"].as<bool>();
+                if (v["planar"])
+                    ik.Planar = v["planar"].as<bool>();
+                if (v["flip_bend"])
+                    ik.FlipBend = v["flip_bend"].as<bool>();
                 c.TwoBoneConstraints.push_back(std::move(ik));
             }
         }
@@ -977,19 +1016,22 @@ namespace Kans
                     ik.Bones.push_back({a["joint"].as<std::string>(),
                                         a["weight"].as<float>(),
                                         ReadVec(a["forward"]),
-                                        ReadVec(a["up"])});
+                                        ReadVec(a["up"]),
+                                        a["aim_child"] ? a["aim_child"].as<std::string>() : std::string()});
                 c.LookAtConstraints.push_back(std::move(ik));
             }
         }
         for (const auto& v : n["parameters"])
             c.Parameters.push_back({v["name"].as<std::string>(),
-                                    AnimationParameterType(v["type"].as<unsigned>()),
+                                    ReadEnum(v["type"], AnimationParameterType::Trigger),
                                     v["default"].as<double>()});
         for (const auto& v : n["motions"])
         {
             AnimationMotion m;
-            m.Type = AnimationMotionType(v["type"].as<unsigned>());
+            m.Type = ReadEnum(v["type"], AnimationMotionType::Blend2D);
             m.Clip = ReadID(v["clip"]);
+            if (v["profile"])
+                m.RetargetProfile = ReadID(v["profile"]);
             if (v["inline_clip"])
                 m.InlineClip = ReadClip(v["inline_clip"]);
             m.Mapping.StripPrefix = v["strip_prefix"].as<std::string>();
@@ -1005,11 +1047,13 @@ namespace Kans
         for (const auto& v : n["layers"])
         {
             AnimationLayer l;
+            if (v["slot"])
+                l.Slot = v["slot"].as<std::string>();
             l.ShapeKeyMask = ReadShapeKeyWeights(v["shape_key_mask"]);
-            l.Name       = v["name"].as<std::string>();
-            l.Weight     = v["weight"].as<float>();
-            l.Mode       = AnimationLayerMode(v["mode"].as<unsigned>());
-            l.EntryState = v["entry"].as<uint32_t>();
+            l.Name         = v["name"].as<std::string>();
+            l.Weight       = v["weight"].as<float>();
+            l.Mode         = ReadEnum(v["mode"], AnimationLayerMode::Additive);
+            l.EntryState   = v["entry"].as<uint32_t>();
             Sequence(v["mask"], 65536);
             Sequence(v["states"], 4096);
             Sequence(v["transitions"], 16384);
@@ -1030,20 +1074,27 @@ namespace Kans
                 t.Source              = a["source"].as<int32_t>();
                 t.Target              = a["target"].as<uint32_t>();
                 t.Duration            = a["duration"].as<double>();
-                t.Interruption        = AnimationInterruption(a["interruption"].as<unsigned>());
+                t.Interruption        = ReadEnum(a["interruption"], AnimationInterruption::Both);
                 t.CanTransitionToSelf = a["self"].as<bool>();
                 if (a["exit"])
                     t.ExitTime = a["exit"].as<double>();
                 Sequence(a["conditions"], 4096);
                 for (const auto& b : a["conditions"])
                     t.Conditions.push_back({b["parameter"].as<std::string>(),
-                                            AnimationConditionOp(b["op"].as<unsigned>()),
+                                            ReadEnum(b["op"], AnimationConditionOp::IfNot),
                                             b["value"].as<double>()});
                 l.Transitions.push_back(std::move(t));
             }
             c.Layers.push_back(std::move(l));
         }
+        return c;
+    }
+    AnimationControllerData DecodeAnimationControllerNode(const YAML::Node& n)
+    {
+        auto c = DecodeControllerDraft(n);
         Valid(ValidateAnimationController(c));
+        if (!c.Expressions.empty() && Log::GetCoreLogger())
+            CORE_WARN("Controller Expressions are legacy; move presets to an Expression asset");
         return c;
     }
     AnimationProductBytes EncodeSkeletonProduct(const SkeletonData& s)
@@ -1762,6 +1813,8 @@ namespace Kans
                 {
                     if (key != bases[field] && key.size() == bases[field].size() + 1)
                         return AssetError {AssetErrorCode::InvalidArgument, "Empty clip object key: " + key};
+                    if (key != bases[field] && value == "inherit")
+                        continue;
                     if (field == 0)
                     {
                         if (value != "off" && value != "lossless" && value != "optimal" && value != "custom")
@@ -1780,7 +1833,7 @@ namespace Kans
                 }
         auto get = [&](size_t field) -> const std::string* {
             auto found = clipObjectKey.empty() ? values.end() : values.find(bases[field] + "." + clipObjectKey);
-            if (found == values.end())
+            if (found == values.end() || found->second == "inherit")
                 found = values.find(bases[field]);
             return found == values.end() ? nullptr : &found->second;
         };
@@ -1901,7 +1954,7 @@ namespace Kans
     {
         try
         {
-            auto n = Root(bytes, size, "KSKL");
+            auto         n = Root(bytes, size, "KSKL");
             SkeletonData s;
             if (n.IsMap())
             {
@@ -1954,6 +2007,61 @@ namespace Kans
         try
         {
             return DecodeAnimationControllerNode(Root(bytes, size, "KACT"));
+        }
+        catch (const std::exception& e)
+        {
+            return Error(e);
+        }
+    }
+    YAML::Node EncodeExpressionNode(const ExpressionData& data)
+    {
+        Require(data.Presets.size() <= 4096);
+        for (const auto& preset : data.Presets)
+            Require(preset.Weights.size() <= 65536);
+        AnimationControllerData c;
+        c.Expressions = data.Presets;
+        c.Motions.emplace_back().InlineClip.emplace();
+        c.Layers.emplace_back().States.push_back({"Rest", 0});
+        Valid(ValidateAnimationController(c));
+        YAML::Node n;
+        n["presets"] = YAML::Node(YAML::NodeType::Sequence);
+        for (const auto& preset : data.Presets)
+        {
+            YAML::Node p;
+            p["name"]    = preset.Name;
+            p["weights"] = ShapeKeys(preset.Weights);
+            n["presets"].push_back(p);
+        }
+        return n;
+    }
+    ExpressionData DecodeExpressionNode(const YAML::Node& n)
+    {
+        Require(n.IsMap() && n.size() == 1 && n["presets"].IsSequence() && n["presets"].size() <= 4096);
+        ExpressionData data;
+        for (const auto& p : n["presets"])
+        {
+            Require(p.IsMap() && p.size() == 2);
+            data.Presets.push_back({p["name"].as<std::string>(), ReadShapeKeyWeights(p["weights"])});
+        }
+        EncodeExpressionNode(data); // Shared validation, including duplicate names/non-finite weights.
+        return data;
+    }
+    AnimationProductBytes EncodeExpressionProduct(const ExpressionData& data)
+    {
+        try
+        {
+            return Bytes("KEXP", EncodeExpressionNode(data));
+        }
+        catch (const std::exception& e)
+        {
+            return Error(e);
+        }
+    }
+    std::variant<ExpressionData, AssetError> DecodeExpressionProduct(const std::byte* bytes, size_t size)
+    {
+        try
+        {
+            return DecodeExpressionNode(Root(bytes, size, "KEXP"));
         }
         catch (const std::exception& e)
         {

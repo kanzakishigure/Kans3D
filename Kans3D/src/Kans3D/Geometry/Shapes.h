@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "EditableMesh.h"
 
 namespace Kans
@@ -26,7 +27,7 @@ namespace Kans
         int        Segments = 32, Rings = 16, Sides = 32, HeightSegments = 1, Rows = 32, Columns = 16, Steps = 8;
         bool       SideWalls = true; // False leaves the stair sides open.
     };
-    bool         operator==(const ShapeDesc& a, const ShapeDesc& b);
+    KANS_API bool operator==(const ShapeDesc& a, const ShapeDesc& b);
     void         Sanitize(ShapeDesc& desc);
     EditableMesh GenerateShape(ShapeDesc desc);
 } // namespace Kans

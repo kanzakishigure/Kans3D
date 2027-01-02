@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -22,8 +23,8 @@ namespace Kans
         glm::vec3             Translation {0};
         glm::quat             Rotation {1, 0, 0, 0};
         glm::vec3             Scale {1};
-        glm::mat4             Matrix() const;
-        static JointTransform FromMatrix(const glm::mat4& matrix);
+        KANS_API glm::mat4             Matrix() const;
+        static KANS_API JointTransform FromMatrix(const glm::mat4& matrix);
     };
     struct SkeletonJoint
     {
@@ -47,7 +48,7 @@ namespace Kans
         std::vector<SkeletonJoint> Joints;
         std::vector<ShapeKey>      ShapeKeys; // Model-wide logical names, shared by every mesh.
         int32_t                    FindShapeKey(const std::string&) const;
-        int32_t                    FindJoint(const std::string& nameOrPath) const;
+        KANS_API int32_t           FindJoint(const std::string& nameOrPath) const;
     };
     enum class TrackInterpolation : uint8_t
     {
@@ -229,11 +230,32 @@ namespace Kans
         std::vector<JointAnimationTrack> Tracks;
         std::vector<MorphAnimationTrack> MorphTracks;
         std::vector<AnimationEvent>      Events; // Sorted by time; duplicates are distinct events.
+        // Baked clips carry target-space contact windows. Legacy clips use animator settings.
+        std::shared_ptr<const struct ClipRetargetSettings> Contacts;
         AnimationCompressionStatistics   Compression;
         std::vector<std::shared_ptr<const std::vector<double>>> TimeTables;
         const AnimationCompressionStatistics&                   GetCompressionStatistics() const { return Compression; }
         size_t                                                  ResidentBytes() const;
     };
+    struct ActionSection
+    {
+        std::string Name;
+        double      Start = 0, End = 0;
+        std::string Next;
+    };
+    struct ActionData
+    {
+        AssetID                     Clip;
+        std::string                 Slot;
+        double                      BlendIn = .2, BlendOut = .2, Speed = 1;
+        bool                        RootMotion = true;
+        std::vector<ActionSection>  Sections;
+        std::vector<AnimationEvent> Events;
+        AssetID                     RetargetProfile;
+    };
+    // With a clip, also checks section/event bounds. Asset import resolves the clip before encoding.
+    KANS_API std::variant<std::monostate, AssetError> ValidateAction(const ActionData&,
+                                                                     const AnimationClipData* = nullptr);
     struct AnimationNameMapping
     {
         std::string                        StripPrefix;
@@ -246,8 +268,9 @@ namespace Kans
         std::vector<int32_t>     JointTracks, MorphTracks;
         std::vector<std::string> MissingJoints;
     };
-    BoundAnimationClip
-    BindAnimationClip(const SkeletonData&, const AnimationClipData&, const AnimationNameMapping& = {});
+    KANS_API BoundAnimationClip BindAnimationClip(const SkeletonData&,
+                                                  const AnimationClipData&,
+                                                  const AnimationNameMapping& = {});
 
     enum class AnimationParameterType : uint8_t
     {
@@ -282,6 +305,7 @@ namespace Kans
         AnimationNameMapping             Mapping;
         std::string                      ParameterX, ParameterY;
         std::vector<BlendTreeChild>      Children;
+        AssetID                          RetargetProfile;
     };
     struct AnimationState
     {
@@ -337,14 +361,15 @@ namespace Kans
     };
     struct AnimationLayer
     {
-        std::string                      Name;
-        float                            Weight = 1;
-        AnimationLayerMode               Mode   = AnimationLayerMode::Override;
+        std::string        Name;
+        float              Weight = 1;
+        AnimationLayerMode Mode   = AnimationLayerMode::Override;
         std::vector<ShapeKeyWeight>
             ShapeKeyMask; // Nonempty masks jointly select channels; a face-only mask selects no joints.
         std::vector<AvatarMaskEntry>
-            Mask; // Both masks empty = all channels; otherwise unlisted channels have zero weight.
-        uint32_t                         EntryState = 0;
+                    Mask; // Both masks empty = all channels; otherwise unlisted channels have zero weight.
+        std::string Slot; // Empty = no action slot. Unique within the controller.
+        uint32_t    EntryState = 0;
         std::vector<AnimationState>      States;
         std::vector<AnimationTransition> Transitions;
     };
@@ -360,6 +385,7 @@ namespace Kans
         uint64_t  Entity = 0;
         glm::vec3 Position {0};
         glm::quat Rotation {1, 0, 0, 0};
+        std::string Joint; // Same skeleton, current pose. Takes precedence over Entity.
     };
     struct TwoBoneIK
     {
@@ -369,12 +395,14 @@ namespace Kans
         glm::vec3   PoleDirection {0, 0, 1};
         float       Weight = 1, RotationWeight = 0;
         bool        Stretch = false;
+        bool Planar = false, FlipBend = false; // XY chain from Root through End, including intermediate joints.
     };
     struct LookAtBone
     {
         std::string Joint;
         float       Weight = 1;
         glm::vec3   Forward {0, 0, 1}, Up {0, 1, 0};
+        std::string AimChild; // Optional bind-pose child defines forward; swing only, retaining twist.
     };
     struct LookAtIK
     {
@@ -384,6 +412,65 @@ namespace Kans
         glm::vec3               WorldUp {0, 1, 0};
         float                   Weight = 1, AngleLimit = 3.14159265f; // Radians from the incoming pose's forward axis.
     };
+    struct FootContactWindow
+    {
+        double Start = 0, End = 0; // Clip seconds, half-open [Start, End).
+        bool   ToePivot = false;
+    };
+    struct FootContactTrack
+    {
+        std::string                    Foot, Heel, Toe; // Heel is optional; otherwise Foot is the heel probe.
+        std::vector<FootContactWindow> Windows;
+    };
+    struct ContactAnalysisSettings
+    {
+        float  HeightBand = .06f, VerticalSpeed = .15f;
+        double MinimumDuration = .1, MergeGap = .05, SampleRate = 60;
+    };
+    // Scene-owned, per clip name. Imported clip data is always immutable.
+    struct ClipRetargetSettings
+    {
+        std::string                   Clip, RootJoint;
+        glm::vec3                     RootTranslationScale {1};
+        ContactAnalysisSettings       Analysis;
+        std::vector<FootContactTrack> Tracks;
+        bool                          Edited = false;
+    };
+    struct CopyTransformIK
+    {
+        std::string Name, Source, Joint;
+        bool        CopyRotation = true, CopyLocation = false, WorldSpace = true;
+        float       Weight = 1;
+    };
+    struct FootPlacementLeg
+    {
+        std::string Hip, Knee, Ankle, Toe;
+        std::string DrivenConstraint; // Named TwoBoneIK later in the list; empty solves this leg here.
+        float       FootHeight = .08f, FootLength = .22f;
+        uint64_t    PoleEntity = 0;
+        glm::vec3   PoleDirection {0, 0, 1};
+        float       LockWeight = 1; // Timeline: IK.<constraint>.Legs.<index>.LockWeight
+    };
+    enum class FootContactSource : uint8_t
+    {
+        Velocity,
+        Tracks
+    };
+    struct FootPlacementIK
+    {
+        std::string                   Name;
+        std::vector<FootPlacementLeg> Legs;
+        std::string                   Pelvis;
+        uint32_t                      GroundLayerMask = UINT32_MAX;
+        float                         RayStartHeight = .5f, MaxStepDown = .3f, ContactBand = .06f;
+        float                         PelvisAdjustSpeed = 12, PelvisMaxLower = .4f, PelvisMaxRaise = .02f;
+        float                         RotationWeight = 1, RotationLimit = .6f;
+        FootContactSource             ContactSource = FootContactSource::Velocity;
+        float                         TrackMaxReach = .9f; // Maximum pin correction as a fraction of leg reach.
+        bool                          Locking = true, LockYaw = false;
+        float                         LockSpeed = .05f, LockMaxDistance = .03f, ReleaseTime = .12f;
+        float                         Weight = 1;
+    };
     struct AnimationControllerData
     {
         std::vector<AnimationParameter> Parameters;
@@ -392,14 +479,15 @@ namespace Kans
         std::string                     RootMotionJoint;
         bool RootMotionPlanar            = false; // Model-space Y-up: entity receives XZ translation and yaw only.
         bool RootMotionKeepInitialOffset = false; // Retain each clip's first-frame root placement in the pose.
-        std::vector<ExpressionPreset>   Expressions;
-        std::vector<TwoBoneIK>          TwoBoneConstraints;
-        std::vector<LookAtIK>           LookAtConstraints;
+        // Legacy controller payloads only; scene authoring uses separate deformation components/assets.
+        std::vector<ExpressionPreset> Expressions;
+        std::vector<TwoBoneIK>        TwoBoneConstraints;
+        std::vector<LookAtIK>         LookAtConstraints;
     };
     using AnimationValidation = std::variant<std::monostate, AssetError>;
     AnimationValidation ValidateSkeleton(const SkeletonData&);
     AnimationValidation ValidateAnimationClip(const AnimationClipData&);
-    AnimationValidation ValidateAnimationController(const AnimationControllerData&);
+    KANS_API AnimationValidation ValidateAnimationController(const AnimationControllerData&);
 
     template<class T, AssetType Type>
     class AnimationDataAsset final : public Asset
@@ -413,7 +501,13 @@ namespace Kans
     private:
         T m_Data;
     };
-    using SkeletonAsset            = AnimationDataAsset<SkeletonData, AssetType::Skeleton>;
-    using AnimationClipAsset       = AnimationDataAsset<AnimationClipData, AssetType::AnimationClip>;
+    using ActionAsset        = AnimationDataAsset<ActionData, AssetType::Action>;
+    using SkeletonAsset      = AnimationDataAsset<SkeletonData, AssetType::Skeleton>;
+    using AnimationClipAsset = AnimationDataAsset<AnimationClipData, AssetType::AnimationClip>;
+    struct ExpressionData
+    {
+        std::vector<ExpressionPreset> Presets;
+    };
+    using ExpressionAsset          = AnimationDataAsset<ExpressionData, AssetType::Expression>;
     using AnimationControllerAsset = AnimationDataAsset<AnimationControllerData, AssetType::AnimationController>;
 } // namespace Kans

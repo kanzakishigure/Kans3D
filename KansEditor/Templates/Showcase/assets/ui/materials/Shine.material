@@ -1,0 +1,9 @@
+magic: KansMaterial
+version: 4
+name: Shine
+shader: "0d567e8e94be73c0:0000000000000001"
+render: {alpha_mode: opaque, alpha_cutoff: 0.5, double_sided: false}
+parameters:
+  ShineColor: [1, 1, 1, 0.5]
+textures:
+  {}

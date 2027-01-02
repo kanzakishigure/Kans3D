@@ -3,24 +3,32 @@
 
 namespace Kans::UI
 {
+    namespace
+    {
+        ImFont* BoldFont()
+        {
+            auto& fonts = ImGui::GetIO().Fonts->Fonts;
+            return fonts.Size > 1 ? fonts[1] : ImGui::GetFont();
+        }
+    } // namespace
 
     void DrawVec4Control(const std::string& label,
                          glm::vec4&         value,
                          float              resetvalue /*= 0.0f*/,
                          float              columwidth /*= 100.0f*/)
     {
-        auto boldFont = ImGui::GetIO().Fonts->Fonts[1];
+        auto boldFont = BoldFont();
         // label
         ImGui::PushID(label.c_str());
         ImGui::Columns(2);
         ImGui::SetColumnWidth(0, columwidth);
-        ImGui::Text(label.c_str());
+        ImGui::TextUnformatted(label.c_str());
         ImGui::NextColumn();
 
         // value
-        ImGui::PushMultiItemsWidths(3, ImGui::CalcItemWidth());
+        ImGui::PushMultiItemsWidths(4, ImGui::CalcItemWidth());
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-        float  lineHeight = GImGui->Font->FontSize + GImGui->Style.FramePadding.y * 2.0f;
+        float  lineHeight = ImGui::GetFontSize() + GImGui->Style.FramePadding.y * 2.0f;
         ImVec2 buttonsize = {lineHeight + 3.0f, lineHeight};
         // X
         {
@@ -29,7 +37,7 @@ namespace Kans::UI
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(250 / 256.0f, 82 / 256.0f, 82 / 256.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(224 / 256.0f, 49 / 256.0f, 49 / 256.0f, 1.0f));
 
-            ImGui::PushFont(boldFont);
+            ImGui::PushFont(boldFont, 16.0f);
             if (ImGui::Button("X", buttonsize))
                 value.x = resetvalue;
             ImGui::PopFont();
@@ -46,7 +54,7 @@ namespace Kans::UI
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(43 / 256.0f, 138 / 256.0f, 62 / 256.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(43 / 256.0f, 138 / 256.0f, 62 / 256.0f, 1.0f));
 
-            ImGui::PushFont(boldFont);
+            ImGui::PushFont(boldFont, 16.0f);
             if (ImGui::Button("Y", buttonsize))
                 value.y = resetvalue;
             ImGui::PopFont();
@@ -65,7 +73,7 @@ namespace Kans::UI
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(24 / 256.0f, 100 / 256.0f, 171 / 256.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(24 / 256.0f, 100 / 256.0f, 171 / 256.0f, 1.0f));
 
-            ImGui::PushFont(boldFont);
+            ImGui::PushFont(boldFont, 16.0f);
             if (ImGui::Button("Z", buttonsize))
                 value.z = resetvalue;
             ImGui::PopFont();
@@ -81,7 +89,7 @@ namespace Kans::UI
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(18 / 256.0f, 186 / 256.0f, 190 / 256.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(22 / 256.0f, 229 / 256.0f, 228 / 256.0f, 1.0f));
 
-            ImGui::PushFont(boldFont);
+            ImGui::PushFont(boldFont, 16.0f);
             if (ImGui::Button("W", buttonsize))
                 value.w = resetvalue;
             ImGui::PopFont();
@@ -102,18 +110,18 @@ namespace Kans::UI
                          float              columwidth /*= 100.0f*/)
     {
 
-        auto boldFont = ImGui::GetIO().Fonts->Fonts[1];
+        auto boldFont = BoldFont();
         // label
         ImGui::PushID(label.c_str());
         ImGui::Columns(2);
         ImGui::SetColumnWidth(0, columwidth);
-        ImGui::Text(label.c_str());
+        ImGui::TextUnformatted(label.c_str());
         ImGui::NextColumn();
 
         // value
         ImGui::PushMultiItemsWidths(3, ImGui::CalcItemWidth());
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-        float  lineHeight = GImGui->Font->FontSize + GImGui->Style.FramePadding.y * 2.0f;
+        float  lineHeight = ImGui::GetFontSize() + GImGui->Style.FramePadding.y * 2.0f;
         ImVec2 buttonsize = {lineHeight + 3.0f, lineHeight};
         // X
         {
@@ -121,7 +129,7 @@ namespace Kans::UI
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(250 / 256.0f, 82 / 256.0f, 82 / 256.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(224 / 256.0f, 49 / 256.0f, 49 / 256.0f, 1.0f));
 
-            ImGui::PushFont(boldFont);
+            ImGui::PushFont(boldFont, 16.0f);
             if (ImGui::Button("X", buttonsize))
                 value.x = resetvalue;
             ImGui::PopFont();
@@ -139,7 +147,7 @@ namespace Kans::UI
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(43 / 256.0f, 138 / 256.0f, 62 / 256.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(43 / 256.0f, 138 / 256.0f, 62 / 256.0f, 1.0f));
 
-            ImGui::PushFont(boldFont);
+            ImGui::PushFont(boldFont, 16.0f);
             if (ImGui::Button("Y", buttonsize))
                 value.y = resetvalue;
             ImGui::PopFont();
@@ -159,7 +167,7 @@ namespace Kans::UI
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(24 / 256.0f, 100 / 256.0f, 171 / 256.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(24 / 256.0f, 100 / 256.0f, 171 / 256.0f, 1.0f));
 
-            ImGui::PushFont(boldFont);
+            ImGui::PushFont(boldFont, 16.0f);
             if (ImGui::Button("Z", buttonsize))
                 value.z = resetvalue;
             ImGui::PopFont();
@@ -179,18 +187,18 @@ namespace Kans::UI
                          float              resetvalue /*= 0.0f*/,
                          float              columwidth /*= 100.0f*/)
     {
-        auto boldFont = ImGui::GetIO().Fonts->Fonts[1];
+        auto boldFont = BoldFont();
         // label
         ImGui::PushID(label.c_str());
         ImGui::Columns(2);
         ImGui::SetColumnWidth(0, columwidth);
-        ImGui::Text(label.c_str());
+        ImGui::TextUnformatted(label.c_str());
         ImGui::NextColumn();
 
         // value
-        ImGui::PushMultiItemsWidths(3, ImGui::CalcItemWidth());
+        ImGui::PushMultiItemsWidths(2, ImGui::CalcItemWidth());
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-        float  lineHeight = GImGui->Font->FontSize + GImGui->Style.FramePadding.y * 2.0f;
+        float  lineHeight = ImGui::GetFontSize() + GImGui->Style.FramePadding.y * 2.0f;
         ImVec2 buttonsize = {lineHeight + 3.0f, lineHeight};
         // X
         {
@@ -198,7 +206,7 @@ namespace Kans::UI
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(250 / 256.0f, 82 / 256.0f, 82 / 256.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(224 / 256.0f, 49 / 256.0f, 49 / 256.0f, 1.0f));
 
-            ImGui::PushFont(boldFont);
+            ImGui::PushFont(boldFont, 16.0f);
             if (ImGui::Button("X", buttonsize))
                 value.x = resetvalue;
             ImGui::PopFont();
@@ -215,7 +223,7 @@ namespace Kans::UI
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(43 / 256.0f, 138 / 256.0f, 62 / 256.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(43 / 256.0f, 138 / 256.0f, 62 / 256.0f, 1.0f));
 
-            ImGui::PushFont(boldFont);
+            ImGui::PushFont(boldFont, 16.0f);
             if (ImGui::Button("Y", buttonsize))
                 value.y = resetvalue;
             ImGui::PopFont();
@@ -234,27 +242,24 @@ namespace Kans::UI
     void
     DrawFloatControl(const std::string& label, float& value, float resetvalue /*= 0.0f*/, float columwidth /*= 100.0f*/)
     {
-        auto boldFont = ImGui::GetIO().Fonts->Fonts[1];
+        auto boldFont = BoldFont();
         // label
         ImGui::PushID(label.c_str());
         ImGui::Columns(2);
 
-        ImGui::Text(label.c_str());
-        float colWidthTime = 1.0;
-        ;
-        ImVec2 item_size = ImGui::GetItemRectSize();
-        while ((item_size.x / columwidth) > 1.0f)
+        ImGui::TextUnformatted(label.c_str());
+        if (columwidth > 0.0f && std::isfinite(columwidth))
         {
-            item_size.x -= columwidth;
-            colWidthTime++;
+            const double labelWidth = ImGui::GetItemRectSize().x;
+            const double width      = std::ceil((std::max)(1.0, labelWidth / columwidth)) * columwidth;
+            ImGui::SetColumnWidth(0, static_cast<float>((std::min)(width, double(ImGui::GetWindowWidth()))));
         }
-        ImGui::SetColumnWidth(0, colWidthTime * columwidth);
         ImGui::NextColumn();
 
         // value
         ImGui::PushMultiItemsWidths(1, ImGui::CalcItemWidth());
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-        float  lineHeight = GImGui->Font->FontSize + GImGui->Style.FramePadding.y * 2.0f;
+        float  lineHeight = ImGui::GetFontSize() + GImGui->Style.FramePadding.y * 2.0f;
         ImVec2 buttonsize = {ImGui::CalcItemWidth() / 2, lineHeight};
         // X
         {
@@ -262,7 +267,7 @@ namespace Kans::UI
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(250 / 256.0f, 82 / 256.0f, 82 / 256.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(224 / 256.0f, 49 / 256.0f, 49 / 256.0f, 1.0f));
 
-            ImGui::PushFont(boldFont);
+            ImGui::PushFont(boldFont, 16.0f);
             if (ImGui::Button("Value", buttonsize))
                 value = resetvalue;
             ImGui::PopFont();
@@ -279,18 +284,18 @@ namespace Kans::UI
     }
     void DrawIntControl(const std::string& label, int& value, int resetvalue /*= 0.0f*/, float columwidth /*= 100.0f*/)
     {
-        auto boldFont = ImGui::GetIO().Fonts->Fonts[1];
+        auto boldFont = BoldFont();
         // label
         ImGui::PushID(label.c_str());
         ImGui::Columns(2);
         ImGui::SetColumnWidth(0, columwidth);
-        ImGui::Text(label.c_str());
+        ImGui::TextUnformatted(label.c_str());
         ImGui::NextColumn();
 
         // value
-        ImGui::PushMultiItemsWidths(3, ImGui::CalcItemWidth());
+        ImGui::PushMultiItemsWidths(1, ImGui::CalcItemWidth());
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
-        float  lineHeight = GImGui->Font->FontSize + GImGui->Style.FramePadding.y * 2.0f;
+        float  lineHeight = ImGui::GetFontSize() + GImGui->Style.FramePadding.y * 2.0f;
         ImVec2 buttonsize = {lineHeight + 3.0f, lineHeight};
         // X
         {
@@ -298,13 +303,13 @@ namespace Kans::UI
             ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(250 / 256.0f, 82 / 256.0f, 82 / 256.0f, 1.0f));
             ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(224 / 256.0f, 49 / 256.0f, 49 / 256.0f, 1.0f));
 
-            ImGui::PushFont(boldFont);
+            ImGui::PushFont(boldFont, 16.0f);
             if (ImGui::Button("Value", buttonsize))
                 value = resetvalue;
             ImGui::PopFont();
 
             ImGui::SameLine();
-            ImGui::DragInt("##Value", &value, 1.0f, 0.0f, 0.0f, "%.2f");
+            ImGui::DragInt("##Value", &value, 1.0f, 0.0f, 0.0f, "%d");
             ImGui::PopItemWidth();
             ImGui::SameLine();
             ImGui::PopStyleColor(3);

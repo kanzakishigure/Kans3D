@@ -1,81 +1,89 @@
-# Kans3D Engine
-
 <p align="center">
-  <a href="https://github.com/kanzakishigure/Kans3D">
-    <img src="./KansEditor/Resources/Icon/Kans3D_logo.png" width="400" alt="Kans3D Engine logo">
+  <a href="https://kans3d.github.io/">
+    <img src="./KansEditor/Resources/Icon/Kanslogo.png" width="128" alt="Kans3D 標誌">
   </a>
 </p>
 
+<h1 align="center">Kans3D</h1>
+
 <p align="center"><a href="README.md">English</a> · 繁體中文</p>
 
-## 跨平台 3D 遊戲引擎
+Kans3D 是一套開源遊戲引擎，內附編輯器，用 C# 寫遊戲。採用 MIT 授權，個人和商業專案都可以免費使用。
 
-**Kans3D 是一款以 C++ 編寫、內建編輯器的 3D 遊戲引擎。** 這是一個個人專案，涵蓋從匯入資產到渲染、動畫、播放聲音與編寫場景腳本的完整流程。引擎可在 Windows 與 Linux 上執行；目前其渲染硬體介面（RHI）提供 Vulkan 後端。
+如果你只想用 Kans3D 做遊戲，請直接[下載安裝檔](https://kans3d.github.io/download/)。如果你想修改引擎，或在 Linux 上使用，請照下面的步驟自己編譯。
 
-- **渲染：** 由渲染圖（render graph）驅動的前向 PBR 管線，支援 HDR 與 ACES／Standard 色調映射、物理式泛光（bloom）、串聯陰影貼圖與點光源陰影（PCSS）、MSAA 與 FXAA、多 pass 材質著色器、後處理材質，以及逐物件的自訂深度／模板。
-- **資產：** 源資產以 `.kmeta` 保存匯入設定，並烘焙為產物（product）；支援 glTF、GLB、FBX 與 OBJ 模型，可提取與重新映射材質，支援材質實例與平滑法線串流。
-- **動畫：** 骨骼動畫，含狀態機、混合樹、動畫層、根運動與事件；形狀鍵（shape key）；雙骨骼 IK 與注視（look-at）；建置時的動畫片段壓縮。
-- **音訊：** 基於 miniaudio 的播放，支援串流與 3D 音效；提供 AudioSource 與 AudioListener 元件。
-- **腳本：** 以 .NET 10 CoreCLR 執行 C#，支援熱重載，並可建置 NativeAOT。
-- **編輯器：** 可停靠面板、內容瀏覽器、階層、屬性面板、復原／重做、Play 模式、可編輯網格、即時預覽的材質編輯器、Animator 圖，以及影格統計與 Frame Graph 檢視。
+<p align="center">
+  <img src="./.github/editor.webp" width="900" alt="用 Kans3D 編輯器開啟的教堂場景">
+</p>
 
-## 自由且開源
+- [使用手冊](https://kans3d.github.io/manual/)：第一次使用的話，建議從[第一個遊戲](https://kans3d.github.io/manual/first-game/)開始
+- [範例專案](https://kans3d.github.io/samples/)
+- [C# 與 C++ API](https://kans3d.github.io/api/)
+- [每月更新](https://kans3d.github.io/news/)
 
-Kans3D 依 [MIT 授權](LICENSE) 免費開源，由 [kanzakishigure](https://github.com/kanzakishigure) 開發，自 2021 年起持續開發至今。
+## 功能
 
-引擎仍在積極開發中，檔案格式與 API 會隨版本變動。`master` 分支包含最新合併的功能；其他分支為開發中的工作。
+- **畫面**：寫實和卡通材質、自訂 Shader、體積霧。陰影、反射和全域光照可以使用光線追蹤。
+- **動畫**：狀態機、混合樹、Retarget、IK 和表情，過場動畫用時間軸製作。
+- **物理**：剛體、關節、布娃娃、車輛、布料和彈簧骨。
+- **特效**：用節點編輯的粒子系統，可以在 GPU 或 CPU 上執行。
+- **2D**：Sprite 編輯與動畫、Tilemap、2D 燈光和 2D 物理。
+- **介面與聲音**：UI 編輯器、多語言文字、立體音效、混音和影片播放。
+- **程式**：C# 腳本在 .NET 10 上執行，改完存檔就會重新載入。引擎本身可以用 C++ 外掛擴充。
+- **匯出**：把專案匯出成 Windows 遊戲，玩家不需要安裝引擎。
 
-## 取得引擎
+## 分支
 
-### 預先建置的版本
+- [`master`](https://github.com/kanzakishigure/Kans3D/tree/master) 是正式發佈的版本，每一版都有標籤，例如 `v1.0.0`。做遊戲請用這個分支。
+- [`dev`](https://github.com/kanzakishigure/Kans3D/tree/dev) 是開發中的版本，有最新的功能，但可能不穩定。
 
-目前尚未提供預先建置的執行檔，請依下列說明從原始碼建置。
+## 在 Windows 上編譯
 
-### 從原始碼編譯
+1. 安裝 [Git](https://git-scm.com)、[Python](https://www.python.org) 3.10 以上和 [CMake](https://cmake.org) 4.2 以上。
 
-**需求**
+2. 安裝 **Visual Studio 2026**，安裝時勾選「使用 C++ 的桌面開發」。
 
-- Git、CMake 3.21 以上，以及 Python 3.10 以上（設定選單需要；純文字模式只需 3.7 以上）。
-- **Windows 10/11：** Visual Studio 2022（含「使用 C++ 的桌面開發」工作負載）與 Vulkan SDK。
-- **Linux：** GCC、Ninja，以及 Vulkan、shaderc、glslang、SPIRV-Cross、SPIRV-Tools、Assimp 與 X11/Wayland 的開發套件。
-- **.NET SDK 10**（選用）：啟用 C# 腳本。未安裝時，引擎會在停用腳本的狀態下建置。
+3. 用 Git 下載這個專案：
 
-**建置步驟**
+   ```
+   git clone https://github.com/kanzakishigure/Kans3D.git
+   cd Kans3D
+   git submodule update --init --recursive Kans3D/vendor
+   ```
 
-```
-git clone https://github.com/kanzakishigure/Kans3D.git
-cd Kans3D
-git submodule update --init --recursive Kans3D/vendor
-python script/Setup.py          # Windows: script\Setup.bat   Linux: ./script/Setup.sh
-```
+4. 執行 `script\Setup.bat`。它會檢查還缺什麼（例如 Vulkan SDK 和 .NET SDK 10），幫你裝好，再產生專案檔。
 
-設定腳本會列出所有相依項目並顯示選單。你可以在選單中安裝缺少的項目（Windows 使用 winget；Linux 使用 pacman、apt 或 dnf）、切換 CMake preset 或測試與建置選項，然後設定 CMake。以 Tab、Shift+Tab 或方向鍵移動，空白鍵切換勾選，Enter 確認，按數字直接選擇，也可以用滑鼠點選。選單使用 `script/third_party` 中純 Python wheel 形式的 [prompt_toolkit](https://github.com/prompt-toolkit/python-prompt-toolkit)，不需要先用 pip 安裝任何套件。
+5. 編譯編輯器。第一次要連第三方函式庫一起編譯，會花比較久的時間。
 
-| 選項 | 作用 |
-| :----- | :----- |
-| `--non-interactive` | 不顯示選單：檢查、詢問一次、安裝所有缺少的項目並設定 |
-| `--check` | 只回報狀態；缺少必要相依項目時結束碼為 1 |
-| `--tests` | 一併檢查測試相依項目（GoogleTest、軟體 Vulkan） |
-| `--build` | 設定完成後建置 KansEditor（Debug） |
-| `--yes` | 不詢問直接安裝（純文字模式，用於自動化） |
-| `--preset <name>` | CMake 設定 preset（預設為 `windows-msvc`／`linux-gcc`） |
+   ```
+   cmake --build build/windows-msvc --config Release --target KansEditor
+   ```
 
-設定完成後手動建置：
+6. 完成後，執行 `build\windows-msvc\KansEditor\Release\KansEditor.exe`。顯示卡需要支援 Vulkan 1.3。
 
-```
-cmake --build build/windows-msvc --config Debug --target KansEditor   # 或 build/linux-gcc
-```
+## 在 Linux 上編譯
 
-在 Windows 上，Debug 建置會鏈接 Vulkan SDK 的除錯版著色器函式庫，而 SDK 安裝程式預設不會安裝它。請在安裝程式的「**Select Components**（選擇元件）」頁面勾選 **Debuggable Shader API Libraries - 64-bit**（設定腳本透過 winget 安裝時使用預設元件，需要自行補裝，例如重新執行安裝程式勾選）。安裝後請開啟新的終端機，讓 `VULKAN_SDK` 環境變數生效。
+1. 安裝 Git、Python 3.10 以上、CMake 4.2 以上、Ninja，以及 GCC 或 Clang。
 
-**測試**
+2. 用上面第 3 步的指令下載專案。
 
-測試位於 `test/` 下的 [Kans3D-tests](https://github.com/kanzakishigure/Kans3D-tests) 子模組，該倉庫為私有。有存取權限時，以 `git submodule update --init test` 取得，並以 `--tests` 執行設定腳本。沒有該子模組時，CMake 會略過測試，引擎與編輯器照常建置。
+3. 執行 `./script/Setup.sh`。它會用 pacman、apt 或 dnf 安裝缺少的套件，再產生專案檔。
 
-## 社群與貢獻
+4. 編譯並執行編輯器：
 
-歡迎在 [issue tracker](https://github.com/kanzakishigure/Kans3D/issues) 回報錯誤或提出建議。Pull request 請以 `master` 為目標分支。
+   ```
+   cmake --build build/linux-gcc --config Release --target KansEditor
+   ./build/linux-gcc/KansEditor/Release/KansEditor
+   ```
 
-## 文件與範例
+其他選項和常見的編譯問題，請看[自己編譯引擎](https://kans3d.github.io/manual/build)。
 
-文件網站正在準備中。在此之前，編輯器啟動時會開啟 Showcase 場景，展示渲染器、材質與編輯工具。
+## 參與開發
+
+遇到問題或想要新功能，歡迎到 [Issues](https://github.com/kanzakishigure/Kans3D/issues) 告訴我們。
+
+如果你想一起開發，請對 `dev` 分支發 Pull Request。改動比較大的話，請先開 Issue 討論，以免白做。自動化測試放在另一個不公開的專案，沒有它也能編譯引擎。
+
+## 授權
+
+Kans3D 採用 [MIT 授權](LICENSE)。`Kans3D/vendor` 裡的第三方函式庫各有自己的授權條款。

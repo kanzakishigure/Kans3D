@@ -20,7 +20,7 @@ namespace Kans
         bool             ValidRecord(const ProductRecord& record)
         {
             const auto type = static_cast<uint16_t>(record.Metadata.Type);
-            if (!record.Metadata.IsValid() || type > static_cast<uint16_t>(AssetType::AudioClip) ||
+            if (!record.Metadata.IsValid() || type >= static_cast<uint16_t>(AssetType::Count) ||
                 !IsProductTarget(record.Target) || !record.Location.RelativeFile.IsValid() ||
                 record.Location.RelativeFile.ToString().size() > 4096 || !record.Location.ByteSize ||
                 !IsContentDigest(record.Location.ContentDigest) ||
@@ -190,18 +190,17 @@ namespace Kans
         if (!IsProductTarget(target))
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid Product comparison target"};
         ProductChangeSet result;
-        for (const auto& record : previous.GetAllProducts())
-            if (record.Target == target)
-            {
-                const auto next = current.Find(record.Metadata.assetID, target);
-                if (!next)
-                    result.Removed.push_back(record.Metadata.assetID);
-                else if (!SameProductContent(record, *next))
-                    result.Modified.push_back(record.Metadata.assetID);
-            }
-        for (const auto& record : current.GetAllProducts())
-            if (record.Target == target && !previous.Find(record.Metadata.assetID, target))
+        previous.ForEachProduct(target, [&](const auto& record) {
+            const auto next = current.Find(record.Metadata.assetID, target);
+            if (!next)
+                result.Removed.push_back(record.Metadata.assetID);
+            else if (!SameProductContent(record, *next))
+                result.Modified.push_back(record.Metadata.assetID);
+        });
+        current.ForEachProduct(target, [&](const auto& record) {
+            if (!previous.Find(record.Metadata.assetID, target))
                 result.Added.push_back(record.Metadata.assetID);
+        });
         const auto order = [](AssetID a, AssetID b) {
             return a.GetSourceID() == b.GetSourceID() ? a.GetLocalID() < b.GetLocalID() :
                                                         a.GetSourceID().GetUUID() < b.GetSourceID().GetUUID();

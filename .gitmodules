@@ -7,17 +7,49 @@
 
 [submodule "Kans3D/vendor/imgui"]
 	path = Kans3D/vendor/imgui
-	url = https://github.com/TheCherno/imgui.git
+	url = https://github.com/ocornut/imgui.git
 [submodule "Kans3D/vendor/yaml-cpp"]
 	path = Kans3D/vendor/yaml-cpp
-	url = https://github.com/TheCherno/yaml-cpp.git
+	url = https://github.com/jbeder/yaml-cpp.git
 [submodule "Kans3D/vendor/GLFW"]
 	path = Kans3D/vendor/GLFW
-	url = https://github.com/TheCherno/glfw.git
-[submodule "Kans3D/vendor/ImGuizmo"]
-	path = Kans3D/vendor/ImGuizmo
-	url = https://github.com/kanzakishigure/ImGuizmo.git
+	url = https://github.com/glfw/glfw.git
 [submodule "test"]
 	path = test
 	url = https://github.com/kanzakishigure/Kans3D-tests.git
 	branch = main
+[submodule "Kans3D/vendor/harfbuzz"]
+	path = Kans3D/vendor/harfbuzz
+	url = https://github.com/harfbuzz/harfbuzz
+	shallow = true
+[submodule "Kans3D/vendor/msdfgen"]
+	path = Kans3D/vendor/msdfgen
+	url = https://github.com/Chlumsky/msdfgen
+	shallow = true
+[submodule "Kans3D/vendor/PhysX"]
+	path = Kans3D/vendor/PhysX
+	url = https://github.com/NVIDIA-Omniverse/PhysX.git
+	shallow = true
+[submodule "Kans3D/vendor/tracy"]
+	path = Kans3D/vendor/tracy
+	url = https://github.com/wolfpld/tracy.git
+[submodule "Kans3D/vendor/assimp"]
+	path = Kans3D/vendor/assimp
+	url = https://github.com/assimp/assimp
+	shallow = true
+[submodule "Kans3D/vendor/meshoptimizer"]
+	path = Kans3D/vendor/meshoptimizer
+	url = https://github.com/zeux/meshoptimizer
+	shallow = true
+[submodule "Kans3D/vendor/bc7enc_rdo"]
+	path = Kans3D/vendor/bc7enc_rdo
+	url = https://github.com/richgel999/bc7enc_rdo
+	shallow = true
+[submodule "Kans3D/vendor/json"]
+	path = Kans3D/vendor/json
+	url = https://github.com/nlohmann/json
+	shallow = true
+[submodule "Kans3D/vendor/box2d"]
+	path = Kans3D/vendor/box2d
+	url = https://github.com/erincatto/box2d
+	shallow = true

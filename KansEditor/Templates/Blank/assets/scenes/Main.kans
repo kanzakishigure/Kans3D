@@ -1,0 +1,34 @@
+Version: 1
+Scene: Main
+Entities:
+  - Entity: 1
+    TagComponent: {Tag: Main Camera}
+    TransformComponent:
+      Position: [0, 3, 10]
+      Rotation: [-0.2094395, 0, 0]
+      Scale: [1, 1, 1]
+    CameraComponent:
+      ProjectionType: 0
+      PerspectiveFOV: 45
+      PerspectiveNearClip: 0.1
+      PerspectiveFarClip: 1000
+      OrthographicSize: 10
+      OrthographicNearClip: -1
+      OrthographicFarClip: 1
+      AspectRatio: 1.7777778
+      Primary: true
+      FixedAspectRatio: false
+      AntiAliasing: 5
+  - Entity: 2
+    TagComponent: {Tag: Directional Light}
+    TransformComponent:
+      Position: [0, 0, 0]
+      Rotation: [0, 0, 0]
+      Scale: [1, 1, 1]
+    DirLightComponent:
+      Direction: [-0.72, -0.64, -0.26]
+      Color: [1, 0.93, 0.82]
+      Intensity: 2.6
+      Shadows:
+        Enabled: true
+        Resolution: 2048

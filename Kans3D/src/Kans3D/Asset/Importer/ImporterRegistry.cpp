@@ -1,11 +1,35 @@
 #include "kspch.h"
 #include "ImporterRegistry.h"
 #include <algorithm>
-#include "MaterialImporter.h"
-#include "ModelImporter.h"
-#include "ShaderImporter.h"
-#include "TextureImporter.h"
-#include "AudioImporter.h"
+#include "Kans3D/Animation/Import/ActionImporter.h"
+#include "Kans3D/Animation/Import/AnimationControllerImporter.h"
+#include "Kans3D/Animation/Import/ExpressionImporter.h"
+#include "Kans3D/Audio/Import/AudioImporter.h"
+#include "Kans3D/Physics/Import/ClothImporter.h"
+#include "Kans3D/Physics/Import/PhysicsMaterialImporter.h"
+#include "Kans3D/Physics/Import/RagdollImporter.h"
+#include "Kans3D/Scene/Prefab/AuthoredPrefab.h"
+#include "Kans3D/Text/Import/FontImporter.h"
+#include "Kans3D/Timeline/Import/TimelineImporter.h"
+#include "Kans3D/UI/Import/UIImporter.h"
+#include "Kans3D/VFX/Import/VfxImporter.h"
+#include "Audio/AudioAttenuationImporter.h"
+#include "Audio/AudioBusLayoutImporter.h"
+#include "Audio/AudioEventImporter.h"
+#include "Audio/AudioHRTFImporter.h"
+#include "Material/MaterialImporter.h"
+#include "Material/MaterialParameterCollectionImporter.h"
+#include "Model/ModelImporter.h"
+#include "Audio/MusicSetImporter.h"
+#include "Rendering/RenderTextureImporter.h"
+#include "Model/RetargetImporter.h"
+#include "Material/ShaderImporter.h"
+#include "Sprite/SpriteAnimationImporter.h"
+#include "Sprite/SpriteAtlas.h"
+#include "Sprite/TileSetImporter.h"
+#include "Texture/TextureImporter.h"
+#include "Video/VideoImporter.h"
+#include "Rendering/VolumeProfileImporter.h"
 
 namespace Kans
 {
@@ -72,6 +96,23 @@ namespace Kans
         return found->second;
     }
 
+    std::variant<ImportSettingsSchema, AssetError> ImporterRegistry::GetSettingsSchema(const std::string& name) const
+    {
+        auto it = m_Named.find(name);
+        if (it == m_Named.end())
+            return AssetError {AssetErrorCode::NotFound, "Unknown importer: " + name};
+        return it->second.Importer->GetSettingsSchema();
+    }
+
+    std::variant<ImportSettingsSchema, AssetError>
+    ImporterRegistry::GetSettingsSchemaForSource(const std::filesystem::path& file, const std::string& name) const
+    {
+        auto resolved = Resolve(file, name);
+        if (auto* error = std::get_if<AssetError>(&resolved))
+            return *error;
+        return std::get<RegisteredImporter>(resolved).Importer->GetSettingsSchema();
+    }
+
     bool ImporterRegistry::Supports(const std::filesystem::path& sourceFile) const
     {
         return m_Defaults.count(Lowercase(sourceFile.extension().u8string())) != 0;
@@ -80,16 +121,72 @@ namespace Kans
     std::variant<ImporterRegistry, AssetError> CreateDefaultImporterRegistry()
     {
         ImporterRegistry registry;
+#ifdef KANS_COOKED_PLAYER
+        // The loose player checks published fingerprints, but never imports.
+        class ProductIdentity final : public AssetImporterBase
+        {
+        public:
+            ProductIdentity(uint32_t version, std::string environment) :
+                m_Version(version), m_Environment(std::move(environment))
+            {}
+            uint32_t                               GetVersion() const override { return m_Version; }
+            std::string                            GetEnvironmentFingerprint() const override { return m_Environment; }
+            std::variant<ImportResult, AssetError> Import(const ImportContext&) const override
+            {
+                return AssetError {AssetErrorCode::NotImplemented, "Source import is unavailable in this player"};
+            }
+
+        private:
+            uint32_t    m_Version;
+            std::string m_Environment;
+        };
+        const std::pair<const char*, std::pair<std::vector<std::string>, std::shared_ptr<AssetImporterBase>>>
+            importers[] = {
+#include "ImporterIndex.inc"
+            };
+#else
         const std::pair<const char*, std::pair<std::vector<std::string>, std::shared_ptr<AssetImporterBase>>>
             importers[] = {
                 {"ModelImporter",
                  {{".obj", ".fbx", ".gltf", ".glb", ".dae", ".3ds"}, std::make_shared<ModelImporter>()}},
+                {"SpriteAnimationImporter", {{".spriteanim"}, std::make_shared<SpriteAnimationImporter>()}},
+                {"TileSetImporter", {{".tileset"}, std::make_shared<TileSetImporter>()}},
+                {"SpriteAtlasImporter", {{".katlas"}, std::make_shared<SpriteAtlasImporter>()}},
                 {"TextureImporter",
-                 {{".png", ".jpg", ".jpeg", ".bmp", ".tga", ".hdr"}, std::make_shared<TextureImporter>()}},
+                 {{".png", ".jpg", ".jpeg", ".bmp", ".tga", ".dds", ".hdr", ".cube", ".ktex"},
+                  std::make_shared<TextureImporter>()}},
                 {"ShaderImporter", {{".vert", ".frag", ".comp", ".shaderprog"}, std::make_shared<ShaderImporter>()}},
+                {"VolumeProfileImporter", {{".volume"}, std::make_shared<VolumeProfileImporter>()}},
+                {"RetargetImporter", {{".retarget", ".animclip"}, std::make_shared<RetargetImporter>()}},
+                {"AudioAttenuationImporter", {{".audioattenuation"}, std::make_shared<AudioAttenuationImporter>()}},
+                {"AudioEventImporter", {{".audioevent"}, std::make_shared<AudioEventImporter>()}},
+                {"MusicSetImporter", {{".musicset"}, std::make_shared<MusicSetImporter>()}},
+                {"AudioHRTFImporter", {{".sofa"}, std::make_shared<AudioHRTFImporter>()}},
+                {"AudioBusLayoutImporter", {{".audiobus"}, std::make_shared<AudioBusLayoutImporter>()}},
+                {"MaterialParameterCollectionImporter",
+                 {{".matparams"}, std::make_shared<MaterialParameterCollectionImporter>()}},
+                {"RenderTextureImporter", {{".rendertexture"}, std::make_shared<RenderTextureImporter>()}},
                 {"MaterialImporter", {{".material"}, std::make_shared<MaterialImporter>()}},
+                {"ActionImporter", {{".action"}, std::make_shared<ActionImporter>()}},
+                {"AnimationControllerImporter", {{".animcontroller"}, std::make_shared<AnimationControllerImporter>()}},
+                {"VfxImporter",
+                 {{".vfxsystem", ".vfxemitter", ".vfxmodule", ".vfxfield"}, std::make_shared<VfxImporter>()}},
+                {"RagdollImporter", {{".ragdoll"}, std::make_shared<RagdollImporter>()}},
+                {"PointCacheImporter", {{".pc2"}, std::make_shared<PointCacheImporter>()}},
+                {"GeometryCacheImporter", {{".kcache"}, std::make_shared<GeometryCacheImporter>()}},
+                {"ClothImporter", {{".cloth"}, std::make_shared<ClothImporter>()}},
+                {"PhysicsMaterialImporter", {{".physmat"}, std::make_shared<PhysicsMaterialImporter>()}},
+                {"TimelineImporter", {{".timeline"}, std::make_shared<TimelineImporter>()}},
+                {"ExpressionImporter", {{".expression"}, std::make_shared<ExpressionImporter>()}},
+                {"UIImporter", {{".kui"}, std::make_shared<UIImporter>()}},
+                {"PrefabImporter", {{".prefab"}, std::make_shared<PrefabImporter>()}},
+                {"StringTableImporter", {{".kstrings"}, std::make_shared<StringTableImporter>()}},
+                {"UIStyleImporter", {{".kuistyle"}, std::make_shared<UIStyleImporter>()}},
+                {"FontImporter", {{".ttf", ".otf", ".ttc", ".otc"}, std::make_shared<FontImporter>()}},
+                {"VideoImporter", {{".mp4", ".mov", ".mkv", ".webm"}, std::make_shared<VideoImporter>()}},
                 {"AudioImporter", {{".wav", ".ogg", ".mp3", ".flac"}, std::make_shared<AudioImporter>()}},
             };
+#endif
         for (const auto& [name, entry] : importers)
         {
             auto registered = registry.Register(name, entry.first, entry.second);

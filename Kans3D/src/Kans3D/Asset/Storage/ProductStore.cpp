@@ -1,10 +1,12 @@
 #include "kspch.h"
 #include "ProductStore.h"
+#include "ProductFiles.h"
 #include <set>
 #include <unordered_set>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Loader/AssetLoaderRegistry.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
+#include "Kans3D/Asset/Product/MeshProduct.h"
 
 namespace Kans
 {
@@ -23,7 +25,7 @@ namespace Kans
 
         Ref<const ProductGeneration> AcquireGeneration(const fs::path& root, const std::string& generation)
         {
-            std::lock_guard<std::mutex> lock(leaseMutex);
+            std::lock_guard             lock(leaseMutex);
             auto&                       weak = leases[root / fs::u8path(generation)];
             if (auto existing = weak.lock())
                 return existing;
@@ -35,7 +37,7 @@ namespace Kans
 
         bool GenerationInUse(const fs::path& path)
         {
-            std::lock_guard<std::mutex> lock(leaseMutex);
+            std::lock_guard lock(leaseMutex);
             for (auto it = leases.begin(); it != leases.end();)
                 it = it->second.expired() ? leases.erase(it) : std::next(it);
             return leases.count(path) != 0;
@@ -113,6 +115,16 @@ namespace Kans
                     out << YAML::Key << target << YAML::Value << YAML::BeginMap;
                     out << YAML::Key << "generation" << YAML::Value << build.Generation;
                     out << YAML::Key << "fingerprint" << YAML::Value << build.Fingerprint;
+                    out << YAML::Key << "files" << YAML::Value << YAML::BeginMap;
+                    for (const auto& [id, file] : build.Files)
+                    {
+                        out << YAML::Key << id.ToString() << YAML::Value << YAML::Flow << YAML::BeginSeq << file.Size
+                            << file.WriteTicks << file.Digest;
+                        if (file.Persistent())
+                            out << file.ChangeTicks << file.FileID;
+                        out << YAML::EndSeq;
+                    }
+                    out << YAML::EndMap;
                     std::vector<std::string> text;
                     for (auto id : build.SourceInputs)
                         text.push_back(id.ToString());
@@ -121,6 +133,20 @@ namespace Kans
                     for (auto id : build.ProductInputs)
                         text.push_back(id.ToString());
                     EmitIDs(out, "product_inputs", text);
+                    if (build.Bindings)
+                    {
+                        const auto& bindings = *build.Bindings;
+                        out << YAML::Key << "bindings" << YAML::Value << YAML::BeginMap;
+                        out << YAML::Key << "complete" << YAML::Value << bindings.Complete;
+                        out << YAML::Key << "sources" << YAML::Value << YAML::BeginMap;
+                        for (const auto& [path, id] : bindings.Sources)
+                            out << YAML::Key << path << YAML::Value << id.ToString();
+                        out << YAML::EndMap << YAML::Key << "products" << YAML::Value << YAML::BeginMap;
+                        for (const auto& [path, id] : bindings.Products)
+                            out << YAML::Key << path << YAML::Value << id.ToString();
+                        out << YAML::EndMap << YAML::Key << "settings" << YAML::Value << bindings.TextureSettings;
+                        out << YAML::EndMap;
+                    }
                     out << YAML::Key << "products" << YAML::Value << YAML::BeginSeq;
                     for (const auto& product : build.Products)
                     {
@@ -170,6 +196,20 @@ namespace Kans
                     const auto         target = targetEntry.first.as<std::string>();
                     const auto&        node   = targetEntry.second;
                     ProductBuildRecord build;
+                    for (const auto& file : node["files"])
+                    {
+                        const auto fields = file.second;
+                        PublishedDigest stamp;
+                        stamp.Size       = fields[0].as<uintmax_t>();
+                        stamp.WriteTicks = fields[1].as<int64_t>();
+                        stamp.Digest     = fields[2].as<std::string>();
+                        if (fields.size() >= 5)
+                        {
+                            stamp.ChangeTicks = fields[3].as<int64_t>();
+                            stamp.FileID      = fields[4].as<std::string>();
+                        }
+                        build.Files.emplace(SourceAssetID::FromString(file.first.as<std::string>()), std::move(stamp));
+                    }
                     build.Generation  = node["generation"].as<std::string>();
                     build.Fingerprint = node["fingerprint"].as<std::string>();
                     require(IsProductTarget(target) && AssetPath(fs::u8path(build.Generation)).IsValid(),
@@ -178,6 +218,28 @@ namespace Kans
                         build.SourceInputs.push_back(SourceAssetID::FromString(id.as<std::string>()));
                     for (const auto& id : node["product_inputs"])
                         build.ProductInputs.push_back(AssetID::FromString(id.as<std::string>()));
+                    if (const YAML::Node saved = node["bindings"])
+                    {
+                        auto& bindings    = build.Bindings.emplace();
+                        bindings.Complete = saved["complete"].as<bool>();
+                        for (const auto& entry : saved["sources"])
+                        {
+                            const auto id = SourceAssetID::FromString(entry.second.as<std::string>());
+                            require(std::find(build.SourceInputs.begin(), build.SourceInputs.end(), id) !=
+                                        build.SourceInputs.end(),
+                                    "Invalid model source binding");
+                            bindings.Sources.emplace(entry.first.as<std::string>(), id);
+                        }
+                        for (const auto& entry : saved["products"])
+                        {
+                            const auto id = AssetID::FromString(entry.second.as<std::string>());
+                            require(std::find(build.ProductInputs.begin(), build.ProductInputs.end(), id) !=
+                                        build.ProductInputs.end(),
+                                    "Invalid model product binding");
+                            bindings.Products.emplace(entry.first.as<std::string>(), id);
+                        }
+                        bindings.TextureSettings = saved["settings"].as<decltype(bindings.TextureSettings)>();
+                    }
                     const auto lease = AcquireGeneration(root, build.Generation);
                     for (const auto& item : node["products"])
                     {
@@ -205,9 +267,36 @@ namespace Kans
         BuildRegistry(const std::map<SourceAssetID, SourceProducts>& sources)
         {
             std::vector<ProductRecord> records;
+            // Atlas frames are private staging products. Redirect the original sprite in the
+            // runtime snapshot only, retaining its source product for rebuilds and atlas removal.
+            std::map<std::pair<AssetID, std::string>, ProductRecord> frames;
             for (const auto& [source, state] : sources)
                 for (const auto& [target, build] : state.Targets)
-                    records.insert(records.end(), build.Products.begin(), build.Products.end());
+                    for (const auto& product : build.Products)
+                    {
+                        if (product.Metadata.Type != AssetType::Sprite || product.Metadata.Dependencies.size() < 2 ||
+                            product.Location.RelativeFile.GetPath().extension() != ".kframe")
+                        {
+                            records.push_back(product);
+                            continue;
+                        }
+                        const auto id    = product.Metadata.Dependencies.back();
+                        auto [it, added] = frames.emplace(std::make_pair(id, target), product);
+                        if (!added)
+                            return AssetError {AssetErrorCode::DuplicateID,
+                                               "Sprite " + id.ToString() + " belongs to two atlases: " +
+                                                   it->second.Metadata.assetID.GetSourceID().ToString() + " and " +
+                                                   source.ToString()};
+                    }
+            if (!frames.empty())
+                for (auto& record : records)
+                    if (record.Metadata.Type == AssetType::Sprite)
+                        if (auto it = frames.find({record.Metadata.assetID, record.Target}); it != frames.end())
+                        {
+                            record.Location              = it->second.Location;
+                            record.Metadata.Dependencies = it->second.Metadata.Dependencies;
+                            record.Metadata.Dependencies.pop_back();
+                        }
             auto registry = AssetRegistry::FromProducts(records);
             if (auto* error = std::get_if<AssetError>(&registry))
                 return std::move(*error);
@@ -217,6 +306,7 @@ namespace Kans
 
     std::variant<Scope<ProductStore>, AssetError> ProductStore::Open(const fs::path& root)
     {
+        KANS_PROFILE_SCOPE("Open product store");
         if (!root.is_absolute())
             return AssetError {AssetErrorCode::InvalidArgument, "Product store root must be absolute"};
         try
@@ -242,7 +332,7 @@ namespace Kans
                     const auto& data = std::get<std::vector<std::byte>>(bytes);
                     catalog->Sources = DecodeCatalog(
                         std::string(reinterpret_cast<const char*>(data.data()), data.size()), store->m_Root);
-                    // Drop builds whose files are gone; their sources are imported again.
+                    // Drop missing or truncated builds so their sources are imported again.
                     for (auto& [source, state] : catalog->Sources)
                         for (auto it = state.Targets.begin(); it != state.Targets.end();)
                         {
@@ -250,13 +340,16 @@ namespace Kans
                             for (const auto& product : it->second.Products)
                             {
                                 const auto path = store->m_Root / product.Location.RelativeFile.GetPath();
-                                complete &= fs::is_regular_file(path, ec) &&
-                                            fs::file_size(path, ec) == product.Location.ByteSize;
+                                if (!fs::is_regular_file(path, ec) ||
+                                    fs::file_size(path, ec) != product.Location.ByteSize || ec)
+                                {
+                                    store->m_Warnings.push_back({AssetErrorCode::NotFound,
+                                                                 path.u8string() + " will be rebuilt: " +
+                                                                     (ec ? ec.message() : "unexpected file size")});
+                                    complete = false;
+                                    break;
+                                }
                             }
-                            if (!complete)
-                                store->m_Warnings.push_back({AssetErrorCode::NotFound,
-                                                             "Products of " + source.ToString() + " [" + it->first +
-                                                                 "] are missing and will be rebuilt"});
                             it = complete ? std::next(it) : state.Targets.erase(it);
                         }
                     auto registry = BuildRegistry(catalog->Sources);
@@ -284,11 +377,61 @@ namespace Kans
         }
     }
 
+    std::variant<Ref<const AssetRegistry>, AssetError> ProductStore::ReadSnapshot(
+        const fs::path& root, std::map<SourceAssetID, SourceProducts>* sources)
+    {
+        auto bytes = ReadProductFile(root / "catalog.yaml", MaximumCatalogBytes);
+        if (auto* error = std::get_if<AssetError>(&bytes))
+            return *error;
+        try
+        {
+            const auto& data = std::get<std::vector<std::byte>>(bytes);
+            auto decoded = DecodeCatalog(std::string(reinterpret_cast<const char*>(data.data()), data.size()), root);
+            auto registry = BuildRegistry(decoded);
+            if (sources) *sources = std::move(decoded);
+            return registry;
+        }
+        catch (const std::exception& e)
+        {
+            return AssetError {AssetErrorCode::InvalidData, e.what()};
+        }
+    }
+
+    std::optional<AssetError> ProductStore::VerifyProducts(const std::string& target) const
+    {
+        for (const auto& product : Snapshot()->GetAllProducts())
+            if (product.Target == target)
+            {
+                auto bytes = ReadRegisteredProduct(m_Root, product);
+                if (const auto* error = std::get_if<AssetError>(&bytes))
+                    return *error;
+            }
+        return {};
+    }
+
+    std::optional<AssetError> ProductStore::RefreshDigests(const std::string& target, const DigestUpdates& updates)
+    {
+        if (updates.empty())
+            return {};
+        // Upgrade cache metadata once per batch without changing the published registry.
+        auto next = CreateRef<Catalog>(*Current());
+        for (const auto& [source, files] : updates)
+        {
+            auto& build = next->Sources.at(source).Targets.at(target);
+            for (const auto& [input, stamp] : files)
+                build.Files.insert_or_assign(input, stamp);
+        }
+        auto result = Commit(next);
+        if (const auto* error = std::get_if<AssetError>(&result))
+            return *error;
+        return {};
+    }
+
     ProductStore::~ProductStore() = default;
 
     Ref<const ProductStore::Catalog> ProductStore::Current() const
     {
-        std::lock_guard<std::mutex> lock(m_Mutex);
+        std::lock_guard lock(m_Mutex);
         return m_Catalog;
     }
 
@@ -309,6 +452,29 @@ namespace Kans
             return std::nullopt;
         const auto build = found->second.Targets.find(target);
         return build == found->second.Targets.end() ? std::nullopt : std::optional<ProductBuildRecord>(build->second);
+    }
+
+    std::map<SourceAssetID, std::vector<SourceAssetID>>
+    ProductStore::DependentsBySource(const std::string& target) const
+    {
+        const auto                                          catalog = Current();
+        std::map<SourceAssetID, std::vector<SourceAssetID>> result;
+        for (const auto& [id, state] : catalog->Sources)
+        {
+            auto found = state.Targets.find(target);
+            if (found == state.Targets.end())
+                continue;
+            const auto add = [&, id = id](SourceAssetID source) {
+                auto& users = result[source];
+                if (users.empty() || users.back() != id)
+                    users.push_back(id);
+            };
+            for (auto source : found->second.SourceInputs)
+                add(source);
+            for (auto input : found->second.ProductInputs)
+                add(input.GetSourceID());
+        }
+        return result;
     }
 
     std::vector<SourceAssetID> ProductStore::FindDependents(SourceAssetID      source,
@@ -347,12 +513,13 @@ namespace Kans
         {
             return AssetError {AssetErrorCode::IoError, std::string("Cannot write Product catalog: ") + error.what()};
         }
-        std::lock_guard<std::mutex> lock(m_Mutex);
+        std::lock_guard lock(m_Mutex);
         m_Catalog = std::move(catalog);
         return std::monostate {};
     }
 
-    std::variant<Ref<const AssetRegistry>, AssetError> ProductStore::Publish(const PublishRequest& request)
+    std::variant<Ref<const AssetRegistry>, AssetError> ProductStore::Publish(const PublishRequest& request,
+                                                                             SourcePublications*   pictures)
     {
         if (!request.Source.IsValid() || !IsProductTarget(request.Target) || request.Fingerprint.empty() ||
             !request.StagingDirectory.is_absolute())
@@ -369,6 +536,8 @@ namespace Kans
         const auto                          loaders = AssetLoaderRegistry::CreateDefault();
         std::vector<std::vector<std::byte>> payloads;
         std::set<AssetID>                   produced;
+        std::map<AssetID, size_t>               geometrySlots;
+        std::vector<std::pair<AssetID, size_t>> aliasTargets;
         for (const auto& product : request.Imported.Products)
             produced.insert({request.Source, product.LocalID});
         for (const auto& product : request.Imported.Products)
@@ -380,12 +549,29 @@ namespace Kans
             if (data.empty())
                 return AssetError {AssetErrorCode::InvalidData, "Staged Product is empty"};
             const AssetID id {request.Source, product.LocalID};
-            if (const auto* decode = loaders.Find(product.Type))
+            if (product.Type == AssetType::StaticMesh && product.StagedFile.extension() == ".kmeshref")
+            {
+                auto decoded = DecodeMeshProductAlias(data.data(), data.size());
+                if (const auto* error = std::get_if<AssetError>(&decoded))
+                    return *error;
+                const auto& alias = std::get<MeshProductAlias>(decoded);
+                if (alias.Geometry.GetSourceID() != request.Source || alias.Geometry == id ||
+                    product.Dependencies.empty() || product.Dependencies.front() != alias.Geometry)
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid staged mesh alias dependency"};
+                aliasTargets.emplace_back(alias.Geometry, alias.MaterialSlots.size());
+            }
+            else if (const auto* decode = loaders.Find(product.Type))
             {
                 auto decoded = (*decode)({id, product.Type, data.data(), data.size()});
                 if (auto* error = std::get_if<AssetError>(&decoded))
                     return AssetError {AssetErrorCode::InvalidData,
                                        "Staged Product " + id.ToString() + " is invalid: " + error->Message};
+                if (product.Type == AssetType::StaticMesh)
+                {
+                    const auto mesh = std::static_pointer_cast<MeshAsset>(std::get<Ref<Asset>>(decoded));
+                    if (mesh->GetGeometry().Skin.empty())
+                        geometrySlots.emplace(id, mesh->GetMaterialSlots().size());
+                }
             }
             else
                 return AssetError {AssetErrorCode::NotImplemented, "No loader for staged Product type"};
@@ -396,6 +582,9 @@ namespace Kans
                                        "Product dependency " + dependency.ToString() + " is not published"};
             payloads.push_back(std::move(data));
         }
+        for (const auto& [id, slots] : aliasTargets)
+            if (const auto target = geometrySlots.find(id); target == geometrySlots.end() || target->second != slots)
+                return AssetError {AssetErrorCode::InvalidData, "Incompatible staged mesh alias target"};
         if (!progress(PublicationPhase::Validated))
             return AssetError {AssetErrorCode::Cancelled, "Publication cancelled"};
 
@@ -416,8 +605,10 @@ namespace Kans
         ProductBuildRecord build;
         build.Generation    = generation;
         build.Fingerprint   = request.Fingerprint;
+        build.Files         = request.Files;
         build.SourceInputs  = request.SourceInputs;
         build.ProductInputs = request.ProductInputs;
+        build.Bindings      = request.Bindings;
         try
         {
             fs::create_directories(directory);
@@ -451,19 +642,39 @@ namespace Kans
         if (!progress(PublicationPhase::ProductsWritten) || !progress(PublicationPhase::BeforeCommit))
             return AssetError {AssetErrorCode::Cancelled, "Publication cancelled"};
 
-        auto  next                    = CreateRef<Catalog>(*current);
-        auto& state                   = next->Sources[request.Source];
+        SourceProducts state;
+        if (previous != current->Sources.end())
+            state = previous->second;
         state.LocalIDs                = request.Imported.LocalIDs;
         state.Targets[request.Target] = std::move(build);
-        auto registry                 = BuildRegistry(next->Sources);
+        if (pictures)
+        {
+            pictures->insert_or_assign(request.Source, std::move(state));
+            cleanup.Keep = true;
+            return current->Registry;
+        }
+        SourcePublications sources;
+        sources.emplace(request.Source, std::move(state));
+        auto committed = PublishSources(std::move(sources));
+        if (auto* error = std::get_if<AssetError>(&committed))
+            return *error;
+        cleanup.Keep = true;
+        progress(PublicationPhase::Committed);
+        return committed;
+    }
+
+    std::variant<Ref<const AssetRegistry>, AssetError> ProductStore::PublishSources(SourcePublications pictures)
+    {
+        auto next = CreateRef<Catalog>(*Current());
+        for (auto& [source, state] : pictures)
+            next->Sources.insert_or_assign(source, std::move(state));
+        auto registry = BuildRegistry(next->Sources);
         if (auto* error = std::get_if<AssetError>(&registry))
-            return std::move(*error);
+            return *error;
         next->Registry = std::get<Ref<const AssetRegistry>>(std::move(registry));
         auto committed = Commit(next);
         if (auto* error = std::get_if<AssetError>(&committed))
-            return std::move(*error);
-        cleanup.Keep = true;
-        progress(PublicationPhase::Committed);
+            return *error;
         CollectGarbage();
         return next->Registry;
     }
@@ -489,6 +700,7 @@ namespace Kans
 
     size_t ProductStore::CollectGarbage()
     {
+        KANS_PROFILE_SCOPE("Collect unused products");
         const auto            catalog = Current();
         std::set<std::string> published;
         for (const auto& [source, state] : catalog->Sources)

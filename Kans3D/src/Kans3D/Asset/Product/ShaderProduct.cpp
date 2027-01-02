@@ -8,8 +8,9 @@ namespace Kans
     namespace
     {
         // v2 defaults, v3 hints, v4 fallbacks, v5 groups, v6 passes, v7 output space.
-        // Surface products retain v7 layout; v8 appends post-process domain/stage. Readers retain v1-v7.
-        constexpr uint32_t Magic = 0x4448534b, Version = 8, TargetVulkan12 = 1;
+        // v8 appends post-process domain/stage; v9 appends a nonrecursive render-texture fragment variant.
+        // v10 adds surface diagnostics. Products without newer features retain their original layouts.
+        constexpr uint32_t Magic = 0x4448534b, TargetVulkan12 = 1;
         constexpr size_t   MaximumDefaults = 4096, MaximumDefaultValues = 4096;
         constexpr size_t   MaximumBytes = 16 * 1024 * 1024;
         void               Write(std::vector<std::byte>& bytes, uint32_t word)
@@ -52,47 +53,10 @@ namespace Kans
                     (hint.Type == ShaderParameterHint::Kind::Range && hint.Min < hint.Max));
         }
     } // namespace
-    std::variant<std::vector<std::byte>, AssetError>
-    EncodeShaderProduct(const ShaderProgramCode&                   code,
-                        const ShaderParameterDefaults&             defaults,
-                        const ShaderParameterHints&                hints,
-                        const ShaderTextureFallbacks&              fallbacks,
-                        const std::vector<MaterialParameterGroup>& groups,
-                        const std::vector<ShaderPass>&             passes,
-                        ShaderOutputSpace                          outputSpace,
-                        ShaderDomain                               domain,
-                        PostProcessStage                           postStage)
+    void AppendShaderModules(std::vector<std::byte>& bytes, const ShaderProgramCode& code, uint32_t version)
     {
-        if (uint32_t(domain) > 1 || uint32_t(postStage) > 1 || (domain == ShaderDomain::PostProcess && !passes.empty()))
-            return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader domain/stage"};
-        if (uint32_t(outputSpace) > 1)
-            return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader output space"};
-        auto validPasses = ValidateMaterialShaderPasses(code, passes);
-        if (auto* error = std::get_if<AssetError>(&validPasses))
-            return *error;
-        if (hints.size() > MaximumDefaults)
-            return AssetError {AssetErrorCode::InvalidArgument, "Too many Shader parameter hints"};
-        for (const auto& [name, hint] : hints)
-            if (!ValidHint(name, hint))
-                return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader parameter hint '" + name + "'"};
-        auto inspected = InspectShaderProgram(code);
-        if (auto* error = std::get_if<AssetError>(&inspected))
-            return *error;
-        if (domain == ShaderDomain::PostProcess)
-        {
-            auto valid =
-                ValidateMaterialShaderInterface(std::get<std::vector<ShaderStageReflection>>(inspected), domain);
-            if (auto* error = std::get_if<AssetError>(&valid))
-                return *error;
-        }
-        if (defaults.size() > MaximumDefaults)
-            return AssetError {AssetErrorCode::InvalidArgument, "Too many Shader parameter defaults"};
-        for (const auto& [name, values] : defaults)
-            if (!ValidDefault(name, values))
-                return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader parameter default '" + name + "'"};
-        std::vector<std::byte> bytes;
         Write(bytes, Magic);
-        Write(bytes, domain == ShaderDomain::PostProcess ? Version : 7);
+        Write(bytes, version);
         Write(bytes, uint32_t(AssetType::Shader));
         Write(bytes, TargetVulkan12);
         Write(bytes, uint32_t(code.Modules.size()));
@@ -108,6 +72,61 @@ namespace Kans
             for (auto word : module.Words)
                 Write(bytes, word);
         }
+    }
+
+    std::variant<std::vector<std::byte>, AssetError>
+    EncodeShaderProduct(const ShaderProgramCode&                   code,
+                        const ShaderParameterDefaults&             defaults,
+                        const ShaderParameterHints&                hints,
+                        const ShaderTextureFallbacks&              fallbacks,
+                        const std::vector<MaterialParameterGroup>& groups,
+                        const std::vector<ShaderPass>&             passes,
+                        ShaderOutputSpace                          outputSpace,
+                        ShaderDomain                               domain,
+                        PostProcessStage                           postStage,
+                        const ShaderProgramCode&                   renderTexture,
+                        bool hasSurface, const std::string& warning, const std::string& hitSource)
+    {
+        if ((domain == ShaderDomain::UI &&
+             (uint32_t(postStage) || outputSpace != ShaderOutputSpace::Display || hasSurface ||
+              !renderTexture.Modules.empty() || !warning.empty() || !hitSource.empty())) ||
+            uint32_t(domain) > 2 || uint32_t(postStage) > 1 || (domain != ShaderDomain::Surface && !passes.empty()))
+            return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader domain/stage"};
+        if (uint32_t(outputSpace) > 1)
+            return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader output space"};
+        auto variant = ValidateRenderTextureVariant(code, renderTexture);
+        if (auto* error = std::get_if<AssetError>(&variant))
+            return *error;
+        auto validPasses = ValidateMaterialShaderPasses(code, passes);
+        if (auto* error = std::get_if<AssetError>(&validPasses))
+            return *error;
+        if (hints.size() > MaximumDefaults)
+            return AssetError {AssetErrorCode::InvalidArgument, "Too many Shader parameter hints"};
+        for (const auto& [name, hint] : hints)
+            if (!ValidHint(name, hint))
+                return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader parameter hint '" + name + "'"};
+        auto inspected = InspectShaderProgram(code);
+        if (auto* error = std::get_if<AssetError>(&inspected))
+            return *error;
+        if (domain != ShaderDomain::Surface)
+        {
+            auto valid =
+                ValidateMaterialShaderInterface(std::get<std::vector<ShaderStageReflection>>(inspected), domain);
+            if (auto* error = std::get_if<AssetError>(&valid))
+                return *error;
+        }
+        if (defaults.size() > MaximumDefaults)
+            return AssetError {AssetErrorCode::InvalidArgument, "Too many Shader parameter defaults"};
+        for (const auto& [name, values] : defaults)
+            if (!ValidDefault(name, values))
+                return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader parameter default '" + name + "'"};
+        std::vector<std::byte> bytes;
+        AppendShaderModules(bytes,
+                            code,
+                            hasSurface                      ? ShaderProductVersion :
+                            !renderTexture.Modules.empty()  ? 9 :
+                            domain != ShaderDomain::Surface ? 8 :
+                                                              7);
         Write(bytes, uint32_t(defaults.size()));
         for (const auto& [name, values] : defaults)
         {
@@ -186,10 +205,30 @@ namespace Kans
             bytes.insert(bytes.end(), payload.begin(), payload.end());
         }
         Write(bytes, uint32_t(outputSpace));
-        if (domain == ShaderDomain::PostProcess)
+        if (domain != ShaderDomain::Surface || !renderTexture.Modules.empty())
         {
             Write(bytes, uint32_t(domain));
             Write(bytes, uint32_t(postStage));
+        }
+        if (!renderTexture.Modules.empty())
+        {
+            auto encoded = EncodeShaderProduct(renderTexture);
+            if (auto* error = std::get_if<AssetError>(&encoded))
+                return *error;
+            const auto& payload = std::get<std::vector<std::byte>>(encoded);
+            Write(bytes, uint32_t(payload.size()));
+            bytes.insert(bytes.end(), payload.begin(), payload.end());
+        }
+        if (hasSurface)
+        {
+            if (renderTexture.Modules.empty() || warning.size() > 4096)
+                return AssetError {AssetErrorCode::InvalidArgument, "Invalid surface metadata"};
+            Write(bytes, uint32_t(warning.size()));
+            const auto* first = reinterpret_cast<const std::byte*>(warning.data());
+            bytes.insert(bytes.end(), first, first + warning.size());
+            Write(bytes, uint32_t(hitSource.size()));
+            auto source = reinterpret_cast<const std::byte*>(hitSource.data());
+            bytes.insert(bytes.end(), source, source + hitSource.size());
         }
         if (bytes.size() > MaximumBytes)
             return AssetError {AssetErrorCode::InvalidArgument, "Shader Product exceeds byte budget"};
@@ -197,14 +236,18 @@ namespace Kans
     }
     std::variant<ShaderData, AssetError> DecodeShaderProduct(const std::byte* bytes, size_t size)
     {
-        if (!bytes || size < 24 || size > MaximumBytes)
-            return AssetError {AssetErrorCode::InvalidData, "Invalid Shader Product byte length"};
+        // Only the magic and version words are common to future layouts.
+        if (!bytes || size < 8)
+            return AssetError {AssetErrorCode::InvalidData, "Truncated Shader Product prefix"};
         const auto* cursor = bytes;
-        if (Read(cursor) != Magic)
-            return AssetError {AssetErrorCode::InvalidData, "Invalid Shader Product magic"};
+        const auto magic   = Read(cursor);
         const auto version = Read(cursor);
-        if (version < 1 || version > Version)
+        if (version < 1 || version > ShaderProductVersion)
             return AssetError {AssetErrorCode::UnsupportedVersion, "Unsupported Shader Product version"};
+        if (magic != Magic)
+            return AssetError {AssetErrorCode::InvalidData, "Invalid Shader Product magic"};
+        if (size < 24 || size > MaximumBytes)
+            return AssetError {AssetErrorCode::InvalidData, "Invalid Shader Product byte length"};
         if (Read(cursor) != uint32_t(AssetType::Shader) || Read(cursor) != TargetVulkan12)
             return AssetError {AssetErrorCode::InvalidData, "Invalid Shader Product type/target"};
         const auto count = Read(cursor);
@@ -224,9 +267,10 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Shader module payload"};
             module.EntryPoint.assign(reinterpret_cast<const char*>(cursor), entryBytes);
             cursor += entryBytes;
-            module.Words.reserve(words);
+            auto& output = module.Words.Edit();
+            output.reserve(words);
             for (uint32_t j = 0; j < words; ++j)
-                module.Words.push_back(Read(cursor));
+                output.push_back(Read(cursor));
             result.Code.Modules.push_back(std::move(module));
         }
         if (version >= 2)
@@ -406,10 +450,50 @@ namespace Kans
             if (size - size_t(cursor - bytes) < 8)
                 return AssetError {AssetErrorCode::InvalidData, "Truncated Shader domain/stage"};
             const auto domain = Read(cursor), stage = Read(cursor);
-            if (domain > 1 || stage > 1 || (domain == 1 && !result.Passes.empty()))
+            if ((domain == 2 && (version != 8 || stage || result.OutputSpace != ShaderOutputSpace::Display)) ||
+                domain > 2 || stage > 1 || (domain != 0 && !result.Passes.empty()))
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Shader domain/stage"};
             result.Domain    = ShaderDomain(domain);
             result.PostStage = PostProcessStage(stage);
+        }
+        if (version >= 9)
+        {
+            const auto remaining = size - size_t(cursor - bytes);
+            if (remaining < 12)
+                return AssetError {AssetErrorCode::InvalidData, "Truncated RenderTexture shader"};
+            const auto  length = Read(cursor);
+            const auto* header = cursor + 4;
+            if (length > remaining - 4 || Read(header) != 7)
+                return AssetError {AssetErrorCode::InvalidData, "Invalid RenderTexture shader record"};
+            auto decoded = DecodeShaderProduct(cursor, length);
+            if (auto* error = std::get_if<AssetError>(&decoded))
+                return *error;
+            result.RenderTextureCode = std::get<ShaderData>(decoded).Code;
+            if (result.RenderTextureCode.Modules.size() != 1 ||
+                result.RenderTextureCode.Modules[0].Stage != ShaderProductStage::Fragment)
+                return AssetError {AssetErrorCode::InvalidData, "RenderTexture variant must be a fragment"};
+            cursor += length;
+        }
+        if (version >= 10)
+        {
+            if (size - size_t(cursor - bytes) < 4)
+                return AssetError {AssetErrorCode::InvalidData, "Missing surface metadata"};
+            const auto count = Read(cursor);
+            if (count > 4096 || count > size - size_t(cursor - bytes))
+                return AssetError {AssetErrorCode::InvalidData, "Invalid surface diagnostic"};
+            result.HasSurface = true;
+            result.RayTracingWarning.assign(reinterpret_cast<const char*>(cursor), count);
+            cursor += count;
+            if (version >= 11)
+            {
+                if (size - size_t(cursor - bytes) < 4)
+                    return AssetError {AssetErrorCode::InvalidData, "Missing hit source"};
+                auto length = Read(cursor);
+                if (length != size - size_t(cursor - bytes))
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid hit source"};
+                result.RaySurfaceSource.assign(reinterpret_cast<const char*>(cursor), length);
+                cursor += length;
+            }
         }
         if (size_t(cursor - bytes) != size)
             return AssetError {AssetErrorCode::InvalidData, "Trailing Shader Product bytes"};
@@ -417,7 +501,7 @@ namespace Kans
         if (auto* error = std::get_if<AssetError>(&reflected))
             return *error;
         result.Reflection = std::get<std::vector<ShaderStageReflection>>(std::move(reflected));
-        if (result.Domain == ShaderDomain::PostProcess)
+        if (result.Domain != ShaderDomain::Surface)
         {
             auto valid = ValidateMaterialShaderInterface(result.Reflection, result.Domain);
             if (auto* error = std::get_if<AssetError>(&valid))
@@ -425,6 +509,9 @@ namespace Kans
         }
         auto validGroups  = ValidateMaterialParameterGroups(result.Groups, result.Reflection);
         if (auto* error = std::get_if<AssetError>(&validGroups))
+            return *error;
+        auto variant = ValidateRenderTextureVariant(result.Code, result.RenderTextureCode);
+        if (auto* error = std::get_if<AssetError>(&variant))
             return *error;
         auto validPasses = ValidateMaterialShaderPasses(result.Code, result.Passes);
         if (auto* error = std::get_if<AssetError>(&validPasses))

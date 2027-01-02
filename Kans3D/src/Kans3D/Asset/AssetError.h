@@ -16,6 +16,9 @@ namespace Kans
         DuplicatePath,
         NotImplemented,
         Cancelled,
+        StaleShaderContract,
+        DamagedProduct,
+        ResourceUnavailable,
     };
 
     struct AssetError

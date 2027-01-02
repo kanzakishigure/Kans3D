@@ -1,0 +1,2010 @@
+{
+ "Version": 2,
+ "ReferenceResolution": [
+  1920,
+  1080
+ ],
+ "ScaleMode": "ScaleWithScreenSize",
+ "Match": 0.5,
+ "Widgets": [
+  {
+   "ID": 1,
+   "Name": "Page",
+   "Type": "Panel",
+   "Visible": true,
+   "Enabled": true,
+   "SortOrder": 0,
+   "Rect": {
+    "AnchorsMin": [
+     0,
+     0
+    ],
+    "AnchorsMax": [
+     1,
+     1
+    ],
+    "Pivot": [
+     0,
+     0
+    ],
+    "Position": [
+     0,
+     0
+    ],
+    "Size": [
+     0,
+     0
+    ],
+    "Offsets": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "Rotation": 0,
+    "Scale": [
+     1,
+     1
+    ]
+   },
+   "Properties": {
+    "Material": "07454480ce07fe3e:0000000000000001",
+    "BackgroundColor": [
+     1,
+     1,
+     1,
+     1
+    ]
+   },
+   "Children": [
+    {
+     "ID": 2,
+     "Name": "Heading",
+     "Type": "Text",
+     "Visible": true,
+     "Enabled": true,
+     "SortOrder": 0,
+     "Rect": {
+      "AnchorsMin": [
+       0,
+       0
+      ],
+      "AnchorsMax": [
+       0,
+       0
+      ],
+      "Pivot": [
+       0,
+       0
+      ],
+      "Position": [
+       120,
+       96
+      ],
+      "Size": [
+       1200,
+       84
+      ],
+      "Offsets": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "Rotation": 0,
+      "Scale": [
+       1,
+       1
+      ]
+     },
+     "Properties": {
+      "Text": "UI materials",
+      "Size": 68,
+      "TextColor": [
+       1,
+       1,
+       1,
+       1
+      ],
+      "HorizontalAlignment": "Left",
+      "VerticalAlignment": "Center",
+      "LetterSpacing": 0
+     },
+     "Children": []
+    },
+    {
+     "ID": 3,
+     "Name": "Lead",
+     "Type": "Text",
+     "Visible": true,
+     "Enabled": true,
+     "SortOrder": 0,
+     "Rect": {
+      "AnchorsMin": [
+       0,
+       0
+      ],
+      "AnchorsMax": [
+       0,
+       0
+      ],
+      "Pivot": [
+       0,
+       0
+      ],
+      "Position": [
+       122,
+       184
+      ],
+      "Size": [
+       1300,
+       34
+      ],
+      "Offsets": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "Rotation": 0,
+      "Scale": [
+       1,
+       1
+      ]
+     },
+     "Properties": {
+      "Text": "Each card is an ordinary widget with a material. The Open animation moves the material values.",
+      "Size": 22,
+      "TextColor": [
+       0.78,
+       0.87,
+       0.97,
+       0.62
+      ],
+      "HorizontalAlignment": "Left",
+      "VerticalAlignment": "Center",
+      "LetterSpacing": 0
+     },
+     "Children": []
+    },
+    {
+     "ID": 4,
+     "Name": "Dissolve",
+     "Type": "Panel",
+     "Visible": true,
+     "Enabled": true,
+     "SortOrder": 0,
+     "Rect": {
+      "AnchorsMin": [
+       0,
+       0
+      ],
+      "AnchorsMax": [
+       0,
+       0
+      ],
+      "Pivot": [
+       0,
+       0
+      ],
+      "Position": [
+       120,
+       270
+      ],
+      "Size": [
+       536,
+       650
+      ],
+      "Offsets": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "Rotation": 0,
+      "Scale": [
+       1,
+       1
+      ]
+     },
+     "Properties": {
+      "BackgroundColor": [
+       0.02,
+       0.035,
+       0.065,
+       0.55
+      ],
+      "CornerRadius": [
+       18,
+       18,
+       18,
+       18
+      ],
+      "BorderWidth": 1,
+      "BorderColor": [
+       1,
+       1,
+       1,
+       0.12
+      ]
+     },
+     "Children": [
+      {
+       "ID": 5,
+       "Name": "Dissolve Title",
+       "Type": "Text",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         572
+        ],
+        "Size": [
+         472,
+         30
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Text": "Dissolve",
+        "Size": 22,
+        "TextColor": [
+         1,
+         1,
+         1,
+         1
+        ],
+        "HorizontalAlignment": "Left",
+        "VerticalAlignment": "Center",
+        "LetterSpacing": 0
+       },
+       "Children": []
+      },
+      {
+       "ID": 6,
+       "Name": "Dissolve Text",
+       "Type": "Text",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         602
+        ],
+        "Size": [
+         472,
+         24
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Text": "Image with Amount from 0 to 1",
+        "Size": 16,
+        "TextColor": [
+         0.78,
+         0.87,
+         0.97,
+         0.62
+        ],
+        "HorizontalAlignment": "Left",
+        "VerticalAlignment": "Center",
+        "LetterSpacing": 0
+       },
+       "Children": []
+      },
+      {
+       "ID": 7,
+       "Name": "Relic",
+       "Type": "Image",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         32
+        ],
+        "Size": [
+         472,
+         508
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Texture": "40b974ec64672d6c:0000000000000001",
+        "Material": "a3e055027ac61245:0000000000000001",
+        "Color": [
+         1,
+         1,
+         1,
+         1
+        ],
+        "CornerRadius": [
+         12,
+         12,
+         12,
+         12
+        ],
+        "PreserveAspect": false
+       },
+       "Children": []
+      }
+     ]
+    },
+    {
+     "ID": 8,
+     "Name": "Liquid",
+     "Type": "Panel",
+     "Visible": true,
+     "Enabled": true,
+     "SortOrder": 0,
+     "Rect": {
+      "AnchorsMin": [
+       0,
+       0
+      ],
+      "AnchorsMax": [
+       0,
+       0
+      ],
+      "Pivot": [
+       0,
+       0
+      ],
+      "Position": [
+       680,
+       270
+      ],
+      "Size": [
+       1120,
+       313
+      ],
+      "Offsets": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "Rotation": 0,
+      "Scale": [
+       1,
+       1
+      ]
+     },
+     "Properties": {
+      "BackgroundColor": [
+       0.02,
+       0.035,
+       0.065,
+       0.55
+      ],
+      "CornerRadius": [
+       18,
+       18,
+       18,
+       18
+      ],
+      "BorderWidth": 1,
+      "BorderColor": [
+       1,
+       1,
+       1,
+       0.12
+      ]
+     },
+     "Children": [
+      {
+       "ID": 9,
+       "Name": "Liquid Title",
+       "Type": "Text",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         235
+        ],
+        "Size": [
+         1056,
+         30
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Text": "Liquid",
+        "Size": 22,
+        "TextColor": [
+         1,
+         1,
+         1,
+         1
+        ],
+        "HorizontalAlignment": "Left",
+        "VerticalAlignment": "Center",
+        "LetterSpacing": 0
+       },
+       "Children": []
+      },
+      {
+       "ID": 10,
+       "Name": "Liquid Text",
+       "Type": "Text",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         265
+        ],
+        "Size": [
+         1056,
+         24
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Text": "One shader, two materials",
+        "Size": 16,
+        "TextColor": [
+         0.78,
+         0.87,
+         0.97,
+         0.62
+        ],
+        "HorizontalAlignment": "Left",
+        "VerticalAlignment": "Center",
+        "LetterSpacing": 0
+       },
+       "Children": []
+      },
+      {
+       "ID": 11,
+       "Name": "Health Label",
+       "Type": "Text",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         26
+        ],
+        "Size": [
+         300,
+         22
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Text": "HEALTH",
+        "Size": 15,
+        "TextColor": [
+         0.78,
+         0.87,
+         0.97,
+         0.62
+        ],
+        "HorizontalAlignment": "Left",
+        "VerticalAlignment": "Center",
+        "LetterSpacing": 0.12
+       },
+       "Children": []
+      },
+      {
+       "ID": 12,
+       "Name": "Health",
+       "Type": "Panel",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         56
+        ],
+        "Size": [
+         1056,
+         44
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Material": "5edf0514f9808e67:0000000000000001",
+        "BackgroundColor": [
+         1,
+         1,
+         1,
+         1
+        ],
+        "CornerRadius": [
+         22,
+         22,
+         22,
+         22
+        ],
+        "BorderWidth": 2,
+        "BorderColor": [
+         1,
+         1,
+         1,
+         0.22
+        ]
+       },
+       "Children": []
+      },
+      {
+       "ID": 13,
+       "Name": "Energy Label",
+       "Type": "Text",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         124
+        ],
+        "Size": [
+         300,
+         22
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Text": "ENERGY",
+        "Size": 15,
+        "TextColor": [
+         0.78,
+         0.87,
+         0.97,
+         0.62
+        ],
+        "HorizontalAlignment": "Left",
+        "VerticalAlignment": "Center",
+        "LetterSpacing": 0.12
+       },
+       "Children": []
+      },
+      {
+       "ID": 14,
+       "Name": "Energy",
+       "Type": "Panel",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         154
+        ],
+        "Size": [
+         1056,
+         44
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Material": "1f0ac549f7e4af5c:0000000000000001",
+        "BackgroundColor": [
+         1,
+         1,
+         1,
+         1
+        ],
+        "CornerRadius": [
+         22,
+         22,
+         22,
+         22
+        ],
+        "BorderWidth": 2,
+        "BorderColor": [
+         1,
+         1,
+         1,
+         0.22
+        ]
+       },
+       "Children": []
+      }
+     ]
+    },
+    {
+     "ID": 15,
+     "Name": "Radial",
+     "Type": "Panel",
+     "Visible": true,
+     "Enabled": true,
+     "SortOrder": 0,
+     "Rect": {
+      "AnchorsMin": [
+       0,
+       0
+      ],
+      "AnchorsMax": [
+       0,
+       0
+      ],
+      "Pivot": [
+       0,
+       0
+      ],
+      "Position": [
+       680,
+       607
+      ],
+      "Size": [
+       716,
+       313
+      ],
+      "Offsets": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "Rotation": 0,
+      "Scale": [
+       1,
+       1
+      ]
+     },
+     "Properties": {
+      "BackgroundColor": [
+       0.02,
+       0.035,
+       0.065,
+       0.55
+      ],
+      "CornerRadius": [
+       18,
+       18,
+       18,
+       18
+      ],
+      "BorderWidth": 1,
+      "BorderColor": [
+       1,
+       1,
+       1,
+       0.12
+      ]
+     },
+     "Children": [
+      {
+       "ID": 16,
+       "Name": "Radial Title",
+       "Type": "Text",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         235
+        ],
+        "Size": [
+         652,
+         30
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Text": "Radial",
+        "Size": 22,
+        "TextColor": [
+         1,
+         1,
+         1,
+         1
+        ],
+        "HorizontalAlignment": "Left",
+        "VerticalAlignment": "Center",
+        "LetterSpacing": 0
+       },
+       "Children": []
+      },
+      {
+       "ID": 17,
+       "Name": "Radial Text",
+       "Type": "Text",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         265
+        ],
+        "Size": [
+         652,
+         24
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Text": "One material, a value of its own on every icon",
+        "Size": 16,
+        "TextColor": [
+         0.78,
+         0.87,
+         0.97,
+         0.62
+        ],
+        "HorizontalAlignment": "Left",
+        "VerticalAlignment": "Center",
+        "LetterSpacing": 0
+       },
+       "Children": []
+      },
+      {
+       "ID": 18,
+       "Name": "Bolt",
+       "Type": "Image",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         32
+        ],
+        "Size": [
+         138,
+         138
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Texture": "78938ef75e4b1a77:0000000000000001",
+        "Material": "00beaa4942383d27:0000000000000001",
+        "Color": [
+         1,
+         1,
+         1,
+         1
+        ]
+       },
+       "Children": []
+      },
+      {
+       "ID": 19,
+       "Name": "Shield",
+       "Type": "Image",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         203,
+         32
+        ],
+        "Size": [
+         138,
+         138
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Texture": "ee05263067f35b1d:0000000000000001",
+        "Material": "00beaa4942383d27:0000000000000001",
+        "Color": [
+         1,
+         1,
+         1,
+         1
+        ]
+       },
+       "Children": []
+      },
+      {
+       "ID": 20,
+       "Name": "Flame",
+       "Type": "Image",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         374,
+         32
+        ],
+        "Size": [
+         138,
+         138
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Texture": "c9d7b7fd12bdca12:0000000000000001",
+        "Material": "00beaa4942383d27:0000000000000001",
+        "Color": [
+         1,
+         1,
+         1,
+         1
+        ]
+       },
+       "Children": []
+      },
+      {
+       "ID": 21,
+       "Name": "Star",
+       "Type": "Image",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         545,
+         32
+        ],
+        "Size": [
+         138,
+         138
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Texture": "67fe96ba652541b1:0000000000000001",
+        "Material": "00beaa4942383d27:0000000000000001",
+        "Color": [
+         1,
+         1,
+         1,
+         1
+        ]
+       },
+       "Children": []
+      }
+     ]
+    },
+    {
+     "ID": 22,
+     "Name": "Shine",
+     "Type": "Panel",
+     "Visible": true,
+     "Enabled": true,
+     "SortOrder": 0,
+     "Rect": {
+      "AnchorsMin": [
+       0,
+       0
+      ],
+      "AnchorsMax": [
+       0,
+       0
+      ],
+      "Pivot": [
+       0,
+       0
+      ],
+      "Position": [
+       1420,
+       607
+      ],
+      "Size": [
+       380,
+       313
+      ],
+      "Offsets": [
+       0,
+       0,
+       0,
+       0
+      ],
+      "Rotation": 0,
+      "Scale": [
+       1,
+       1
+      ]
+     },
+     "Properties": {
+      "BackgroundColor": [
+       0.02,
+       0.035,
+       0.065,
+       0.55
+      ],
+      "CornerRadius": [
+       18,
+       18,
+       18,
+       18
+      ],
+      "BorderWidth": 1,
+      "BorderColor": [
+       1,
+       1,
+       1,
+       0.12
+      ]
+     },
+     "Children": [
+      {
+       "ID": 23,
+       "Name": "Shine Title",
+       "Type": "Text",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         235
+        ],
+        "Size": [
+         316,
+         30
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Text": "Shine",
+        "Size": 22,
+        "TextColor": [
+         1,
+         1,
+         1,
+         1
+        ],
+        "HorizontalAlignment": "Left",
+        "VerticalAlignment": "Center",
+        "LetterSpacing": 0
+       },
+       "Children": []
+      },
+      {
+       "ID": 24,
+       "Name": "Shine Text",
+       "Type": "Text",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0,
+         0
+        ],
+        "Position": [
+         32,
+         265
+        ],
+        "Size": [
+         316,
+         24
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Text": "Press the button",
+        "Size": 16,
+        "TextColor": [
+         0.78,
+         0.87,
+         0.97,
+         0.62
+        ],
+        "HorizontalAlignment": "Left",
+        "VerticalAlignment": "Center",
+        "LetterSpacing": 0
+       },
+       "Children": []
+      },
+      {
+       "ID": 25,
+       "Name": "Play",
+       "Type": "Button",
+       "Visible": true,
+       "Enabled": true,
+       "SortOrder": 0,
+       "Rect": {
+        "AnchorsMin": [
+         0,
+         0
+        ],
+        "AnchorsMax": [
+         0,
+         0
+        ],
+        "Pivot": [
+         0.5,
+         0.5
+        ],
+        "Position": [
+         190,
+         104
+        ],
+        "Size": [
+         316,
+         84
+        ],
+        "Offsets": [
+         0,
+         0,
+         0,
+         0
+        ],
+        "Rotation": 0,
+        "Scale": [
+         1,
+         1
+        ]
+       },
+       "Properties": {
+        "Material": "0c6cca13a37d8a15:0000000000000001",
+        "Color": [
+         0.13,
+         0.47,
+         0.86,
+         1
+        ],
+        "CornerRadius": [
+         42,
+         42,
+         42,
+         42
+        ],
+        "TransitionDuration": 0.12,
+        "States": {
+         "Normal": {
+          "Animation": "Rest"
+         },
+         "Hovered": {
+          "Color": [
+           0.2,
+           0.57,
+           0.97,
+           1
+          ],
+          "Animation": "Hover"
+         },
+         "Pressed": {
+          "Color": [
+           0.09,
+           0.36,
+           0.7,
+           1
+          ],
+          "Animation": "Press"
+         }
+        }
+       },
+       "Children": [
+        {
+         "ID": 26,
+         "Name": "Play Label",
+         "Type": "Text",
+         "Visible": true,
+         "Enabled": true,
+         "SortOrder": 0,
+         "Rect": {
+          "AnchorsMin": [
+           0,
+           0
+          ],
+          "AnchorsMax": [
+           1,
+           1
+          ],
+          "Pivot": [
+           0,
+           0
+          ],
+          "Position": [
+           0,
+           0
+          ],
+          "Size": [
+           0,
+           0
+          ],
+          "Offsets": [
+           0,
+           0,
+           0,
+           0
+          ],
+          "Rotation": 0,
+          "Scale": [
+           1,
+           1
+          ]
+         },
+         "Properties": {
+          "Text": "PLAY",
+          "Size": 30,
+          "TextColor": [
+           1,
+           1,
+           1,
+           1
+          ],
+          "HorizontalAlignment": "Center",
+          "VerticalAlignment": "Center",
+          "LetterSpacing": 0.16
+         },
+         "Children": []
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "OnOpen": "Open",
+ "Animations": [
+  {
+   "Name": "Open",
+   "Length": 12,
+   "FrameRate": 30,
+   "Tracks": [
+    {
+     "WidgetID": 2,
+     "Property": "Opacity",
+     "Keys": [
+      {
+       "Time": 0,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 0.6,
+       "Value": 1,
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 3,
+     "Property": "Opacity",
+     "Keys": [
+      {
+       "Time": 0.15,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 0.8,
+       "Value": 1,
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 4,
+     "Property": "Opacity",
+     "Keys": [
+      {
+       "Time": 0.25,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 0.75,
+       "Value": 1,
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 4,
+     "Property": "Rect.Position",
+     "Keys": [
+      {
+       "Time": 0.25,
+       "Value": [
+        120,
+        306
+       ],
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 0.85,
+       "Value": [
+        120,
+        270
+       ],
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 8,
+     "Property": "Opacity",
+     "Keys": [
+      {
+       "Time": 0.37,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 0.87,
+       "Value": 1,
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 8,
+     "Property": "Rect.Position",
+     "Keys": [
+      {
+       "Time": 0.37,
+       "Value": [
+        680,
+        306
+       ],
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 0.97,
+       "Value": [
+        680,
+        270
+       ],
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 15,
+     "Property": "Opacity",
+     "Keys": [
+      {
+       "Time": 0.49,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 0.99,
+       "Value": 1,
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 15,
+     "Property": "Rect.Position",
+     "Keys": [
+      {
+       "Time": 0.49,
+       "Value": [
+        680,
+        643
+       ],
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 1.0899999999999999,
+       "Value": [
+        680,
+        607
+       ],
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 22,
+     "Property": "Opacity",
+     "Keys": [
+      {
+       "Time": 0.61,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 1.1099999999999999,
+       "Value": 1,
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 22,
+     "Property": "Rect.Position",
+     "Keys": [
+      {
+       "Time": 0.61,
+       "Value": [
+        1420,
+        643
+       ],
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 1.21,
+       "Value": [
+        1420,
+        607
+       ],
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 7,
+     "Property": "Material.Amount",
+     "Keys": [
+      {
+       "Time": 0,
+       "Value": 1,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 0.8,
+       "Value": 1,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 3.2,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 5.5,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 7.6,
+       "Value": 1,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 8,
+       "Value": 1,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 10.4,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 12,
+     "Property": "Material.Amount",
+     "Keys": [
+      {
+       "Time": 0,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 0.7,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 2.4,
+       "Value": 0.92,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 4.2,
+       "Value": 0.92,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 4.55,
+       "Value": 0.46,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 7,
+       "Value": 0.46,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 9,
+       "Value": 0.78,
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 14,
+     "Property": "Material.Amount",
+     "Keys": [
+      {
+       "Time": 0,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 0.9,
+       "Value": 0,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 2.6,
+       "Value": 0.7,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 5,
+       "Value": 0.7,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 5.3,
+       "Value": 0.18,
+       "Interpolation": "Bezier"
+      },
+      {
+       "Time": 10,
+       "Value": 0.86,
+       "Interpolation": "Bezier"
+      }
+     ]
+    },
+    {
+     "WidgetID": 18,
+     "Property": "Material.Amount",
+     "Keys": [
+      {
+       "Time": 0,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 1,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 3.0,
+       "Value": 1,
+       "Interpolation": "Constant"
+      },
+      {
+       "Time": 4.6,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 7.6,
+       "Value": 1,
+       "Interpolation": "Linear"
+      }
+     ]
+    },
+    {
+     "WidgetID": 19,
+     "Property": "Material.Amount",
+     "Keys": [
+      {
+       "Time": 0,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 1,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 4.1,
+       "Value": 1,
+       "Interpolation": "Constant"
+      },
+      {
+       "Time": 5.699999999999999,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 9.2,
+       "Value": 1,
+       "Interpolation": "Linear"
+      }
+     ]
+    },
+    {
+     "WidgetID": 20,
+     "Property": "Material.Amount",
+     "Keys": [
+      {
+       "Time": 0,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 1,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 5.2,
+       "Value": 1,
+       "Interpolation": "Constant"
+      },
+      {
+       "Time": 6.800000000000001,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 10.8,
+       "Value": 1,
+       "Interpolation": "Linear"
+      }
+     ]
+    },
+    {
+     "WidgetID": 21,
+     "Property": "Material.Amount",
+     "Keys": [
+      {
+       "Time": 0,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 1,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 6.300000000000001,
+       "Value": 1,
+       "Interpolation": "Constant"
+      },
+      {
+       "Time": 7.9,
+       "Value": 0,
+       "Interpolation": "Linear"
+      },
+      {
+       "Time": 12,
+       "Value": 1,
+       "Interpolation": "Linear"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "Name": "Rest",
+   "Length": 0.12,
+   "FrameRate": 30,
+   "Tracks": [
+    {
+     "WidgetID": 25,
+     "Property": "Rect.Scale",
+     "Keys": [
+      {
+       "Time": 0,
+       "Value": [
+        1,
+        1
+       ],
+       "Interpolation": "Bezier"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "Name": "Hover",
+   "Length": 0.12,
+   "FrameRate": 30,
+   "Tracks": [
+    {
+     "WidgetID": 25,
+     "Property": "Rect.Scale",
+     "Keys": [
+      {
+       "Time": 0,
+       "Value": [
+        1.03,
+        1.03
+       ],
+       "Interpolation": "Bezier"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "Name": "Press",
+   "Length": 0.12,
+   "FrameRate": 30,
+   "Tracks": [
+    {
+     "WidgetID": 25,
+     "Property": "Rect.Scale",
+     "Keys": [
+      {
+       "Time": 0,
+       "Value": [
+        0.98,
+        0.98
+       ],
+       "Interpolation": "Bezier"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

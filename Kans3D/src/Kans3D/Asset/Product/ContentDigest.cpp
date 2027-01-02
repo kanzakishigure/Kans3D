@@ -1,7 +1,26 @@
 #include "kspch.h"
 #include "ContentDigest.h"
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstring>
+#include <stdexcept>
+#ifdef _WIN32
+#include <windows.h>
+
+#include <bcrypt.h>
+#elif defined(__x86_64__) || defined(__i386__)
+#include <cpuid.h>
+#include <immintrin.h>
+#elif defined(__aarch64__)
+#include <arm_neon.h>
+#if defined(__linux__)
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#elif defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+#endif
 
 namespace Kans
 {
@@ -17,7 +36,7 @@ namespace Kans
             0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
             0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
         uint32_t Rotate(uint32_t value, unsigned bits) { return (value >> bits) | (value << (32 - bits)); }
-        void     Compress(std::array<uint32_t, 8>& state, const std::array<uint8_t, 64>& block)
+        void     Compress(std::array<uint32_t, 8>& state, const uint8_t* block)
         {
             std::array<uint32_t, 64> words {};
             for (size_t i = 0; i < 16; ++i)
@@ -54,42 +73,189 @@ namespace Kans
             state[6] += g;
             state[7] += h;
         }
+#if !defined(_WIN32) && (defined(__x86_64__) || defined(__i386__))
+        __attribute__((target("sha,ssse3"))) void CompressSHA(std::array<uint32_t, 8>& state, const uint8_t* block)
+        {
+            // SHA256RNDS2 alternates the ABEF and CDGH halves, high lane first.
+            auto       abef  = _mm_set_epi32(state[0], state[1], state[4], state[5]);
+            auto       cdgh  = _mm_set_epi32(state[2], state[3], state[6], state[7]);
+            const auto first = abef, second = cdgh;
+            const auto swap = _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3);
+            __m128i    words[4];
+            for (unsigned i = 0; i < 16; ++i)
+            {
+                auto& w = words[i % 4];
+                if (i < 4)
+                    w = _mm_shuffle_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(block + 16 * i)), swap);
+                else
+                {
+                    const auto last = words[(i + 3) % 4];
+                    w               = _mm_sha256msg1_epu32(w, words[(i + 1) % 4]);
+                    w               = _mm_add_epi32(w, _mm_alignr_epi8(last, words[(i + 2) % 4], 4));
+                    w               = _mm_sha256msg2_epu32(w, last);
+                }
+                const auto wk =
+                    _mm_add_epi32(w, _mm_loadu_si128(reinterpret_cast<const __m128i*>(kRounds.data() + 4 * i)));
+                cdgh = _mm_sha256rnds2_epu32(cdgh, abef, wk);
+                abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_srli_si128(wk, 8));
+            }
+            abef = _mm_add_epi32(abef, first);
+            cdgh = _mm_add_epi32(cdgh, second);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(state.data()),
+                             _mm_shuffle_epi32(_mm_unpackhi_epi64(abef, cdgh), 0xb1));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(state.data() + 4),
+                             _mm_shuffle_epi32(_mm_unpacklo_epi64(abef, cdgh), 0xb1));
+        }
+
+        bool HasSHA()
+        {
+            unsigned a, b, c, d;
+            return __get_cpuid(1, &a, &b, &c, &d) && (c & bit_SSSE3) && __get_cpuid_count(7, 0, &a, &b, &c, &d) &&
+                   (b & bit_SHA);
+        }
+#elif !defined(_WIN32) && defined(__aarch64__)
+#ifdef __clang__
+        __attribute__((target("sha2")))
+#else
+        __attribute__((target("+crypto")))
+#endif
+        void
+        CompressSHA(std::array<uint32_t, 8>& state, const uint8_t* block)
+        {
+            auto       abcd = vld1q_u32(state.data()), efgh = vld1q_u32(state.data() + 4);
+            uint32x4_t words[4];
+            for (unsigned i = 0; i < 16; ++i)
+            {
+                auto& w = words[i % 4];
+                if (i < 4)
+                    w = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(block + 16 * i)));
+                else
+                    w = vsha256su1q_u32(vsha256su0q_u32(w, words[(i + 1) % 4]), words[(i + 2) % 4], words[(i + 3) % 4]);
+                const auto wk       = vaddq_u32(w, vld1q_u32(kRounds.data() + 4 * i));
+                const auto previous = abcd;
+                abcd                = vsha256hq_u32(abcd, efgh, wk);
+                efgh                = vsha256h2q_u32(efgh, previous, wk);
+            }
+            vst1q_u32(state.data(), vaddq_u32(abcd, vld1q_u32(state.data())));
+            vst1q_u32(state.data() + 4, vaddq_u32(efgh, vld1q_u32(state.data() + 4)));
+        }
+        bool HasSHA()
+        {
+#if defined(__ARM_FEATURE_SHA2)
+            return true;
+#elif defined(__linux__)
+            return getauxval(AT_HWCAP) & HWCAP_SHA2;
+#elif defined(__APPLE__)
+            int    supported = 0;
+            size_t size      = sizeof(supported);
+            return sysctlbyname("hw.optional.arm.FEAT_SHA256", &supported, &size, nullptr, 0) == 0 && supported;
+#else
+            return false;
+#endif
+        }
+#endif
     } // namespace
-    std::string ComputeContentDigest(const std::vector<std::byte>& bytes)
+
+    ContentHasher::ContentHasher(Backend backend) : m_Compress(Compress)
     {
-        std::array<uint32_t, 8> state {
-            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-        std::array<uint8_t, 64> block {};
-        size_t                  offset = 0;
-        while (bytes.size() - offset >= 64)
+        if (backend == Backend::Portable)
+            return;
+#ifdef _WIN32
+        if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &m_Handle, nullptr, 0, nullptr, 0, 0) < 0)
+            m_Handle = nullptr;
+#elif defined(__x86_64__) || defined(__i386__) || defined(__aarch64__)
+        static const bool available = HasSHA();
+        if (available)
+            m_Compress = CompressSHA;
+#endif
+    }
+
+    ContentHasher::~ContentHasher()
+    {
+#ifdef _WIN32
+        if (m_Handle)
+            BCryptDestroyHash(m_Handle);
+#endif
+    }
+
+    void ContentHasher::Update(const void* data, size_t size)
+    {
+        auto bytes = static_cast<const uint8_t*>(data);
+#ifdef _WIN32
+        if (m_Handle)
         {
-            for (size_t i = 0; i < 64; ++i)
-                block[i] = std::to_integer<uint8_t>(bytes[offset + i]);
-            Compress(state, block);
-            offset += 64;
+            while (size)
+            {
+                const auto part = static_cast<ULONG>((std::min)(size, size_t(1) << 30));
+                if (BCryptHashData(m_Handle, const_cast<PUCHAR>(bytes), part, 0) < 0)
+                    throw std::runtime_error("BCrypt could not update SHA-256");
+                bytes += part;
+                size -= part;
+            }
+            return;
         }
-        block.fill(0);
-        const auto remaining = bytes.size() - offset;
-        for (size_t i = 0; i < remaining; ++i)
-            block[i] = std::to_integer<uint8_t>(bytes[offset + i]);
-        block[remaining] = 0x80;
-        if (remaining >= 56)
+#endif
+        while (size)
         {
-            Compress(state, block);
-            block.fill(0);
+            const size_t used  = m_Size % 64;
+            const auto   count = (std::min)(size, 64 - used);
+            if (count == 64)
+                m_Compress(m_State, bytes);
+            else
+            {
+                std::memcpy(m_Block.data() + used, bytes, count);
+                if (used + count == 64)
+                    m_Compress(m_State, m_Block.data());
+            }
+            m_Size += count;
+            bytes += count;
+            size -= count;
         }
-        const uint64_t bits = uint64_t(bytes.size()) * 8;
-        for (size_t i = 0; i < 8; ++i)
-            block[63 - i] = static_cast<uint8_t>(bits >> (i * 8));
-        Compress(state, block);
+    }
+
+    std::string ContentHasher::Finish()
+    {
+        std::array<uint8_t, 32> result;
+#ifdef _WIN32
+        if (m_Handle)
+        {
+            if (BCryptFinishHash(m_Handle, result.data(), 32, 0) < 0)
+                throw std::runtime_error("BCrypt could not finish SHA-256");
+        }
+        else
+#endif
+        {
+            const uint64_t          bits = m_Size * 8;
+            std::array<uint8_t, 72> padding {0x80};
+            const size_t            count = 64 - (m_Size + 8) % 64;
+            for (size_t i = 0; i < 8; ++i)
+                padding[count + 7 - i] = static_cast<uint8_t>(bits >> (8 * i));
+            Update(padding.data(), count + 8);
+            for (size_t i = 0; i < 32; ++i)
+                result[i] = static_cast<uint8_t>(m_State[i / 4] >> (24 - 8 * (i % 4)));
+        }
         constexpr char hex[] = "0123456789abcdef";
-        std::string    digest;
-        digest.reserve(64);
-        for (uint32_t word : state)
-            for (int shift = 28; shift >= 0; shift -= 4)
-                digest.push_back(hex[(word >> shift) & 15]);
+        std::string    digest(64, '0');
+        for (size_t i = 0; i < 32; ++i)
+        {
+            digest[2 * i]     = hex[result[i] >> 4];
+            digest[2 * i + 1] = hex[result[i] & 15];
+        }
         return digest;
     }
+
+    std::string ComputeContentDigest(const void* data, size_t size)
+    {
+        ContentHasher hash;
+        hash.Update(data, size);
+        return hash.Finish();
+    }
+
+    std::string ComputeContentDigest(const std::vector<std::byte>& bytes)
+    {
+        return ComputeContentDigest(bytes.data(), bytes.size());
+    }
+
     bool IsContentDigest(const std::string& digest)
     {
         return digest.size() == 64 && digest.find_first_not_of("0123456789abcdef") == std::string::npos;

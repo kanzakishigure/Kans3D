@@ -1,0 +1,10 @@
+KansShaderProgram 1
+domain=post_process
+stage=after_tonemap
+fragment=Outline.glsl
+default Colour = 0.04 0.05 0.1 1
+default Thickness = 1
+default Depth = 0.02
+default Normal = 0.25
+default Stencil = 1
+hint Colour = color

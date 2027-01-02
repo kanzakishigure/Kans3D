@@ -1,5 +1,7 @@
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
-#include "Kans3D/Utilities/StringUtils.h"
+#include "Kans3D/Core/Utilities/StringUtils.h"
+#include "Importer/Sprite/SpriteImport.h"
+#include "Product/ContentDigest.h"
 #include "SourceImportConfigurationYaml.h"
 #include "Storage/ProductFiles.h"
 
@@ -8,6 +10,11 @@
 #include <fstream>
 #include <string>
 #include <system_error>
+
+#ifdef _WIN32
+#include "Kans3D/Core/FileSystem/FileTrace.h"
+#include <windows.h>
+#endif
 
 namespace Kans
 {
@@ -50,24 +57,108 @@ namespace Kans
             return std::monostate {};
         }
 
+#ifdef _WIN32
+        std::variant<std::vector<std::byte>, AssetError> ReadMetaFile(const std::filesystem::path& path)
+        {
+            // MoveFileEx can expose the name before it closes its DELETE handle. Share
+            // deletion and validate the opened file itself, even if the name changes again.
+            constexpr DWORD sharing = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+            HANDLE          file;
+            for (unsigned attempt = 0;; ++attempt)
+            {
+                file = CreateFileW(path.c_str(),
+                                   GENERIC_READ,
+                                   sharing,
+                                   nullptr,
+                                   OPEN_EXISTING,
+                                   FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                                   nullptr);
+                if (file != INVALID_HANDLE_VALUE)
+                    break;
+                const auto code    = GetLastError();
+                const bool missing = code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND;
+                if (missing && !attempt)
+                    return MakeMetaError(AssetErrorCode::NotFound, path, "Missing .kmeta");
+                if (attempt == 4 || (!missing && code != ERROR_SHARING_VIOLATION && code != ERROR_LOCK_VIOLATION &&
+                                     code != ERROR_DELETE_PENDING && code != ERROR_ACCESS_DENIED))
+                    return MakeMetaError(AssetErrorCode::IoError,
+                                         path,
+                                         "Cannot open .kmeta: " +
+                                             std::error_code(code, std::system_category()).message());
+                Sleep(1u << attempt);
+            }
+            std::unique_ptr<void, decltype(&CloseHandle)> handle(file, CloseHandle);
+            FileTrace::Opened(path);
+            BY_HANDLE_FILE_INFORMATION info {};
+            if (!GetFileInformationByHandle(file, &info))
+                return MakeMetaError(AssetErrorCode::IoError, path, "Cannot inspect .kmeta");
+            if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                return MakeMetaError(AssetErrorCode::InvalidData, path, ".kmeta must be a regular file without a link");
+            if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            {
+                FILE_ATTRIBUTE_TAG_INFO tag {};
+                if (!GetFileInformationByHandleEx(file, FileAttributeTagInfo, &tag, sizeof(tag)))
+                    return MakeMetaError(AssetErrorCode::IoError, path, "Cannot inspect .kmeta reparse tag");
+                if (IsReparseTagNameSurrogate(tag.ReparseTag))
+                    return MakeMetaError(AssetErrorCode::InvalidData, path, ".kmeta must not be a link");
+
+                // Let the provider hydrate or decompress the same file, without another path lookup.
+                const auto content = ReOpenFile(file, GENERIC_READ, sharing, 0);
+                if (content != INVALID_HANDLE_VALUE)
+                {
+                    handle.reset(content);
+                    if (!GetFileInformationByHandle(content, &info))
+                        return MakeMetaError(AssetErrorCode::IoError, path, "Cannot inspect .kmeta content");
+                }
+                else
+                {
+                    // A local private tag without a registered filter still has ordinary file data.
+                    const auto code = GetLastError();
+                    if (code != ERROR_CANT_ACCESS_FILE || IsReparseTagMicrosoft(tag.ReparseTag) ||
+                        (info.dwFileAttributes & FILE_ATTRIBUTE_OFFLINE))
+                        return MakeMetaError(AssetErrorCode::IoError,
+                                             path,
+                                             "Cannot open .kmeta content: " +
+                                                 std::error_code(code, std::system_category()).message());
+                }
+            }
+            if (info.nFileSizeHigh || info.nFileSizeLow > kMaximumMetaBytes)
+                return MakeMetaError(AssetErrorCode::InvalidData, path, ".kmeta exceeds byte limit");
+            std::vector<std::byte> bytes(info.nFileSizeLow + 1);
+            DWORD                  count = 0;
+            if (!ReadFile(handle.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr) ||
+                count != info.nFileSizeLow)
+                return MakeMetaError(AssetErrorCode::IoError, path, "Changed or incomplete .kmeta");
+            bytes.resize(count);
+            return bytes;
+        }
+#endif
     } // namespace
 
     std::variant<SourceAssetMetadata, AssetError> SourceAssetMetaSerializer::Load(const std::filesystem::path& metaPath,
-                                                                                  const AssetPath& sourcePath)
+                                                                                  const AssetPath& sourcePath,
+                                                                                  std::string*     digest)
     {
+        if (digest)
+            digest->clear();
         if (metaPath.empty())
             return MakeMetaError(AssetErrorCode::InvalidArgument, metaPath, "Empty .kmeta path");
         if (!sourcePath.IsValid())
             return MakeMetaError(AssetErrorCode::InvalidArgument, metaPath, "Invalid source asset path");
-        if (const auto checked = CheckMetaFile(metaPath, true); std::holds_alternative<AssetError>(checked))
-            return std::get<AssetError>(checked);
-
         try
         {
+#ifdef _WIN32
+            auto bytes = ReadMetaFile(metaPath);
+#else
+            if (const auto checked = CheckMetaFile(metaPath, true); std::holds_alternative<AssetError>(checked))
+                return std::get<AssetError>(checked);
             auto bytes = ReadProductFile(metaPath, kMaximumMetaBytes);
+#endif
             if (const auto* error = std::get_if<AssetError>(&bytes))
                 return *error;
             const auto& data = std::get<std::vector<std::byte>>(bytes);
+            if (digest)
+                *digest = ComputeContentDigest(data);
             if (data.empty())
                 return MakeMetaError(AssetErrorCode::InvalidData, metaPath, "Empty .kmeta");
             const auto documents = YAML::LoadAll(std::string(reinterpret_cast<const char*>(data.data()), data.size()));
@@ -88,12 +179,12 @@ namespace Kans
                 return MakeMetaError(AssetErrorCode::UnsupportedVersion,
                                      metaPath,
                                      "Unsupported .kmeta version: " + std::to_string(version));
-            auto fields =
-                version == 1 ? SourceMetadataDetail::CheckFields(root, {"version", "source_id"}) :
-                version == 2 ? SourceMetadataDetail::CheckFields(root, {"version", "source_id", "import"}) :
-                               SourceMetadataDetail::CheckFields(root, {"version", "source_id", "import", "local_ids"});
+            auto fields = version == 1 ? SourceMetadataDetail::CheckFields(root, {"version", "source_id"}) :
+                          version == 2 ? SourceMetadataDetail::CheckFields(root, {"version", "source_id", "import"}) :
+                                         SourceMetadataDetail::CheckFields(
+                                             root, {"version", "source_id", "import", "local_ids", "sprites"});
             if (const auto* error = std::get_if<AssetError>(&fields))
-                return *error;
+                return MakeMetaError(error->Code, metaPath, error->Message);
 
             if (idNode.Scalar().size() != 16)
                 return MakeMetaError(AssetErrorCode::InvalidData, metaPath, "Invalid .kmeta source_id length");
@@ -106,11 +197,18 @@ namespace Kans
             metadata.sourceAssetID = id;
             metadata.Path          = sourcePath;
             metadata.MetaVersion   = version;
+            if (root["sprites"])
+            {
+                metadata.SpriteRecords = root["sprites"].as<std::string>();
+                auto parsed            = ReadSpriteRecords(metadata.SpriteRecords);
+                if (auto* error = std::get_if<AssetError>(&parsed))
+                    return MakeMetaError(error->Code, metaPath, error->Message);
+            }
             if (version >= 2)
             {
                 auto configuration = SourceMetadataDetail::DecodeImport(root["import"]);
                 if (const auto* error = std::get_if<AssetError>(&configuration))
-                    return *error;
+                    return MakeMetaError(error->Code, metaPath, error->Message);
                 metadata.Import = std::get<SourceImportConfiguration>(std::move(configuration));
             }
             if (version >= 3 && root["local_ids"])
@@ -148,8 +246,8 @@ namespace Kans
         }
     }
 
-    std::variant<std::monostate, AssetError> SourceAssetMetaSerializer::Save(const std::filesystem::path& metaPath,
-                                                                             const SourceAssetMetadata&   metadata)
+    std::variant<std::string, AssetError> SourceAssetMetaSerializer::Encode(const std::filesystem::path& metaPath,
+                                                                            const SourceAssetMetadata&   metadata)
     {
         if (metaPath.empty())
             return MakeMetaError(AssetErrorCode::InvalidArgument, metaPath, "Empty .kmeta path");
@@ -159,9 +257,6 @@ namespace Kans
             return MakeMetaError(AssetErrorCode::UnsupportedVersion,
                                  metaPath,
                                  "Unsupported .kmeta version: " + std::to_string(metadata.MetaVersion));
-        if (const auto checked = CheckMetaFile(metaPath, false); std::holds_alternative<AssetError>(checked))
-            return std::get<AssetError>(checked);
-        TemporaryMetaDirectory temporary;
         try
         {
             YAML::Emitter emitter;
@@ -170,6 +265,8 @@ namespace Kans
             emitter << YAML::Key << "source_id" << YAML::Value << metadata.sourceAssetID.ToString();
             emitter << YAML::Key << "import" << YAML::Value;
             SourceMetadataDetail::EncodeImport(emitter, metadata.Import);
+            if (!metadata.SpriteRecords.empty())
+                emitter << YAML::Key << "sprites" << YAML::Value << metadata.SpriteRecords;
             if (!metadata.LocalIDs.empty())
             {
                 emitter << YAML::Key << "local_ids" << YAML::Value << YAML::BeginMap;
@@ -186,11 +283,31 @@ namespace Kans
             const std::string text = std::string(emitter.c_str()) + '\n';
             if (text.size() > kMaximumMetaBytes)
                 return MakeMetaError(AssetErrorCode::InvalidData, metaPath, "Encoded .kmeta exceeds byte limit");
+            return text;
+        }
+        catch (const std::exception& error)
+        {
+            return MakeMetaError(
+                AssetErrorCode::InvalidData, metaPath, "Cannot encode .kmeta: " + std::string(error.what()));
+        }
+    }
+
+    std::variant<std::monostate, AssetError> SourceAssetMetaSerializer::Save(const std::filesystem::path& metaPath,
+                                                                             const SourceAssetMetadata&   metadata)
+    {
+        auto encoded = Encode(metaPath, metadata);
+        if (auto* error = std::get_if<AssetError>(&encoded))
+            return *error;
+        const auto& text = std::get<std::string>(encoded);
+        if (const auto checked = CheckMetaFile(metaPath, false); std::holds_alternative<AssetError>(checked))
+            return std::get<AssetError>(checked);
+        TemporaryMetaDirectory temporary;
+        try
+        {
             // Own an exclusively created directory beside the destination.
             for (int attempt = 0; attempt < 8; ++attempt)
             {
-                auto candidate = metaPath;
-                candidate += ".tmp-" + SourceAssetID::Generate().ToString();
+                auto candidate = metaPath.parent_path() / (".kmeta.tmp-" + SourceAssetID::Generate().ToString());
                 if (std::filesystem::create_directory(candidate))
                 {
                     temporary.Directory = std::move(candidate);
@@ -211,7 +328,7 @@ namespace Kans
             // Recheck the destination immediately before the atomic replacement.
             auto checked = CheckMetaFile(metaPath, false);
             if (const auto* error = std::get_if<AssetError>(&checked))
-                return *error;
+                return MakeMetaError(error->Code, metaPath, error->Message);
             auto replaced = ReplaceProductCatalog(payload, metaPath);
             if (const auto* error = std::get_if<AssetError>(&replaced))
                 return *error;

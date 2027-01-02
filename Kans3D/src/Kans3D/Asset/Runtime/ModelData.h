@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include "Kans3D/Script/Scene/ScriptEntry.h"
 #include <optional>
 #include <variant>
 #include <vector>
@@ -48,19 +49,37 @@ namespace Kans
 
     enum class MaterialAlphaMode : uint32_t
     {
-        Opaque = 0,
-        Mask   = 1,
-        Blend  = 2,
+        Opaque   = 0,
+        Mask     = 1,
+        Blend    = 2,
         Dithered = 3,
+        // 4 and 5 are the published shader-only alpha-to-coverage modes.
+        Additive      = 6,
+        Premultiplied = 7,
+    };
+
+    inline bool IsTransparentMaterial(MaterialAlphaMode mode)
+    {
+        return mode == MaterialAlphaMode::Blend || mode == MaterialAlphaMode::Additive ||
+               mode == MaterialAlphaMode::Premultiplied;
+    }
+
+    // Describes content stability, independently of the reconstruction technique.
+    enum class MaterialTemporalResponse : uint32_t
+    {
+        Default,
+        Reactive,
+        Composition
     };
 
     // Render state belongs to the material, independently of its Shader.
     struct MaterialRenderState
     {
-        MaterialAlphaMode AlphaMode   = MaterialAlphaMode::Opaque;
-        float             AlphaCutoff = 0.5f;
-        bool              DoubleSided = false;
+        MaterialAlphaMode AlphaMode      = MaterialAlphaMode::Opaque;
+        float             AlphaCutoff    = 0.5f;
+        bool              DoubleSided    = false;
         bool              ReceiveShadows = true;
+        MaterialTemporalResponse TemporalResponse = MaterialTemporalResponse::Default;
     };
 
     [[nodiscard]] bool IsValidMaterialRenderState(const MaterialRenderState& state);
@@ -72,6 +91,7 @@ namespace Kans
         bool                 Resolved = false;
         // Runtime overrides also accept scalar/vec2 float declarations; drivers remain vec3/vec4.
         bool RuntimeOverride = false;
+        uint8_t Width           = 0; // Exact component count for typed widget overrides.
     };
     using InstanceMaterialParameters = std::vector<InstanceMaterialParameter>;
 
@@ -109,6 +129,16 @@ namespace Kans
         uint32_t    Section = 0;
     };
 
+    struct ModelComponent
+    {
+        enum class Kind { Point, Spot, Directional, Camera };
+        Kind Type = Kind::Point;
+        std::array<float, 3> Radiance {};
+        float InnerDegrees = 0, OuterDegrees = 0;
+        float VerticalDegrees = 45, NearClip = .1f, FarClip = 1000;
+        bool DirectionalShadows = true;
+    };
+
     struct PrefabNodeData
     {
         std::string             Key, Name;
@@ -117,11 +147,15 @@ namespace Kans
         AssetID                 Mesh;
         std::optional<uint32_t> Section;   // A source part may select one shared-mesh section.
         std::vector<AssetID>    Materials; // Empty entries use mesh defaults.
+        AssetID                 Prefab;    // Optional nested Model product.
+        std::optional<ModelComponent> Component;
+        uint64_t SourceEntity = 0;
+        std::vector<ScriptEntry> Scripts;
     };
 
     struct ModelData
     {
-        std::vector<ModelNodeData> Nodes;
+        std::vector<ModelNodeData>        Nodes;
         std::vector<ModelSectionIdentity> SectionIdentities;
         std::vector<PrefabNodeData>       Entities;
         AssetID                           Skeleton;
@@ -140,7 +174,7 @@ namespace Kans
         // Compatibility view for the unchanged editor Parts list: old part IDs.
         const ModelData& GetData() const { return m_EditorData; }
         // Canonical product: nodes reference shared meshes, identities name sections.
-        const ModelData& GetMeshData() const { return m_Data; }
+        const ModelData&                   GetMeshData() const { return m_Data; }
         const std::vector<PrefabNodeData>& GetEntities() const { return m_Data.Entities; }
 
     private:
@@ -154,6 +188,9 @@ namespace Kans
     class MaterialDataAsset final : public Asset
     {
     public:
+        // Shared by every renderer using this instance. Per-entity overrides apply last.
+        Ref<InstanceMaterialParameters> RuntimeParameters;
+        uint64_t                        ParameterRevision = 0;
         explicit MaterialDataAsset(MaterialData data) : m_Data(std::move(data)) {}
         static AssetType    GetStaticType() { return AssetType::Material; }
         AssetType           GetAssetType() const override { return GetStaticType(); }

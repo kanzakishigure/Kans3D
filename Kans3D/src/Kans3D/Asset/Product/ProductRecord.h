@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/Asset/AssetMetadata.h"
 
 namespace Kans
@@ -20,6 +21,11 @@ namespace Kans
         AssetMetadata   Metadata;
         std::string     Target = "default";
         ProductLocation Location;
+
+        bool IsMeshAlias() const
+        {
+            return Metadata.Type == AssetType::StaticMesh && Location.RelativeFile.GetPath().extension() == ".kmeshref";
+        }
     };
-    bool IsProductTarget(const std::string& target);
+    KANS_API bool IsProductTarget(const std::string& target);
 } // namespace Kans

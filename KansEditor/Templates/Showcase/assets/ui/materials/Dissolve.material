@@ -1,0 +1,10 @@
+magic: KansMaterial
+version: 4
+name: Dissolve
+shader: "c0cba8c23dbe0f8a:0000000000000001"
+render: {alpha_mode: opaque, alpha_cutoff: 0.5, double_sided: false}
+parameters:
+  EdgeColor: [1.6, 0.62, 0.16, 1]
+  CellSize: 34
+textures:
+  {}

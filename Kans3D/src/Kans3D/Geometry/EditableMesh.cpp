@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <tuple>
 #include <unordered_map>
+#include "Kans3D/Asset/Runtime/MeshCalculation.h"
 
 namespace Kans
 {
@@ -352,7 +353,24 @@ namespace Kans
             result.Indices.insert(result.Indices.end(), indices.begin(), indices.end());
             result.Sections.push_back(section);
         }
-        std::vector<glm::vec3> tangents(result.Vertices.size(), glm::vec3(0)), bitangents(tangents);
+        GenerateMeshTangents(result);
+        if (auto valid = ValidateMeshData(result); std::holds_alternative<AssetError>(valid))
+            throw std::invalid_argument(std::get<AssetError>(valid).Message);
+        result.Meshlets = BuildMeshlets(result);
+        return result;
+    }
+
+    void GenerateMeshTangents(MeshData& result)
+    {
+        MeshCalculation scratch;
+        GenerateMeshTangents(result, scratch);
+    }
+    void GenerateMeshTangents(MeshData& result, MeshCalculation& scratch)
+    {
+        auto& tangents   = scratch.Tangents;
+        auto& bitangents = scratch.Bitangents;
+        tangents.assign(result.Vertices.size(), glm::vec3(0));
+        bitangents.assign(result.Vertices.size(), glm::vec3(0));
         for (size_t i = 0; i < result.Indices.size(); i += 3)
         {
             uint32_t   a = result.Indices[i], b = result.Indices[i + 1], c = result.Indices[i + 2];
@@ -381,14 +399,14 @@ namespace Kans
         {
             auto&     vertex = result.Vertices[i];
             glm::vec3 n(vertex.Normal[0], vertex.Normal[1], vertex.Normal[2]);
+            // Unreferenced vertices and degenerate triangles can have no normal.
+            if (glm::dot(n, n) < 1e-20f)
+                n = glm::vec3(0, 0, 1);
             auto      t = tangents[i] - n * glm::dot(n, tangents[i]);
             if (glm::length(t) < 1e-12f)
                 t = glm::cross(std::abs(n.y) < .9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0), n);
             t              = glm::normalize(t);
             vertex.Tangent = {t.x, t.y, t.z, glm::dot(glm::cross(n, t), bitangents[i]) < 0 ? -1.0f : 1.0f};
         }
-        if (auto valid = ValidateMeshData(result); std::holds_alternative<AssetError>(valid))
-            throw std::invalid_argument(std::get<AssetError>(valid).Message);
-        return result;
     }
 } // namespace Kans

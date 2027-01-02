@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "Backend.h"
+#include "FrameCapture.h"
+#include "DeviceLost.h"
 #include "Vulkan/VulkanDevice.h"
 #include "Vulkan/VulkanPresentation.h"
 #include <charconv>
@@ -28,7 +30,7 @@ namespace Kans::RenderHardware
                                                 value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
         };
         Backend       result = Backend::Vulkan;
-        std::ifstream input(configPath);
+        std::ifstream input(std::filesystem::u8path(configPath));
         std::string   line;
         bool          warnedLegacy = false;
         while (std::getline(input, line))
@@ -79,8 +81,7 @@ namespace Kans::RenderHardware
                 if (pathSeen)
                     throw std::invalid_argument("Duplicate --frame-capture option");
                 result.Path = argument.substr(16);
-                if (result.Path.empty())
-                    throw std::invalid_argument("Empty --frame-capture path");
+                CheckFrameCapturePath(result.Path);
                 pathSeen = true;
             }
             if (argument.rfind("--frame-capture-after=", 0) == 0)
@@ -114,12 +115,12 @@ namespace Kans::RenderHardware
         if (Selected == Backend::Vulkan)
             BeginVulkanWindowFrame(*GetSharedDevice(), window);
     }
-    void RequestFrameCapture(Window& window, const std::string& path)
+    std::shared_ptr<const std::string> RequestFrameCapture(Window& window, const std::string& path)
     {
         if (path.empty())
             throw std::invalid_argument("Frame capture path is empty");
         if (Selected == Backend::Vulkan)
-            RequestVulkanFrameCapture(*GetSharedDevice(), window, path);
+            return RequestVulkanFrameCapture(*GetSharedDevice(), window, path);
         else
             throw std::logic_error("No presentation backend");
     }
@@ -166,6 +167,7 @@ namespace Kans::RenderHardware
         Surface  = nullptr;
         Shared   = std::move(device);
     }
+    std::shared_ptr<Device> FindSharedDevice() { return Shared; }
     std::shared_ptr<Device> GetSharedDevice()
     {
         if (!Shared)
@@ -175,7 +177,7 @@ namespace Kans::RenderHardware
     void ShutdownDevice()
     {
         if (Shared)
-            Shared->WaitIdle();
+            WaitForShutdown(*Shared);
         Shared.reset();
         Surface = nullptr;
     }

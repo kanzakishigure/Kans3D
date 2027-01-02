@@ -1,14 +1,16 @@
 #include "kspch.h"
 #include "ImGuiLayer.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
+#include "Kans3D/Platform/Windows/Win32InputMethod.h"
 #include "EditorFonts.h"
+#include "ImGuiRecovery.h"
 
 #include <imgui.h>
 
 #include "Kans3D/Core/Application.h"
 
-#include "Kans3D/FileSystem/FileSystem.h"
-#include "Kans3D/ImGui/Colors.h"
-#include "ImGuizmo.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/ImGui/EditorTheme.h"
 // Temp
 
 namespace Kans
@@ -19,7 +21,7 @@ namespace Kans
 
     void ImGuiLayer::OnAttach()
     {
-        PROFILE_FUCTION();
+        KANS_PROFILE_FUNCTION();
 
         // Setup Dear ImGui context
         IMGUI_CHECKVERSION();
@@ -33,60 +35,109 @@ namespace Kans
         // io.ConfigFlags |= ImGuiConfigFlags_ViewportsNoTaskBarIcons;
         // io.ConfigFlags |= ImGuiConfigFlags_ViewportsNoMerge;
 
-        LoadEditorFonts();
-
-        // Setup Dear ImGui style
-        ImGui::StyleColorsDark();
-        // ImGui::StyleColorsClassic();
-        //  When viewports are enabled we tweak WindowRounding/WindowBg so platform windows can look identical to
-        //  regular ones.
-        ImGuiStyle& style = ImGui::GetStyle();
-        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+        if (Application::Get().GetSpecification().Player)
         {
-            style.WindowRounding              = 0.0f;
-            style.Colors[ImGuiCol_WindowBg].w = 1.0f;
+            io.IniFilename = nullptr;
+            io.ConfigFlags = ImGuiConfigFlags_None;
+            io.Fonts->AddFontDefault();
+        }
+        else
+        {
+            LoadEditorFonts();
+            EditorTheme::Apply();
         }
 
-        // kans
-        // use custom theme
-
-        SetDarkThemeColors();
-
+        if (auto* session = OffscreenSession::Current)
+        {
+            io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+            io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
+            io.ConfigInputTextCursorBlink = false;
+            io.IniFilename = nullptr;
+            m_Renderer = RenderHardware::CreateImGuiRenderer(RenderHardware::GetBackend(), nullptr);
+            session->UI = m_Renderer.get();
+            return;
+        }
         m_Renderer = RenderHardware::CreateImGuiRenderer(RenderHardware::GetBackend(), &Application::Get().GetWindow());
+#ifdef _WIN32
+        ImGui::GetPlatformIO().Platform_SetImeDataFn = nullptr;
+        Win32InputMethod::Update();
+#endif
     }
 
     void ImGuiLayer::OnDetach()
     {
-        PROFILE_FUCTION();
+        KANS_PROFILE_FUNCTION();
 
         m_Renderer.reset();
         ImGui::DestroyContext();
     }
 
+    bool ImGuiLayer::ShouldRunFrame(bool mainVisible)
+    {
+        if (mainVisible)
+            return true;
+        auto& platform = ImGui::GetPlatformIO();
+        for (int i = 1; i < platform.Viewports.Size; ++i)
+        {
+            auto* viewport = platform.Viewports[i];
+            // Query the native state even when every window was minimized last frame.
+            // ImGui refreshes its cached flag only when we start another frame.
+            if (viewport->PlatformRequestClose ||
+                (viewport->PlatformWindowCreated &&
+                 !(platform.Platform_GetWindowMinimized ? platform.Platform_GetWindowMinimized(viewport) :
+                                                          (viewport->Flags & ImGuiViewportFlags_IsMinimized) != 0)))
+                return true;
+        }
+        return false;
+    }
+
     void ImGuiLayer::Begin()
     {
-        PROFILE_FUCTION();
+        KANS_PROFILE_SCOPE("ImGui begin frame");
 
         m_Renderer->NewFrame();
+        if (auto* session = OffscreenSession::Current)
+        {
+            ImGui::GetIO().DisplaySize = {float(session->Width), float(session->Height)};
+            ImGui::GetIO().DeltaTime = session->Delta;
+        }
         ImGui::NewFrame();
-        ImGuizmo::BeginFrame();
     }
 
     void ImGuiLayer::End()
     {
-        PROFILE_FUCTION();
+        KANS_PROFILE_SCOPE("ImGui render and platform windows");
 
         ImGuiIO&     io  = ImGui::GetIO();
         Application& app = Application::Get();
-        io.DisplaySize   = ImVec2((float)app.GetWindow().GetWidth(), (float)app.GetWindow().GetHeight());
+        if (!OffscreenSession::Current)
+            io.DisplaySize   = ImVec2((float)app.GetWindow().GetWidth(), (float)app.GetWindow().GetHeight());
 
-        // Rendering
-        ImGui::Render();
-        m_Renderer->Render(ImGui::GetDrawData());
-
-        if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+        const ImGuiRecovery recovery;
+        try
         {
-            m_Renderer->RenderPlatformWindows();
+            // Rendering
+            ImGui::Render();
+            m_Renderer->Render(ImGui::GetDrawData());
+
+            if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+            {
+                m_Renderer->RenderPlatformWindows();
+            }
+#ifdef _WIN32
+            if (!OffscreenSession::Current)
+                Win32InputMethod::Update();
+#endif
+        }
+        catch (...)
+        {
+            if (GImGui->WithinFrameScope)
+            {
+                recovery.Recover();
+                ImGui::EndFrame();
+            }
+            m_Renderer->EndFrame();
+            throw;
         }
         m_Renderer->EndFrame();
     }
@@ -103,91 +154,6 @@ namespace Kans
             e.Handled |= e.IsInCategory(EventCategoryMouse) & io.WantCaptureMouse;
             e.Handled |= e.IsInCategory(EventCategoryKeyboard) & io.WantCaptureKeyboard;
         }
-    }
-
-    void ImGuiLayer::SetDarkThemeColors()
-    {
-
-        auto& colors = ImGui::GetStyle().Colors;
-        auto& style  = ImGui::GetStyle();
-        //========================================================
-        /// Colors
-
-        // Window Background
-        colors[ImGuiCol_WindowBg] = ImGui::ColorConvertU32ToFloat4(Colors::Theme::titlebar);
-        colors[ImGuiCol_ChildBg]  = ImGui::ColorConvertU32ToFloat4(Colors::Theme::background);
-        colors[ImGuiCol_PopupBg]  = ImGui::ColorConvertU32ToFloat4(Colors::Theme::backgroundPopup);
-        colors[ImGuiCol_Border]   = ImColor(73, 80, 87, 220);
-
-        // Headers
-        colors[ImGuiCol_Header]        = ImGui::ColorConvertU32ToFloat4(Colors::Theme::header);
-        colors[ImGuiCol_HeaderHovered] = ImGui::ColorConvertU32ToFloat4(Colors::Theme::header);
-        colors[ImGuiCol_HeaderActive]  = ImGui::ColorConvertU32ToFloat4(Colors::Theme::header);
-
-        // Text
-        colors[ImGuiCol_Text] = ImGui::ColorConvertU32ToFloat4(Colors::Theme::text);
-
-        // Frame BG
-        colors[ImGuiCol_FrameBg]        = ImGui::ColorConvertU32ToFloat4(Colors::Theme::propertyField);
-        colors[ImGuiCol_FrameBgHovered] = ImGui::ColorConvertU32ToFloat4(Colors::Theme::propertyField);
-        colors[ImGuiCol_FrameBgActive]  = ImGui::ColorConvertU32ToFloat4(Colors::Theme::propertyField);
-
-        // Buttons
-        colors[ImGuiCol_Button]        = ImColor(56, 56, 56, 200);
-        colors[ImGuiCol_ButtonHovered] = ImColor(70, 70, 70, 255);
-        colors[ImGuiCol_ButtonActive]  = ImColor(56, 56, 56, 200);
-
-        // Title
-        colors[ImGuiCol_TitleBg]          = ImGui::ColorConvertU32ToFloat4(Colors::Theme::titlebar);
-        colors[ImGuiCol_TitleBgActive]    = ImGui::ColorConvertU32ToFloat4(Colors::Theme::titlebar);
-        colors[ImGuiCol_TitleBgCollapsed] = ImGui::ColorConvertU32ToFloat4(Colors::Theme::gray_9);
-
-        // Tab
-        colors[ImGuiCol_Tab]                = ImGui::ColorConvertU32ToFloat4(Colors::Theme::titlebar);
-        colors[ImGuiCol_TabHovered]         = ImGui::ColorConvertU32ToFloat4(Colors::Theme::blue_4);
-        colors[ImGuiCol_TabActive]          = ImGui::ColorConvertU32ToFloat4(Colors::Theme::blue_7);
-        colors[ImGuiCol_TabUnfocused]       = ImGui::ColorConvertU32ToFloat4(Colors::Theme::titlebar);
-        colors[ImGuiCol_TabUnfocusedActive] = ImGui::ColorConvertU32ToFloat4(Colors::Theme::blue_7);
-
-        // Resize Grip
-        colors[ImGuiCol_ResizeGrip]        = ImGui::ColorConvertU32ToFloat4(Colors::Theme::indigo_4);
-        colors[ImGuiCol_ResizeGripHovered] = ImGui::ColorConvertU32ToFloat4(Colors::Theme::indigo_6);
-        colors[ImGuiCol_ResizeGripActive]  = ImGui::ColorConvertU32ToFloat4(Colors::Theme::indigo_7);
-
-        // CheckBox
-        colors[ImGuiCol_CheckMark] = ImGui::ColorConvertU32ToFloat4(Colors::Theme::gray_5);
-        colors[ImGuiCol_CheckMark] = ImGui::ColorConvertU32ToFloat4(Colors::Theme::text);
-
-        // Tabs
-        colors[ImGuiCol_TableHeaderBg]    = ImGui::ColorConvertU32ToFloat4(Colors::Theme::header);
-        colors[ImGuiCol_TableBorderLight] = ImGui::ColorConvertU32ToFloat4(Colors::Theme::backgroundDark);
-
-        // Slider
-        colors[ImGuiCol_SliderGrab]       = ImVec4(0.51f, 0.51f, 0.51f, 0.7f);
-        colors[ImGuiCol_SliderGrabActive] = ImVec4(0.66f, 0.66f, 0.66f, 1.0f);
-
-        colors[ImGuiCol_MenuBarBg] = ImColor(0, 0, 0, 0);
-
-        // Separator
-        colors[ImGuiCol_Separator]        = ImGui::ColorConvertU32ToFloat4(Colors::Theme::gray_7);
-        colors[ImGuiCol_SeparatorActive]  = ImGui::ColorConvertU32ToFloat4(Colors::Theme::highlight);
-        colors[ImGuiCol_SeparatorHovered] = ImColor(39, 185, 242, 150);
-
-        // Scrollbar
-        colors[ImGuiCol_ScrollbarBg]          = ImGui::ColorConvertU32ToFloat4(Colors::Theme::backgroundDark);
-        colors[ImGuiCol_ScrollbarGrab]        = ImGui::ColorConvertU32ToFloat4(Colors::Theme::gray_7);
-        colors[ImGuiCol_ScrollbarGrabHovered] = ImGui::ColorConvertU32ToFloat4(Colors::Theme::gray_5);
-        colors[ImGuiCol_ScrollbarGrabActive]  = ImGui::ColorConvertU32ToFloat4(Colors::Theme::indigo_4);
-        //========================================================
-        /// Style
-
-        style.FrameRounding     = 4.8f;
-        style.FrameBorderSize   = 1.2f;
-        style.IndentSpacing     = 11.0f;
-        style.WindowPadding     = ImVec2(1.1, 1.4);
-        style.GrabRounding      = 3.0;
-        style.ScrollbarRounding = 12.0;
-        style.ScrollbarSize     = 10.0f;
     }
 
 } // namespace Kans

@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ShaderData.h"
+#include "ShaderInspectionCache.h"
 #include <algorithm>
 #include <array>
 #include <map>
@@ -13,6 +14,56 @@ namespace Kans
 {
     namespace
     {
+        // The wrapper always constructs the entire input. Only a member access in user code needs a clock.
+        // Inspect validated instructions so includes, macros and unrelated fields named Time work unchanged.
+        bool ReadsInputTime(const std::vector<uint32_t>& words, const spirv_cross::Compiler& compiler)
+        {
+            std::set<uint32_t> inputTypes, inputs, timeIndices;
+            uint32_t           input = 0;
+            for (size_t cursor = 5; cursor < words.size(); cursor += words[cursor] >> 16)
+            {
+                const auto* op = words.data() + cursor;
+                switch (op[0] & 65535)
+                {
+                    case spv::OpTypeStruct:
+                        if (compiler.get_name(op[1]) == "KansUIInput" && compiler.get_member_name(op[1], 5) == "Time")
+                        {
+                            input = op[1];
+                            inputTypes.insert(input);
+                        }
+                        break;
+                    case spv::OpTypePointer:
+                        if (input && op[3] == input)
+                            inputTypes.insert(op[1]);
+                        break;
+                    case spv::OpConstant:
+                        if (op[3] == 5)
+                            timeIndices.insert(op[2]);
+                        break;
+                    case spv::OpFunctionParameter:
+                    case spv::OpVariable:
+                    case spv::OpLoad:
+                    case spv::OpFunctionCall:
+                    case spv::OpCompositeConstruct:
+                        if (inputTypes.count(op[1]))
+                            inputs.insert(op[2]);
+                        break;
+                    case spv::OpAccessChain:
+                    case spv::OpInBoundsAccessChain:
+                        if ((op[0] >> 16) > 4 && inputs.count(op[3]) && timeIndices.count(op[4]))
+                            return true;
+                        if (inputTypes.count(op[1]))
+                            inputs.insert(op[2]);
+                        break;
+                    case spv::OpCompositeExtract:
+                        if (inputs.count(op[3]) && op[4] == 5)
+                            return true;
+                        break;
+                }
+            }
+            return false;
+        }
+
         bool Identifier(const std::string& value)
         {
             if (value.empty() || value.size() > 255)
@@ -117,6 +168,8 @@ namespace Kans
     } // namespace
     std::variant<std::vector<ShaderStageReflection>, AssetError> InspectShaderProgram(const ShaderProgramCode& code)
     {
+        if (const auto* cached = ShaderInspections().Find(code))
+            return *cached;
         if (code.Modules.empty() || code.Modules.size() > 3)
             return AssetError {AssetErrorCode::InvalidData, "Invalid Shader module count"};
         std::set<ShaderProductStage>       stages;
@@ -148,18 +201,33 @@ namespace Kans
                     });
                 spvtools::ValidatorOptions limits;
                 limits.SetUniversalLimit(spv_validator_limit_max_struct_depth, 32);
-                if (!validator.Validate(module.Words.data(), module.Words.size(), limits))
+                if (!module.Words.SourceDigest() &&
+                    !validator.Validate(module.Words.data(), module.Words.size(), limits))
                     return AssetError {AssetErrorCode::InvalidData,
                                        "Invalid SPIR-V: " + std::string(diagnostic.data(), diagnosticSize)};
                 for (size_t cursor = 5; cursor < module.Words.size(); cursor += module.Words[cursor] >> 16)
                 {
                     const auto opcode = module.Words[cursor] & 65535;
+                    if (module.Stage == ShaderProductStage::Compute && opcode == spv::OpCapability &&
+                        (module.Words[cursor + 1] == spv::CapabilityShaderNonUniform ||
+                         module.Words[cursor + 1] == spv::CapabilityRuntimeDescriptorArray ||
+                         module.Words[cursor + 1] == spv::CapabilitySampledImageArrayNonUniformIndexing))
+                        continue;
                     // ImageQuery: textureSize / textureQueryLod.
                     if ((opcode == spv::OpCapability && module.Words[cursor + 1] != spv::CapabilityShader &&
                          module.Words[cursor + 1] != spv::CapabilityMatrix &&
+                         module.Words[cursor + 1] != spv::CapabilitySampledCubeArray &&
+                         module.Words[cursor + 1] != spv::CapabilityRayQueryKHR &&
+                         module.Words[cursor + 1] != spv::CapabilityPhysicalStorageBufferAddresses &&
                          module.Words[cursor + 1] != spv::CapabilitySampleRateShading &&
-                         module.Words[cursor + 1] != spv::CapabilityImageQuery) ||
-                        opcode == spv::OpExtension)
+                         module.Words[cursor + 1] != spv::CapabilityImageQuery &&
+                         module.Words[cursor + 1] != spv::CapabilityStorageImageExtendedFormats &&
+                         module.Words[cursor + 1] != spv::CapabilityStorageImageReadWithoutFormat &&
+                         module.Words[cursor + 1] != spv::CapabilityStorageImageWriteWithoutFormat) ||
+                        (opcode == spv::OpExtension &&
+                         std::strcmp(reinterpret_cast<const char*>(&module.Words[cursor + 1]), "SPV_KHR_ray_query") &&
+                         std::strcmp(reinterpret_cast<const char*>(&module.Words[cursor + 1]),
+                                     "SPV_KHR_physical_storage_buffer")))
                         return AssetError {AssetErrorCode::NotImplemented,
                                            "Shader capability/extension is unsupported"};
                 }
@@ -170,16 +238,30 @@ namespace Kans
                     return AssetError {AssetErrorCode::InvalidData, "Shader entry point does not match its stage"};
                 compiler.set_entry_point(module.EntryPoint, model);
                 const auto resources = compiler.get_shader_resources();
-                if (!resources.storage_buffers.empty() || !resources.storage_images.empty() ||
-                    !resources.separate_images.empty() || !resources.separate_samplers.empty() ||
-                    !resources.subpass_inputs.empty() || !resources.push_constant_buffers.empty() ||
-                    !resources.atomic_counters.empty())
+                if (!resources.subpass_inputs.empty() || !resources.atomic_counters.empty())
                     return AssetError {AssetErrorCode::NotImplemented,
                                        "Shader reflection resource category is unsupported"};
-                if (resources.uniform_buffers.size() + resources.sampled_images.size() > 4096 ||
-                    resources.stage_inputs.size() > 256 || resources.stage_outputs.size() > 256)
+                if (resources.uniform_buffers.size() + resources.sampled_images.size() +
+                            resources.storage_buffers.size() + resources.storage_images.size() +
+                            resources.acceleration_structures.size() + resources.separate_images.size() + resources.separate_samplers.size() >
+                        4096 ||
+                    resources.push_constant_buffers.size() > 1 || resources.stage_inputs.size() > 256 ||
+                    resources.stage_outputs.size() > 256)
                     return AssetError {AssetErrorCode::InvalidData, "Shader reflection resource budget exceeded"};
                 ShaderStageReflection                   reflection {module.Stage, {}, {}, {}};
+                if (module.Stage == ShaderProductStage::Fragment)
+                    reflection.ReadsUITime = ReadsInputTime(module.Words, compiler);
+                if (module.Stage == ShaderProductStage::Compute)
+                    for (uint32_t axis = 0; axis < 3; ++axis)
+                        reflection.WorkgroupSize[axis] =
+                            compiler.get_execution_mode_argument(spv::ExecutionModeLocalSize, axis);
+                for (const auto& push : resources.push_constant_buffers)
+                {
+                    const auto bytes = compiler.get_declared_struct_size(compiler.get_type(push.base_type_id));
+                    if (bytes > 128)
+                        return AssetError {AssetErrorCode::InvalidData, "Shader push constants exceed 128 bytes"};
+                    reflection.PushConstantBytes = uint32_t(bytes);
+                }
                 std::set<std::pair<uint32_t, uint32_t>> bindings;
                 const auto add = [&](const auto& resource, ShaderBindingKind kind) -> std::optional<AssetError> {
                     ShaderResourceBinding binding {kind};
@@ -195,6 +277,13 @@ namespace Kans
                     const auto& type = compiler.get_type(resource.type_id);
                     for (size_t i = 0; i < type.array.size(); ++i)
                     {
+                        // A zero count denotes a runtime array. The layout supplies its device limit.
+                        if (module.Stage == ShaderProductStage::Compute && kind == ShaderBindingKind::CombinedImageSampler &&
+                            type.array.size() == 1 && type.array_size_literal[i] && type.array[i] == 0)
+                        {
+                            binding.Count = 0;
+                            break;
+                        }
                         if (!type.array_size_literal[i] || !type.array[i] || type.array[i] > 4096 / binding.Count)
                             return AssetError {AssetErrorCode::NotImplemented,
                                                "Unbounded/specialized Shader descriptor array"};
@@ -212,13 +301,36 @@ namespace Kans
                             return *error;
                         binding.Members = std::get<std::vector<ShaderUniformMember>>(std::move(members));
                     }
-                    else if ((type.image.dim != spv::Dim2D && type.image.dim != spv::DimCube) || type.image.arrayed ||
+                    else if (kind == ShaderBindingKind::StorageBuffer)
+                    {
+                        if (!type.array.empty())
+                            return AssetError {AssetErrorCode::NotImplemented,
+                                               "Storage binding arrays are unsupported"};
+                        binding.BlockBytes =
+                            compiler.get_declared_struct_size(compiler.get_type(resource.base_type_id));
+                        if (compiler.get_buffer_block_flags(resource.id).get(spv::DecorationNonWritable))
+                            binding.Kind = ShaderBindingKind::ReadOnlyStorageBuffer;
+                    }
+                    else if (kind == ShaderBindingKind::Sampler || kind == ShaderBindingKind::AccelerationStructure)
+                    {
+                    }
+                    else if ((type.image.dim != spv::Dim2D && type.image.dim != spv::DimCube &&
+                              type.image.dim != spv::Dim3D) ||
+                             (type.image.arrayed && type.image.dim == spv::Dim3D) ||
                              (compiler.get_type(type.image.type).basetype != spirv_cross::SPIRType::Float &&
                               compiler.get_type(type.image.type).basetype != spirv_cross::SPIRType::UInt))
                         return AssetError {AssetErrorCode::NotImplemented, "Shader sampled image shape is unsupported"};
                     else
-                        binding.Dimension = type.image.dim == spv::DimCube ? ShaderImageDimension::Cube :
+                    {
+                        binding.FloatSampler2D =
+                            type.array.empty() && !type.image.ms && !type.image.depth &&
+                            compiler.get_type(type.image.type).basetype == spirv_cross::SPIRType::Float;
+                        binding.Dimension = type.image.dim == spv::Dim3D   ? ShaderImageDimension::Texture3D :
+                                            type.image.arrayed && type.image.dim == spv::Dim2D ? ShaderImageDimension::Texture2DArray :
+                                            type.image.arrayed ? ShaderImageDimension::CubeArray :
+                                            type.image.dim == spv::DimCube ? ShaderImageDimension::Cube :
                                                                              ShaderImageDimension::Texture2D;
+                    }
                     reflection.Bindings.push_back(std::move(binding));
                     return {};
                 };
@@ -227,6 +339,21 @@ namespace Kans
                         return *error;
                 for (const auto& resource : resources.sampled_images)
                     if (auto error = add(resource, ShaderBindingKind::CombinedImageSampler))
+                        return *error;
+                for (const auto& resource : resources.storage_buffers)
+                    if (auto error = add(resource, ShaderBindingKind::StorageBuffer))
+                        return *error;
+                for (const auto& resource : resources.acceleration_structures)
+                    if (auto error = add(resource, ShaderBindingKind::AccelerationStructure))
+                        return *error;
+                for (const auto& resource : resources.storage_images)
+                    if (auto error = add(resource, ShaderBindingKind::StorageImage))
+                        return *error;
+                for (const auto& resource : resources.separate_images)
+                    if (auto error = add(resource, ShaderBindingKind::SampledImage))
+                        return *error;
+                for (const auto& resource : resources.separate_samplers)
+                    if (auto error = add(resource, ShaderBindingKind::Sampler))
                         return *error;
                 const auto interfaces = [&](const auto& source, auto& destination) -> std::optional<AssetError> {
                     std::set<uint32_t> occupied;
@@ -309,6 +436,7 @@ namespace Kans
                         found->Components != input.Components || found->Columns != input.Columns)
                         return AssetError {AssetErrorCode::InvalidData, "Shader stage interfaces disagree"};
                 }
+            ShaderInspections().Store(code, result);
             return result;
         }
         catch (const std::exception& error)

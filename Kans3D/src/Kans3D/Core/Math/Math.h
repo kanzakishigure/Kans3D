@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Core/Base/Api.h"
 #include <random>
 namespace Kans
 {
@@ -14,8 +15,8 @@ namespace Kans
         }
 
     private:
-        static std::mt19937                                             s_RandomEngine;
-        static std::uniform_int_distribution<std::mt19937::result_type> s_Distribution;
+        static KANS_API std::mt19937 s_RandomEngine;
+        static KANS_API std::uniform_int_distribution<std::mt19937::result_type> s_Distribution;
     };
 
     namespace Math

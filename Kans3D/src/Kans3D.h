@@ -8,36 +8,38 @@
 
 #include "Kans3D/ImGui/ImGuiLayer.h"
 //------Input---------------
-#include "Kans3D/Input/KeyCodes.h"
+#include "Kans3D/Core/Input/KeyCodes.h"
 
-#include "Kans3D/Input/Input.h"
+#include "Kans3D/Core/Input/Input.h"
 //------Entity/Scene---------------
-#include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Components/Components.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
-#include "Kans3D/Scene/SceneSerializer.h"
+#include "Kans3D/Scene/Serialization/SceneSerializer.h"
 //------UI---------------
 #include "Kans3D/ImGui/KansUI.h"
 //------Renderer---------------
 
+#include "Kans3D/Renderer/2D/SpriteBatch.h"
 #include "Kans3D/Renderer/Renderer.h"
-#include "Kans3D/Renderer/SpriteBatch.h"
 
 //-------Render Resource-----
-#include "Kans3D/Renderer/Resource/OrthographicCamera.h"
-#include "Kans3D/Renderer/Resource/OrthographicCameraController.h"
+#include "Kans3D/Renderer/Camera/OrthographicCamera.h"
+#include "Kans3D/Renderer/Camera/OrthographicCameraController.h"
 #include "Kans3D/Renderer/Resource/Texture.h"
 
 //-----script---------------
-#include "Kans3D/Scene/ScriptableEntity.h"
+#include "Kans3D/Scene/Runtime/ScriptableEntity.h"
 
 //------渲染效果---------------
-#include "Kans3D/Physics/ParticleSystem.h"
+#include "Kans3D/VFX/VfxWorld.h"
 //------辅助工具---------------
-#include "Kans3D/Debug/Instrumentor.h"
+#include "Kans3D/Core/Debug/Profiler.h"
 //------程序入口点--------------
 
 // #include"Kans3D/Core/EntryPoint.h"
 //------------------------------
 
 #include "Kans3D/Geometry/MeshOperations.h"
+
+#include "Kans3D/Scene/Serialization/SceneAssetReferences.h"

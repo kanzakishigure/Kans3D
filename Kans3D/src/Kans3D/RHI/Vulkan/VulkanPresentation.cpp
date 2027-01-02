@@ -1,18 +1,62 @@
 #include "kspch.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "VulkanPresentation.h"
 #include <GLFW/glfw3.h>
 #include <backends/imgui_impl_glfw.h>
 #include "Kans3D/Core/Window.h"
+#include "Kans3D/Core/WindowStartup.h"
 #include "Kans3D/RHI/FrameCapture.h"
 // Compile the pinned backend once here. Its viewport render-buffer structure is
 // used with our WSI callbacks; its old example WSI code is not used.
-#include <imgui_impl_vulkan_kans.cpp>
+#include <backends/imgui_impl_vulkan.cpp>
 
 namespace Kans::RenderHardware
 {
     namespace
     {
         using namespace VulkanDetail;
+#ifndef KS_DIST
+        void CountImGuiDraws(const Context& context, const ImDrawData& data)
+        {
+            if (!context.ProfileFrames)
+                return;
+            const int width  = int(data.DisplaySize.x * data.FramebufferScale.x);
+            const int height = int(data.DisplaySize.y * data.FramebufferScale.y);
+            if (width <= 0 || height <= 0)
+                return;
+            // Mirror the backend's clip decision. Application callbacks can encode independent work.
+            for (const auto* list : data.CmdLists)
+                for (const auto& command : list->CmdBuffer)
+                {
+                    if (command.UserCallback)
+                        continue;
+                    const auto clipLeft   = (command.ClipRect.x - data.DisplayPos.x) * data.FramebufferScale.x;
+                    const auto clipTop    = (command.ClipRect.y - data.DisplayPos.y) * data.FramebufferScale.y;
+                    const auto clipRight  = (command.ClipRect.z - data.DisplayPos.x) * data.FramebufferScale.x;
+                    const auto clipBottom = (command.ClipRect.w - data.DisplayPos.y) * data.FramebufferScale.y;
+                    if (std::min(float(width), clipRight) <= std::max(0.f, clipLeft) ||
+                        std::min(float(height), clipBottom) <= std::max(0.f, clipTop))
+                        continue;
+                    ++context.FrameCounters.ImGuiDrawCalls;
+                    context.FrameCounters.ImGuiTriangles += command.ElemCount / 3;
+                }
+        }
+#endif
+        struct SurfaceLost : std::runtime_error
+        {
+            SurfaceLost() : std::runtime_error("The window lost its display surface") {}
+        };
+        void CheckSurface(VkResult result)
+        {
+            if (result == VK_ERROR_SURFACE_LOST_KHR)
+                throw SurfaceLost();
+            Check(result);
+        }
+        struct CaptureRequest
+        {
+            std::string                  Path;
+            std::shared_ptr<std::string> Error;
+        };
         struct Swapchain
         {
             const Context&     C;
@@ -23,7 +67,7 @@ namespace Kans::RenderHardware
             VkSwapchainKHR     Chain = VK_NULL_HANDLE;
             VkSurfaceFormatKHR Format {};
             VkExtent2D         Extent {};
-            VkExtent2D         FallbackExtent {96, 72};
+            VkExtent2D         FallbackExtent {}, WindowExtent {};
             VkRenderPass       Pass           = VK_NULL_HANDLE;
             VkPipeline         WindowPipeline = VK_NULL_HANDLE;
             struct Image
@@ -32,6 +76,8 @@ namespace Kans::RenderHardware
                 VkImageView   View        = VK_NULL_HANDLE;
                 VkFramebuffer Framebuffer = VK_NULL_HANDLE;
                 VkSemaphore   Complete    = VK_NULL_HANDLE;
+                VkFence       Presented   = VK_NULL_HANDLE; // With Context::PresentFences only.
+                bool          Presenting  = false;          // Presented belongs to a present that may still run.
             };
             struct Slot
             {
@@ -39,11 +85,14 @@ namespace Kans::RenderHardware
                 VkCommandBuffer Command  = VK_NULL_HANDLE;
                 VkFence         Fence    = VK_NULL_HANDLE;
                 VkSemaphore     Acquired = VK_NULL_HANDLE;
+                bool            Signals = true;  // Fence is signalled or belongs to an accepted submission.
+                bool            Owed    = false; // Acquired will signal and no accepted submission waits for it yet.
             };
             std::vector<Image> Images;
             std::vector<Slot>  Slots;
             uint32_t           SlotIndex = 0, ImageIndex = 0;
-            std::string        Capture;
+            bool               FencesDisabled = false;
+            bool               RetainChain    = false;
             VkSemaphore        CaptureComplete   = VK_NULL_HANDLE;
             VkBuffer           CaptureBuffer     = VK_NULL_HANDLE;
             VmaAllocation      CaptureAllocation = VK_NULL_HANDLE;
@@ -54,9 +103,10 @@ namespace Kans::RenderHardware
                       bool           own,
                       bool           vsync,
                       uint32_t       slots,
-                      Kans::Window*  source = nullptr) :
+                      Kans::Window*  source   = nullptr,
+                      VkExtent2D     fallback = {}) :
                 C(context), Window(window), Source(source), Surface(surface), OwnSurface(own), VSync(vsync),
-                Slots(slots)
+                FallbackExtent(fallback), Slots(slots)
             {
                 try
                 {
@@ -125,6 +175,106 @@ namespace Kans::RenderHardware
                     Destroy();
                     throw;
                 }
+                C.PresentationWindows[this] = [this] { return Describe(); };
+            }
+            std::string Describe()
+            {
+                int width, height;
+                Size(width, height);
+                std::string state = Window && glfwGetWindowAttrib(Window, GLFW_ICONIFIED) ? ", minimised" : "";
+                if (Window && !glfwGetWindowAttrib(Window, GLFW_VISIBLE))
+                    state += ", hidden";
+                if (Ready)
+                    state += ", image " + std::to_string(ImageIndex) + " not presented yet";
+                if (Dirty)
+                    state += ", swapchain out of date";
+                return fmt::format("{} {}x{}, swapchain {}x{} with {} images, frame slot {}{}",
+                                   OwnSurface ? "secondary window" : "main window",
+                                   width,
+                                   height,
+                                   Extent.width,
+                                   Extent.height,
+                                   Images.size(),
+                                   SlotIndex,
+                                   state);
+            }
+            void WaitSlot(Slot& slot)
+            {
+                if (slot.Signals)
+                    C.WaitFence(slot.Fence);
+            }
+            // Device idle alone does not release the presentation engine's semaphore.
+            struct PresentWait
+            {
+                using Clock                = std::chrono::steady_clock;
+                Clock::time_point Deadline = Clock::now() + std::chrono::seconds(5);
+            };
+            void WaitPresented(Image& image, VkSemaphore& semaphore, PresentWait& budget, bool destroying = false)
+            {
+                if (!image.Presenting)
+                    return;
+                while (!FencesDisabled)
+                {
+                    const auto remaining = budget.Deadline - PresentWait::Clock::now();
+                    if (remaining <= PresentWait::Clock::duration::zero())
+                        break;
+                    const auto timeout = std::min<int64_t>(
+                        1'000'000'000, std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count());
+                    VkResult result = VK_TIMEOUT;
+                    if (C.Injected.PresentFenceTimeouts)
+                    {
+                        --C.Injected.PresentFenceTimeouts;
+                        budget.Deadline -= std::chrono::seconds(1);
+                    }
+                    else
+                        result = vkWaitForFences(C.Logical, 1, &image.Presented, VK_TRUE, timeout);
+                    if (result != VK_TIMEOUT)
+                    {
+                        if (!destroying || result != VK_ERROR_DEVICE_LOST)
+                            Check(result);
+                        image.Presenting = false;
+                        return;
+                    }
+                }
+                if (!FencesDisabled)
+                {
+                    Context::LogError(
+                        "The display did not respond within five seconds. Continuing without present fences for " +
+                        Describe());
+                    FencesDisabled = true;
+                }
+                C.StalledPresents.push_back({semaphore, image.Presented});
+                semaphore        = VK_NULL_HANDLE;
+                image.Presented  = VK_NULL_HANDLE;
+                image.Presenting = false;
+                RetainChain = Dirty = true;
+            }
+            void RetireImages(bool destroying)
+            {
+                PresentWait budget;
+                for (auto& image : Images)
+                    WaitPresented(image,
+                                  CaptureComplete && &image == &Images[ImageIndex] ? CaptureComplete : image.Complete,
+                                  budget,
+                                  destroying);
+                if (RetainChain)
+                {
+                    C.StalledChains.push_back(Chain);
+                    Chain = VK_NULL_HANDLE;
+                    RetainChain = false;
+                }
+            }
+            void Submit(Slot& slot, VkSubmitInfo& submit, const char* work)
+            {
+                KANS_PROFILE_SCOPE("Vulkan queue submit");
+                slot.Signals = false;
+                Check(vkResetFences(C.Logical, 1, &slot.Fence));
+                Check(vkQueueSubmit(C.Queue, 1, &submit, slot.Fence));
+                ++C.QueueSubmits;
+                slot.Signals = true;
+                slot.Owed    = false;
+                C.TrackSubmit(
+                    {slot.Fence, submit.pWaitSemaphores[0], 0, (OwnSurface ? "secondary window " : "main window ") + std::string(work)});
             }
             void DestroyImages()
             {
@@ -133,6 +283,7 @@ namespace Kans::RenderHardware
                     vkDestroyFramebuffer(C.Logical, image.Framebuffer, nullptr);
                     vkDestroyImageView(C.Logical, image.View, nullptr);
                     vkDestroySemaphore(C.Logical, image.Complete, nullptr);
+                    vkDestroyFence(C.Logical, image.Presented, nullptr);
                 }
                 Images.clear();
             }
@@ -143,6 +294,7 @@ namespace Kans::RenderHardware
                     VmaAllocationInfo info {};
                     vmaGetAllocationInfo(C.Allocator, CaptureAllocation, &info);
                     C.BufferAllocationBytes -= info.size;
+                    KANS_PROFILE_FREE(CaptureAllocation, VmaProfilerPool);
                     vmaDestroyBuffer(C.Allocator, CaptureBuffer, CaptureAllocation);
                 }
                 CaptureBuffer     = VK_NULL_HANDLE;
@@ -151,7 +303,21 @@ namespace Kans::RenderHardware
             }
             void Destroy()
             {
-                vkDeviceWaitIdle(C.Logical);
+                C.PresentationWindows.erase(this);
+                const auto idle = vkDeviceWaitIdle(C.Logical);
+                if (idle == VK_SUCCESS)
+                {
+                    try
+                    {
+                        RetireImages(true);
+                    }
+                    catch (const std::exception& error)
+                    {
+                        std::fprintf(stderr, "Cannot retire window images: %s\n", error.what());
+                    }
+                }
+                else
+                    std::fprintf(stderr, "Cannot wait for window shutdown (Vulkan error %d)\n", int(idle));
                 DestroyCapture();
                 DestroyImages();
                 vkDestroySemaphore(C.Logical, CaptureComplete, nullptr);
@@ -164,7 +330,9 @@ namespace Kans::RenderHardware
                     vkDestroyFence(C.Logical, slot.Fence, nullptr);
                     vkDestroyCommandPool(C.Logical, slot.Pool, nullptr);
                 }
-                if (OwnSurface)
+                if (OwnSurface && FencesDisabled)
+                    C.StalledSurfaces.push_back(Surface);
+                else if (OwnSurface)
                     vkDestroySurfaceKHR(C.Instance, Surface, nullptr);
             }
             ~Swapchain() { Destroy(); }
@@ -189,9 +357,11 @@ namespace Kans::RenderHardware
                 Size(width, height);
                 if (width <= 0 || height <= 0)
                     return false;
+                ++C.Injected.RecreationWaits;
                 Check(vkDeviceWaitIdle(C.Logical));
+                C.PendingSubmits.clear();
                 VkSurfaceCapabilitiesKHR capabilities;
-                Check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(C.Physical, Surface, &capabilities));
+                CheckSurface(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(C.Physical, Surface, &capabilities));
                 auto extent = capabilities.currentExtent;
                 if (extent.width == UINT32_MAX)
                     extent = {
@@ -202,9 +372,9 @@ namespace Kans::RenderHardware
                 if (!extent.width || !extent.height)
                     return false;
                 uint32_t count;
-                Check(vkGetPhysicalDeviceSurfacePresentModesKHR(C.Physical, Surface, &count, nullptr));
+                CheckSurface(vkGetPhysicalDeviceSurfacePresentModesKHR(C.Physical, Surface, &count, nullptr));
                 std::vector<VkPresentModeKHR> modes(count);
-                Check(vkGetPhysicalDeviceSurfacePresentModesKHR(C.Physical, Surface, &count, modes.data()));
+                CheckSurface(vkGetPhysicalDeviceSurfacePresentModesKHR(C.Physical, Surface, &count, modes.data()));
                 VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
                 if (!VSync)
                     for (auto preferred : {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR})
@@ -241,7 +411,21 @@ namespace Kans::RenderHardware
                 create.clipped      = VK_TRUE;
                 create.oldSwapchain = Chain;
                 VkSwapchainKHR replacement;
-                Check(vkCreateSwapchainKHR(C.Logical, &create, nullptr, &replacement));
+                ++C.Injected.SwapchainCreations;
+                // The first driver call can block while it negotiates with the native window.
+                // Keep that window dispatching messages until the new chain is ready.
+                auto* startup = !Chain && Source == StartupEvents::Current() ? Source : nullptr;
+                CheckSurface(RunStartupWork(
+                    startup, [&] { return vkCreateSwapchainKHR(C.Logical, &create, nullptr, &replacement); }));
+                try
+                {
+                    RetireImages(false);
+                }
+                catch (...)
+                {
+                    vkDestroySwapchainKHR(C.Logical, replacement, nullptr);
+                    throw;
+                }
                 DestroyImages();
                 vkDestroySwapchainKHR(C.Logical, Chain, nullptr);
                 Chain  = replacement;
@@ -270,7 +454,11 @@ namespace Kans::RenderHardware
                     Check(vkCreateFramebuffer(C.Logical, &framebuffer, nullptr, &image.Framebuffer));
                     VkSemaphoreCreateInfo semaphore {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
                     Check(vkCreateSemaphore(C.Logical, &semaphore, nullptr, &image.Complete));
+                    VkFenceCreateInfo fence {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+                    if (C.PresentFences && !FencesDisabled)
+                        Check(vkCreateFence(C.Logical, &fence, nullptr, &image.Presented));
                 }
+                WindowExtent = {uint32_t(width), uint32_t(height)};
                 Dirty     = false;
                 SlotIndex = 0;
                 return true;
@@ -298,30 +486,104 @@ namespace Kans::RenderHardware
                 dependency.pImageMemoryBarriers    = &barrier;
                 vkCmdPipelineBarrier2(command, &dependency);
             }
+            // Only an image that was really acquired makes a caller submit work that waits for the slot's semaphore.
+            bool Acquire(Slot& slot)
+            {
+                KANS_PROFILE_SCOPE("Vulkan acquire image");
+                auto acquire = [&](uint64_t nanoseconds) {
+                    auto reported = VK_SUCCESS;
+                    if (!C.Injected.Acquires.empty())
+                    {
+                        reported = C.Injected.Acquires.front();
+                        C.Injected.Acquires.pop_front();
+                        if (reported != VK_SUCCESS && reported != VK_SUBOPTIMAL_KHR)
+                            return reported;
+                    }
+                    const auto result = vkAcquireNextImageKHR(
+                        C.Logical, Chain, nanoseconds, slot.Acquired, VK_NULL_HANDLE, &ImageIndex);
+                    return result == VK_SUCCESS ? reported : result;
+                };
+                auto wait = [&] {
+                    auto result = acquire(C.StallNanoseconds);
+                    if (result == VK_TIMEOUT)
+                    {
+                        C.ReportStall("a window image");
+                        result = acquire(UINT64_MAX);
+                    }
+                    return result;
+                };
+#ifndef KS_DIST
+                const auto result = C.MeasureWait(&DeviceFrameCounters::AcquireWaitNanoseconds, wait);
+#else
+                const auto result = wait();
+#endif
+                if (result == VK_NOT_READY || result == VK_TIMEOUT)
+                    return false;
+                if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
+                    Dirty = true;
+                else
+                    CheckSurface(result);
+                slot.Owed = result != VK_ERROR_OUT_OF_DATE_KHR;
+                return slot.Owed;
+            }
+            // The image was acquired but its frame failed: consume the semaphore, so that the slot can acquire again.
+            void Abandon(Slot& slot) noexcept
+            {
+                Dirty = true;
+                VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+                VkSubmitInfo         submit {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+                submit.waitSemaphoreCount = 1;
+                submit.pWaitSemaphores    = &slot.Acquired;
+                submit.pWaitDstStageMask  = &waitStage;
+                try
+                {
+                    Submit(slot, submit, "abandoned frame");
+                }
+                catch (const std::exception& error)
+                {
+                    Context::LogError(std::string("Cannot release the acquired window image: ") + error.what());
+                }
+            }
             void Render(ImDrawData* data)
             {
-                Require(!Ready, "Previous swapchain image was not presented");
+                // The present of the previous frame did not happen: its image goes away with the swapchain.
+                if (std::exchange(Ready, false))
+                    Dirty = true;
                 int width, height;
                 Size(width, height);
                 if (width <= 0 || height <= 0)
                     return;
-                if (Extent.width != uint32_t(width) || Extent.height != uint32_t(height))
+                if (WindowExtent.width != uint32_t(width) || WindowExtent.height != uint32_t(height))
                     Dirty = true;
                 if (Dirty && !Recreate())
                     return;
                 auto& slot = Slots[SlotIndex];
-                Check(vkWaitForFences(C.Logical, 1, &slot.Fence, VK_TRUE, UINT64_MAX));
-                auto result =
-                    vkAcquireNextImageKHR(C.Logical, Chain, UINT64_MAX, slot.Acquired, VK_NULL_HANDLE, &ImageIndex);
-                if (result == VK_ERROR_OUT_OF_DATE_KHR)
-                {
-                    Dirty = true;
+                WaitSlot(slot);
+                if (!Acquire(slot))
                     return;
+                try
+                {
+                    auto& image = Images[ImageIndex];
+                    PresentWait budget;
+                    WaitPresented(image, image.Complete, budget);
+                    if (!image.Complete)
+                    {
+                        VkSemaphoreCreateInfo semaphore {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+                        Check(vkCreateSemaphore(C.Logical, &semaphore, nullptr, &image.Complete));
+                    }
+                    Draw(slot, data);
                 }
-                if (result == VK_SUBOPTIMAL_KHR)
-                    Dirty = true;
-                else
-                    Check(result);
+                catch (...)
+                {
+                    if (slot.Owed)
+                        Abandon(slot);
+                    throw;
+                }
+                KANS_FRAME_STAT(CountImGuiDraws(C, *data);)
+                Ready = true;
+            }
+            void Draw(Slot& slot, ImDrawData* data)
+            {
                 Check(vkResetCommandPool(C.Logical, slot.Pool, 0));
                 VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
                 begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -346,6 +608,7 @@ namespace Kans::RenderHardware
                     ~UVScope() { FlipVulkanImGuiRenderTargetUVs(Owner, Data); }
                 };
                 {
+                    KANS_PROFILE_SCOPE("ImGui Vulkan command recording");
                     UVScope uv(*GetSharedDevice(), data);
                     ImGui_ImplVulkan_RenderDrawData(data, slot.Command, WindowPipeline);
                 }
@@ -358,7 +621,6 @@ namespace Kans::RenderHardware
                         VK_PIPELINE_STAGE_2_NONE,
                         0);
                 Check(vkEndCommandBuffer(slot.Command));
-                Check(vkResetFences(C.Logical, 1, &slot.Fence));
                 VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
                 VkSubmitInfo         submit {VK_STRUCTURE_TYPE_SUBMIT_INFO};
                 submit.waitSemaphoreCount   = 1;
@@ -368,20 +630,19 @@ namespace Kans::RenderHardware
                 submit.pCommandBuffers      = &slot.Command;
                 submit.signalSemaphoreCount = 1;
                 submit.pSignalSemaphores    = &Images[ImageIndex].Complete;
-                Check(vkQueueSubmit(C.Queue, 1, &submit, slot.Fence));
-                Ready = true;
+                Submit(slot, submit, "UI");
             }
             void CaptureImage()
             {
                 auto& slot = Slots[SlotIndex];
                 // Debug path only: rendering must finish before reusing this pool.
-                Check(vkWaitForFences(C.Logical, 1, &slot.Fence, VK_TRUE, UINT64_MAX));
+                WaitSlot(slot);
                 Check(vkResetCommandPool(C.Logical, slot.Pool, 0));
                 VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
                 begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
                 Check(vkBeginCommandBuffer(slot.Command, &begin));
                 VkSurfaceCapabilitiesKHR capabilities;
-                Check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(C.Physical, Surface, &capabilities));
+                CheckSurface(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(C.Physical, Surface, &capabilities));
                 Require(capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         "Surface does not support frame capture");
                 DestroyCapture();
@@ -393,6 +654,7 @@ namespace Kans::RenderHardware
                 allocation.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT;
                 VmaAllocationInfo info {};
                 Check(vmaCreateBuffer(C.Allocator, &buffer, &allocation, &CaptureBuffer, &CaptureAllocation, &info));
+                KANS_PROFILE_ALLOC(CaptureAllocation, info.size, VmaProfilerPool);
                 CaptureMapped = info.pMappedData;
                 C.BufferAllocationBytes += info.size;
                 Barrier(slot.Command,
@@ -432,8 +694,8 @@ namespace Kans::RenderHardware
                         0);
                 Check(vkEndCommandBuffer(slot.Command));
                 VkSemaphoreCreateInfo semaphore {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-                Check(vkCreateSemaphore(C.Logical, &semaphore, nullptr, &CaptureComplete));
-                Check(vkResetFences(C.Logical, 1, &slot.Fence));
+                if (!CaptureComplete)
+                    Check(vkCreateSemaphore(C.Logical, &semaphore, nullptr, &CaptureComplete));
                 VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
                 VkSubmitInfo         submit {VK_STRUCTURE_TYPE_SUBMIT_INFO};
                 submit.waitSemaphoreCount   = 1;
@@ -443,46 +705,88 @@ namespace Kans::RenderHardware
                 submit.pCommandBuffers      = &slot.Command;
                 submit.signalSemaphoreCount = 1;
                 submit.pSignalSemaphores    = &CaptureComplete;
-                Check(vkQueueSubmit(C.Queue, 1, &submit, slot.Fence));
+                Submit(slot, submit, "capture");
             }
-            void Present()
+            bool Present(CaptureRequest* request = nullptr)
             {
                 if (!Ready)
-                    return;
-                if (!Capture.empty())
+                    return false;
+                const bool capture = request && request->Error;
+                if (capture)
                     CaptureImage();
+                auto&            slot  = Slots[SlotIndex];
+                auto&            image = Images[ImageIndex];
                 VkPresentInfoKHR present {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
                 present.waitSemaphoreCount = 1;
-                present.pWaitSemaphores    = CaptureComplete ? &CaptureComplete : &Images[ImageIndex].Complete;
+                present.pWaitSemaphores    = capture ? &CaptureComplete : &image.Complete;
                 present.swapchainCount     = 1;
                 present.pSwapchains        = &Chain;
                 present.pImageIndices      = &ImageIndex;
-                auto result                = vkQueuePresentKHR(C.Queue, &present);
+                VkSwapchainPresentFenceInfoEXT presented {VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT};
+                if (image.Presented && !FencesDisabled)
+                {
+                    Check(vkResetFences(C.Logical, 1, &image.Presented));
+                    presented.swapchainCount = 1;
+                    presented.pFences        = &image.Presented;
+                    present.pNext            = &presented;
+                }
+                auto queue = [&] {
+                    const auto native = vkQueuePresentKHR(C.Queue, &present);
+                    // Every result but these means that the present is queued and will release its semaphore.
+                    if (present.pNext && native != VK_ERROR_OUT_OF_HOST_MEMORY &&
+                        native != VK_ERROR_OUT_OF_DEVICE_MEMORY && native != VK_ERROR_DEVICE_LOST)
+                        image.Presenting = true;
+                    if (C.Injected.Presents.empty())
+                        return native;
+                    const auto reported = C.Injected.Presents.front();
+                    C.Injected.Presents.pop_front();
+                    return native == VK_SUCCESS ? reported : native;
+                };
+                const auto result = [&] {
+                    KANS_PROFILE_SCOPE("Vulkan queue present");
+#ifndef KS_DIST
+                    return C.MeasureWait(&DeviceFrameCounters::PresentWaitNanoseconds, queue);
+#else
+                    return queue();
+#endif
+                }();
+                // Whatever the result, this frame is over: nothing may wait for its semaphores a second time.
+                Ready     = false;
+                SlotIndex = (SlotIndex + 1) % Slots.size();
                 if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
                     Dirty = true;
                 else
-                    Check(result);
-                if (CaptureBuffer)
+                    CheckSurface(result);
+                if (capture)
                 {
-                    Check(vkWaitForFences(C.Logical, 1, &Slots[SlotIndex].Fence, VK_TRUE, UINT64_MAX));
+                    WaitSlot(slot);
                     Check(vmaInvalidateAllocation(C.Allocator, CaptureAllocation, 0, VK_WHOLE_SIZE));
                     if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
                     {
-                        WriteFrameCapture(Capture,
-                                          Extent.width,
-                                          Extent.height,
-                                          static_cast<uint8_t*>(CaptureMapped),
-                                          false,
-                                          Format.format == VK_FORMAT_B8G8R8A8_UNORM);
-                        Capture.clear();
+                        try
+                        {
+                            WriteFrameCapture(request->Path,
+                                              Extent.width,
+                                              Extent.height,
+                                              static_cast<uint8_t*>(CaptureMapped),
+                                              false,
+                                              Format.format == VK_FORMAT_B8G8R8A8_UNORM);
+                        }
+                        catch (const std::exception& error)
+                        {
+                            *request->Error = error.what();
+                            Context::LogError(*request->Error);
+                        }
+                        *request = {};
                     }
                     Check(vkQueueWaitIdle(C.Queue)); // present has consumed the capture semaphore.
+                    PresentWait budget;
+                    WaitPresented(image, CaptureComplete, budget);
                     vkDestroySemaphore(C.Logical, CaptureComplete, nullptr);
                     CaptureComplete = VK_NULL_HANDLE;
                     DestroyCapture();
                 }
-                Ready     = false;
-                SlotIndex = (SlotIndex + 1) % Slots.size();
+                return result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR;
             }
         };
         class OffscreenUI final : public ImGuiRenderer
@@ -517,14 +821,16 @@ namespace Kans::RenderHardware
                 create.subpassCount    = 1;
                 create.pSubpasses      = &subpass;
                 Check(vkCreateRenderPass(C.Logical, &create, nullptr, &Pass));
-                VkDescriptorPoolSize       size {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16};
+                VkDescriptorPoolSize       sizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2048},
+                                                      {VK_DESCRIPTOR_TYPE_SAMPLER, 16}};
                 VkDescriptorPoolCreateInfo pool {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
                 pool.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-                pool.maxSets       = 16;
-                pool.poolSizeCount = 1;
-                pool.pPoolSizes    = &size;
+                pool.maxSets       = 2064;
+                pool.poolSizeCount = 2;
+                pool.pPoolSizes    = sizes;
                 Check(vkCreateDescriptorPool(C.Logical, &pool, nullptr, &Pool));
                 ImGui_ImplVulkan_InitInfo info {};
+                info.ApiVersion     = VK_API_VERSION_1_3;
                 info.Instance       = C.Instance;
                 info.PhysicalDevice = C.Physical;
                 info.Device         = C.Logical;
@@ -532,38 +838,18 @@ namespace Kans::RenderHardware
                 info.Queue          = C.Queue;
                 info.DescriptorPool = Pool;
                 info.MinImageCount = info.ImageCount = 2;
-                info.MSAASamples                     = VK_SAMPLE_COUNT_1_BIT;
+                info.PipelineInfoMain.MSAASamples    = VK_SAMPLE_COUNT_1_BIT;
                 info.CheckVkResultFn                 = Check;
-                Require(ImGui_ImplVulkan_Init(&info, Pass), "Headless ImGui initialization failed");
-                // Font upload uses a short-lived pool at initialization only.
-                VkCommandPool           commandPool;
-                VkCommandPoolCreateInfo commandCreate {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-                commandCreate.queueFamilyIndex = C.QueueFamily;
-                Check(vkCreateCommandPool(C.Logical, &commandCreate, nullptr, &commandPool));
-                VkCommandBuffer             command;
-                VkCommandBufferAllocateInfo allocate {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-                allocate.commandPool        = commandPool;
-                allocate.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-                allocate.commandBufferCount = 1;
-                Check(vkAllocateCommandBuffers(C.Logical, &allocate, &command));
-                VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-                Check(vkBeginCommandBuffer(command, &begin));
-                Require(ImGui_ImplVulkan_CreateFontsTexture(command), "Headless font upload failed");
-                Check(vkEndCommandBuffer(command));
-                VkSubmitInfo submit {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-                submit.commandBufferCount = 1;
-                submit.pCommandBuffers    = &command;
-                Check(vkQueueSubmit(C.Queue, 1, &submit, VK_NULL_HANDLE));
-                Check(vkQueueWaitIdle(C.Queue));
-                ImGui_ImplVulkan_DestroyFontUploadObjects();
-                vkDestroyCommandPool(C.Logical, commandPool, nullptr);
+                info.PipelineInfoMain.RenderPass     = Pass;
+                Require(ImGui_ImplVulkan_Init(&info), "Headless ImGui initialization failed");
+                // The backend uploads dynamic font atlas texture requests during rendering.
             }
             ~OffscreenUI() override
             {
-                Owner->WaitIdle();
+                WaitForShutdown(*Owner);
                 EndImGuiTextures();
                 Target.reset();
-                Owner->WaitIdle();
+                WaitForShutdown(*Owner);
                 ImGui_ImplVulkan_Shutdown();
                 vkDestroyDescriptorPool(C.Logical, Pool, nullptr);
                 vkDestroyRenderPass(C.Logical, Pass, nullptr);
@@ -577,6 +863,7 @@ namespace Kans::RenderHardware
             {
                 PrepareVulkanImGuiTextures(*Owner, data);
                 Target = RenderVulkanImGuiOffscreen(*Owner, data, Pass);
+                KANS_FRAME_STAT(CountImGuiDraws(C, *data);)
             }
             void RenderPlatformWindows() override {}
             void EndFrame() override
@@ -593,86 +880,186 @@ namespace Kans::RenderHardware
             std::shared_ptr<Device>                                        DeviceOwner;
             Window*                                                        MainWindow;
             const Context&                                                 C;
-            Swapchain                                                      Main;
+            std::optional<Swapchain>                                       Main;
+            bool                                                           Sync, Recovering = false;
+            VkFormat                                                       MainFormat;
+            CaptureRequest                                                 PendingCapture;
             VkDescriptorPool                                               FontPool = VK_NULL_HANDLE;
             std::unordered_map<ImGuiViewport*, std::unique_ptr<Swapchain>> Platform;
             inline static VulkanUI*                                        Current = nullptr;
-            static void                                                    CreatePlatform(ImGuiViewport* viewport)
+            VkSurfaceKHR                                                   CreateSurface(GLFWwindow* native)
             {
-                auto&        self = *Current;
                 VkSurfaceKHR surface;
-                GLFWwindow*  native = static_cast<GLFWwindow*>(viewport->PlatformHandle);
-                if (self.C.Options.HeadlessSurface)
+                if (C.Options.HeadlessSurface)
                 {
-                    native      = nullptr;
                     auto create = reinterpret_cast<PFN_vkCreateHeadlessSurfaceEXT>(
-                        vkGetInstanceProcAddr(self.C.Instance, "vkCreateHeadlessSurfaceEXT"));
+                        vkGetInstanceProcAddr(C.Instance, "vkCreateHeadlessSurfaceEXT"));
                     VkHeadlessSurfaceCreateInfoEXT info {VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT};
-                    Check(create(self.C.Instance, &info, nullptr, &surface));
+                    Check(create(C.Instance, &info, nullptr, &surface));
                 }
                 else
-                    Check(glfwCreateWindowSurface(self.C.Instance, native, nullptr, &surface));
-                auto chain = std::make_unique<Swapchain>(
-                    self.C, native, surface, true, self.Main.VSync, self.DeviceOwner->GetDesc().FramesInFlight);
-                chain->FallbackExtent = {uint32_t(viewport->Size.x), uint32_t(viewport->Size.y)};
-                chain->Dirty          = true;
-                ImGui_ImplVulkan_CreatePipeline(self.C.Logical,
-                                                nullptr,
-                                                VK_NULL_HANDLE,
-                                                chain->Pass,
-                                                VK_SAMPLE_COUNT_1_BIT,
-                                                &chain->WindowPipeline,
-                                                0);
-                viewport->RendererUserData = IM_NEW(ImGui_ImplVulkan_ViewportData)();
-                self.Platform.emplace(viewport, std::move(chain));
+                    Check(glfwCreateWindowSurface(C.Instance, native, nullptr, &surface));
+                return surface;
+            }
+            static VkExtent2D PlatformExtent(ImVec2 size)
+            {
+                return {uint32_t(std::max(0.0f, size.x)), uint32_t(std::max(0.0f, size.y))};
+            }
+            static std::unique_ptr<Swapchain> CreatePlatformChain(ImGuiViewport* viewport)
+            {
+                auto& self = *Current;
+                auto* native =
+                    self.C.Options.HeadlessSurface ? nullptr : static_cast<GLFWwindow*>(viewport->PlatformHandle);
+                auto surface = self.CreateSurface(native);
+                auto chain   = std::make_unique<Swapchain>(self.C,
+                                                         native,
+                                                         surface,
+                                                         true,
+                                                         self.Sync,
+                                                         self.DeviceOwner->GetDesc().FramesInFlight,
+                                                         nullptr,
+                                                         PlatformExtent(viewport->Size));
+                self.CreateWindowPipeline(*chain);
+                return chain;
+            }
+            void CreateWindowPipeline(Swapchain& chain)
+            {
+                ImGui_ImplVulkan_PipelineInfo pipeline {};
+                pipeline.RenderPass  = chain.Pass;
+                pipeline.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+                chain.WindowPipeline = ImGui_ImplVulkan_CreatePipeline(C.Logical, nullptr, VK_NULL_HANDLE, &pipeline);
+            }
+            void LoseMainSurface()
+            {
+                if (!Recovering)
+                    Context::LogError("The main window lost its display surface. Retrying.");
+                Recovering = true;
+                if (PendingCapture.Error)
+                {
+                    *PendingCapture.Error = "Cannot capture the window while its display is unavailable";
+                    PendingCapture       = {};
+                }
+                // Retire the old chain before releasing its native window association.
+                if (Main)
+                    Main->OwnSurface = true;
+                Main.reset();
+                C.Surface = VK_NULL_HANDLE;
+            }
+            bool RestoreMainSurface()
+            {
+                auto* native = static_cast<GLFWwindow*>(MainWindow->GetNativeWindow());
+                try
+                {
+                    C.Surface = CreateSurface(native);
+                    Main.emplace(C, native, C.Surface, false, Sync, DeviceOwner->GetDesc().FramesInFlight, MainWindow);
+                    if (Main->Format.format != MainFormat)
+                        CreateWindowPipeline(*Main);
+                    return true;
+                }
+                catch (const DeviceLost&)
+                {
+                    throw;
+                }
+                catch (const std::exception&)
+                {
+                    if (!Main)
+                        vkDestroySurfaceKHR(C.Instance, C.Surface, nullptr);
+                    LoseMainSurface();
+                    return false;
+                }
+            }
+            static void CreatePlatform(ImGuiViewport* viewport)
+            {
+                try
+                {
+                    Current->Platform.emplace(viewport, CreatePlatformChain(viewport));
+                    if (!viewport->RendererUserData)
+                        viewport->RendererUserData = IM_NEW(ImGui_ImplVulkan_ViewportData)();
+                }
+                catch (const DeviceLost&)
+                {
+                    throw;
+                }
+                catch (const std::exception& error)
+                {
+                    Context::LogError(std::string("Cannot display the detached window. Closing it. ") + error.what());
+                    viewport->PlatformRequestClose = true;
+                }
+            }
+            static void DrawPlatform(ImGuiViewport* viewport, bool present)
+            {
+                auto found = Current->Platform.find(viewport);
+                if (found == Current->Platform.end())
+                    return;
+                try
+                {
+                    if (present)
+                        found->second->Present();
+                    else
+                        found->second->Render(viewport->DrawData);
+                }
+                catch (const SurfaceLost& error)
+                {
+                    Context::LogError(std::string(error.what()) + ". Recreating the detached window surface.");
+                    // Release the native window association first. Keep ImGui's draw buffers for the next frame.
+                    Current->Platform.erase(found);
+                    CreatePlatform(viewport);
+                }
             }
             static void DestroyPlatform(ImGuiViewport* viewport)
             {
-                Current->DeviceOwner->WaitIdle();
+                WaitForShutdown(*Current->DeviceOwner);
                 Current->Platform.erase(viewport);
                 if (auto* data = static_cast<ImGui_ImplVulkan_ViewportData*>(viewport->RendererUserData))
                 {
-                    ImGui_ImplVulkanH_DestroyWindowRenderBuffers(Current->C.Logical, &data->RenderBuffers, nullptr);
+                    ImGui_ImplVulkan_DestroyWindowRenderBuffers(Current->C.Logical, &data->RenderBuffers, nullptr);
                     IM_DELETE(data);
                     viewport->RendererUserData = nullptr;
                 }
             }
             static void ResizePlatform(ImGuiViewport* viewport, ImVec2 size)
             {
-                auto& chain          = *Current->Platform.at(viewport);
-                chain.FallbackExtent = {uint32_t(std::max(0.0f, size.x)), uint32_t(std::max(0.0f, size.y))};
-                chain.Dirty          = true;
+                auto found = Current->Platform.find(viewport);
+                if (found == Current->Platform.end())
+                    return;
+                // Render compares the actual framebuffer size, including DPI changes.
+                found->second->FallbackExtent = PlatformExtent(size);
             }
             static void RenderPlatform(ImGuiViewport* viewport, void*)
             {
                 PrepareVulkanImGuiTextures(*Current->DeviceOwner, viewport->DrawData);
-                Current->Platform.at(viewport)->Render(viewport->DrawData);
+                FlushVulkanPendingCommands(*Current->DeviceOwner);
+                DrawPlatform(viewport, false);
             }
-            static void PresentPlatform(ImGuiViewport* viewport, void*) { Current->Platform.at(viewport)->Present(); }
+            static void PresentPlatform(ImGuiViewport* viewport, void*) { DrawPlatform(viewport, true); }
 
         public:
             explicit VulkanUI(Window* window) :
                 DeviceOwner(GetSharedDevice()), MainWindow(window), C(GetVulkanContext(*DeviceOwner)),
-                Main(C,
+                Main(std::in_place,
+                     C,
                      static_cast<GLFWwindow*>(window->GetNativeWindow()),
                      C.Surface,
                      false,
                      window->IsVSync(),
                      DeviceOwner->GetDesc().FramesInFlight,
-                     window)
+                     window),
+                Sync(window->IsVSync()), MainFormat(Main->Format.format)
             {
                 Require(!Current, "Only one Vulkan ImGui renderer may be active");
-                VkDescriptorPoolSize       size {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16};
+                VkDescriptorPoolSize       sizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16},
+                                                      {VK_DESCRIPTOR_TYPE_SAMPLER, 16}};
                 VkDescriptorPoolCreateInfo pool {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
                 pool.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-                pool.maxSets       = 16;
-                pool.poolSizeCount = 1;
-                pool.pPoolSizes    = &size;
+                pool.maxSets       = 32;
+                pool.poolSizeCount = 2;
+                pool.pPoolSizes    = sizes;
                 Check(vkCreateDescriptorPool(C.Logical, &pool, nullptr, &FontPool));
                 if (window->GetNativeWindow())
                     Require(ImGui_ImplGlfw_InitForVulkan(static_cast<GLFWwindow*>(window->GetNativeWindow()), true),
                             "ImGui GLFW Vulkan initialization failed");
                 ImGui_ImplVulkan_InitInfo info {};
+                info.ApiVersion                   = VK_API_VERSION_1_3;
                 info.Instance        = C.Instance;
                 info.PhysicalDevice  = C.Physical;
                 info.Device          = C.Logical;
@@ -681,21 +1068,10 @@ namespace Kans::RenderHardware
                 info.DescriptorPool  = FontPool;
                 info.MinImageCount   = 2;
                 info.ImageCount      = std::max(2u, DeviceOwner->GetDesc().FramesInFlight);
-                info.MSAASamples     = VK_SAMPLE_COUNT_1_BIT;
+                info.PipelineInfoMain.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
                 info.CheckVkResultFn = Check;
-                Require(ImGui_ImplVulkan_Init(&info, Main.Pass), "ImGui Vulkan initialization failed");
-                auto&                    slot = Main.Slots[0];
-                VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-                begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-                Check(vkBeginCommandBuffer(slot.Command, &begin));
-                Require(ImGui_ImplVulkan_CreateFontsTexture(slot.Command), "ImGui font upload failed");
-                Check(vkEndCommandBuffer(slot.Command));
-                VkSubmitInfo submit {VK_STRUCTURE_TYPE_SUBMIT_INFO};
-                submit.commandBufferCount = 1;
-                submit.pCommandBuffers    = &slot.Command;
-                Check(vkQueueSubmit(C.Queue, 1, &submit, VK_NULL_HANDLE));
-                Check(vkQueueWaitIdle(C.Queue));
-                ImGui_ImplVulkan_DestroyFontUploadObjects();
+                info.PipelineInfoMain.RenderPass  = Main->Pass;
+                Require(ImGui_ImplVulkan_Init(&info), "ImGui Vulkan initialization failed");
                 Current                         = this;
                 auto& platform                  = ImGui::GetPlatformIO();
                 platform.Renderer_CreateWindow  = CreatePlatform;
@@ -707,7 +1083,7 @@ namespace Kans::RenderHardware
             }
             ~VulkanUI() override
             {
-                DeviceOwner->WaitIdle();
+                WaitForShutdown(*DeviceOwner);
                 EndImGuiTextures();
                 ImGui::DestroyPlatformWindows();
                 ImGui_ImplVulkan_Shutdown();
@@ -733,7 +1109,21 @@ namespace Kans::RenderHardware
             void Render(ImDrawData* data) override
             {
                 PrepareVulkanImGuiTextures(*DeviceOwner, data);
-                Main.Render(data);
+                // Scene work and UI texture barriers precede the swapchain semaphore submission.
+                FlushVulkanPendingCommands(*DeviceOwner);
+                // Still submit scene work and retire frame slots while the native logo draws.
+                if (std::exchange(Deferred, false))
+                    return;
+                if (!Main && !RestoreMainSurface())
+                    return;
+                try
+                {
+                    Main->Render(data);
+                }
+                catch (const SurfaceLost&)
+                {
+                    LoseMainSurface();
+                }
             }
             void RenderPlatformWindows() override
             {
@@ -742,22 +1132,55 @@ namespace Kans::RenderHardware
             }
             // Retention ends at main-window present, after all platform draws.
             void EndFrame() override {}
-            void Present() { Main.Present(); }
+            bool Deferred  = false;
+            bool Presented = false;
+            void Present()
+            {
+                Presented = false;
+                if (!Main || !Main->Ready)
+                    return;
+                try
+                {
+                    Presented  = Main->Present(&PendingCapture);
+                    Recovering = false;
+                }
+                catch (const SurfaceLost&)
+                {
+                    LoseMainSurface();
+                }
+            }
             void VSync(bool value)
             {
-                Main.VSync = value;
-                Main.Dirty = true;
+                if (Sync == value)
+                    return;
+                Sync = value;
+                if (Main)
+                {
+                    Main->VSync = value;
+                    Main->Dirty = true;
+                }
                 for (auto& entry : Platform)
                 {
                     entry.second->VSync = value;
                     entry.second->Dirty = true;
                 }
             }
-            void Capture(const std::string& path) { Main.Capture = path; }
+            std::shared_ptr<const std::string> Capture(const std::string& path)
+            {
+                auto error = std::make_shared<std::string>();
+                if (PendingCapture.Error)
+                {
+                    *PendingCapture.Error = "Another capture replaced the request for " + PendingCapture.Path;
+                    Context::LogError(*PendingCapture.Error);
+                }
+                PendingCapture = {path, error};
+                return error;
+            }
         };
     } // namespace
     void* CreateVulkanWindow(const WindowSpecification& specification)
     {
+        glfwWindowHint(GLFW_VISIBLE, OffscreenSession::Current || specification.InitiallyHidden ? GLFW_FALSE : GLFW_TRUE);
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         auto* monitor = specification.Fullscreen ? glfwGetPrimaryMonitor() : nullptr;
         auto* mode    = monitor ? glfwGetVideoMode(monitor) : nullptr;
@@ -781,12 +1204,30 @@ namespace Kans::RenderHardware
         return dynamic_cast<OffscreenUI&>(renderer).Target;
     }
     void BeginVulkanWindowFrame(Device& device, Window&) { BeginVulkanDeviceWindowFrame(device); }
+    void DeferVulkanWindowPresentation(Window& window) { Renderers.at(&window)->Deferred = true; }
+    bool VulkanWindowPresented(Window& window)
+    {
+        const auto found = Renderers.find(&window);
+        return found != Renderers.end() && found->second->Presented;
+    }
     void PresentVulkanWindow(Device& device, Window& window)
     {
         auto found = Renderers.find(&window);
         Require(found != Renderers.end(), "Vulkan presentation requires an ImGui renderer");
-        found->second->Present();
+        FlushVulkanPendingCommands(device);
+        std::exception_ptr failure;
+        try
+        {
+            found->second->Present();
+        }
+        catch (...)
+        {
+            failure = std::current_exception();
+        }
+        // The frame ends whatever became of its image, so that the next one can begin.
         FinishVulkanDeviceWindowFrame(device);
+        if (failure)
+            std::rethrow_exception(failure);
     }
     void SetVulkanWindowVSync(Device&, Window& window, bool enabled)
     {
@@ -794,10 +1235,10 @@ namespace Kans::RenderHardware
         if (found != Renderers.end())
             found->second->VSync(enabled);
     }
-    void RequestVulkanFrameCapture(Device&, Window& window, const std::string& path)
+    std::shared_ptr<const std::string> RequestVulkanFrameCapture(Device&, Window& window, const std::string& path)
     {
         auto found = Renderers.find(&window);
         Require(found != Renderers.end(), "Frame capture requires a Vulkan UI renderer");
-        found->second->Capture(path);
+        return found->second->Capture(path);
     }
 } // namespace Kans::RenderHardware
