@@ -68,7 +68,10 @@ function Invoke-Stage($name,[scriptblock]$action) {
 function Invoke-BuildTool($log,[string[]]$arguments) {
     $ErrorActionPreference = 'Continue'
     & $cmake @arguments *> "$work\$log.log"
-    if ($LASTEXITCODE) { throw "CMake $log exited $LASTEXITCODE. See $work\$log.log" }
+    if ($LASTEXITCODE) {
+        if ($log -eq 'configure') { Get-Content -LiteralPath "$work\$log.log" -Tail 20 | Write-Host }
+        throw "CMake $log exited $LASTEXITCODE. See $work\$log.log"
+    }
 }
 function Invoke-Filters($groups) {
     for ($index = 0; $index -lt $groups.Count; $index += 3) {
@@ -232,6 +235,8 @@ try {
             }
         }
         $configure += '-DKANS_RELEASE_IPO:BOOL=ON','-DKANS_BUILD_TESTS:BOOL=ON','-DKANS_BUILD_HUB:BOOL=ON','-DKANS_BUILD_CLI:BOOL=ON'
+        $configure += '-DKANS_REQUIRE_RELEASE_COMPONENTS:BOOL=ON','-DKANS_STEAM_AUDIO_MODE:STRING=ON',
+                      '-DKANS_VIDEO_FFMPEG:BOOL=ON','-DKANS_ENABLE_SCRIPTING:BOOL=ON'
         Invoke-BuildTool configure $configure
         Clear-ReleaseInputs
         Invoke-BuildTool build @('--build',$build,'--config','Release','--clean-first','--target','KansHubTests','KansHubKey','KansCliTests','KansPlayer','--','/m:1','/nr:false')

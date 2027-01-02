@@ -215,7 +215,7 @@ namespace Kans
             list.Add(licenses / "GPL-3.0-only.txt", "Licenses/GPL-3.0.txt", "FFmpeg licence terms");
         }
 #if KANS_HAS_STEAM_AUDIO
-        if (plan.UsesHrtf || uses(AssetType::AudioClip) || uses(AssetType::AudioHRTF))
+        if (plan.UsesHrtf || plan.HasAudioGenerator || uses(AssetType::AudioClip) || uses(AssetType::AudioHRTF))
         {
             const Path notice = "Licenses/SteamAudio.md";
             list.Add(folder / "phonon.dll", "phonon.dll", "spatial sound", notice, true);

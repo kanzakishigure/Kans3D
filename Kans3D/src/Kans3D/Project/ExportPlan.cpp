@@ -305,6 +305,7 @@ namespace Kans
                 if (PluginDocument)
                     PluginDocument(Origins.at(reason).File, summary.PluginComponents);
                 Plan.UsesHrtf |= summary.UsesHrtf;
+                Plan.HasAudioGenerator |= summary.HasAudioGenerator;
                 for (const auto& name : summary.Scenes)
                 {
                     const auto relative = fs::u8path(name);

@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "SceneAssetReferences.h"
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Audio/Scene/AudioComponents.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "../../../../vendor/json/single_include/nlohmann/json.hpp"
 #include "Kans3D/Scene/Components/ComponentRegistry.h"
@@ -206,7 +207,10 @@ namespace Kans
             if (!node || !node.IsMap())
                 return;
             if (const YAML::Node audio = node["AudioSourceComponent"])
+            {
                 summary.UsesHrtf |= audio["Spatializer"].as<int>(0) == 1;
+                summary.HasAudioGenerator |= audio["Kind"].as<int>(0) == int(AudioSourceKind::Generator);
+            }
             const auto parentPart = ref.Part;
             if (node["Node"] && !ref.Owner().empty())
             {

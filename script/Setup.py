@@ -128,6 +128,8 @@ def check_system_ffmpeg():
 
 
 def ffmpeg_windows_files(directory):
+    if not any((directory / "bin").glob("swresample-*.dll")):
+        return False
     return all((directory / "lib" / (library + ".lib")).is_file() and
                any((directory / "bin").glob(library + "-*.dll")) for library in FFMPEG_LIBRARIES)
 

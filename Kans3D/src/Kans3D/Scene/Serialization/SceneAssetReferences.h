@@ -26,6 +26,7 @@ namespace Kans
     struct SceneReferenceSummary
     {
         bool                     UsesHrtf          = false;
+        bool                     HasAudioGenerator = false;
         bool                     HasText           = false;
         bool                     StoredScriptsOnly = false;
         std::vector<std::string> Errors, Warnings, Scenes;

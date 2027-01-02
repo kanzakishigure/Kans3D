@@ -106,6 +106,13 @@ function New-KansPackages([string]$outputFolder, [string]$stub, [string]$engine,
             $groups[$group][$name] = $item.FullName
             if ($group -eq 'engine' -or (!$ReleaseMark -and $group -notin @('symbols','SDK'))) { $portable[$name] = $item.FullName }
         }
+        # A repeated release Packages step can be given an older distribution.
+        if ($ReleaseMark) {
+            foreach ($required in 'phonon.dll','Licenses/steamaudio-bin/LICENSE.txt','Licenses/steamaudio-bin/THIRDPARTY.md',
+                                  'avcodec-*.dll','avformat-*.dll','avutil-*.dll','swresample-*.dll','Resources/Scripts/ScriptCore.dll') {
+                if (!($groups.engine.Keys -like $required)) { throw "Missing release component $required. Run Build and Distribution again." }
+            }
+        }
         # Keep each inventory and the size breakdown consistent with its archive.
         function Write-Inventory($entries, $rows, [string]$stem) {
             $info = [IO.File]::ReadAllText("$engine\version") | ConvertFrom-Json

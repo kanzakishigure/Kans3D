@@ -120,6 +120,12 @@ foreach ($dir in Get-ChildItem $vendor -Directory) {
     }
 }
 Copy-EngineTree "$vendor\json\LICENSES" 'Licenses\json\LICENSES'
+if ([IO.File]::Exists("$destination\phonon.dll")) {
+    if (![IO.File]::Exists("$destination\Licenses\steamaudio-bin\THIRDPARTY.md")) {
+        throw 'Missing Steam Audio THIRDPARTY.md. Install Steam Audio with Setup.'
+    }
+    Copy-EngineFile "$vendor\json\LICENSES\Apache-2.0.txt" 'Licenses\steamaudio-bin\LICENSE.txt'
+}
 $stb = [IO.File]::ReadAllText("$vendor\stb_image\stb_image.h")
 [IO.File]::WriteAllText("$destination\Licenses\stb_image.txt",$stb.Substring($stb.LastIndexOf('This software is available under 2 licenses')), $utf8)
 $mit = [IO.File]::ReadAllText("$vendor\json\LICENSES\MIT.txt")

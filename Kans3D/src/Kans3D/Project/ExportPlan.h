@@ -65,6 +65,7 @@ namespace Kans
         std::vector<PluginFile>             PluginFiles;
         std::set<FeatureShader>             PluginShaders;
         bool                                UsesHrtf         = false;
+        bool                                HasAudioGenerator = false;
         uint64_t                            DigestBytesRead = 0; // Content read for input and product integrity checks.
     };
 
