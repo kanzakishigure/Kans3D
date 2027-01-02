@@ -35,6 +35,8 @@ namespace Kans::Hub
         Progress    Status;
         std::string Failure;
         bool        Running = false, Done = false;
+        bool        Finishing() const { return Status.Stage == "publish" || Status.Stage == "commit"; }
+        float       Ratio() const;
     };
     struct Example
     {
@@ -54,6 +56,7 @@ namespace Kans::Hub
         void                            CheckUpdates();
         bool                            Poll();
         bool                            Busy() const;
+        bool                            Transferring() const { return Transfer.valid(); }
         bool                            WatchingEditors() const { return !Editors.empty(); }
         bool                            Working() const { return Task.valid(); }
         void                            Navigate(Page page);
@@ -76,6 +79,15 @@ namespace Kans::Hub
         void                            NewProject(const Example& example = {});
         void                            LoadTemplates();
         void                            Open(const fs::path& file, const std::string& version = {});
+        fs::path                        ProjectChoice;
+#ifdef _WIN32
+        bool                            ChoosingEngine = false;
+        bool                            CanActivate() const;
+        void                            OpenFromExplorer(const fs::path& file);
+        void                            RecordTrayHint();
+        void                            PauseForSessionEnd();
+        void                            CancelSessionEnd();
+#endif
         void                            Select(const fs::path& file, bool toggle, bool range);
         void                            ClearSelection();
         std::vector<ProjectInfo>        Selection() const;
@@ -101,6 +113,9 @@ namespace Kans::Hub
         std::string                Message, ListWarning, Offline, Search, BaseUrl, DefaultFolder, ProjectsFolder;
         Severity                   MessageLevel = Severity::Warning;
         bool                       List = false, ByName = false, ResetScroll = false;
+#ifdef _WIN32
+        bool                       KeepRunning = true, TrayHintShown = false;
+#endif
         std::vector<ProjectInfo>   Projects;
         std::set<fs::path>         SelectedFiles;
         fs::path                   Anchor;
@@ -131,9 +146,22 @@ namespace Kans::Hub
         std::future<Version>                         Transfer;
         std::atomic<bool>                            Closing {false};
         bool                                         Starting = false, RefreshPending = false, VerifyPending = false;
+        bool                                         SetupPending = false;
         std::function<void()>                        Complete;
         std::future<Json>                            Fetching;
         std::atomic<Action>                          Control {Action::Continue};
+#ifdef _WIN32
+        struct ForwardedProject
+        {
+            fs::path                 File;
+            std::future<std::string> Version;
+        };
+        std::vector<ForwardedProject>      Forwarded;
+        void                               OpenForwarded(const fs::path& file, const std::string& saved);
+        bool                               SessionPaused = false;
+        std::shared_ptr<std::atomic<bool>> CancelLookup;
+        void                               RunLookup(std::function<void(const std::atomic<bool>&)> work);
+#endif
         std::mutex                                   Guard;
         Progress                                     Latest;
         void                                         FinishTransfer();

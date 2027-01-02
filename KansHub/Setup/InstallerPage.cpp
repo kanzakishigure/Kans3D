@@ -74,6 +74,8 @@ namespace Kans::Hub
                 job.WriteLog(error.what());
                 if (job.Result == int(Code::Cancelled))
                     glfwSetWindowShouldClose(Window, 1);
+                else if (job.Result == int(Code::Paused) && job.ManageHub)
+                    job.ConfirmPause = true;
                 else
                     Notify(error.what());
             }
@@ -135,6 +137,22 @@ namespace Kans::Hub
             }
             return true;
         }
+        if (job.ConfirmPause)
+        {
+            if (auto answer = Confirm("Pause the download?",
+                                      "Kans Hub is downloading an engine. You can resume it later.",
+                                      "Pause the download and quit Kans Hub to continue.",
+                                      "Continue"))
+            {
+                job.ConfirmPause = false;
+                if (*answer)
+                {
+                    job.AllowPause = true;
+                    StartInstaller();
+                    return true;
+                }
+            }
+        }
         if (removing)
         {
             Text(Left, Style::TitleY, "Remove " + title + "?", Style::Title, Ink, true);
@@ -174,6 +192,7 @@ namespace Kans::Hub
             return;
         }
         Setup::Launch(program, remove ? L"/uninstall" : L"/change");
-        glfwSetWindowShouldClose(Window, 1);
+        if (!Transferring())
+            glfwSetWindowShouldClose(Window, 1);
     }
 } // namespace Kans::Hub

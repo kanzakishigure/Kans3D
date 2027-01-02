@@ -583,10 +583,10 @@ namespace Kans::Hub
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
         ImGui::PushStyleVar(ImGuiStyleVar_ItemInnerSpacing, {0, 0});
         auto* background = ImGui::GetWindowDrawList();
-        if (!ProjectChoice.empty() && !Busy())
+        if (!ProjectChoice.empty() && !Working())
         {
             for (const auto& project : Projects)
-                if (RecentProjects::ProjectKey(project.File) == RecentProjects::ProjectKey(ProjectChoice))
+                if (project.File == ProjectChoice)
                 {
                     Menu = project;
                     ImGui::OpenPopup("choose engine");
@@ -595,7 +595,12 @@ namespace Kans::Hub
                 }
             ProjectChoice.clear();
         }
-        if (Menu && ImGui::BeginPopup("choose engine"))
+        const bool choosing = Menu && ImGui::BeginPopup("choose engine");
+#ifdef _WIN32
+        Redraw |= ChoosingEngine && !choosing;
+        ChoosingEngine = choosing;
+#endif
+        if (choosing)
         {
             auto origin = Origin;
             Origin      = 0;

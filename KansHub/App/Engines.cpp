@@ -165,10 +165,7 @@ namespace Kans::Hub
             }
             ImGui::PushID(&job);
             const auto& p         = job.Status;
-            bool        finishing = p.Stage == "publish" || p.Stage == "commit";
-            float       ratio     = job.Done || finishing ? 1.f :
-                                    p.Total               ? std::clamp(float(p.Bytes) / float(p.Total), 0.f, 1.f) :
-                                                            0.f;
+            float       ratio     = job.Ratio();
             const float x = Left + 72, right = Left + Span - 168;
             const bool  failed = !job.Failure.empty();
             const ImU32 color  = failed ? Danger : job.Done ? Style::Complete : job.Running ? Accent : Muted;
@@ -189,7 +186,7 @@ namespace Kans::Hub
                                   p.Stage == "download" ? "Downloading" :
                                   p.Stage == "unpack"   ? "Unpacking" :
                                   p.Stage == "verify"   ? "Checking files" :
-                                  finishing             ? "Finishing" :
+                                  job.Finishing()       ? "Finishing" :
                                                           "Preparing";
             const bool  samples = job.Repair && std::find(job.Components.begin(), job.Components.end(), "samples") !=
                                                     job.Components.end();
@@ -374,6 +371,26 @@ namespace Kans::Hub
         Text(Left, y + 10, "Release address", Style::Body, Ink, true);
         Input("##base", x, y, Span - 160, Draft.Url);
         Text(x, y + 48, "The Hub only installs versions you choose.", Style::Detail, Muted);
+#ifdef _WIN32
+        Box(Left, y + 88, Span, 1 / Scale, Line, 0);
+        Text(Left, y + 116, "Window", Style::Group, Ink, true);
+        if (Hit("keepRunning", x, y + 108, 376, Style::Control))
+        {
+            KeepRunning = !KeepRunning;
+            SavePreferences();
+        }
+        auto state = ItemState();
+        auto paint = Animate(Style::Colors(Style::Kind::Button, state, KeepRunning ? Blue : Quiet));
+        Box(x, y + 115, 40, 22, paint.Fill, 11, state.Focused ? Accent : KeepRunning ? 0 : Style::Outline);
+        ImGui::GetWindowDrawList()->AddCircleFilled(At(x + (KeepRunning ? 29 : 11), y + 126), 7 * Scale, Style::White);
+        Text(x + 52, y + 118, "Keep running when the window is closed", Style::Body, Ink, true);
+        Text(x,
+             y + 152,
+             "Downloads continue. To quit, right-click Kans Hub in the notification area.",
+             Style::Detail,
+             Muted);
+        y += 112;
+#endif
         if (Button("save", right - 144, y + 88, 144, "Save settings", Icon::None, Blue))
             SaveSettings();
 #ifdef _WIN32

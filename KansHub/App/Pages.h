@@ -20,6 +20,8 @@ namespace Kans::Hub
         ~Pages();
         Setup::Maintenance* Installer = nullptr;
 #ifdef _WIN32
+        bool CloseRequested = false, ConfirmQuit = false;
+        bool Poll();
         void BeginInstaller(Setup::Maintenance& job);
         void StartInstaller();
         void PollInstaller();
@@ -27,7 +29,6 @@ namespace Kans::Hub
         void ManageHub(bool remove);
 #endif
         void                Draw(float scale, bool maximizeHover, bool maximizePressed);
-        fs::path            ProjectChoice;
         bool                Redraw     = false;
         float               Scale      = 1;
         bool                Compatible = true;

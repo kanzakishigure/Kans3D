@@ -1,5 +1,6 @@
 #include "PageModel.h"
 #ifdef _WIN32
+#include <thread>
 #include "Setup/Registration.h"
 #endif
 #include <algorithm>
@@ -16,6 +17,7 @@ namespace Kans::Hub
     {
         struct Snapshot
         {
+            fs::path                 Choice;
             std::vector<Version>     Engines;
             std::vector<ProjectInfo> Items;
             std::vector<Example>     Samples;
@@ -36,6 +38,13 @@ namespace Kans::Hub
         }
     } // namespace
 
+    float Job::Ratio() const
+    {
+        if (Done || Finishing())
+            return 1.f;
+        return Status.Total ? std::clamp(float(Status.Bytes) / float(Status.Total), 0.f, 1.f) : 0.f;
+    }
+
     PageModel::PageModel(fs::path home, std::string publicKey) :
         Client(home, std::move(publicKey)), Home(home.empty() ? RecentProjects::StorageDirectory() : home)
     {
@@ -46,6 +55,13 @@ namespace Kans::Hub
     PageModel::~PageModel()
     {
         Closing = true;
+#ifdef _WIN32
+        if (CancelLookup)
+        {
+            *CancelLookup = true;
+            Task          = {};
+        }
+#endif
         Pause();
         if (Transfer.valid())
             FinishTransfer();
@@ -78,6 +94,11 @@ namespace Kans::Hub
                 auto settings  = Json::parse(Read(Home / "preferences.json"));
                 List           = settings.value("list", false);
                 ByName         = settings.value("name", false);
+#ifdef _WIN32
+                KeepRunning    = settings.value("keepRunning", true);
+                TrayHintShown  = settings.value("trayHintShown", false);
+                SetupPending   = settings.value("setupPending", false);
+#endif
                 DefaultFolder  = settings.value("engines", DefaultFolder);
                 ProjectsFolder = settings.value("projects", ProjectsFolder);
             }
@@ -99,17 +120,57 @@ namespace Kans::Hub
         Refresh();
     }
 
+#ifdef _WIN32
+    void PageModel::PauseForSessionEnd()
+    {
+        if (Transferring() && Control == Action::Continue)
+        {
+            SessionPaused = true;
+            Control       = Action::Pause;
+        }
+    }
+
+    void PageModel::CancelSessionEnd()
+    {
+        if (!SessionPaused)
+            return;
+        if (Transferring())
+            Control = Action::Continue;
+        else
+            Run(Active);
+    }
+
+    void PageModel::RecordTrayHint()
+    {
+        TrayHintShown = true;
+        fs::create_directories(Home);
+        auto file                 = Home / "preferences.json";
+        auto settings             = fs::exists(file) ? Json::parse(Read(file)) : Json {{"setupPending", true}};
+        SetupPending              = settings.value("setupPending", false);
+        settings["trayHintShown"] = true;
+        Write(file, settings.dump());
+    }
+#endif
+
     void PageModel::SavePreferences(bool saveView)
     {
         fs::create_directories(Home);
         auto file = Home / "preferences.json";
-        if (!saveView && fs::exists(file))
+        if (!saveView && !SetupPending && fs::exists(file))
             return;
         auto settings = fs::exists(file) ? Json::parse(Read(file)) : Json::object();
+#ifdef _WIN32
+        settings.erase("setupPending");
+        SetupPending = false;
+#endif
         if (saveView)
         {
             settings["list"] = List;
             settings["name"] = ByName;
+#ifdef _WIN32
+            settings["keepRunning"]   = KeepRunning;
+            settings["trayHintShown"] = TrayHintShown;
+#endif
         }
         Write(file, settings.dump());
     }
@@ -158,10 +219,22 @@ namespace Kans::Hub
         auto result       = std::make_shared<Snapshot>();
         result->Preferred = PreferredId;
         auto adjacent     = std::exchange(Adjacent, fs::path {});
-        Task              = std::async(std::launch::async, [this, result, verify, folder = DefaultFolder, adjacent] {
+        result->Choice    = ProjectChoice;
+        auto scan         = [client = Client, result, verify, folder = DefaultFolder, adjacent]() mutable {
+            client.Warning = {};
             try
             {
-                result->Items = Client.Projects();
+                result->Items = client.Projects();
+                if (!result->Choice.empty())
+                {
+                    const auto key = RecentProjects::ProjectKey(result->Choice);
+                    for (const auto& project : result->Items)
+                        if (RecentProjects::ProjectKey(project.File) == key)
+                        {
+                            result->Choice = project.File;
+                            break;
+                        }
+                }
             }
             catch (const std::exception& error)
             {
@@ -169,11 +242,11 @@ namespace Kans::Hub
             }
             try
             {
-                result->Engines = Client.Installed(verify);
+                result->Engines = client.Installed(verify);
                 if (!adjacent.empty() && fs::is_regular_file(Distribution::Editor(adjacent)))
                 {
-                    result->Preferred = Client.Discover(adjacent).Id;
-                    result->Engines   = Client.Installed(verify);
+                    result->Preferred = client.Discover(adjacent).Id;
+                    result->Engines   = client.Installed(verify);
                 }
                 // Keep this window's adjacent installation first for new projects.
                 const auto preferred = std::find_if(result->Engines.begin(),
@@ -200,14 +273,21 @@ namespace Kans::Hub
                 result->FreeSpace =
                     ec ? "Free space unavailable on " + drive : Bytes(disk.available) + " free on " + drive;
             }
-        });
-        Complete          = [this, result] {
+        };
+#ifdef _WIN32
+        if (!ProjectChoice.empty() && adjacent.empty())
+            RunLookup([scan = std::move(scan)](const std::atomic<bool>&) mutable { scan(); });
+        else
+#endif
+            Task = std::async(std::launch::async, std::move(scan));
+        Complete = [this, result] {
             ++Revision;
-            PreferredId = std::move(result->Preferred);
-            FreeSpace   = std::move(result->FreeSpace);
-            Projects    = std::move(result->Items);
-            Versions    = std::move(result->Engines);
-            Samples     = std::move(result->Samples);
+            PreferredId   = std::move(result->Preferred);
+            FreeSpace     = std::move(result->FreeSpace);
+            Projects      = std::move(result->Items);
+            ProjectChoice = std::move(result->Choice);
+            Versions      = std::move(result->Engines);
+            Samples       = std::move(result->Samples);
             if (!result->Warning.empty())
                 Notify(result->Warning);
             if (Starting)
@@ -225,7 +305,7 @@ namespace Kans::Hub
                 if (Current == Page::New && !CompletedId.empty() && Id == CompletedId && Templates.empty())
                     LoadTemplates();
                 if (Versions.empty() && Projects.empty() && Jobs.empty() && Message.empty() &&
-                    !fs::exists(Home / "preferences.json"))
+                    (SetupPending || !fs::exists(Home / "preferences.json")))
                 {
                     FirstStart = true;
                     Configure();
@@ -257,7 +337,14 @@ namespace Kans::Hub
         });
     }
 
-    bool PageModel::Busy() const { return Working() || Fetching.valid() || Transfer.valid(); }
+    bool PageModel::Busy() const
+    {
+#ifdef _WIN32
+        if (!Forwarded.empty())
+            return true;
+#endif
+        return Working() || Fetching.valid() || Transfer.valid();
+    }
 
     void PageModel::FinishTransfer()
     {
@@ -295,6 +382,22 @@ namespace Kans::Hub
             else if (!failure || failure->Reason != Code::Paused)
                 job.Failure = error.what();
         }
+#ifdef _WIN32
+        if (job.Done || !job.Failure.empty())
+            SessionPaused = false;
+        // The worker may have observed Pause just before Windows cancelled the shutdown.
+        if (SessionPaused && Control == Action::Continue)
+        {
+            try
+            {
+                Run(Active);
+            }
+            catch (const std::exception& error)
+            {
+                Notify(error.what());
+            }
+        }
+#endif
     }
 
     bool PageModel::Poll()
@@ -333,6 +436,9 @@ namespace Kans::Hub
         }
         if (Ready(Task))
         {
+#ifdef _WIN32
+            CancelLookup.reset();
+#endif
             redraw      = true;
             auto finish = std::move(Complete);
             Complete    = {};
@@ -391,6 +497,27 @@ namespace Kans::Hub
         }
         if (editorClosed)
             Refresh();
+#ifdef _WIN32
+        if (CanActivate() && !Forwarded.empty())
+        {
+            auto ready =
+                std::find_if(Forwarded.begin(), Forwarded.end(), [](auto& item) { return Ready(item.Version); });
+            if (ready != Forwarded.end())
+            {
+                auto project = std::move(*ready);
+                Forwarded.erase(ready);
+                try
+                {
+                    OpenForwarded(project.File, project.Version.get());
+                }
+                catch (const std::exception& error)
+                {
+                    Notify(error.what());
+                }
+                redraw = true;
+            }
+        }
+#endif
         return redraw || editorClosed;
     }
 
@@ -583,6 +710,60 @@ namespace Kans::Hub
             ResolveProject(folder, true);
     }
 
+#ifdef _WIN32
+    void PageModel::RunLookup(std::function<void(const std::atomic<bool>&)> work)
+    {
+        // Setup must be able to exit the Hub even during a stalled network read.
+        auto                       cancel = std::make_shared<std::atomic<bool>>(false);
+        std::packaged_task<void()> lookup([work = std::move(work), cancel] { work(*cancel); });
+        auto                       ready = lookup.get_future();
+        std::thread(std::move(lookup)).detach();
+        Task         = std::move(ready);
+        CancelLookup = std::move(cancel);
+    }
+
+    bool PageModel::CanActivate() const
+    {
+        return !Working() && ProjectChoice.empty() && !(Current == Page::Projects && ChoosingEngine);
+    }
+
+    void PageModel::OpenFromExplorer(const fs::path& file)
+    {
+        if (Working())
+        {
+            PendingActions.emplace_back([this, file] { OpenFromExplorer(file); });
+            return;
+        }
+        // A stalled share must not occupy the project queue or hold up shutdown.
+        std::packaged_task<std::string()> read([file] { return Distribution::ProjectVersion(file); });
+        auto                              version = read.get_future();
+        std::thread(std::move(read)).detach();
+        Forwarded.push_back({file, std::move(version)});
+    }
+
+    void PageModel::OpenForwarded(const fs::path& file, const std::string& saved)
+    {
+        auto poll   = std::make_shared<EditorExit>();
+        auto notice = std::make_shared<std::string>();
+        RunLookup([client = Client, file, saved, poll, notice](const std::atomic<bool>& cancelled) mutable {
+            client.Warning = [notice](const std::string& text) { *notice = text; };
+            if (cancelled || client.OpenSaved(file, saved, poll.get()))
+                return;
+            if (!cancelled)
+                client.Add(file);
+        });
+        Complete = [this, file, poll, notice] {
+            Navigate(Page::Projects);
+            if (*poll)
+                Editors.emplace_back(file, std::move(*poll));
+            else
+                ProjectChoice = file;
+            Notify(*notice);
+            Refresh();
+        };
+    }
+#endif
+
     void PageModel::Open(const fs::path& file, const std::string& version)
     {
         if (Task.valid())
@@ -660,13 +841,23 @@ namespace Kans::Hub
     {
         if (Jobs.at(index).Running)
             return;
+#ifdef _WIN32
+        if (Active == index)
+            SessionPaused = false;
+#endif
         Jobs.erase(Jobs.begin() + index);
         if (Active > index)
             --Active;
         StoreJobs();
     }
 
-    void PageModel::Pause() { Control = Action::Pause; }
+    void PageModel::Pause()
+    {
+#ifdef _WIN32
+        SessionPaused = false;
+#endif
+        Control = Action::Pause;
+    }
 
     void PageModel::Run(size_t index)
     {
@@ -677,7 +868,10 @@ namespace Kans::Hub
         }
         auto& job = Jobs.at(index);
         StoreJobs();
-        Active  = index;
+        Active = index;
+#ifdef _WIN32
+        SessionPaused = false;
+#endif
         Control = Action::Continue;
         Latest  = job.Status;
         job.Failure.clear();

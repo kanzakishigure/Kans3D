@@ -66,7 +66,7 @@ set_target_properties(KansHubApp PROPERTIES OUTPUT_NAME KansHub ARCHIVE_OUTPUT_N
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/KansEditor")
 target_link_libraries(KansHubApp PRIVATE KansHubUI)
 if(WIN32)
-    target_sources(KansHubUI PRIVATE Setup/Maintenance.cpp Setup/InstallerPage.cpp)
+    target_sources(KansHubUI PRIVATE Setup/Maintenance.cpp Setup/InstallerPage.cpp App/Tray.cpp App/Instance.cpp)
     target_sources(KansHubApp PRIVATE "${KANSEDITOR_DIR}/App/res/KansEditor.rc")
     target_sources(KansHubUI PRIVATE "${KANS3D_DIR}/src/Kans3D/Platform/Windows/Win32WindowFrame.cpp"
         "${KANS3D_DIR}/src/Kans3D/Core/WindowGeometry.cpp")

@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <shellapi.h>
+#include "Instance.h"
 #include "Engines/Distribution.h"
 #include "Setup/Maintenance.h"
 #include "Setup/Registration.h"
@@ -40,24 +41,24 @@ int main()
         auto test        = Setup::TestRoot();
         if (!test.empty())
             options.Home = test / "Home";
+        if (args.size() == 1 && _wcsicmp(fs::u8path(args.front()).extension().c_str(), L".kproj") == 0)
+            args.insert(args.begin(), "--project");
+        if (args.size() == 2 && args[0] == "--project")
+            args[1] = fs::absolute(fs::u8path(args[1])).u8string();
+        std::optional<Instance> instance;
+        if (!options.OneFrame)
+        {
+            instance.emplace(Kans::KansFileSystem::GetExecutablePath());
+            if (instance->Activate(args))
+                return 0;
+            options.InstanceProperty = instance->Property;
+        }
         if (args.size() == 2 && args[0] == "--project")
         {
             Library    client(options.Home);
             const auto file  = fs::u8path(args[1]);
-            const auto saved = Distribution::ProjectVersion(file);
-            if (!saved.empty())
-            {
-                try
-                {
-                    client.Open(file, saved);
-                    return 0;
-                }
-                catch (const Error& error)
-                {
-                    if (error.Reason != Code::Invalid)
-                        throw;
-                }
-            }
+            if (client.OpenSaved(file, Distribution::ProjectVersion(file)))
+                return 0;
             client.Add(file);
             options.ProjectChoice = file;
         }

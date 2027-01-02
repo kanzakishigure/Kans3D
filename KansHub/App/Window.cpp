@@ -5,6 +5,7 @@
 #include "Pages.h"
 #ifdef _WIN32
 #include <windows.h>
+#include "Tray.h"
 #endif
 #include <GL/gl.h>
 #include <GLFW/glfw3.h>
@@ -101,6 +102,7 @@ namespace Kans::Hub
 #ifdef _WIN32
             if (options.Installer)
                 pages.BeginInstaller(*options.Installer);
+            std::optional<Tray> tray;
 #endif
             bool  first = true, compact = false;
             int   previousWidth = width, previousHeight = height, previousX = x, previousY = y;
@@ -120,6 +122,18 @@ namespace Kans::Hub
             // layout and popup positioning. Idle windows sleep in GLFW.
             while (!glfwWindowShouldClose(window))
             {
+#ifdef _WIN32
+                if (tray && tray->Hidden)
+                {
+                    if (pages.Busy() || pages.WatchingEditors() || pages.Picker.Pending())
+                        glfwWaitEventsTimeout(0.1);
+                    else
+                        glfwWaitEvents();
+                    tray->PollHidden();
+                    settle = 3;
+                }
+                else
+#endif
                 if (options.Installer && pages.Current == Page::Installing)
                     glfwWaitEventsTimeout(0.04);
                 else if ((!observe || options.WaitForEvents) && settle == 0 && !pages.Redraw)
@@ -131,6 +145,7 @@ namespace Kans::Hub
 #ifdef _WIN32
                         const auto buttons = frame.GetButtonState();
                         input |= buttons.MaximizeHovered != hover || buttons.MaximizePressed != pressed;
+                        input |= pages.Redraw || glfwWindowShouldClose(window);
 #endif
                         if (!input && !pages.Picker.Pending() && !pages.Poll())
                             continue;
@@ -144,6 +159,12 @@ namespace Kans::Hub
 #ifdef _WIN32
                 if (options.Installer)
                     pages.PollInstaller();
+                if (tray)
+                {
+                    tray->Update();
+                    if (tray->Hidden)
+                        continue;
+                }
 #endif
                 if (glfwWindowShouldClose(window))
                     break;
@@ -233,6 +254,10 @@ namespace Kans::Hub
                 glfwSwapBuffers(window);
                 if (first)
                 {
+#ifdef _WIN32
+                    if (!options.Installer && !options.OneFrame)
+                        tray.emplace(window, pages, options.InstanceProperty);
+#endif
                     glfwShowWindow(window);
                     if (options.OneFrame && options.Home.empty())
                         break;

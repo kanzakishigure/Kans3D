@@ -30,6 +30,20 @@ namespace Kans::Hub
             glDeleteTextures(1, &pair.second.Id);
     }
 
+#ifdef _WIN32
+    bool Pages::Poll()
+    {
+        const bool redraw = PageModel::Poll();
+        if (ConfirmQuit && !Transferring())
+        {
+            ConfirmQuit = false;
+            glfwSetWindowShouldClose(Window, true);
+            return true;
+        }
+        return redraw;
+    }
+#endif
+
     ImVec2 Pages::At(float x, float y) const { return {std::round(x * Scale), std::round(Origin + y * Scale)}; }
     void   Pages::Symbol(float x, float y, Icon icon, float size, ImU32 color)
     {
@@ -355,7 +369,12 @@ namespace Kans::Hub
                Style::SmallSymbol,
                paint.Text);
         if (Button("close", Width - w, 0, w, "", Icon::Close, 0, h, Style::Secondary))
-            glfwSetWindowShouldClose(Window, 1);
+        {
+            if (Installer)
+                glfwSetWindowShouldClose(Window, 1);
+            else
+                CloseRequested = Redraw = true;
+        }
         y = h;
 #endif
         bool setup = Current == Page::Setup || Current == Page::Installing || Current == Page::Ready;
@@ -717,6 +736,22 @@ namespace Kans::Hub
         if (Message.empty() && !ListWarning.empty())
             Notify(std::exchange(ListWarning, {}));
         Notice();
+#ifdef _WIN32
+        if (ConfirmQuit)
+        {
+            if (auto quit = Confirm("Quit Kans Hub?",
+                                    "The download will pause. You can resume it later.",
+                                    Active < Jobs.size() ? "Kans3D " + Jobs[Active].Id : "Kans3D",
+                                    "Quit",
+                                    true))
+            {
+                ConfirmQuit = false;
+                if (*quit)
+                    glfwSetWindowShouldClose(Window, true);
+            }
+        }
+        else
+#endif
         if (!PendingFolder.empty())
         {
             if (auto create = Confirm("Create project file?",

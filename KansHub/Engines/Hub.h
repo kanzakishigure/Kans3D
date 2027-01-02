@@ -95,6 +95,9 @@ namespace Kans::Hub
         std::vector<ProjectInfo> Projects() const;
         Json                     Templates(const fs::path& folder) const;
         void                     Add(const fs::path& file) const;
+#ifdef _WIN32
+        bool OpenSaved(const fs::path& file, const std::string& saved, EditorExit* poll = nullptr) const;
+#endif
         void                     Restore(const ProjectInfo& item) const;
         ProjectHistory           Forget(const fs::path& file) const;
         ProjectHistory           Forget(const std::vector<fs::path>& files) const;

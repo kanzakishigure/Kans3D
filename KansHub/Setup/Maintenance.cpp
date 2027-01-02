@@ -5,6 +5,7 @@
 #include <charconv>
 #include <sstream>
 #include "App/Window.h"
+#include "App/Instance.h"
 #include "Bundle.h"
 #include "Engines/Internal.h"
 #include "Engines/Paths.h"
@@ -251,6 +252,17 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
     void Maintenance::Run(const Callback& callback)
     {
         Library client(Home);
+        if (Older && !AllowOlder && Mode != "/uninstall")
+            throw Error(Code::Invalid, "Kans Hub " + Previous + " is newer. Use /allowdowngrade to replace it.");
+        if (ManageHub && !Bundle.PreviousToken.empty())
+        {
+            auto hub = State(Home).value("hub", Json::object());
+            if (hub.value("token", "") != Bundle.PreviousToken)
+                throw Error(Code::Busy, "Kans Hub changed. Reopen setup to review the installed version.");
+            Instance installed(fs::u8path(hub.at("folder").get<std::string>()) / "KansHub.exe");
+            if (!installed.Stop(Quiet || AllowPause))
+                throw Error(Code::Paused, "Kans Hub is downloading an engine.");
+        }
         if (Mode == "/uninstall")
         {
             auto kept = Engine.empty() ? client.RemoveHub(callback) : client.Remove(Engine, callback);
@@ -259,8 +271,6 @@ Exit codes: 0 success, 2 usage, 3 invalid or damaged, 4 file or Windows error,
                 WriteLog("Kept " + kept.u8string());
             return;
         }
-        if (Older && !AllowOlder)
-            throw Error(Code::Invalid, "Kans Hub " + Previous + " is newer. Use /allowdowngrade to replace it.");
         if (Online)
         {
             client.Repair(Engine, Components, callback);

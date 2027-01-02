@@ -236,6 +236,25 @@ namespace Kans::Hub
         return file;
     }
 
+#ifdef _WIN32
+    bool Library::OpenSaved(const fs::path& file, const std::string& saved, EditorExit* poll) const
+    {
+        if (saved.empty())
+            return false;
+        try
+        {
+            Open(file, saved, poll);
+            return true;
+        }
+        catch (const Error& error)
+        {
+            if (error.Reason != Code::Invalid)
+                throw;
+            return false;
+        }
+    }
+#endif
+
     fs::path Library::Open(const fs::path& file, std::string id, EditorExit* poll, const std::string& preferred) const
     {
         const auto  path      = Checked(Launcher::ResolveSelection(Absolute(file), ProjectRead::Summary));

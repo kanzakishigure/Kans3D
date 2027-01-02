@@ -22,6 +22,7 @@ namespace Kans::Hub::Setup
         Progress            Status;
         int                 Result     = int(Code::Cancelled);
         bool                Confirming = false, Foreign = false;
+        bool                ConfirmPause = false, AllowPause = false;
         std::future<void>   Work; // Join before destroying the progress and cancellation state.
         bool                CanCancel() const { return Status.Stage != "commit" && Status.Stage != "remove"; }
         int                 ExitCode()
