@@ -34,8 +34,8 @@ Kans3D 是一套開源遊戲引擎，內附編輯器，用 C# 寫遊戲。採用
 
 ## 分支
 
-- [`master`](https://github.com/kanzakishigure/Kans3D/tree/master) 是正式發佈的版本，每一版都有標籤，例如 `v1.0.0`。做遊戲請用這個分支。
-- [`dev`](https://github.com/kanzakishigure/Kans3D/tree/dev) 是開發中的版本，有最新的功能，但可能不穩定。
+- [`master`](https://github.com/Kans3D/Kans3D/tree/master) 是正式發佈的版本，每一版都有標籤，例如 `v1.0.0`。做遊戲請用這個分支。
+- [`dev`](https://github.com/Kans3D/Kans3D/tree/dev) 是開發中的版本，有最新的功能，但可能不穩定。
 
 ## 在 Windows 上編譯
 
@@ -46,7 +46,7 @@ Kans3D 是一套開源遊戲引擎，內附編輯器，用 C# 寫遊戲。採用
 3. 用 Git 下載這個專案：
 
    ```
-   git clone https://github.com/kanzakishigure/Kans3D.git
+   git clone https://github.com/Kans3D/Kans3D.git
    cd Kans3D
    git submodule update --init --recursive Kans3D/vendor
    ```
@@ -80,7 +80,7 @@ Kans3D 是一套開源遊戲引擎，內附編輯器，用 C# 寫遊戲。採用
 
 ## 參與開發
 
-遇到問題或想要新功能，歡迎到 [Issues](https://github.com/kanzakishigure/Kans3D/issues) 告訴我們。
+遇到問題或想要新功能，歡迎到 [Issues](https://github.com/Kans3D/Kans3D/issues) 告訴我們。
 
 如果你想一起開發，請對 `dev` 分支發 Pull Request。改動比較大的話，請先開 Issue 討論，以免白做。自動化測試放在另一個不公開的專案，沒有它也能編譯引擎。
 
