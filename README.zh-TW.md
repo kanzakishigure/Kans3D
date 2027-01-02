@@ -8,9 +8,9 @@
 
 <p align="center"><a href="README.md">English</a> · 繁體中文</p>
 
-Kans3D 是一套開放原始碼的遊戲引擎，內附完整的編輯器。引擎用 C++ 寫成，做遊戲時用 C#。採用 MIT 授權，個人和商業專案都可以免費使用。
+Kans3D 是一套開源遊戲引擎，內附編輯器，用 C# 寫遊戲。採用 MIT 授權，個人和商業專案都可以免費使用。
 
-如果你只想用 Kans3D 做遊戲，請直接[下載安裝檔](https://kans3d.github.io/download/)，不需要這裡的原始碼。如果你想修改引擎，或在 Linux 上使用，請照下面的步驟自行編譯。
+如果你只想用 Kans3D 做遊戲，請直接[下載安裝檔](https://kans3d.github.io/download/)。如果你想修改引擎，或在 Linux 上使用，請照下面的步驟自己編譯。
 
 <p align="center">
   <img src="./.github/editor.webp" width="900" alt="用 Kans3D 編輯器開啟的教堂場景">
@@ -23,8 +23,8 @@ Kans3D 是一套開放原始碼的遊戲引擎，內附完整的編輯器。引�
 
 ## 功能
 
-- **畫面**：寫實和卡通材質、自訂著色器、體積霧。陰影、反射和全域光照可以使用光線追蹤。
-- **動畫**：狀態機、混合樹、動作重定向、IK 和表情，過場用時間軸製作。
+- **畫面**：寫實和卡通材質、自訂 Shader、體積霧。陰影、反射和全域光照可以使用光線追蹤。
+- **動畫**：狀態機、混合樹、Retarget、IK 和表情，過場動畫用時間軸製作。
 - **物理**：剛體、關節、布娃娃、車輛、布料和彈簧骨。
 - **特效**：用節點編輯的粒子系統，可以在 GPU 或 CPU 上執行。
 - **2D**：Sprite 編輯與動畫、Tilemap、2D 燈光和 2D 物理。
@@ -43,7 +43,7 @@ Kans3D 是一套開放原始碼的遊戲引擎，內附完整的編輯器。引�
 
 2. 安裝 **Visual Studio 2026**，安裝時勾選「使用 C++ 的桌面開發」。
 
-3. 下載原始碼：
+3. 下載程式碼：
 
    ```
    git clone https://github.com/kanzakishigure/Kans3D.git
@@ -65,7 +65,7 @@ Kans3D 是一套開放原始碼的遊戲引擎，內附完整的編輯器。引�
 
 1. 安裝 Git、Python 3.10 以上、CMake 4.2 以上、Ninja，以及 GCC 或 Clang。
 
-2. 用上面第 3 步的指令下載原始碼。
+2. 用上面第 3 步的指令下載程式碼。
 
 3. 執行 `./script/Setup.sh`。它會用 pacman、apt 或 dnf 安裝缺少的套件，再產生專案檔。
 
@@ -76,13 +76,13 @@ Kans3D 是一套開放原始碼的遊戲引擎，內附完整的編輯器。引�
    ./build/linux-gcc/KansEditor/Release/KansEditor
    ```
 
-其他選項和常見的編譯問題，請看[從原始碼建置](https://kans3d.github.io/manual/build)。
+其他選項和常見的編譯問題，請看[自己編譯引擎](https://kans3d.github.io/manual/build)。
 
 ## 參與開發
 
 遇到問題或想要新功能，歡迎到 [Issues](https://github.com/kanzakishigure/Kans3D/issues) 告訴我們。
 
-如果你想貢獻程式碼，請對 `dev` 分支發 Pull Request。改動比較大的話，請先開 Issue 討論，以免白做。自動化測試放在另一個私有的儲存庫，沒有它也能編譯引擎。
+如果你想貢獻程式碼，請對 `dev` 分支發 Pull Request。改動比較大的話，請先開 Issue 討論，以免白做。自動化測試放在另一個不公開的專案，沒有它也能編譯引擎。
 
 ## 授權
 
