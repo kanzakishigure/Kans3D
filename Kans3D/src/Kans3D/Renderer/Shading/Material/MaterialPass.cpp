@@ -4,6 +4,7 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/RHI/PipelineKey.h"
+#include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Renderer/2D/CanvasPipeline.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
 #include "Kans3D/Renderer/Lighting/Fog.h"
@@ -758,7 +759,7 @@ namespace Kans
                     auto desc = pipeline->GetDesc();
                     desc.FragmentConstant = data.StandardMask;
                     desc.DebugName += "/Features/" + std::to_string(data.StandardMask);
-                    variant.Pending = device->CompilePipeline(desc);
+                    variant.Pending = RenderHardware::CompileMaterialSpecialization(*device, desc);
                 }
                 else if (variant.Pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
                 {

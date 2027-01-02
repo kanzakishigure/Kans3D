@@ -300,6 +300,8 @@ namespace Kans
                 result["failedPipelines"] = stats.value("failedPipelines", 0u);
                 if (stats.contains("missingPipelines"))
                     result["missingPipelines"] = stats.at("missingPipelines");
+                if (stats.contains("unannouncedPluginPipelines"))
+                    result["unannouncedPluginPipelines"] = stats.at("unannouncedPluginPipelines");
                 for (auto key : {"frames",
                                  "firstFrameMs",
                                  "frameTimesMs",

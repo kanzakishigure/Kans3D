@@ -3,7 +3,14 @@
 #include <cstdio>
 #include <set>
 #include <stdexcept>
+#include <tuple>
+#include <utility>
 #include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/Core/WindowStartup.h"
+#include "Kans3D/RHI/PipelineDiagnostics.h"
+#include "Kans3D/Renderer/Features/RenderFeatureOutput.h"
+#include "Kans3D/Renderer/RenderFrame.h"
+#include "Kans3D/Renderer/Shading/Library/ShaderLibrary.h"
 #include "PluginBinary.h"
 
 namespace Kans
@@ -24,6 +31,93 @@ namespace Kans
         {
             std::shared_ptr<void> Library;
             T                     Object;
+        };
+
+        class PipelinePreparation final : public RenderFeature
+        {
+        public:
+            std::vector<std::pair<std::string, PluginPipelineBuilder>> Builders;
+            std::set<std::tuple<uint64_t, bool, bool, bool, bool, AntiAliasing, uint32_t, uint32_t, uint32_t>> Views;
+            const std::atomic<bool>* Closed = nullptr;
+
+            bool RunsAt(RenderExtensionPoint) const override { return false; }
+            void AddPasses(RenderExtensionPoint, const RenderFeatureContext&) override {}
+
+            void Prepare(RenderView& view, RenderFrame& frame) override
+            {
+                if (Builders.empty() ||
+                    !Views.emplace(uint64_t(view.Scene.sceneCamera.SourceEntity), view.LightweightCapture,
+                                   view.LinearCapture, view.PostOnly, view.SkipPostEffects, view.EffectiveAA,
+                                   frame.Samples, view.Viewport.x, view.Viewport.y).second)
+                    return;
+                auto& device = *GetRenderFeatureDevice(frame);
+                std::vector<std::future<void>> jobs;
+                auto cancelled = std::make_shared<std::atomic<bool>>(false);
+                auto poll = [&] {
+                    StartupEvents::Poll();
+                    if (Closed && Closed->load())
+                    {
+                        *cancelled = true;
+                        throw std::runtime_error("Pipeline preparation cancelled");
+                    }
+                };
+                for (const auto& builder : Builders)
+                {
+                    poll();
+                    const auto& name = builder.first;
+                    PluginPipelines descriptions;
+                    try
+                    {
+                        builder.second(view, frame, descriptions);
+                    }
+                    catch (const std::exception& error)
+                    {
+                        throw std::runtime_error("Plugin " + name + " failed to announce pipelines: " + error.what());
+                    }
+                    catch (...)
+                    {
+                        throw std::runtime_error("Plugin " + name + " failed to announce pipelines");
+                    }
+                    auto queue = [&](auto& list, auto create) {
+                        for (auto& desc : list)
+                        {
+                            poll();
+                            auto task = std::make_shared<std::packaged_task<void()>>(
+                                [&device, cancelled, create, plugin = name, pipeline = std::move(desc)] {
+                                    if (cancelled->load())
+                                        return;
+                                    ShaderCookingScope preparing;
+                                    PluginPipelineScope announced;
+                                    const auto label = "Plugin " + plugin + " pipeline " + pipeline.DebugName;
+                                    try
+                                    {
+                                        if (!(device.*create)(pipeline))
+                                            throw std::runtime_error("empty pipeline");
+                                    }
+                                    catch (const std::exception& error)
+                                    {
+                                        throw std::runtime_error(label + " failed: " + error.what());
+                                    }
+                                    catch (...)
+                                    {
+                                        throw std::runtime_error(label + " failed");
+                                    }
+                                });
+                            jobs.push_back(task->get_future());
+                            device.QueueRayCompilation([task] { (*task)(); });
+                        }
+                    };
+                    queue(descriptions.Graphics, &RenderHardware::Device::CreatePipeline);
+                    queue(descriptions.Compute, &RenderHardware::Device::CreateComputePipeline);
+                    queue(descriptions.RayTracing, &RenderHardware::Device::CreateRayTracingPipeline);
+                }
+                for (auto& job : jobs)
+                {
+                    while (job.wait_for(std::chrono::milliseconds(4)) != std::future_status::ready)
+                        poll();
+                    job.get();
+                }
+            }
         };
 
         std::function<void()> KeepCallback(std::shared_ptr<void> library, std::function<void()> callback)
@@ -122,6 +216,9 @@ namespace Kans
                         if (plugin.ProjectOwned && !allowProjectBinaries)
                             throw std::runtime_error("does not have permission to run");
                         entry = LoadPluginBinary(file, module, Current().Library, editor ? &report : nullptr);
+#ifdef _WIN32
+                        PlayerPluginLibraries::Add(Current().Library, name);
+#endif
                     }
                     entry(*this);
                     for (const auto& startup : Current().Startup)
@@ -256,6 +353,44 @@ namespace Kans
         auto validation = CreateImporters();
         if (const auto* error = std::get_if<AssetError>(&validation))
             throw std::runtime_error(error->Message);
+    }
+    void IPluginContext::RegisterPipelines(PluginPipelineBuilder build)
+    {
+        if (!build)
+            throw std::invalid_argument("Invalid plugin pipeline builder");
+        dynamic_cast<PluginHost&>(*this).Current().Pipelines.emplace_back(std::move(build));
+    }
+
+    void PluginHost::InstallPlayerPipelines(RenderFeatureSet& features, const std::atomic<bool>* closed)
+    {
+        std::unique_ptr<PipelinePreparation> preparation;
+        for (auto& module : m_Modules)
+        {
+            if (module.Pipelines.empty())
+                continue;
+            if (!preparation)
+                preparation = std::make_unique<PipelinePreparation>();
+            if (module.Library)
+                features.m_Libraries.push_back(module.Library);
+            for (auto& build : module.Pipelines)
+                preparation->Builders.emplace_back(module.Name, std::move(build));
+            module.Pipelines.clear();
+        }
+        if (preparation)
+        {
+            preparation->Closed = closed;
+            features.Register("Kans.PreparePluginPipelines", std::move(preparation));
+        }
+    }
+    void PluginHost::FinishPlayerPipelines(RenderFeatureSet& features)
+    {
+        for (auto& entry : features.m_Entries)
+            if (auto* preparation = dynamic_cast<PipelinePreparation*>(entry.Feature.get()))
+            {
+                preparation->Builders.clear();
+                preparation->Views.clear();
+                return;
+            }
     }
     void PluginHost::RegisterEditorPanel(PluginEditorPanel panel)
     {

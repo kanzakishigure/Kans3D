@@ -484,6 +484,8 @@ namespace Kans::CLI
         Json Run(std::vector<std::string> args, const Output& output, bool& usage)
         {
 #ifdef _WIN32
+            if (args.size() > 3 && args[1] == "project" && args[2] == "export" && args[3] == "check")
+                args.erase(args.begin() + 1);
             if (args.size() > 1 &&
                 (args[1] == "export_run" || (args[1] == "export" && (args.size() < 3 || args[2] != "plan"))))
                 return Export(args, usage);

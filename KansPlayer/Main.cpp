@@ -47,6 +47,7 @@
 #include <shellapi.h>
 #include <windows.h>
 #include "FileTrace.h"
+#include "Kans3D/Plugin/PluginBinary.h"
 #include "Startup/StartupWindow.h"
 #else
 #include "Startup/RendererLogo.h"
@@ -315,6 +316,13 @@ namespace Kans::Player
             }
             catch (const std::exception& error)
             {
+#ifdef _WIN32
+                if (Startup && Startup->Closed)
+                {
+                    Finish();
+                    return;
+                }
+#endif
                 Failure = error.what();
                 Finish();
             }
@@ -777,6 +785,10 @@ namespace Kans::Player
                 return;
 #endif
             Target   = std::make_unique<ViewTarget>(Graphics->GetDevice());
+#ifdef _WIN32
+            if (GamePackage::Active())
+                Plugins.InstallPlayerPipelines(Features, Startup ? &Startup->Closed : nullptr);
+#endif
             RegisterGameFeatures(Features);
             Plugins.InstallRenderFeatures(Features);
             Cache = Graphics->AcquireAssetCache(*Assets);
@@ -825,6 +837,7 @@ namespace Kans::Player
 
         void BeginPlay(const FrameStatistics& stats)
         {
+            Plugins.FinishPlayerPipelines(Features);
             if (Staged)
             {
                 Cache->ForceStandardUber = false;
@@ -1140,6 +1153,8 @@ namespace Kans::Player
                         LaterJobs.Drain();
                     for (const auto& ticket : LaterJobs.All)
                         ticket.wait();
+                    while (RenderHardware::LoadCounters::Finished.load() < RenderHardware::LoadCounters::Queued.load())
+                        std::this_thread::sleep_for(std::chrono::milliseconds(1));
                     done.set_value();
                     reporter.get();
                     auto stats = nlohmann::json {
@@ -1153,6 +1168,8 @@ namespace Kans::Player
                         {"failedPipelines", FailedPipelineCount()},
                         {"pipelinesDuringPlay", MissingPipelineCount() - PlayingPipelines},
                         {"shaderCompilerCalls", ShaderCompilerCalls.load() - CompilerCalls}};
+                    if (auto counts = UnannouncedPluginPipelines(); !counts.empty())
+                        stats["unannouncedPluginPipelines"] = counts;
                     CORE_INFO("Export check {}", stats.dump());
                 }
                 CORE_INFO("Longest frame in the first minute: {} ms", LongestFrame);
@@ -1406,6 +1423,11 @@ namespace Kans::Player
             if (driver && *driver && std::string_view(driver).find(separator) == std::string_view::npos &&
                 !fs::exists(fs::u8path(driver)))
                 throw std::runtime_error(std::string("Missing Vulkan driver manifest: ") + driver);
+#ifdef _WIN32
+            std::optional<PlayerPluginLibraries> pluginLibraries;
+            if (GamePackage::Active())
+                pluginLibraries.emplace();
+#endif
             auto pending          = std::make_unique<Game>(MakeProjectConfig(file.parent_path(), project),
                                                            file.parent_path() / scene,
                                                            placement,

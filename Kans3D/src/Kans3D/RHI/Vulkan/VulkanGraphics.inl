@@ -932,6 +932,7 @@ bool InjectPipelineFailure(State& state, const std::string& name)
 
 struct VKPipeline final : Pipeline
 {
+    std::atomic<bool> PluginOnly {false};
     Allocation       Memory;
     PipelineDesc     Desc;
     VkPipeline       Native = VK_NULL_HANDLE;
@@ -1165,6 +1166,7 @@ struct VKPipeline final : Pipeline
 
 struct VKComputePipeline final : ComputePipeline
 {
+    std::atomic<bool> PluginOnly {false};
     Allocation          Memory;
     ComputePipelineDesc Desc;
     VkPipeline          Native = VK_NULL_HANDLE;

@@ -2,6 +2,7 @@
 #include "Kans3D/Core/Base/Api.h"
 #include "Kans3D/RHI/PipelineDiagnostics.h"
 #include <stdexcept>
+#include <map>
 #include <string>
 
 namespace Kans
@@ -16,6 +17,7 @@ namespace Kans
     KANS_API unsigned    MissingShaderCount();
     KANS_API unsigned    MissingPipelineCount();
     KANS_API unsigned    FailedPipelineCount();
+    KANS_API std::map<std::string, unsigned> UnannouncedPluginPipelines();
     KANS_API void        CheckPackagedPipelines();
     class ShaderDrawScope
     {

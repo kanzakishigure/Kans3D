@@ -28,6 +28,7 @@ namespace Kans
         std::set<std::string>                faults;
         unsigned                             missingShaders = 0, failedPipelines = 0;
         std::atomic<unsigned>                missingPipelines {0};
+        std::map<std::string, unsigned>      pluginPipelines;
         std::string                          display;
         std::atomic<bool>                    checkPipelines {false};
         thread_local unsigned                cooking      = 0;
@@ -91,6 +92,25 @@ namespace Kans
     }
 
     unsigned MissingPipelineCount() { return missingPipelines.load(); }
+
+    std::map<std::string, unsigned> UnannouncedPluginPipelines()
+    {
+        std::lock_guard lock(faultMutex);
+        return pluginPipelines;
+    }
+
+    void ReportPluginPipeline(const std::string& plugin, const char* kind, const std::string& key,
+                              const std::string& name)
+    {
+        std::lock_guard lock(faultMutex);
+        if (!faults.insert(std::string("Plugin ") + kind + ComputeContentDigest(key.data(), key.size())).second)
+            return;
+        ++pluginPipelines[plugin];
+        if (Log::GetCoreLogger())
+            CORE_WARN("Plugin {} built {} pipeline '{}' during play. This may cause a short pause. "
+                      "Announce it with IPluginContext::RegisterPipelines to build it while loading.",
+                      plugin, kind, name.empty() ? "(unnamed)" : name);
+    }
 
     void CheckPackagedPipelines() { checkPipelines = true; }
     bool CheckingPackagedPipelines() { return checkPipelines && !cooking; }
@@ -218,6 +238,7 @@ namespace Kans
         faults.clear();
         missingShaders = 0;
         missingPipelines = 0;
+        pluginPipelines.clear();
         failedPipelines  = 0;
         display.clear();
         std::atomic_store(&active, std::move(library));

@@ -1,4 +1,5 @@
 #include "PluginBinary.h"
+#include "Kans3D/RHI/PipelineDiagnostics.h"
 #include <algorithm>
 #include <cstring>
 #include <fstream>
@@ -237,6 +238,35 @@ namespace Kans
 #else
         return directory / "Binaries/Linux" / (module + ".so");
 #endif
+    }
+
+#ifdef _WIN32
+    static PlayerPluginLibraries* playerLibraries = nullptr;
+    PlayerPluginLibraries::PlayerPluginLibraries() { playerLibraries = this; }
+    PlayerPluginLibraries::~PlayerPluginLibraries() { playerLibraries = nullptr; }
+
+    void PlayerPluginLibraries::Add(const std::shared_ptr<void>& library, const std::string& plugin)
+    {
+        if (!playerLibraries)
+            return;
+        const auto* base = static_cast<const char*>(library.get());
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
+        playerLibraries->Modules.push_back({library, plugin, nt->OptionalHeader.SizeOfImage});
+    }
+#endif
+
+    const std::string* PipelinePlugin(const void* caller)
+    {
+#ifdef _WIN32
+        if (playerLibraries)
+            for (const auto& module : playerLibraries->Modules)
+                if (uintptr_t(caller) - uintptr_t(module.Library.get()) < module.Bytes)
+                    return &module.Plugin;
+#else
+        (void)caller;
+#endif
+        return nullptr;
     }
 
 #ifdef _WIN32

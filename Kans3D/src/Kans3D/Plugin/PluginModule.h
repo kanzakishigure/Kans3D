@@ -29,6 +29,13 @@ namespace Kans
         SpriteBatch, Bloom, DepthOfField, AutomaticExposure, Fog, Reflections, AmbientOcclusion,
         Text, UI, Video, Mesh, Shadows, SpotLight, Subsurface, TemporalAA, ReflectionProbe
     };
+    struct PluginPipelines
+    {
+        std::vector<RenderHardware::PipelineDesc>           Graphics;
+        std::vector<RenderHardware::ComputePipelineDesc>    Compute;
+        std::vector<RenderHardware::RayTracingPipelineDesc> RayTracing;
+    };
+    using PluginPipelineBuilder = std::function<void(const RenderView&, RenderFrame&, PluginPipelines&)>;
     class IPluginContext
     {
     public:
@@ -39,6 +46,8 @@ namespace Kans
         KANS_API void RegisterRenderFeature(std::string name,
                                             std::function<std::unique_ptr<RenderFeature>()> factory,
                                             std::initializer_list<FeatureShader> requirements);
+        // Called on the device thread for each startup view before feature preparation in the exported player.
+        KANS_API void RegisterPipelines(PluginPipelineBuilder build);
         virtual void RegisterAssetImporter(RegisteredImporter importer)                             = 0;
         virtual void RegisterEditorPanel(PluginEditorPanel panel)                                   = 0;
         virtual void RegisterMenuItem(PluginMenuItem item)                                          = 0;
@@ -87,6 +96,8 @@ namespace Kans
         const auto& Reports() const { return m_Reports; }
         bool HasRenderFeatures() const { return !m_Features.empty(); }
         KANS_API void                      InstallRenderFeatures(RenderFeatureSet& features) const;
+        KANS_API void InstallPlayerPipelines(RenderFeatureSet& features, const std::atomic<bool>* closed);
+        KANS_API void FinishPlayerPipelines(RenderFeatureSet& features);
         KANS_API std::variant<ImporterRegistry, AssetError> CreateImporters() const;
         const std::vector<PluginEditorPanel>&      Panels() const { return m_Panels; }
         const std::vector<PluginMenuItem>&         MenuItems() const { return m_Menus; }
@@ -110,6 +121,7 @@ namespace Kans
             std::shared_ptr<void>              Library;
             std::vector<std::function<void()>> Startup, Shutdown;
             size_t                             Components, Paths, Features, Importers, Panels, Menus;
+            std::vector<PluginPipelineBuilder> Pipelines;
         };
         std::map<std::string, PluginReport> m_Reports;
         void                     Rollback(size_t count) noexcept;

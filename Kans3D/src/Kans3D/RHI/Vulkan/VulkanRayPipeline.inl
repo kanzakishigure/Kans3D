@@ -1,6 +1,7 @@
 // Native groups in linked libraries follow the executable's local groups.
 struct VKRayPipeline final : RayTracingPipeline
 {
+    std::atomic<bool> PluginOnly {false};
     Allocation                    Memory;
     RayTracingPipelineDesc        Desc;
     std::optional<uint32_t>       StackBytes;

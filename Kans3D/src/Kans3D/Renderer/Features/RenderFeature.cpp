@@ -19,6 +19,14 @@ namespace Kans
         return camera != UUID(0) ? scene->GetEntityByUUID(camera) : scene->GetCameraEntity();
     }
 
+    std::shared_ptr<RenderHardware::Device>
+    GetRenderFeatureDevice(RenderFrame& frame, RenderHardware::RenderingDesc* target)
+    {
+        if (target)
+            *target = frame.Output.Target(RenderHardware::LoadOp::Load);
+        return frame.GetDevice();
+    }
+
     RenderFeatureOutput GetRenderFeatureOutput(RenderFrame& frame)
     {
         return {frame.Services.GetSpriteBatch(), frame.GetDevice(), frame.Output.Target(RenderHardware::LoadOp::Load)};

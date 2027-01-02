@@ -36,6 +36,14 @@
 #include "VulkanPresentation.h"
 #include "VulkanTestProbes.h"
 
+// Read the immediate Device caller here, before entering any engine helper or worker.
+#ifdef _MSC_VER
+#include <intrin.h>
+#define KANS_PIPELINE_CALLER _ReturnAddress()
+#else
+#define KANS_PIPELINE_CALLER __builtin_extract_return_addr(__builtin_return_address(0))
+#endif
+
 namespace Kans::RenderHardware
 {
     namespace
@@ -3383,10 +3391,40 @@ namespace Kans::RenderHardware
                 return DeferredKeys.count(program + GraphicsKey(desc));
             }
 
+            template<class Build>
+            static auto BuildPipeline(const std::string* plugin, const std::string& name, Build build)
+            {
+                try
+                {
+                    return build();
+                }
+                catch (const std::exception& error)
+                {
+                    if (plugin)
+                        ReportPipelineFailure("Plugin " + *plugin + " / " + name, error.what());
+                    throw;
+                }
+                catch (...)
+                {
+                    if (plugin)
+                        ReportPipelineFailure("Plugin " + *plugin + " / " + name, "Unknown compilation error");
+                    throw;
+                }
+            }
+
+            // A plugin can supply the native object, but only an engine recipe covers an engine draw.
+            static bool FirstEngineUse(const std::string* plugin, std::atomic<bool>& pluginOnly)
+            {
+                return !plugin && pluginOnly.load() && !PluginPipelineScope::Depth && pluginOnly.exchange(false);
+            }
             Handle<ComputePipeline> CreateComputePipeline(const ComputePipelineDesc& desc) override
             {
-                if (!Player || s_PipelineDevice != Owner.get())
-                    Owner->CheckThread();
+                const auto* plugin = Player ? PipelinePlugin(KANS_PIPELINE_CALLER) : nullptr;
+                return BuildPipeline(plugin, desc.DebugName, [&] { return Compute(desc, plugin); });
+            }
+            Handle<ComputePipeline> Compute(const ComputePipelineDesc& desc, const std::string* plugin)
+            {
+                CheckPipelineThread();
                 Require(Cast<VKShader>(desc.Program, Owner)->Compute, "Compute pipeline requires a compute program");
                 for (const auto& layout : desc.GroupLayouts)
                     Cast<VKLayout>(layout, Owner);
@@ -3396,16 +3434,23 @@ namespace Kans::RenderHardware
                 keyDesc.PushConstantBytes = desc.PushConstantBytes;
                 auto  key                 = Detail::PipelineKey(keyDesc);
                 auto& shard               = ComputePipelines[std::hash<std::string> {}(key) % ComputePipelines.size()];
-                return shard.Get(key, [&] {
-                    if (Player && CheckingPackagedPipelines() && !IsDeferred(keyDesc))
+                auto result = shard.Get(key, [&] {
+                    const bool missing = Player && CheckingPackagedPipelines() && !IsDeferred(keyDesc);
+                    if (missing && !plugin)
                         ReportPipelineMiss("compute", key, desc.DebugName);
                     const auto start = Clock::now();
                     auto pipeline = std::make_shared<VKComputePipeline>(Owner, desc);
+                    pipeline->PluginOnly = plugin || PluginPipelineScope::Depth;
                     if (Player)
                         ComputeTime.Record(start);
                     Keep(pipeline);
+                    if (missing && plugin)
+                        ReportPluginPipeline(*plugin, "compute", key, desc.DebugName);
                     return pipeline;
                 });
+                if (FirstEngineUse(plugin, result->PluginOnly) && CheckingPackagedPipelines() && !IsDeferred(keyDesc))
+                    ReportPipelineMiss("compute", key, desc.DebugName);
+                return result;
             }
             std::array<PipelineShard<VKRayPipeline>, 64> RayPipelines;
             void QueueRayCompilation(std::function<void()> work) override
@@ -3419,8 +3464,13 @@ namespace Kans::RenderHardware
             }
             Handle<RayTracingPipeline> CreateRayTracingPipeline(const RayTracingPipelineDesc& d) override
             {
+                const auto* plugin = Player ? PipelinePlugin(KANS_PIPELINE_CALLER) : nullptr;
+                return BuildPipeline(plugin, d.DebugName, [&] { return Trace(d, plugin); });
+            }
+            Handle<RayTracingPipeline> Trace(const RayTracingPipelineDesc& d, const std::string* plugin)
+            {
                 if (s_PipelineDevice != Owner.get())
-                    Owner->CheckThread();
+                    CheckPipelineThread();
                 else if (!Player)
                     return std::make_shared<VKRayPipeline>(Owner, d);
                 auto key = Detail::RayPipelineKey(d);
@@ -3429,18 +3479,23 @@ namespace Kans::RenderHardware
                 auto  pipeline = shard.Get(
                     key,
                     [&] {
-                        if (Player)
+                        if (Player && !plugin)
                             ReportPipelineMiss("ray tracing", key, d.DebugName);
                         const auto start = Clock::now();
                         auto created = std::make_shared<VKRayPipeline>(Owner, d);
+                        created->PluginOnly = plugin || PluginPipelineScope::Depth;
                         if (Player)
                             RayTime.Record(start);
                         Keep(created);
+                        if (plugin && CheckingPackagedPipelines())
+                            ReportPluginPipeline(*plugin, "ray tracing", key, d.DebugName);
                         return created;
                     },
                     &hit);
                 if (hit)
                     ++Owner->RayCacheHits;
+                if (FirstEngineUse(plugin, pipeline->PluginOnly))
+                    ReportPipelineMiss("ray tracing", key, d.DebugName);
                 return pipeline;
             }
             Handle<ShaderBindingTable> CreateShaderBindingTable(const Handle<RayTracingPipeline>& pipeline,
@@ -3516,10 +3571,15 @@ namespace Kans::RenderHardware
                 Owner->CheckThread();
                 return std::make_shared<VKSampler>(Owner, d);
             }
+            void CheckPipelineThread() const
+            {
+                if (!Player || (s_PipelineDevice != Owner.get() && s_RecordingDevice != Owner.get()))
+                    Owner->CheckThread();
+            }
             Handle<Shader> CreateShader(const Kans::ShaderData& data) override
             {
                 if (s_PipelineDevice != Owner.get())
-                    Owner->CheckThread();
+                    CheckPipelineThread();
                 if (!Player)
                     return std::make_shared<VKShader>(Owner, data);
                 const auto      key   = ShaderProgramKey(data.Code);
@@ -3534,8 +3594,7 @@ namespace Kans::RenderHardware
             }
             Handle<BindGroupLayout> CreateBindGroupLayout(const BindGroupLayoutDesc& desc) override
             {
-                if (!Player || s_PipelineDevice != Owner.get())
-                    Owner->CheckThread();
+                CheckPipelineThread();
                 std::lock_guard lock(LayoutMutex);
                 auto canonical = desc;
                 std::sort(
@@ -3693,6 +3752,15 @@ namespace Kans::RenderHardware
             }
             Handle<Pipeline> CreatePipeline(const PipelineDesc& desc) override
             {
+                const auto* plugin = Player ? PipelinePlugin(KANS_PIPELINE_CALLER) : nullptr;
+                return Graphics(desc, plugin);
+            }
+            Handle<Pipeline> Graphics(const PipelineDesc& desc, const std::string* plugin)
+            {
+                return BuildPipeline(plugin, desc.DebugName, [&] { return GetGraphics(desc, plugin); });
+            }
+            Handle<Pipeline> GetGraphics(const PipelineDesc& desc, const std::string* plugin)
+            {
                 const auto lane = Player && s_PipelineDevice == Owner.get() ? 0u : Owner->RecordingLane();
                 ValidatePipeline(Owner, desc);
                 auto  key   = GraphicsKey(desc);
@@ -3701,7 +3769,9 @@ namespace Kans::RenderHardware
                 const auto began = foreground ? Clock::now() : Clock::time_point {};
                 const bool cold = foreground && !shard.Find(key);
                 auto result = shard.Get(key, [&] {
-                    if (Player && CheckingPackagedPipelines() && !PackagedGraphics.count(key) && !IsDeferred(desc))
+                    const bool missing = Player && CheckingPackagedPipelines() && !PackagedGraphics.count(key) &&
+                                         !IsDeferred(desc);
+                    if (missing && !plugin)
                         ReportPipelineMiss("graphics", key, GraphicsDifference(desc, PackagedGraphics));
                     std::unique_lock compileLock(PipelineMisses, std::defer_lock);
                     if (lane && !Player)
@@ -3709,13 +3779,19 @@ namespace Kans::RenderHardware
                     const auto start = Clock::now();
                     const bool dynamicDepth = Player && desc.ColorFormats.empty() && desc.HasDepthStencil;
                     auto pipeline = std::make_shared<VKPipeline>(Owner, desc, dynamicDepth);
+                    pipeline->PluginOnly = plugin || PluginPipelineScope::Depth;
                     if (Player)
                         GraphicsTime.Record(start);
                     Keep(pipeline);
+                    if (missing && plugin)
+                        ReportPluginPipeline(*plugin, "graphics", key, desc.DebugName);
                     return pipeline;
                 });
                 if (cold)
                     Foreground.Record(began);
+                if (FirstEngineUse(plugin, result->PluginOnly) && CheckingPackagedPipelines() &&
+                    !PackagedGraphics.count(key) && !IsDeferred(desc))
+                    ReportPipelineMiss("graphics", key, GraphicsDifference(desc, PackagedGraphics));
                 if (result->DynamicDepth &&
                     (result->Desc.Rasterizer.DepthBiasConstant != desc.Rasterizer.DepthBiasConstant ||
                      result->Desc.Rasterizer.DepthBiasSlope != desc.Rasterizer.DepthBiasSlope ||
@@ -3726,31 +3802,37 @@ namespace Kans::RenderHardware
             }
             std::shared_future<Handle<Pipeline>> CompilePipeline(const PipelineDesc& desc) override
             {
+                const auto* plugin = Player ? PipelinePlugin(KANS_PIPELINE_CALLER) : nullptr;
+                return Compile(desc, plugin, Player);
+            }
+            std::shared_future<Handle<Pipeline>> Compile(const PipelineDesc& desc, const std::string* plugin, bool cached)
+            {
                 Owner->RecordingLane();
                 // A prepared player pipeline is immediately usable even while other keys compile.
                 // Do not enter PipelineShard::Get on the render thread for an unfinished key.
-                if (Player && desc.FragmentConstant == UINT32_MAX && CheckingPackagedPipelines() &&
-                    !desc.ColorFormats.empty())
+                if (cached && CheckingPackagedPipelines() && (plugin || !desc.ColorFormats.empty()) &&
+                    std::all_of(desc.GroupLayouts.begin(), desc.GroupLayouts.end(), [](auto& layout) { return !!layout; }))
                 {
                     const auto key = GraphicsKey(desc);
                     auto& shard = GraphicsPipelines[std::hash<std::string> {}(key) % GraphicsPipelines.size()];
                     if (auto pipeline = shard.Find(key))
                     {
                         std::promise<Handle<Pipeline>> ready;
-                        ready.set_value(std::move(pipeline));
+                        if (desc.ColorFormats.empty() || (!plugin && pipeline->PluginOnly))
+                            ready.set_value(Graphics(desc, plugin));
+                        else
+                            ready.set_value(std::move(pipeline));
                         return ready.get_future().share();
                     }
                 }
-                PipelineJob job([this, owner = Owner, desc]() -> Handle<Pipeline> {
-                    // Optional Standard specializations have a complete prepared fallback.
-                    // The material owns them just as in editor Play.
-                    if (Player && desc.FragmentConstant == UINT32_MAX)
-                        return CreatePipeline(desc);
+                PipelineJob job([this, owner = Owner, desc, plugin, cached]() -> Handle<Pipeline> {
+                    if (cached)
+                        return Graphics(desc, plugin);
                     ValidatePipeline(owner, desc);
                     return std::make_shared<VKPipeline>(owner, desc);
                 });
                 auto result = job.get_future().share();
-                EnqueuePipeline(std::move(job), Player && desc.FragmentConstant == UINT32_MAX);
+                EnqueuePipeline(std::move(job), cached);
                 return result;
             }
             void EnqueuePipeline(PipelineJob job, bool urgent = false)
@@ -4633,6 +4715,14 @@ namespace Kans::RenderHardware
         };
     }
     void RetainPlayerPipelines(Device& device) { dynamic_cast<VKDevice&>(device).Player = true; }
+
+    std::shared_future<Handle<Pipeline>> CompileMaterialSpecialization(Device& device, const PipelineDesc& desc)
+    {
+        // Standard materials own these optional variants and have a complete prepared fallback.
+        if (auto* vulkan = dynamic_cast<VKDevice*>(&device))
+            return vulkan->Compile(desc, nullptr, false);
+        return device.CompilePipeline(desc);
+    }
 
     uint64_t VulkanPipelineCount(const Device& device)
     {

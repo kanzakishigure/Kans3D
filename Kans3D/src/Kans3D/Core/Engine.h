@@ -5,7 +5,7 @@
 
 namespace Kans
 {
-    inline constexpr const char* EngineVersion = "1.0.0";
+    inline constexpr const char* EngineVersion = "1.0.1";
     KANS_API const char*         EngineBuildId();
     KANS_API std::string EngineLabel();
 

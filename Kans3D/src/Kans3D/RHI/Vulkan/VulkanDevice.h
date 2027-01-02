@@ -52,6 +52,7 @@ namespace Kans::RenderHardware
     void                    SubmitVulkanInitialUploads(Device&, const std::vector<InitialUpload>&);
     KANS_API void           ConfigurePlayerCache(const std::filesystem::path& directory, const std::string& identity);
     KANS_API void           RetainPlayerPipelines(Device& device);
+    std::shared_future<Handle<Pipeline>> CompileMaterialSpecialization(Device&, const PipelineDesc&);
     // CPU-batched transparent meshes can also fall back to prepared per-object draws.
     inline bool DeferPlayerGraphics(const PipelineDesc& desc, size_t layouts)
     {
