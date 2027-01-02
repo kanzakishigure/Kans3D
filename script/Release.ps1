@@ -247,8 +247,11 @@ try {
         Assert-Build
         # This test checks WindowFromPoint and must own the foreground.
         Invoke-Filters @(@{name='Pointer';program='KansHub\Release\KansHubTests';filter='HubDownload.PointerInstallAfterRemovalAtHighDpi'})
+        # ProjectInput moves the real cursor and needs focus. Setup windows can steal it.
         Invoke-Filters @(
-            @{name='Hub';program='KansHub\Release\KansHubTests';filter='Hub*.*:ProjectInput.*:LauncherModel.*-HubDownload.PointerInstallAfterRemovalAtHighDpi'},
+            @{name='Hub';program='KansHub\Release\KansHubTests';filter='Hub*.*:ProjectInput.*:LauncherModel.*-HubDownload.PointerInstallAfterRemovalAtHighDpi'}
+        )
+        Invoke-Filters @(
             @{name='Setup';program='KansHub\Release\KansHubTests';filter='WindowsSetup.*:ReleaseCommand.*'},
             @{name='CLI';program='Release\KansCliTests';filter='KansCLI.ProjectVersion*:KansCLI.NoProjectStartsHub:KansCLI.*Export*'}
         )

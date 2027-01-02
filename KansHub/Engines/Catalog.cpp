@@ -58,8 +58,7 @@ namespace Kans::Hub
 
     std::string Library::Base() const
     {
-        return State(Home).value("base",
-                                 std::string("https://github.com/kanzakishigure/Kans3D/releases/latest/download"));
+        return State(Home).value("base", std::string("https://github.com/Kans3D/Kans3D/releases/latest/download"));
     }
 
     void Library::SetBase(const std::string& url) const

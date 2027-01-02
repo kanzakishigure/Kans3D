@@ -39,8 +39,8 @@ More information:
 
 ## Branches
 
-- **[master](https://github.com/kanzakishigure/Kans3D/tree/master)** holds the released versions. Each release has a tag, such as `v1.0.0`. Use it to make games.
-- **[dev](https://github.com/kanzakishigure/Kans3D/tree/dev)** holds the current development. It contains the newest features and may be unstable. Pull requests go here.
+- **[master](https://github.com/Kans3D/Kans3D/tree/master)** holds the released versions. Each release has a tag, such as `v1.0.0`. Use it to make games.
+- **[dev](https://github.com/Kans3D/Kans3D/tree/dev)** holds the current development. It contains the newest features and may be unstable. Pull requests go here.
 
 ## Getting up and running
 
@@ -53,7 +53,7 @@ These steps build the editor from source. To use the engine without compiling it
 2. Get the source code:
 
    ```
-   git clone https://github.com/kanzakishigure/Kans3D.git
+   git clone https://github.com/Kans3D/Kans3D.git
    cd Kans3D
    git submodule update --init --recursive Kans3D/vendor
    ```
@@ -87,7 +87,7 @@ These steps build the editor from source. To use the engine without compiling it
 
 ## Contributing
 
-Report problems and suggest features in [Issues](https://github.com/kanzakishigure/Kans3D/issues). Code is contributed through pull requests to the `dev` branch. For larger changes, please open an issue first to discuss the approach.
+Report problems and suggest features in [Issues](https://github.com/Kans3D/Kans3D/issues). Code is contributed through pull requests to the `dev` branch. For larger changes, please open an issue first to discuss the approach.
 
 ## License
 

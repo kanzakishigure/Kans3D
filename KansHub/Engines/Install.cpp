@@ -68,6 +68,15 @@ namespace Kans::Hub
         }
     }
 
+    std::string VersionBase(const std::string& base, const std::string& id)
+    {
+        // Relative assets on GitHub belong to the signed version, even when latest changes.
+        const std::string latest = "/releases/latest/download";
+        if (base.size() >= latest.size() && base.compare(base.size() - latest.size(), latest.size(), latest) == 0)
+            return base.substr(0, base.size() - latest.size()) + "/releases/download/v" + id;
+        return base;
+    }
+
     namespace
     {
         void CheckPlatform(const Json& release)
@@ -519,12 +528,7 @@ namespace Kans::Hub
             auto        catalog    = local ? Json() : library.VerifiedCatalog(signedList, report);
             const auto& release    = local ? offline : Release(catalog, id);
             CheckPlatform(release);
-            auto base = library.Base();
-            // Relative assets on GitHub belong to the signed version, even when latest changes.
-            const std::string latest = "/releases/latest/download";
-            if (!local && base.size() >= latest.size() &&
-                base.compare(base.size() - latest.size(), latest.size(), latest) == 0)
-                base = base.substr(0, base.size() - latest.size()) + "/releases/download/v" + id;
+            const auto base = local ? library.Base() : VersionBase(library.Base(), id);
             std::set<std::string> selected(components.begin(), components.end());
             selected.insert("engine");
             fs::create_directories(parent);

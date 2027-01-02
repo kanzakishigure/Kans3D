@@ -16,7 +16,7 @@
 	url = https://github.com/glfw/glfw.git
 [submodule "test"]
 	path = test
-	url = https://github.com/kanzakishigure/Kans3D-tests.git
+	url = https://github.com/Kans3D/Kans3D-tests.git
 	branch = main
 [submodule "Kans3D/vendor/harfbuzz"]
 	path = Kans3D/vendor/harfbuzz
