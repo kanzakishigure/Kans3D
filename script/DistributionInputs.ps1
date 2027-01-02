@@ -79,6 +79,54 @@ function Get-DistributionPatterns([string[]]$roots) {
     }
 }
 
+function Clear-DistributionPaths($file, $patterns) {
+    $binary = [Text.Encoding]::GetEncoding(28591)
+    $overlap = ($patterns | Measure-Object -Property Length -Maximum).Maximum
+    $stream = [IO.File]::Open($file, 'Open', 'ReadWrite')
+    try {
+        $blockSize = if ($stream.Length -lt 16MB) { $stream.Length } else { 16MB }
+        $buffer = [byte[]]::new($blockSize)
+        while ($stream.Position -lt $stream.Length) {
+            $start = $stream.Position
+            $count = $stream.Read($buffer,0,$buffer.Length)
+            if (!$count) { throw "Short read $file" }
+            # Defer starts in the overlap so a short root cannot hide a longer one.
+            $limit = if ($stream.Position -lt $stream.Length) { $count - $overlap } else { $count }
+            $text = $binary.GetString($buffer,0,$count)
+            # Find drive separators once per block instead of scanning a large PDB for each root.
+            $drives = [regex]::Matches($text, ':\x00?[\\/]')
+            foreach ($pattern in $patterns) {
+                if ($pattern.Contains([char]0)) {
+                    $replacement = [Text.Encoding]::Unicode.GetBytes('.' + '/' * ($pattern.Length / 2 - 1))
+                } else {
+                    $replacement = $binary.GetBytes('.' + '/' * ($pattern.Length - 1))
+                }
+                if ($pattern -match '^[A-Za-z]\x00?:\x00?[\\/]') {
+                    $offset = $pattern.IndexOf([char]':')
+                    foreach ($drive in $drives) {
+                        $at = $drive.Index - $offset
+                        if ($at -lt 0 -or $at -ge $limit -or $at + $pattern.Length -gt $count) { continue }
+                        if ([string]::Compare($text,$at,$pattern,0,$pattern.Length,[StringComparison]::OrdinalIgnoreCase) -eq 0) {
+                            [Array]::Copy($replacement,0,$buffer,$at,$pattern.Length)
+                        }
+                    }
+                } else {
+                    # UNC and other roots have no drive separator.
+                    $at = 0
+                    while (($at = $text.IndexOf($pattern,$at,[StringComparison]::OrdinalIgnoreCase)) -ge 0) {
+                        if ($at -ge $limit) { break }
+                        [Array]::Copy($replacement,0,$buffer,$at,$pattern.Length)
+                        $at += $pattern.Length
+                    }
+                }
+            }
+            $stream.Position = $start
+            $stream.Write($buffer,0,$count)
+            $stream.Position = $start + $limit
+        }
+    } finally { $stream.Dispose() }
+}
+
 function Assert-DistributionPaths($name, [byte[]]$bytes, $patterns, [switch]$VerifiedMSBuild) {
     $binary = [Text.Encoding]::GetEncoding(28591)
     $text = $binary.GetString($bytes)

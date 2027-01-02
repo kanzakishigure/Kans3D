@@ -38,7 +38,6 @@ $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFrom
 $identity = & "$buildRoot\KansCLI\Release\KansCLI.exe" --version | ConvertFrom-Json
 if ($LASTEXITCODE -or !$identity.build -or $identity.build -eq 'unknown') { throw 'Build the Release tools from a Git checkout first' }
 $utf8 = [Text.UTF8Encoding]::new($false)
-$binary = [Text.Encoding]::GetEncoding(28591)
 $paths = [IO.File]::ReadAllLines("$editor\KansSource.paths")
 $roots = @($root, $buildRoot, $paths[2], $paths[3], $env:VULKAN_SDK, $env:USERPROFILE)
 if (!$EngineOnly) {
@@ -193,6 +192,7 @@ if ($NativeAOT) {
     }
 }
 $patterns = Get-DistributionPatterns $roots
+$checkoutPatterns = Get-DistributionPatterns @($root)
 if ($PluginSDK) {
     $cmake = (Select-String '^CMAKE_COMMAND:INTERNAL=' $cache).Line.Split('=')[1]
     & $cmake --install $buildRoot --config Release --component SDK --prefix $destination
@@ -206,34 +206,12 @@ $sizes = [ordered]@{}
 function Add-EngineRecord([string]$name) {
     $file = "$destination\$name"
     $length = [IO.FileInfo]::new($file).Length
-    # Keep CodeView offsets and the PDB identity intact. Rewrite only staged
-    # copies, carrying the tail across blocks for paths split at a boundary.
+    # Keep profiling string lengths, CodeView offsets and PDB identity intact.
+    # Only the checkout root may be scrubbed from staged executables and DLLs.
     if ($name -match '^Kans(3D|Cooked|EditorCore|Editor|Player|CLI)\.pdb$') {
-        $stream = [IO.File]::Open($file, 'Open', 'ReadWrite')
-        try {
-            $buffer = [byte[]]::new(16MB)
-            $overlap = ($patterns | Measure-Object -Property Length -Maximum).Maximum
-            $tail = ''
-            while ($stream.Position -lt $length) {
-                $start = $stream.Position
-                $count = $stream.Read($buffer,0,$buffer.Length)
-                if (!$count) { throw "Short read $file" }
-                $text = $tail + $binary.GetString($buffer,0,$count)
-                foreach ($pattern in $patterns) {
-                    if ($text.IndexOf($pattern,[StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
-                    $wide = $pattern.Contains([char]0)
-                    $replacement = if ($wide) { $binary.GetString([Text.Encoding]::Unicode.GetBytes(('.' + '/' * ($pattern.Length / 2 - 1)))) }
-                                   else { '.' + '/' * ($pattern.Length - 1) }
-                    $text = $text.Replace($pattern,$replacement).Replace($pattern.ToUpperInvariant(),$replacement)
-                }
-                $end = $stream.Position
-                $take = if ($end -eq $length) { $text.Length } else { $text.Length - $overlap }
-                $stream.Position = $start - $tail.Length
-                $stream.Write($binary.GetBytes($text),0,$take)
-                $tail = $text.Substring($take)
-                $stream.Position = $end
-            }
-        } finally { $stream.Dispose() }
+        Clear-DistributionPaths $file $patterns
+    } elseif ($name -match '^(Kans(Editor|Hub|Player|CLI)\.exe|Kans(3D|Cooked|EditorCore)\.dll|Resources/Scripts/.*\.dll)$') {
+        Clear-DistributionPaths $file $checkoutPatterns
     }
     # Scan large inputs in overlapping windows. A build path may straddle a boundary.
     if ($length -ge 512MB -or $name -match '\.pdb$') {
@@ -251,16 +229,6 @@ function Add-EngineRecord([string]$name) {
         } finally { $stream.Dispose() }
         $bytes = $null
     } else { $bytes = [IO.File]::ReadAllBytes($file) }
-    if ($null -ne $bytes -and $name -match '^(Kans(Editor|Hub|Player|CLI)\.exe|Kans(3D|Cooked|EditorCore)\.dll|Resources/Scripts/.*\.dll)$') {
-        # MSVC profiling strings have explicit lengths. Preserve byte counts, PE offsets and PDB identifiers.
-        $text = $binary.GetString($bytes)
-        foreach ($spelling in @($root,$root.Replace('\','/'))) {
-            $prefix = $binary.GetString($utf8.GetBytes($spelling))
-            $text = $text.Replace($prefix, ('.' + ('/' * ($prefix.Length - 1))))
-        }
-        $bytes = $binary.GetBytes($text)
-        [IO.File]::WriteAllBytes($file, $bytes)
-    }
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
     $verified = $false
     if (!$EngineOnly -and $name -match '^dotnet/sdk/[^/]+/(?:.*/)?Microsoft\.Build(?:\.resources)?\.dll$') {
