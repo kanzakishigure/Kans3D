@@ -43,7 +43,7 @@ Kans3D 是一套開源遊戲引擎，內附編輯器，用 C# 寫遊戲。採用
 
 2. 安裝 **Visual Studio 2026**，安裝時勾選「使用 C++ 的桌面開發」。
 
-3. 下載程式碼：
+3. 用 Git 下載這個專案：
 
    ```
    git clone https://github.com/kanzakishigure/Kans3D.git
@@ -65,7 +65,7 @@ Kans3D 是一套開源遊戲引擎，內附編輯器，用 C# 寫遊戲。採用
 
 1. 安裝 Git、Python 3.10 以上、CMake 4.2 以上、Ninja，以及 GCC 或 Clang。
 
-2. 用上面第 3 步的指令下載程式碼。
+2. 用上面第 3 步的指令下載專案。
 
 3. 執行 `./script/Setup.sh`。它會用 pacman、apt 或 dnf 安裝缺少的套件，再產生專案檔。
 
@@ -82,7 +82,7 @@ Kans3D 是一套開源遊戲引擎，內附編輯器，用 C# 寫遊戲。採用
 
 遇到問題或想要新功能，歡迎到 [Issues](https://github.com/kanzakishigure/Kans3D/issues) 告訴我們。
 
-如果你想貢獻程式碼，請對 `dev` 分支發 Pull Request。改動比較大的話，請先開 Issue 討論，以免白做。自動化測試放在另一個不公開的專案，沒有它也能編譯引擎。
+如果你想一起開發，請對 `dev` 分支發 Pull Request。改動比較大的話，請先開 Issue 討論，以免白做。自動化測試放在另一個不公開的專案，沒有它也能編譯引擎。
 
 ## 授權
 
