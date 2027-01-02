@@ -1100,8 +1100,8 @@ namespace Kans
         return results;
     }
 
-    std::variant<AssetBuildGraphResult, AssetError> Project::BuildPublishedAssets(const AssetBuildOptions& options,
-                                                                                  bool importNewPictures)
+    std::variant<AssetBuildGraphResult, AssetError> Project::BuildPublishedAssets(
+        const AssetBuildOptions& options, bool importNewPictures, const std::vector<SourceAssetID>* sceneSources)
     {
         if (!IsProductTarget(options.Target))
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid build target"};
@@ -1114,9 +1114,12 @@ namespace Kans
         // Snapshot the roots before publishing anything. Dependencies discovered
         // during the session are still built recursively, with shared memoization.
         std::set<SourceAssetID> sources, missing;
-        for (const auto& record : GetRuntimeAssetRegistry()->GetAllProducts())
-            if (record.Target == options.Target)
-                sources.insert(record.Metadata.assetID.GetSourceID());
+        if (sceneSources)
+            sources.insert(sceneSources->begin(), sceneSources->end());
+        else
+            for (const auto& record : GetRuntimeAssetRegistry()->GetAllProducts())
+                if (record.Target == options.Target)
+                    sources.insert(record.Metadata.assetID.GetSourceID());
         AssetBuildGraphResult result;
         // Files deleted while the project was closed: what they produced goes first, so that nothing keeps
         // using it and nothing waits for it. A source that still names one of them fails on its own.

@@ -6,6 +6,9 @@
 
 namespace Kans
 {
+    struct OpeningCancelled
+    {};
+
     // Device operations stay on the window thread. Yield between first-frame stages,
     // including nested camera passes, only while the player is preparing its scene.
     class StartupEvents

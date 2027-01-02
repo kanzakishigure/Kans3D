@@ -153,7 +153,7 @@ namespace Kans
                                 nullptr,
                                 nullptr,
                                 FALSE,
-                                0,
+                                CREATE_NO_WINDOW,
                                 nullptr,
                                 program.parent_path().c_str(),
                                 &startup,

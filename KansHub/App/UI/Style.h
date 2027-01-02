@@ -1,23 +1,24 @@
 #pragma once
+#include "WindowStyle.h"
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
 
 namespace Kans::Hub
 {
-    constexpr ImU32 Ink = IM_COL32(234, 234, 237, 255), Muted = IM_COL32(181, 182, 192, 255),
-                    Accent = IM_COL32(119, 184, 255, 255), Blue = IM_COL32(47, 123, 221, 255),
-                    Surface = IM_COL32(39, 39, 43, 255), Line = IM_COL32(60, 60, 66, 255),
-                    Quiet = IM_COL32(54, 54, 58, 255), Danger = IM_COL32(255, 153, 134, 255),
+    constexpr ImU32 Ink = WindowStyle::Ink, Muted = WindowStyle::Muted,
+                    Accent = WindowStyle::Accent, Blue = IM_COL32(47, 123, 221, 255),
+                    Surface = IM_COL32(39, 39, 43, 255), Line = WindowStyle::Line,
+                    Quiet = WindowStyle::Quiet, Danger = IM_COL32(255, 153, 134, 255),
                     Selected = IM_COL32(35, 57, 85, 255), Dark = IM_COL32(20, 20, 23, 255);
     namespace Style
     {
-        constexpr ImU32 Canvas = IM_COL32(30, 30, 33, 255), Caption = IM_COL32(14, 14, 16, 255),
+        constexpr ImU32 Canvas = WindowStyle::Canvas, Caption = IM_COL32(14, 14, 16, 255),
                         Navigation = IM_COL32(21, 21, 23, 255), Secondary = IM_COL32(202, 203, 211, 255),
                         Header = IM_COL32(48, 48, 52, 255), Placeholder = IM_COL32(39, 49, 65, 255),
                         Popup = IM_COL32(42, 42, 47, 255), Outline = IM_COL32(86, 86, 96, 255),
                         Highlight = IM_COL32(38, 71, 111, 255), Indicator = IM_COL32(69, 151, 255, 255),
-                        Hover = IM_COL32(68, 68, 76, 255), Press = IM_COL32(46, 46, 51, 255),
+                        Hover = WindowStyle::Hover, Press = IM_COL32(46, 46, 51, 255),
                         Disabled = IM_COL32(133, 134, 144, 255), White = IM_COL32_WHITE;
         constexpr ImU32 Scrim = IM_COL32(30, 30, 33, 120), Warning = IM_COL32(73, 44, 38, 255),
                         Notice = IM_COL32(48, 48, 53, 255), NoticeEdge = IM_COL32(84, 84, 92, 255);
@@ -26,7 +27,7 @@ namespace Kans::Hub
                         CardHoverEdge = 2, Footer = 104, Row = 76, Thumbnail = 56, PreviewWidth = 100, PinColumn = 68,
                         SwitchWidth = 84, SortWidth = 152, OpenWidth = 152, CreateWidth = 136, FieldWidth = 248,
                         MenuWidth = 288, MenuRow = 44, VersionWidth = 200;
-        constexpr float Title = 24, Group = 19, Name = 16, Body = 15, Detail = 14, CaptionText = 12, Symbol = 20,
+        constexpr float Title = WindowStyle::Title, Group = WindowStyle::Group, Name = 16, Body = WindowStyle::Body, Detail = WindowStyle::Detail, CaptionText = 12, Symbol = 20,
                         SmallSymbol = 16, ButtonSymbol = 18;
         constexpr float CoverageGamma = .67f, BoldGamma = .87f, IconContrast = 1.32f;
         constexpr float TabWidth = 116, CompactTab = 104, HeaderBreak = 920, ToolsBreak = 1000, DateBreak = 930,
@@ -36,7 +37,7 @@ namespace Kans::Hub
                         HeadingHeight = 40, ShadowSize = 20;
         constexpr float TitleY = Section + (Control - Title) / 2, ContentY = Section * 2 + Control, EngineHeight = 324,
                         DownloadHeight = 100, TrackHeight = 6;
-        constexpr ImU32 Track = IM_COL32(15, 15, 18, 255), Paused = IM_COL32(150, 151, 161, 255),
+        constexpr ImU32 Track = WindowStyle::Track, Paused = IM_COL32(150, 151, 161, 255),
                         Complete = IM_COL32(124, 213, 170, 255);
         constexpr ImU32 Remove   = IM_COL32(182, 60, 51, 255);
         constexpr ImU32 Choice = IM_COL32(34, 51, 71, 255), ChoiceEdge = IM_COL32(69, 120, 173, 255),
@@ -124,7 +125,7 @@ namespace Kans::Hub
                     break;
                 case Kind::Close:
                     paint = {down ? IM_COL32(185, 25, 40, 255) :
-                             over ? IM_COL32(204, 34, 49, 255) :
+                             over ? WindowStyle::CloseHover :
                                     0,
                              over ? White : ink};
                     break;

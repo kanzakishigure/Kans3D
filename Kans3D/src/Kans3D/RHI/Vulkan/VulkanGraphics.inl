@@ -1227,7 +1227,7 @@ struct VKComputePipeline final : ComputePipeline
             const auto result = InjectPipelineFailure(*Memory.Owner, Desc.DebugName) ? VK_ERROR_UNKNOWN : [&] {
                 KANS_PROFILE_SCOPE("Compile compute pipeline");
                 KANS_PROFILE_TEXT(shader->DebugName.data(), shader->DebugName.size());
-                KANS_FRAME_STAT(if (Memory.Owner->Native.ProfileFrames) {
+                KANS_FRAME_STAT(if (!s_PipelineDevice && Memory.Owner->Native.ProfileFrames) {
                     ++Memory.Owner->Native.FrameCounters.PipelineCompiles;
                     RecordProfileCompile(Desc.DebugName, true);
                 })

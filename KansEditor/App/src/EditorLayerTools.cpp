@@ -625,6 +625,8 @@ namespace Kans
             };
             try
             {
+                if (m_WaitForScene && op != "project_info")
+                    throw std::runtime_error("Editor is still starting");
 #ifdef _WIN32
                 std::optional<ExportRequest> exporting;
                 if (op == "export" || op == "export_run")

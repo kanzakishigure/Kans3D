@@ -228,7 +228,7 @@ namespace Kans::FatalError
             {
                 const auto text = Wide("Kans3D encountered a fatal error and must close.\n\n" + type + ": " + message +
                                        "\n\nLog: " + s_LogPath.u8string() + "\nDump: " + dump);
-                MessageBoxW(nullptr, text.c_str(), L"Kans3D fatal error", MB_OK | MB_ICONERROR | MB_TASKMODAL);
+                MessageBoxW(nullptr, text.c_str(), L"Kans3D fatal error", MB_OK | MB_ICONERROR | MB_TASKMODAL | MB_SETFOREGROUND);
             }
 #endif
             std::_Exit(EXIT_FAILURE);

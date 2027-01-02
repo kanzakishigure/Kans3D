@@ -7,7 +7,10 @@ namespace Kans
     {
     public:
         void Prepare(RenderView& view, RenderFrame& frame) override;
-        bool RunsAt(RenderExtensionPoint point) const override { return point == RenderExtensionPoint::Overlay; }
+        bool RunsAt(RenderExtensionPoint point) const override
+        {
+            return point == RenderExtensionPoint::BeforePostProcess || point == RenderExtensionPoint::Overlay;
+        }
         void AddPasses(RenderExtensionPoint point, const RenderFeatureContext& context) override;
     };
     class DebugGeometryFeature final : public RenderFeature

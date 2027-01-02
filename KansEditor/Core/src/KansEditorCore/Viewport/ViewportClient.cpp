@@ -224,6 +224,8 @@ namespace Kans
     {
         if (m_Last.Complete)
             return false;
+        if (m_MaterialDrawPending)
+            return true;
         const auto& missing = m_Last.MissingAssets.Items;
         return missing.empty() || std::any_of(missing.begin(), missing.end(), [](const auto& item) {
                    return !item.second; // Still loading; an error means it failed.
@@ -344,7 +346,10 @@ namespace Kans
         m_Highlights             = {};
         m_Preview.reset();
         auto renderStart = std::chrono::steady_clock::now();
+        // Only count draws skipped by this view, since other views share the cache.
+        const auto deferred = m_Assets ? m_Assets->DeferredMaterialDraws : 0;
         m_Last = m_Renderer->Render(m_Scene->GetRenderWorld(), view, *m_Target);
+        m_MaterialDrawPending = m_Assets && m_Assets->DeferredMaterialDraws != deferred;
         auto renderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - renderStart);
         if (renderMs.count() > 250 && Log::GetCoreLogger())
             CORE_INFO("Viewport render took {} ms", renderMs.count());

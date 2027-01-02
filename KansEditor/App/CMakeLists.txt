@@ -1,5 +1,5 @@
 # ============================================================
-# KansEditor — ConsoleApp (C++17)
+# KansEditor — Editor (C++17)
 # ============================================================
 
 file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS
@@ -16,6 +16,8 @@ kans_copy_ffmpeg_runtime(KansEditor)
 
 # ---- Windows: application icon (Explorer, taskbar and window class) ----
 if(WIN32)
+    set_property(TARGET KansEditor PROPERTY WIN32_EXECUTABLE "$<CONFIG:Release,Dist>")
+    target_compile_definitions(KansEditor PRIVATE "$<$<CONFIG:Release,Dist>:KANS_WINDOW_ENTRY>")
     target_sources(KansEditor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/res/KansEditor.rc)
 endif()
 

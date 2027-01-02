@@ -134,5 +134,6 @@ namespace Kans
     // Custom depth draws main geometry only, using the first enabled DepthOnly pass,
     // otherwise ShadowCaster, otherwise built-in Standard depth. No main-depth occlusion.
     GraphTexture                     BuildCustomDepthPass(RenderGraph& graph, RenderFrame& frame, bool layers = false);
+    KANS_API void BuildOverlayDepth(RenderGraph& graph, RenderFrame& display);
     void                             BuildShadowPasses(RenderGraph& graph, RenderFrame& frame);
 } // namespace Kans

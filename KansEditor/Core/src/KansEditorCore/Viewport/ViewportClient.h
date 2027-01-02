@@ -162,6 +162,7 @@ namespace Kans
         Ref<Scene>                           m_Scene;
         std::weak_ptr<Scene>                            m_Preparing;
         bool                                            m_RenderedOpeningFrame = false;
+        bool                                            m_MaterialDrawPending = false;
         std::shared_ptr<void>                           m_Preparation;
         KANS_EDITOR_API void                            EndSceneRenderPreparation();
         EditorVisibilityStore                          m_Visibility;

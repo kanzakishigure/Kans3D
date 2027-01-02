@@ -1,4 +1,19 @@
 # Shared by the Release packager and the distribution regression tests.
+function Assert-SamplePictures([string]$folder) {
+    foreach ($sample in Get-ChildItem -LiteralPath $folder -Directory -Force) {
+        if ($sample.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link in package input $sample" }
+        if (!(Get-ChildItem -LiteralPath $sample.FullName -File -Filter '*.kproj' -Force)) { continue }
+        $cache = Join-Path $sample.FullName 'Cache'
+        if (![IO.File]::Exists("$cache\Thumbnail.png")) { throw "Sample $($sample.Name) needs Cache\Thumbnail.png" }
+        foreach ($item in Get-ChildItem -LiteralPath $cache -Force) {
+            if ($item.Name -ne 'Thumbnail.png' -or $item.PSIsContainer -or
+                ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw "Sample $($sample.Name) has an unexpected Cache item: $($item.Name)"
+            }
+        }
+    }
+}
+
 function Assert-DistributionFiles($sdk, $vc, $version, $runtime) {
     $shared = "$sdk\shared\Microsoft.NETCore.App\$runtime"
     $hostPack = "$sdk\packs\Microsoft.NETCore.App.Host.win-x64\$runtime\runtimes\win-x64\native"

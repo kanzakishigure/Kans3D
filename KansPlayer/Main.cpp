@@ -47,6 +47,7 @@
 #include <shellapi.h>
 #include <windows.h>
 #include "FileTrace.h"
+#include "Kans3D/Platform/Windows/ConsoleOutput.h"
 #include "Kans3D/Plugin/PluginBinary.h"
 #include "Startup/StartupWindow.h"
 #else
@@ -314,15 +315,12 @@ namespace Kans::Player
             {
                 Tick(delta);
             }
+            catch (const OpeningCancelled&)
+            {
+                Finish();
+            }
             catch (const std::exception& error)
             {
-#ifdef _WIN32
-                if (Startup && Startup->Closed)
-                {
-                    Finish();
-                    return;
-                }
-#endif
                 Failure = error.what();
                 Finish();
             }
@@ -1548,20 +1546,7 @@ namespace Kans::Player
 #ifdef _WIN32
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
 {
-    // Preserve redirected pipes and files when the parent is a shell or a test runner.
-    if (AttachConsole(ATTACH_PARENT_PROCESS))
-    {
-        for (auto stream : {stdout, stderr})
-        {
-            const auto handle = GetStdHandle(stream == stdout ? STD_OUTPUT_HANDLE : STD_ERROR_HANDLE);
-            if (GetFileType(handle) == FILE_TYPE_CHAR)
-            {
-                FILE* opened = nullptr;
-                if (freopen_s(&opened, "CONOUT$", "w", stream) == 0)
-                    setvbuf(opened, nullptr, _IONBF, 0);
-            }
-        }
-    }
+    Kans::AttachParentOutput();
     int  count = 0;
     auto argv  = CommandLineToArgvW(GetCommandLineW(), &count);
     if (!argv)

@@ -3,6 +3,7 @@
 #include <Kans3D.h>
 #include <Kans3D/Core/FileSystem/FileSystem.h>
 #include <Kans3D/RHI/Backend.h>
+#include <Kans3D/Project/ProjectSelection.h>
 #include <Kans3D/Script/ScriptEngine.h>
 
 #include <algorithm>
@@ -32,11 +33,37 @@
 
 namespace
 {
+    bool RedirectedLaunch()
+    {
+#ifdef _WIN32
+        auto type = GetFileType(GetStdHandle(STD_OUTPUT_HANDLE));
+        return type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK;
+#else
+        return false;
+#endif
+    }
+
+    void StartupError(const std::string& reason, void* owner = nullptr)
+    {
+        CORE_ERROR("{}", reason);
+        Kans::Log::Flush();
+#ifdef _WIN32
+        if (RedirectedLaunch())
+            return;
+        auto text = std::filesystem::u8path(reason).wstring() + L"\n\nLog: " + Kans::Log::GetFilePath().wstring();
+        MessageBoxW(static_cast<HWND>(owner), text.c_str(), L"Kans3D Editor", MB_ICONERROR | MB_SETFOREGROUND | MB_TASKMODAL);
+#endif
+    }
+
     std::optional<int> RunSpecialMode(int argc, char** argv)
     {
         using namespace Kans;
         namespace fs    = std::filesystem;
         const auto utf8 = EditorProcess::Arguments(argc, argv);
+        if (RedirectedLaunch() || std::any_of(utf8.begin(), utf8.end(), [](const auto& arg) {
+                return arg == "--capture-script" || arg.rfind("--benchmark", 0) == 0;
+            }))
+            FatalError::SetShowDialog(false);
         if (utf8.size() == 2 && utf8[1] == "--version")
         {
             std::cout << EngineLabel() << std::endl;
@@ -81,7 +108,9 @@ namespace
             if (!args.Error.empty())
                 throw std::invalid_argument(args.Error);
             const auto& options     = *args.Benchmark;
-            HeadlessSession           session(args.Project);
+            HeadlessSession session(args.Project);
+            if (const auto& problem = session.GetProject().PluginStartupError(); !problem.empty())
+                throw std::runtime_error(problem);
             Benchmark::ProgressWriter progress(options.Progress);
             progress.Report(Benchmark::Phase::Loading, 0, 0);
             const auto&     device = session.Device(options.FramesInFlight);
@@ -271,7 +300,12 @@ public:
         if (!spec.InitiallyHidden)
             Kans::Launcher::ApplyWindowSetup(GetWindow(), setup);
         if (!project.empty())
+        {
             m_Starting = PushEditor(project);
+#ifdef _WIN32
+            m_Starting->WaitForStartupScene();
+#endif
+        }
         else
             PushChooser(request);
         PushLayer(new Kans::DebugLayer());
@@ -285,14 +319,54 @@ public:
             Close();
             return;
         }
-        if (const auto* startup = m_Starting ? m_Starting->Loading() : nullptr)
+        if (m_Starting && m_Starting->StartupQuestion())
         {
-            progress->Update(startup->CurrentLabel(), startup->Progress());
+            if (!m_Asking)
+            {
+                m_Asking = true;
+                Kans::Launcher::ApplyWindowSetup(GetWindow(), setup);
+                auto window = static_cast<GLFWwindow*>(GetWindow().GetNativeWindow());
+                glfwShowWindow(window);
+                glfwFocusWindow(window);
+                ShowWindowAsync(progress->Handle(), SW_HIDE);
+            }
             SubmitPostFrame([this, progress, setup] { ShowWhenReady(progress, setup); });
             return;
         }
+        if (m_Asking && m_Starting->Loading())
+        {
+            m_Asking = false;
+            ShowWindow(progress->Handle(), SW_SHOW);
+            glfwHideWindow(static_cast<GLFWwindow*>(GetWindow().GetNativeWindow()));
+        }
+        if (const auto* startup = m_Starting ? m_Starting->Loading() : nullptr)
+        {
+            progress->Update(startup->CurrentLabel(), startup->Progress() * startup->StageCount() /
+                                                       (startup->StageCount() + 2));
+            SubmitPostFrame([this, progress, setup] { ShowWhenReady(progress, setup); });
+            return;
+        }
+        std::string label;
+        float fraction = 0;
+        if (m_Starting && !progress->OpenNow() && m_Starting->StartupScenePending(label, fraction))
+        {
+            progress->Update(label, fraction, true);
+            SubmitPostFrame([this, progress, setup] { ShowWhenReady(progress, setup); });
+            return;
+        }
+        if (m_Starting && !progress->OpenNow() && m_Starting->StartupProblem().empty())
+            progress->Update("Loading the scene", 1.f);
+        if (m_Starting && !m_Starting->StartupProblem().empty())
+        {
+            StartupError(m_Starting->StartupProblem(), progress->Handle());
+            if (RedirectedLaunch())
+            {
+                SetExitCode(1);
+                Close();
+                return;
+            }
+        }
         // Present the first full frame (or the startup error) before handing over.
-        m_Starting = nullptr;
         SubmitPostFrame([this, progress, setup] {
             if (progress->Cancelled())
             {
@@ -301,13 +375,23 @@ public:
                 return;
             }
             Kans::Launcher::ApplyWindowSetup(GetWindow(), setup);
-            glfwShowWindow(static_cast<GLFWwindow*>(GetWindow().GetNativeWindow()));
+            auto window = static_cast<GLFWwindow*>(GetWindow().GetNativeWindow());
+            glfwShowWindow(window);
+            glfwFocusWindow(window);
+            if (m_Starting)
+            {
+                m_Starting->WindowShown();
+                CORE_INFO("Editor window shown");
+                Kans::Log::Flush();
+            }
+            m_Starting = nullptr;
         });
     }
 #endif
 
 private:
     Kans::EditorLayer* m_Starting = nullptr;
+    bool m_Asking = false;
     Kans::EditorLayer* PushEditor(const std::filesystem::path& project)
     {
         auto* editor =
@@ -360,37 +444,36 @@ Kans::Application* Kans::createApplication(int argc, char** argv)
     const auto editorRoot = KansFileSystem::FindEditorRoot(executableDir, currentDir);
     if (!editorRoot)
     {
-        CORE_ERROR(
-            "Editor root not found: required Resources/ and KansEditor.ini. Searched '{}' and '{}' and its parents.",
-            executableDir.u8string(),
-            currentDir.u8string());
+        StartupError("Missing Resources/ or KansEditor.ini in " + executableDir.u8string() + " or " +
+                     currentDir.u8string() + " and its parents.");
         std::exit(EXIT_FAILURE);
     }
     const auto arguments = Launcher::ParseLaunchArguments(int(utf8.size()), pointers.data());
     if (!arguments.Error.empty())
     {
-        CORE_ERROR("{}", arguments.Error);
+        StartupError(arguments.Error);
         std::exit(2);
     }
     // A valid project opens straight away; a missing project goes to the chooser,
     // which explains the problem or offers to create the missing project file.
     std::filesystem::path project, request = arguments.Project;
-#ifdef _WIN32
-    auto progress = std::make_shared<StartupWindow>(request);
-#endif
+    std::string selectionError;
     if (!request.empty())
     {
         auto selection = Launcher::ResolveSelection(request);
         if (auto* file = std::get_if<std::filesystem::path>(&selection))
             project = *file;
         else if (const auto* error = std::get_if<AssetError>(&selection))
-            CORE_ERROR("{}", error->Message);
+            selectionError = error->Message;
     }
-    if (project.empty() && std::find(utf8.begin(), utf8.end(), "--project") != utf8.end())
+    if (project.empty() && (!request.empty() && RedirectedLaunch() ||
+                            std::find(utf8.begin(), utf8.end(), "--project") != utf8.end()))
     {
-        CORE_ERROR("Cannot open project {}", request.u8string());
+        StartupError("Cannot open project " + request.u8string() + (selectionError.empty() ? "" : "\n" + selectionError));
         std::exit(2);
     }
+    if (!selectionError.empty())
+        StartupError(selectionError);
     const auto absoluteEditorRoot = std::filesystem::absolute(*editorRoot);
     std::filesystem::current_path(absoluteEditorRoot);
 
@@ -400,6 +483,16 @@ Kans::Application* Kans::createApplication(int argc, char** argv)
                                                                       EditorTheme::Scale());
     const auto setup = placements->Start(!project.empty());
     const auto size  = Launcher::InitialWindowSize(setup);
+#ifdef _WIN32
+    std::wstring name = L"Kans3D Editor";
+    if (!project.empty())
+    {
+        auto details = ReadProject(project, ProjectRead::Summary);
+        const auto* file = std::get_if<ProjectFile>(&details);
+        name = file && !file->Name.empty() ? std::filesystem::u8path(file->Name).wstring() : project.stem().wstring();
+    }
+    auto progress = std::make_shared<StartupWindow>(std::move(name), setup.Restore);
+#endif
 
     ApplicationSpecification spec;
     spec.Name       = "Kans3D-Editor";
@@ -411,6 +504,7 @@ Kans::Application* Kans::createApplication(int argc, char** argv)
     spec.Titlebar = TitlebarMode::Custom;
 #ifdef _WIN32
     spec.InitiallyHidden = true;
+    spec.ShowFatalErrorDialog = !RedirectedLaunch();
 #endif
     auto* editor = new KansEditor(spec, absoluteEditorRoot, project, request, placements, setup);
 #ifdef _WIN32

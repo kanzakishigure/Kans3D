@@ -1,4 +1,5 @@
 #include "EditorLayer.h"
+#include "Kans3D/Renderer/Resource/TextureStreaming.h"
 #include <imgui.h>
 #include <filesystem>
 #include <GLFW/glfw3.h>
@@ -194,7 +195,8 @@ namespace Kans
         m_Startup.Add("Starting plugins", 0.5f, [this] { return FinishOpeningProject(); });
         m_Startup.Add("Loading project scripts", 1.0f, [this] {
             OpenProjectScripts();
-            return std::nullopt;
+            return OffscreenSession::Current && !m_StartupDiagnostic.empty() ?
+                       std::optional<std::string>(m_StartupDiagnostic) : std::nullopt;
         });
         m_Startup.Add("Loading editor resources", 1.0f, [] {
             EditorResources::Init();
@@ -221,6 +223,64 @@ namespace Kans
             LoadLayout();
             return std::nullopt;
         });
+    }
+
+    bool EditorLayer::WaitingForStartupTextures(const TextureStreamingStats& stats)
+    {
+        // Demand is staggered and the first draw can register a texture after its demand check.
+        if (stats.TextureCount && m_DemandFrames++ <= TextureDemandInterval)
+            return true;
+        // PendingUploads also counts wanted detail which cannot fit or failed to read.
+        return stats.PendingBytes || stats.UploadedBytes;
+    }
+
+    bool EditorLayer::StartupScenePending(std::string& label, float& progress)
+    {
+        if (!m_WaitForScene || !m_Startup.Finished() || m_StartupRecovery || m_StartupScene.empty() ||
+            !m_Viewport || !m_Assets)
+            return false;
+        const auto now = std::chrono::steady_clock::now();
+        if (m_SceneDeadline == std::chrono::steady_clock::time_point {})
+            m_SceneDeadline = now + std::chrono::minutes(2);
+        if (now >= m_SceneDeadline)
+        {
+            CORE_WARN("Startup scene still pending, continuing in the editor");
+            return false;
+        }
+        label = "Loading the scene";
+        const float steps = float(m_Startup.StageCount());
+        progress = steps / (steps + 2);
+        if (m_ImportingScene)
+        {
+            auto snapshot = m_AssetImports->GetSnapshot();
+            if (const auto* job = std::get_if<EditorAssetImportSnapshot>(&snapshot); job && job->Total)
+            {
+                label = "Importing assets  " + std::to_string(job->Completed) + " of " + std::to_string(job->Total) +
+                        "  " + std::filesystem::u8path(job->SourcePath).filename().u8string();
+                progress = (steps + float(job->Completed) / job->Total) / (steps + 2);
+            }
+            return true;
+        }
+        if (m_SceneOpen.IsOpening())
+            return true;
+        progress = (steps + 1) / (steps + 2);
+        if (m_OpeningScene)
+        {
+            if (m_SceneOpenTotal)
+                progress += (1 - float(m_SceneOpenPending) / m_SceneOpenTotal) / (steps + 2);
+            return true;
+        }
+        if (m_ScenePath.empty() || !m_MajorTabs.SceneVisible() || !m_Viewport->GetRenderError().Message().empty())
+            return false;
+        if (m_Viewport->IsWaitingForAssets())
+        {
+            m_DemandFrames = 0;
+            return true;
+        }
+        if (WaitingForStartupTextures(m_Viewport->GetAssetCache()->GetTextureStreamingStats()))
+            return true;
+        CORE_INFO("Startup scene ready: {}", m_ScenePath.u8string());
+        return false;
     }
 
     void EditorLayer::LoadStartupScene()
@@ -630,7 +690,7 @@ namespace Kans
                 Record(m_SceneAssetImports.Rematch(*m_AssetImports));
                 // Publishing a catalog alone does not edit the scene. The normal edit tracker
                 // still records interactions, and the controller records its own assignments.
-                if (!PlayingHere() && (!startup || placing))
+                if (!PlayingHere() && ((!startup && !m_ImportingScene) || placing))
                     m_History.Record(*m_ActiveScene);
             }
         }

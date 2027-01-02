@@ -1122,6 +1122,17 @@ namespace Kans
         return StartJob({}, options, {}, {}, {}, std::make_shared<PictureBatch>(std::move(batch)));
     }
 
+    std::variant<std::monostate, AssetError> EditorAssetImportService::StartScene(std::vector<SourceAssetID> sources)
+    {
+        if (auto error = CheckIdle())
+            return *error;
+        auto job = CreateRef<Job>();
+        job->SceneSources = std::move(sources);
+        AssetBuildOptions options;
+        options.Target = EditorAssetTarget;
+        return StartJob({}, options, {}, {}, {}, {}, std::move(job));
+    }
+
     std::variant<std::monostate, AssetError> EditorAssetImportService::StartOutdated(AssetBuildOptions options,
                                                                                      bool importNewPictures)
     {
@@ -1226,6 +1237,8 @@ namespace Kans
                                  prepare = PrepareStartupAssets]() {
                 try
                 {
+                    if (!job->SceneSources.empty())
+                        return project->BuildPublishedAssets(options, false, &job->SceneSources);
                     if (pictures)
                     {
                         auto registry = project->GetPluginHost().CreateImporters();

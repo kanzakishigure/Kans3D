@@ -69,6 +69,8 @@ namespace Kans
             std::filesystem::path      Folder;
         };
         [[nodiscard]] KANS_EDITOR_API std::variant<std::monostate, AssetError> StartPictures(PictureBatch batch);
+        [[nodiscard]] KANS_EDITOR_API std::variant<std::monostate, AssetError>
+        StartScene(std::vector<SourceAssetID> sources);
         // Check all published sources for a target in one background session.
         // Snapshot names the current source; Result.Root summarizes the session,
         // including its final Registry and per-source failure warnings.
@@ -212,6 +214,7 @@ namespace Kans
         struct Job
         {
             std::atomic<bool> Cancel {false};
+            std::vector<SourceAssetID> SceneSources;
             bool                                                                             ImportNewPictures = false;
             std::function<void(Project&, const std::function<void(std::function<void()>)>&)> Export;
             std::function<void()> CancelExport;

@@ -459,6 +459,9 @@ namespace Kans
         stats.BudgetBytes        = m_Budget;
         stats.UploadedBytes      = m_Uploaded;
         stats.UploadMilliseconds = m_UploadMilliseconds;
+        for (const auto& read : m_Reads)
+            if (!read.Ticket.expired())
+                stats.PendingBytes += read.Bytes;
         stats.EvictionsPerSecond = uint32_t(m_Evictions.size());
         for (const auto& [id, entry] : m_Entries)
         {

@@ -173,7 +173,7 @@ namespace Kans
                             nullptr,
                             nullptr,
                             FALSE,
-                            CREATE_UNICODE_ENVIRONMENT,
+                            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
                             environment.empty() ? nullptr : environment.data(),
                             nullptr,
                             &start,

@@ -738,7 +738,7 @@ void main() {
 
 namespace Kans
 {
-    GraphTexture BuildCustomDepthPass(RenderGraph& graph, RenderFrame& frame, bool layers)
+    static GraphTexture BuildDepthPass(RenderGraph& graph, RenderFrame& frame, bool layers, RenderFrame* display)
     {
         using namespace RenderHardware;
         auto        device = frame.GetDevice();
@@ -747,7 +747,9 @@ namespace Kans
         desc.Height       = frame.View.Viewport.y;
         desc.PixelFormat  = Format::Depth24Stencil8;
         desc.Usage        = RenderHardware::TextureUsage::DepthStencil | RenderHardware::TextureUsage::Sampled;
-        const auto   target = graph.CreateTexture(layers ? "Layer depth" : "CustomDepthStencil", desc);
+        const auto target = display ? graph.ImportTexture("SceneDepthStencil", display->Output.GetDepth()) :
+                                      graph.CreateTexture(layers ? "Layer depth" : "CustomDepthStencil", desc);
+        const auto extent = display ? display->View.Viewport : frame.View.Viewport;
         GraphTexture masks  = 0;
         if (layers)
         {
@@ -796,12 +798,13 @@ namespace Kans
             if (!item.Text && !item.UI)
             {
                 const auto& draw = frame.View.Draws[item.DrawIndex];
-                if (layers ? !IsTransparentMaterial(item.Render.AlphaMode) : draw.RenderCustomDepth)
+                if ((layers || display) ? !IsTransparentMaterial(item.Render.AlphaMode) : draw.RenderCustomDepth)
                     batches.Add(i,
                                 {layers ? nullptr : draw.InstanceMesh,
                                  draw.InstanceBindings,
                                  draw.Section,
-                                 uint32_t(draw.CustomStencil) | uint32_t(draw.Lod) << 8},
+                                 uint32_t(display ? draw.Stencil == ModelStencilMode::WriteReference : draw.CustomStencil) |
+                                     uint32_t(draw.Lod) << 8},
                                 true);
             }
         }
@@ -813,7 +816,18 @@ namespace Kans
             const auto* shader   = bindings ? frame.GetShader(draw.Material, bindings->Shader) : nullptr;
             if (!mesh || !bindings || !shader || shader->Domain != ShaderDomain::Surface)
                 continue;
-            const auto selected = layers ? SIZE_MAX : CustomDepthPass(shader->Passes, bindings->DisabledPasses);
+            size_t selected = SIZE_MAX;
+            if (display)
+            {
+                for (size_t i = 0; i < shader->Passes.size(); ++i)
+                    if (shader->Passes[i].Tag == "DepthOnly" && bindings->PassEnabled(shader->Passes[i].Name))
+                    {
+                        selected = i;
+                        break;
+                    }
+            }
+            else if (!layers)
+                selected = CustomDepthPass(shader->Passes, bindings->DisabledPasses);
             if (selected == SIZE_MAX)
             {
                 if (!IsStandardShader(bindings->Shader))
@@ -847,7 +861,8 @@ namespace Kans
             data.Frame         = buffer;
             data.Object        = ob;
             data.CustomDepth   = true;
-            data.CustomStencil      = layers ? 0 : draw.CustomStencil;
+            data.CustomStencil = display ? uint8_t(draw.Stencil == ModelStencilMode::WriteReference) :
+                                 layers ? 0 : draw.CustomStencil;
             data.ColorFormats.clear();
             if (layers)
             {
@@ -856,7 +871,7 @@ namespace Kans
             }
             data.Section            = draw.Section;
             data.Lod                = draw.Lod;
-            data.Render             = bindings->Render;
+            data.Render             = display ? frame.View.MaterialOrder[batch.First].Render : bindings->Render;
             data.Parameters         = draw.Parameters;
             data.Environment        = frame.GetMaterialEnvironment();
             data.EnvironmentSampler = frame.Services.GetMaterialEnvironmentSampler();
@@ -918,17 +933,17 @@ namespace Kans
                              std::move(matrices)});
         }
         const auto pass = graph.AddPass(
-            layers ? "Render layers" : "Custom depth/stencil",
+            display ? "Editor overlay depth" : layers ? "Render layers" : "Custom depth/stencil",
             std::move(uses),
-            [&frame, target, masks, layers, draws = std::move(draws)](auto& c) mutable {
+            [&frame, target, masks, layers, extent, draws = std::move(draws)](auto& c) mutable {
                 RenderingDesc rendering;
                 if (layers)
                     rendering.Colors.push_back({c.Texture(masks), {}, LoadOp::Clear});
                 rendering.Depth.Target = c.Texture(target);
                 rendering.Depth.Load   = LoadOp::Clear; // Device depth=1, stencil=0.
                 c.Commands.BeginRendering(rendering);
-                c.Commands.SetViewport({0, 0, float(frame.View.Viewport.x), float(frame.View.Viewport.y)});
-                c.Commands.SetScissor({0, 0, frame.View.Viewport.x, frame.View.Viewport.y});
+                c.Commands.SetViewport({0, 0, float(extent.x), float(extent.y)});
+                c.Commands.SetScissor({0, 0, extent.x, extent.y});
                 for (auto& draw : draws)
                 {
                     uint32_t calls         = 0;
@@ -955,6 +970,18 @@ namespace Kans
             graph.OrderAfter(pass, pass - 1);
         return layers ? masks : target;
     }
+
+    GraphTexture BuildCustomDepthPass(RenderGraph& graph, RenderFrame& frame, bool layers)
+    {
+        return BuildDepthPass(graph, frame, layers, nullptr);
+    }
+
+    void BuildOverlayDepth(RenderGraph& graph, RenderFrame& display)
+    {
+        // Rasterize at display pixel centres. Jittered samples cannot resolve depth at silhouettes.
+        BuildDepthPass(graph, display.RenderSource ? *display.RenderSource : display, false, &display);
+    }
+
     static void
     BuildSpotCookies(RenderGraph& graph, RenderFrame& frame, ShadowResources& resources, EngineFrameUniforms& uniforms)
     {

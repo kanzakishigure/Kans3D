@@ -51,9 +51,11 @@ namespace Kans
 
 #ifdef PLATFORM_WINDOWS
 
-#ifdef KS_DIST
+#if defined(KS_DIST) || defined(KANS_WINDOW_ENTRY)
+#include "Kans3D/Platform/Windows/ConsoleOutput.h"
 INT APIENTRY WinMain(HINSTANCE hINSTANCE, HINSTANCE hPrevINSTANCE, PSTR lpCmdLine, INT nCmdshow)
 {
+    Kans::AttachParentOutput();
     return Kans::Main(__argc, __argv);
 }
 #else

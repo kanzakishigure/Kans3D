@@ -109,6 +109,8 @@ namespace Kans
         inline constexpr const char* Profiler                     = "Profiler";
     } // namespace PanelID
 
+    struct SceneLoadState;
+    struct TextureStreamingStats;
     class EditorLayer : public Kans::Layer
     {
 
@@ -124,13 +126,15 @@ namespace Kans
                              std::shared_ptr<Launcher::WindowPlacementFlow> placements   = nullptr,
                              LeaveProject                                   leaveProject = {});
         virtual ~EditorLayer() = default;
-        // Version choices and read-only inspection use the editor window without advancing startup.
-        const EditorStartup* Loading() const
+        void WaitForStartupScene() { m_WaitForScene = true; }
+        bool StartupScenePending(std::string& label, float& progress);
+        void WindowShown() { m_WaitForScene = false; }
+        const std::string& StartupProblem() const { return m_Startup.Failed() ? m_Startup.Error() : m_StartupDiagnostic; }
+        bool StartupQuestion() const
         {
-            return m_Startup.Running() && m_PluginNames.empty() && m_SavedVersion.empty() && !m_Inspection ?
-                       &m_Startup :
-                       nullptr;
+            return m_Startup.Running() && !m_Inspection && (!m_PluginNames.empty() || !m_SavedVersion.empty());
         }
+        const EditorStartup* Loading() const { return m_Startup.Running() && !m_Inspection ? &m_Startup : nullptr; }
 
         virtual void OnAttach() override;
         virtual void OnDetach() override;
@@ -179,6 +183,14 @@ namespace Kans
         bool                                   m_ProjectChecked = false;
         // The Hub after a failed startup: in this process or a new one; this editor closes.
         void                                     BackToProjects();
+        std::string m_StartupDiagnostic;
+        bool m_StartupViewportDrawn = false;
+        unsigned m_DemandFrames = 0;
+        bool WaitingForStartupTextures(const TextureStreamingStats& stats);
+        bool m_WaitForScene = false, m_DeferProjectImports = false, m_ImportingScene = false;
+        std::chrono::steady_clock::time_point m_SceneDeadline {};
+        void BeginOpeningAssets();
+        bool OpeningAssetsPending(const SceneLoadState& state, std::chrono::steady_clock::time_point deadline);
         EditorStartup                            m_Startup;
         bool                                     m_StartupStepQueued = false;
         std::variant<std::monostate, AssetError> m_StartupAssets;

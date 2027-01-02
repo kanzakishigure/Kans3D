@@ -1,4 +1,5 @@
 #pragma once
+#include "WindowStyle.h"
 #include <imgui.h>
 #include <filesystem>
 #include <string>
@@ -53,6 +54,6 @@ namespace Kans::Hub
     void  DrawFallback(ImDrawList& draw, ImVec2 pos, Icon icon, float pixels, float scale, ImU32 color);
     Fonts LoadFonts(const std::filesystem::path& folder,
                     std::string&                 message,
-                    const char*                  latin   = "Segoe UI",
-                    const char*                  chinese = "Microsoft JhengHei UI");
+                    const char*                  latin   = WindowStyle::Latin,
+                    const char*                  chinese = WindowStyle::Chinese);
 } // namespace Kans::Hub

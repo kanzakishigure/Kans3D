@@ -203,11 +203,12 @@ namespace Kans
                                            const SourceImportConfiguration*  pictures              = nullptr,
                                            bool                              batchExistingSettings = false);
 
-        // One session over sources with published Products for options.Target.
+        // Check the selected scene roots, or all published sources for options.Target.
         // Fingerprints skip current sources; a failed source warns and does not
         // stop other roots. Cancellation stops the session, retaining publications.
         [[nodiscard]] KANS_API std::variant<AssetBuildGraphResult, AssetError>
-                               BuildPublishedAssets(const AssetBuildOptions& options, bool importNewPictures = false);
+                               BuildPublishedAssets(const AssetBuildOptions& options, bool importNewPictures = false,
+                                                    const std::vector<SourceAssetID>* sceneSources = nullptr);
 
         KANS_API Ref<const AssetRegistry> GetRuntimeAssetRegistry() const;
         // Project must outlive the provider. Do not build concurrently through another coordinator.

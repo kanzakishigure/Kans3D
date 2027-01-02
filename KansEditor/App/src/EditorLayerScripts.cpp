@@ -91,8 +91,16 @@ namespace Game
         std::error_code ec;
         const bool      sources = ScriptTools::HasSourceFiles(project, KansFileSystem::GetAssetFolder());
         if (sources && !ScriptEngine::IsInitialized())
-            CORE_ERROR("The C# scripts of this project are not compiled and do not run: C# scripting is unavailable. {}",
-                       ScriptEngine::GetLastError());
+        {
+            const auto error = "C# scripting is unavailable. " + ScriptEngine::GetLastError();
+            CORE_ERROR("{}", error);
+            if (m_Startup.Running())
+            {
+                if (!m_StartupDiagnostic.empty())
+                    m_StartupDiagnostic += "\n";
+                m_StartupDiagnostic += error;
+            }
+        }
         else if (sources && !std::filesystem::exists(project, ec))
         {
             CORE_INFO("This project has C# files but no script project. Creating it and compiling the scripts.");

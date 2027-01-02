@@ -283,6 +283,7 @@ namespace Kans
         {
             uint32_t Requested = 0, Specialized = 0, Fallback = 0;
         } StandardVariants;
+        uint64_t DeferredMaterialDraws = 0;
         bool AsyncMaterialPipelines() const { return m_AsyncMaterialPipelines || !m_Preparing.expired(); }
         // Concurrent views keep preparation enabled until the last view finishes.
         std::shared_ptr<void> PrepareAsyncMaterials()

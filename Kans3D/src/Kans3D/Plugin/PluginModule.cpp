@@ -50,7 +50,7 @@ namespace Kans
                                    view.LinearCapture, view.PostOnly, view.SkipPostEffects, view.EffectiveAA,
                                    frame.Samples, view.Viewport.x, view.Viewport.y).second)
                     return;
-                auto& device = *GetRenderFeatureDevice(frame);
+                auto device = GetRenderFeatureDevice(frame);
                 std::vector<std::future<void>> jobs;
                 auto cancelled = std::make_shared<std::atomic<bool>>(false);
                 auto poll = [&] {
@@ -58,65 +58,117 @@ namespace Kans
                     if (Closed && Closed->load())
                     {
                         *cancelled = true;
-                        throw std::runtime_error("Pipeline preparation cancelled");
+                        throw OpeningCancelled {};
                     }
                 };
-                for (const auto& builder : Builders)
-                {
-                    poll();
-                    const auto& name = builder.first;
-                    PluginPipelines descriptions;
+                std::exception_ptr failure;
+                bool closed = false;
+                auto stop = [&] {
+                    *cancelled = true;
                     try
                     {
-                        builder.second(view, frame, descriptions);
+                        throw;
                     }
-                    catch (const std::exception& error)
+                    catch (const OpeningCancelled&)
                     {
-                        throw std::runtime_error("Plugin " + name + " failed to announce pipelines: " + error.what());
+                        closed = true;
                     }
                     catch (...)
                     {
-                        throw std::runtime_error("Plugin " + name + " failed to announce pipelines");
+                        failure = std::current_exception();
                     }
-                    auto queue = [&](auto& list, auto create) {
-                        for (auto& desc : list)
+                };
+                try
+                {
+                    for (const auto& builder : Builders)
+                    {
+                        poll();
+                        const auto& name = builder.first;
+                        PluginPipelines descriptions;
+                        try
                         {
-                            poll();
-                            auto task = std::make_shared<std::packaged_task<void()>>(
-                                [&device, cancelled, create, plugin = name, pipeline = std::move(desc)] {
-                                    if (cancelled->load())
-                                        return;
-                                    ShaderCookingScope preparing;
-                                    PluginPipelineScope announced;
-                                    const auto label = "Plugin " + plugin + " pipeline " + pipeline.DebugName;
-                                    try
-                                    {
-                                        if (!(device.*create)(pipeline))
-                                            throw std::runtime_error("empty pipeline");
-                                    }
-                                    catch (const std::exception& error)
-                                    {
-                                        throw std::runtime_error(label + " failed: " + error.what());
-                                    }
-                                    catch (...)
-                                    {
-                                        throw std::runtime_error(label + " failed");
-                                    }
-                                });
-                            jobs.push_back(task->get_future());
-                            device.QueueRayCompilation([task] { (*task)(); });
+                            builder.second(view, frame, descriptions);
                         }
-                    };
-                    queue(descriptions.Graphics, &RenderHardware::Device::CreatePipeline);
-                    queue(descriptions.Compute, &RenderHardware::Device::CreateComputePipeline);
-                    queue(descriptions.RayTracing, &RenderHardware::Device::CreateRayTracingPipeline);
+                        catch (const std::exception& error)
+                        {
+                            throw std::runtime_error("Plugin " + name + " failed to announce pipelines: " + error.what());
+                        }
+                        catch (...)
+                        {
+                            throw std::runtime_error("Plugin " + name + " failed to announce pipelines");
+                        }
+                        auto queue = [&](auto& list, auto create) {
+                            for (auto& desc : list)
+                            {
+                                poll();
+                                auto task = std::make_shared<std::packaged_task<void()>>(
+                                    [device, cancelled, create, plugin = name, description = std::move(desc)]() mutable {
+                                        auto pipeline = std::move(description);
+                                        if (cancelled->load())
+                                            return;
+                                        ShaderCookingScope preparing;
+                                        PluginPipelineScope announced;
+                                        const auto label = "Plugin " + plugin + " pipeline " + pipeline.DebugName;
+                                        try
+                                        {
+                                            if (!((*device).*create)(pipeline))
+                                                throw std::runtime_error("empty pipeline");
+                                        }
+                                        catch (const std::exception& error)
+                                        {
+                                            throw std::runtime_error(label + " failed: " + error.what());
+                                        }
+                                        catch (...)
+                                        {
+                                            throw std::runtime_error(label + " failed");
+                                        }
+                                    });
+                                jobs.push_back(task->get_future());
+                                device->QueueRayCompilation([task] { (*task)(); });
+                            }
+                        };
+                        queue(descriptions.Graphics, &RenderHardware::Device::CreatePipeline);
+                        queue(descriptions.Compute, &RenderHardware::Device::CreateComputePipeline);
+                        queue(descriptions.RayTracing, &RenderHardware::Device::CreateRayTracingPipeline);
+                    }
                 }
+                catch (...)
+                {
+                    stop();
+                }
+                // A packaged task's future does not join its worker on destruction.
                 for (auto& job : jobs)
                 {
-                    while (job.wait_for(std::chrono::milliseconds(4)) != std::future_status::ready)
-                        poll();
-                    job.get();
+                    try
+                    {
+                        while (!*cancelled && job.wait_for(std::chrono::milliseconds(4)) != std::future_status::ready)
+                            poll();
+                    }
+                    catch (...)
+                    {
+                        stop();
+                    }
+                    try
+                    {
+                        job.get();
+                    }
+                    catch (const std::exception& error)
+                    {
+                        if (Log::GetCoreLogger())
+                            CORE_ERROR("{}", error.what());
+                        if (!failure)
+                            failure = std::current_exception();
+                    }
+                    catch (...)
+                    {
+                        if (!failure)
+                            failure = std::current_exception();
+                    }
                 }
+                if (failure)
+                    std::rethrow_exception(failure);
+                if (closed)
+                    throw OpeningCancelled {};
             }
         };
 
@@ -379,18 +431,16 @@ namespace Kans
         if (preparation)
         {
             preparation->Closed = closed;
-            features.Register("Kans.PreparePluginPipelines", std::move(preparation));
+            // Unnamed internal entries cannot conflict with public registrations.
+            features.m_Entries.push_back({{}, std::move(preparation), true});
         }
     }
     void PluginHost::FinishPlayerPipelines(RenderFeatureSet& features)
     {
-        for (auto& entry : features.m_Entries)
-            if (auto* preparation = dynamic_cast<PipelinePreparation*>(entry.Feature.get()))
-            {
-                preparation->Builders.clear();
-                preparation->Views.clear();
-                return;
-            }
+        auto& entries = features.m_Entries;
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [](const auto& entry) {
+            return dynamic_cast<PipelinePreparation*>(entry.Feature.get()) != nullptr;
+        }), entries.end());
     }
     void PluginHost::RegisterEditorPanel(PluginEditorPanel panel)
     {

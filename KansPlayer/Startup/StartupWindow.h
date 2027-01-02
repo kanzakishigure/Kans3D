@@ -14,9 +14,6 @@
 
 namespace Kans::Player
 {
-    struct OpeningCancelled
-    {};
-
     class StartupWindow
     {
         StartupLogo                           Logo;

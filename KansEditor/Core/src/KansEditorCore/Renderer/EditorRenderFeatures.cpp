@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "KansEditorCore/Renderer/EditorRenderFeatures.h"
 #include "Kans3D/Renderer/RenderFrame.h"
+#include "Kans3D/Renderer/Lighting/ShadowMaps.h"
 #include "KansEditorCore/Renderer/EditorGridPass.h"
 #include "KansEditorCore/Renderer/TransformGizmoFeature.h"
 
@@ -26,6 +27,11 @@ namespace Kans
             return;
         auto&       renderer = *context.Frame;
         const auto& view     = context.View;
+        if (view.EffectiveAA == AntiAliasing::TAA &&
+            (point == RenderExtensionPoint::BeforePostProcess || view.SkipPostEffects))
+            BuildOverlayDepth(context.Graph, renderer);
+        if (point != RenderExtensionPoint::Overlay)
+            return;
         auto        uses     = context.Target;
         for (auto& use : uses)
             if (use.Access == GraphAccess::DepthReadWrite)

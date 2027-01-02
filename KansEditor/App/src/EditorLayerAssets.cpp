@@ -30,6 +30,8 @@
 #include "Components/ReflectionProbeBake.h"
 #include "Debug/CaptureControls.h"
 #include "EditorLayer.h"
+#include "Kans3D/Scene/Serialization/SceneAssetReferences.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "KansEditorCore/Animation/ActionMarkerEditing.h"
 #include "KansEditorCore/Assets/AssetChoiceNames.h"
 #include "KansEditorCore/Assets/SurfaceShaderTemplate.h"
@@ -288,6 +290,9 @@ namespace Kans
         pluginOptions.Editor        = true;
         pluginOptions.EditorModules = CompiledEditorPluginModules();
         project->StartPlugins(pluginOptions);
+        m_StartupDiagnostic = project->PluginStartupError();
+        if (!m_StartupDiagnostic.empty() && OffscreenSession::Current)
+            return m_StartupDiagnostic;
         if (m_Placements && !OffscreenSession::Current)
         {
             m_Autosave = CreateScope<Autosave>(config.RootDirectory);
@@ -660,8 +665,14 @@ namespace Kans
     void EditorLayer::StartProjectImports()
     {
         // An edit during viewport setup must be compared to the pre-import revision.
-        if (!OffscreenSession::Current)
+        if (!m_DeferProjectImports && !OffscreenSession::Current)
             m_AssetFolder.Open(m_AssetImports->GetConfig().AssetDirectory);
+        if (m_WaitForScene)
+        {
+            m_DeferProjectImports = true;
+            return;
+        }
+        m_DeferProjectImports = false;
         // Capture only private output. The owner consumes it after the worker future joins.
         m_StartupProducts = CreateRef<PreparedAssets>();
         m_AssetImports->PrepareStartupAssets = [output = m_StartupProducts](Project& project) {
@@ -2579,7 +2590,7 @@ namespace Kans
         const auto filename = fullPath.filename().u8string();
         KANS_PROFILE_TEXT(filename.data(), filename.size());
         CancelSceneOpen();
-        if (allowAsync && !OffscreenSession::Current && AsyncSceneOpenEnabled())
+        if (allowAsync && !OffscreenSession::Current && (AsyncSceneOpenEnabled() || m_WaitForScene))
         {
             m_SceneOpenVersion = m_History.Version();
             m_SceneOpen.Open(std::move(fullPath));
@@ -2595,9 +2606,41 @@ namespace Kans
     {
         m_SceneOpen.Cancel();
         m_OpeningScene.reset();
+        m_ImportingScene = false;
         m_OpeningScenePath.clear();
         m_OpeningMaterials.clear();
         m_SceneOpenTotal = m_SceneOpenPending = 0;
+    }
+
+    void EditorLayer::BeginOpeningAssets()
+    {
+        m_OpeningScene->SetPrefabAssetManager(m_Assets.get());
+        m_OpeningScene->BeginLoad({}, false);
+        const auto state = m_OpeningScene->GetLoadState();
+        for (const auto& [key, failure] : state.Assets.Items)
+            if (!failure && (key.second == AssetType::Material || key.second == AssetType::Shader))
+                m_OpeningMaterials.push_back(key);
+    }
+
+    bool EditorLayer::OpeningAssetsPending(const SceneLoadState& state, std::chrono::steady_clock::time_point deadline)
+    {
+        const auto pending = state.PendingCount();
+        const auto& cache = m_Viewport->GetAssetCache();
+        if (cache && !pending && (m_WaitForScene || !state.HasFailures()))
+            while (!m_OpeningMaterials.empty() && std::chrono::steady_clock::now() < deadline)
+            {
+                const auto [id, type] = m_OpeningMaterials.front();
+                m_OpeningMaterials.pop_front();
+                if (state.Assets.Items.count({id, type}))
+                    continue;
+                if (type == AssetType::Shader)
+                    cache->GetShader(id);
+                else
+                    cache->GetMaterialBindings(id);
+            }
+        m_SceneOpenPending = pending + (cache ? m_OpeningMaterials.size() : 0);
+        m_SceneOpenTotal = (std::max)(m_SceneOpenTotal, m_SceneOpenPending);
+        return m_SceneOpenPending && (m_WaitForScene || !state.HasFailures());
     }
 
     void EditorLayer::PumpSceneOpen()
@@ -2625,33 +2668,38 @@ namespace Kans
             }
             m_OpeningScene     = std::get<Ref<Scene>>(std::move(candidate));
             m_OpeningScenePath = std::move(result->Path);
-            m_OpeningScene->SetPrefabAssetManager(m_Assets.get());
-            m_OpeningScene->BeginLoad({}, false);
-            const auto state = m_OpeningScene->GetLoadState();
-            for (const auto& [key, failure] : state.Assets.Items)
-                if (!failure && (key.second == AssetType::Material || key.second == AssetType::Shader))
-                    m_OpeningMaterials.push_back(key);
+            if (m_WaitForScene)
+            {
+                std::set<SourceAssetID> sources;
+                for (auto id : CollectSceneAssetReferences(*document))
+                    if (!IsBuiltinAsset(id))
+                        sources.insert(id.GetSourceID());
+                if (!sources.empty())
+                {
+                    auto started = m_AssetImports->StartScene({sources.begin(), sources.end()});
+                    if (std::holds_alternative<std::monostate>(started))
+                    {
+                        m_ImportingScene = true;
+                        return;
+                    }
+                    Record(started);
+                }
+            }
+            BeginOpeningAssets();
             return;
         }
         if (!m_OpeningScene)
             return;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
+        if (m_ImportingScene)
+        {
+            if (m_AssetImports->CheckIdle())
+                return;
+            m_ImportingScene = false;
+            BeginOpeningAssets();
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(m_WaitForScene ? 32 : 4);
         m_OpeningScene->PumpLoad(deadline);
-        const auto state = m_OpeningScene->GetLoadState();
-        const auto& cache = m_Viewport->GetAssetCache();
-        if (state.IsReady() && cache)
-            while (!m_OpeningMaterials.empty() && std::chrono::steady_clock::now() < deadline)
-            {
-                const auto [id, type] = m_OpeningMaterials.front();
-                if (type == AssetType::Shader)
-                    cache->GetShader(id);
-                else
-                    cache->GetMaterialBindings(id);
-                m_OpeningMaterials.pop_front();
-            }
-        m_SceneOpenPending = state.PendingCount() + (cache ? m_OpeningMaterials.size() : 0);
-        m_SceneOpenTotal   = (std::max)(m_SceneOpenTotal, m_SceneOpenPending);
-        if (m_SceneOpenPending && !state.HasFailures())
+        if (OpeningAssetsPending(m_OpeningScene->GetLoadState(), deadline))
             return;
         m_OpeningMaterials.clear();
         auto path     = std::exchange(m_OpeningScenePath, {});
@@ -2673,7 +2721,7 @@ namespace Kans
         auto activated = ActivateScene(std::move(scene), std::move(path));
         if (!std::holds_alternative<std::monostate>(activated))
             return activated;
-        if (!OffscreenSession::Current && AsyncSceneOpenEnabled())
+        if (!OffscreenSession::Current && (m_WaitForScene || AsyncSceneOpenEnabled()))
             m_Viewport->BeginSceneRenderPreparation();
         // Post-processing comes from the scene settings; the editor view starts with the scene
         // camera's anti-aliasing, which the viewport's camera menu can still change.
@@ -2698,6 +2746,12 @@ namespace Kans
 
     void EditorLayer::StartNextAutoImport()
     {
+        if (m_DeferProjectImports)
+        {
+            if (m_WaitForScene || m_ImportingScene || m_AssetImports->CheckIdle())
+                return;
+            StartProjectImports();
+        }
         if (m_AssetImports && !m_PendingPlacement && !m_RegisterSources)
             Record(m_SceneAssetImports.StartNext(*m_AssetImports));
         ImportVfxAssets();

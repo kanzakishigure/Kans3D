@@ -693,7 +693,11 @@ namespace Kans
             pipeline     = PrepareMaterialPipeline(
                 cache, shader, mesh, data, extraPass, skinned, smoothNormals, smoothStream, smoothFallback, pending);
             if (pending)
+            {
+                if (commands)
+                    ++cache.DeferredMaterialDraws;
                 return false;
+            }
             if (data.PreparedPipeline)
                 *data.PreparedPipeline = pipeline;
         }

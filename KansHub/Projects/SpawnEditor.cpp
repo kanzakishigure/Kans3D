@@ -56,18 +56,12 @@ namespace Kans::EditorProcess
             command += L" --project " + QuoteArgument(project->wstring());
         STARTUPINFOW        startup {sizeof(startup)};
         PROCESS_INFORMATION process {};
-        // Console children can inherit redirected streams even with handle inheritance off.
-        const auto redirected = [](DWORD stream) {
-            const auto type = GetFileType(GetStdHandle(stream));
-            return type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK;
-        };
-        const bool captured = redirected(STD_OUTPUT_HANDLE) || redirected(STD_ERROR_HANDLE);
         if (!CreateProcessW(executable.c_str(),
                             command.data(),
                             nullptr,
                             nullptr,
                             FALSE,
-                            captured ? CREATE_NO_WINDOW : 0,
+                            CREATE_NO_WINDOW,
                             nullptr,
                             executable.native().size() >= MAX_PATH ? nullptr : executable.parent_path().c_str(),
                             &startup,

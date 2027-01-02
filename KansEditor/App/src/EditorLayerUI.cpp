@@ -81,6 +81,7 @@ namespace Kans
         viewport.Flags     = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
         m_Panels.Register(viewport, [this] {
             m_ViewportPanel.Draw();
+            m_StartupViewportDrawn = true;
             if (m_ActiveScene && !PlayingHere() && !CaptureControls::HideOverlays)
                 DrawPlaneShape(m_ViewportPanel, *m_ActiveScene, m_HierarchyPanel.GetSelected());
         });
@@ -457,7 +458,20 @@ namespace Kans
         auto* previousFocus = GImGui->NavWindow;
         if (auto* doc = CurrentPrefab())
             doc->SubmitContext();
+        m_StartupViewportDrawn = false;
         m_MajorTabs.DrawPanels(m_Panels, dockspace);
+        if (m_WaitForScene && !m_StartupViewportDrawn && !m_ScenePath.empty() && m_MajorTabs.SceneVisible())
+        {
+            // A closed sidebar never submits its viewport panel.
+            auto size = m_Viewport->GetSize();
+            if (!size.x || !size.y)
+            {
+                size = {unsigned(viewport->Size.x), unsigned(viewport->Size.y)};
+                m_Viewport->Resize(size);
+                m_ViewportPanel.GetCamera().SetViewportSize(size.x, size.y);
+            }
+            m_Viewport->RenderEditor(m_ViewportPanel.GetCamera());
+        }
         RevealFocusedPanel(m_Panels, previousFocus);
         m_ContentBrowserPanel.DrawDragTooltip();
         if (!m_EditingPrefab)
@@ -526,8 +540,11 @@ namespace Kans
                                      IM_COL32_WHITE, IM_COL32_BLACK, IM_COL32(0, 0, 0, 48));
             ImGui::GetIO().MouseDrawCursor = false;
         }
-        WatchAssetFolder();
-        UpdateMaterialThumbnails();
+        if (!m_DeferProjectImports)
+        {
+            WatchAssetFolder();
+            UpdateMaterialThumbnails();
+        }
         TrackSceneEdits();
         TickAutosave();
         auto start = EditorLink::Clock::now();

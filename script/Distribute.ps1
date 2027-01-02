@@ -30,6 +30,7 @@ param(
 )
 . "$PSScriptRoot\DistributionInputs.ps1"
 $ErrorActionPreference = 'Stop'
+if ($Samples) { Assert-SamplePictures $Samples }
 $root = (Get-Item -LiteralPath "$PSScriptRoot\..").FullName
 $buildRoot = (Get-Item -LiteralPath $Build).FullName
 $editor = "$buildRoot\KansEditor\Release"
