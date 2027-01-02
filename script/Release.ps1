@@ -119,6 +119,11 @@ function Get-ReleaseNotes {
     if ($LASTEXITCODE) { throw 'Cannot read release commits' }
     # Use a fixed vocabulary. Never publish an author, ticket, path or free-form message.
     $topics = [ordered]@{
+        'The editor shows a new loading window and opens once the start scene is complete.' = 'new loading window'
+        'The editor and the tools it starts no longer open a console window.' = 'no console windows'
+        'The world axes and the grid no longer flicker with TAA.' = 'grid stays still under TAA'
+        'Closing the Hub window keeps the Hub in the notification area and downloads continue.' = 'keeps the Hub in the notification area'
+        'Plugins can announce their pipelines, which are then built while the game loads.' = 'plugins announce their pipelines'
         'Windows setup supports offline installs, repair and removal.' = '^(?=.*Windows)(?=.*offline)(?=.*setup)(?=.*repair)(?=.*removal)'
         'The Hub installs multiple engine versions side by side and resumes downloads.' = '^(?=.*side by side)(?=.*downloads that resume)'
         'Projects retain their engine version when opened from the Hub.' = 'projects keep their engine version'
